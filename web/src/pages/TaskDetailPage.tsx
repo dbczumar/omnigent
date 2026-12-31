@@ -60,6 +60,7 @@ import {
   managerActsOn,
   OWNER_ONLY_REASONS,
 } from "@/components/scheduled/ownerOnlyActions";
+import { taskMachineLabel } from "@/components/scheduled/taskMachineLabel";
 import {
   FactoryWatcherAction,
   FactoryWatcherLink,
@@ -72,6 +73,7 @@ import {
   SESSION_LINK_ID_PLACEHOLDER,
   splitTriggerPrompt,
   stripTriggerHeader,
+  triggerWatchSummary,
 } from "@/components/scheduled/triggerTemplates";
 import {
   RunGraphButton,
@@ -115,6 +117,7 @@ import { localTimezone } from "@/lib/timezones";
 import { DEFAULT_RUN_HISTORY_DAYS } from "@/lib/runHistory";
 import { groupRunsBySession } from "@/lib/runSessionGroups";
 import {
+  BUDGET_EXHAUSTED_RUN_ERROR,
   describeRunFailure,
   describeSchedule,
   formatNextRunAt,
@@ -362,16 +365,10 @@ function TaskDetailContent({
   const aimedAgent = task?.omniAgent ?? null;
   const agentHarness = nativeCodingAgentForAvailableAgent(agent)?.harness ?? agent?.harness;
   const harness = agentHarness ? canonicalNativeHarness(agentHarness) : null;
-  const hostLabel = useMemo(() => {
-    if (!task) return "";
-    if (task.executionTarget === "managed_sandbox") return sandboxLabel;
-    // Null hostId = the server picks the owner's live host when the task fires.
-    // Same wording as the edit dialog's host picker.
-    if (task.hostId == null) return "Most recently active host";
-    const name = hosts?.find((h) => h.host_id === task.hostId)?.name;
-    // A viewer can't see the owner's hosts.
-    return name ?? (isSharedWithViewer(task) ? "The owner's host" : task.hostId);
-  }, [hosts, sandboxLabel, task]);
+  const hostLabel = useMemo(
+    () => (task ? taskMachineLabel(task, hosts, sandboxLabel) : ""),
+    [hosts, sandboxLabel, task],
+  );
 
   if (isLoading) {
     return (
@@ -471,7 +468,6 @@ function TaskDetailContent({
   const actions = automationDetailActions({
     readOnly,
     busy,
-    triggerMode,
     runStarting: awaitingRunRow,
     paused,
     canShare,
@@ -774,7 +770,9 @@ function TaskDetailContent({
           {paused ? "Paused" : "Active"}
         </span>
         <span className="text-muted-foreground" data-testid="task-detail-schedule">
-          {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
+          {triggerMode && !task.triggerConfig
+            ? (triggerWatchSummary(task.prompt) ?? "Runs when new items match")
+            : scheduleSummary}
           {!triggerMode && !task.triggerConfig && nextRun && ` · Next run ${nextRun}`}
           <AutomationAgentSuffix task={task} />
         </span>
@@ -972,6 +970,7 @@ function TaskDetailContent({
                 <RunSessionGroup
                   key={`session:${entry.sessionId}`}
                   sessionId={entry.sessionId}
+                  taskName={task.name}
                   runs={entry.runs}
                   readOnly={readOnly}
                 >
@@ -1098,24 +1097,34 @@ function useRunUnread(run: ScheduledTaskRun): boolean {
   );
 }
 
+/** What the server puts before a trigger automation's name to title its session (fire.py). */
+const AUTOMATION_SESSION_TITLE_PREFIX = "[automation job] ";
+
 /**
  * Runs that went into one session, listed under a link to it with its running
  * total, so the total reads as the session's rather than each run's.
  */
 function RunSessionGroup({
   sessionId,
+  taskName,
   runs,
   readOnly,
   children,
 }: {
   sessionId: string;
+  taskName: string;
   runs: readonly ScheduledTaskRun[];
   readOnly: boolean;
   children: ReactNode;
 }) {
   // The session is the owner's, so a viewer has no title for it.
   const { session } = useSession(readOnly ? null : sessionId);
-  const title = session?.title || "Continued session";
+  // A trigger automation's session is named with a marker for the sessions list; on its own
+  // page the automation's current name says it, renamed or not. A title someone gave the
+  // session stays theirs.
+  const title = session?.title?.startsWith(AUTOMATION_SESSION_TITLE_PREFIX)
+    ? taskName
+    : session?.title || "Continued session";
   // Every run in the group reports the same session total.
   const totalCostUsd = runs.find((run) => run.sessionCostUsd != null)?.sessionCostUsd ?? null;
   return (
@@ -1286,7 +1295,7 @@ function RunRow({
   const showSessionActivity = steps === undefined || steps.isCurrent;
   const inFlightLabel =
     IN_FLIGHT_RUN_LABELS[run.status] ??
-    (showSessionActivity && isSessionStillRunning(run) ? "Session running" : undefined);
+    (showSessionActivity && isSessionStillRunning(run) ? "Still working" : undefined);
 
   const body = (
     <>
@@ -1484,7 +1493,9 @@ function RunRow({
  * Sits outside the row's session link, so the task link isn't nested in it.
  */
 function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
-  const outcome = run.agentOutcome?.trim() || null;
+  // A budget stop's error line already says why it stopped.
+  const outcome =
+    run.errorCode === BUDGET_EXHAUSTED_RUN_ERROR ? null : run.agentOutcome?.trim() || null;
   const ticket = run.agentTicket ?? null;
   if (!outcome && !ticket) return null;
   return (
@@ -1516,7 +1527,7 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
  *   1. failed / incomplete → amber warning triangle, tooltip = "Failed".
  *   2. skipped             → muted calendar-off icon, tooltip = "Skipped".
  *   3. starting / running  → spinning loader icon, tooltip = the status.
- *      succeeded, session still running → the same spinner, tooltip "Session still running".
+ *      succeeded, session still running → the same spinner, tooltip "Still working".
  *   4. succeeded + UNREAD  → blue filled dot, tooltip = "Unread".
  *   5. succeeded + READ / no conversation → muted grey dot, tooltip = "Completed".
  *   6. scheduled           → muted grey dot, no tooltip (not started yet).
@@ -1570,7 +1581,7 @@ function RunStatusIcon({
   }
   if (showSessionActivity && isSessionStillRunning(run)) {
     return (
-      <IndicatorWithTooltip tooltip="Session still running" announce={false}>
+      <IndicatorWithTooltip tooltip="Still working" announce={false}>
         <Loader2Icon
           data-testid="run-status-icon"
           data-run-icon="session-running"

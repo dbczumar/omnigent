@@ -28,6 +28,7 @@ TRIGGER_SOURCES: tuple[str, ...] = (
     "linear",
     "pagerduty",
     "google_calendar",
+    "gmail",
 )
 
 # Placeholder for the worker's session ID in a link; bare letters so a share-link transform
@@ -157,6 +158,12 @@ _GOOGLE_CALENDAR_FIELDS_BY_ID = {
     "external": ("not_empty", "empty"),
     "topic": ("about",),
 }
+_GMAIL_FIELDS = {
+    "from": ("contains", "not_contains"),
+    "to": ("contains", "not_contains"),
+    "subject": ("contains", "not_contains"),
+    "topic": ("about",),
+}
 
 TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
     "jira": {
@@ -193,6 +200,10 @@ TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
                 "scope_prefix": "@",
                 "scope_is_group": True,
             },
+            # No scope: they watch every direct message or group DM sent to the person, and
+            # every message that mentions them, in any conversation they can read.
+            {"id": "dm_to_me", "scope_hidden": True, "link_back_default": False},
+            {"id": "mention", "scope_hidden": True, "link_back_default": False},
         ],
         "fields": _SLACK_FIELDS,
     },
@@ -250,6 +261,17 @@ TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
             {"id": "ended", "link_back_default": False},
         ],
         "fields": _GOOGLE_CALENDAR_FIELDS_BY_ID,
+    },
+    "gmail": {
+        "name": "Gmail emails",
+        "service": "Gmail",
+        "tools_example": "a Gmail MCP server",
+        "scope_label": "label",
+        "default_scope": "INBOX",
+        "scope_operators": ("in",),
+        # A draft reply holds the link, so it reaches no one until the owner sends it.
+        "events": [{"id": "received", "link_back_default": False}],
+        "fields": _GMAIL_FIELDS,
     },
 }
 
@@ -356,7 +378,7 @@ TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 TRIGGER_TEMPLATE_EXAMPLE = (
     '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
     '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
-    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+    '"value": "high"}], "instructions": "Investigate the incident and report what you find."}'
 )
 
 _TRIGGER_TEMPLATE_KEYS = (
@@ -381,11 +403,8 @@ def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
     unknown = [str(key) for key in template if key not in _TRIGGER_TEMPLATE_KEYS]
     if unknown:
         problems.append(f"unknown fields {', '.join(unknown)}")
-    missing = [
-        key
-        for key in ("source", "event", "scope", "instructions")
-        if template.get(key) is None or template.get(key) == ""
-    ]
+    required = _required_template_keys(template)
+    missing = [key for key in required if template.get(key) is None or template.get(key) == ""]
     if missing:
         problems.append(f"missing {', '.join(missing)}")
     source = template.get("source")
@@ -405,9 +424,28 @@ def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
     if not problems:
         return None
     return (
-        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; source, event, "
-        f"scope and instructions are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
+        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; "
+        f"{_required_words(required)} are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
     )
+
+
+def _required_template_keys(template: dict[Any, Any]) -> tuple[str, ...]:
+    """The keys a template must give: a scope unless its event takes none."""
+    if _event_hides_scope(template.get("source"), template.get("event")):
+        return ("source", "event", "instructions")
+    return ("source", "event", "scope", "instructions")
+
+
+def _required_words(keys: tuple[str, ...]) -> str:
+    return f"{', '.join(keys[:-1])} and {keys[-1]}"
+
+
+def _event_hides_scope(source: object, event_id: object) -> bool:
+    template = TRIGGER_TEMPLATES.get(source) if isinstance(source, str) else None
+    if template is None:
+        return False
+    event = next((e for e in template["events"] if e["id"] == event_id), None)
+    return event is not None and bool(event.get("scope_hidden"))
 
 
 def trigger_template_error(config: dict[str, Any]) -> str | None:
@@ -452,7 +490,7 @@ def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
     template = TRIGGER_TEMPLATES[source]
     event = _event(source, config["event"])
     prefix = _scope_prefix(event)
-    label = "person" if prefix == "@" else event.get("scope_label", template["scope_label"])
+    label = "person" if prefix == "@" else str(event.get("scope_label", template["scope_label"]))
     plural = "people" if label == "person" else f"{label}s"
     words_refused = config.get("scopeOperator") != "contains"
     bare_word = "?" if source == "pagerduty" else ""
@@ -519,7 +557,8 @@ def trigger_template_config(
     return {
         "source": template.get("source"),
         "event": template.get("event"),
-        "scope": template.get("scope"),
+        # A hidden-scope event takes none, so an absent scope is the empty one it checks.
+        "scope": "" if template.get("scope") is None else template.get("scope"),
         **(
             {"scopeOperator": template["scope_operator"]} if template.get("scope_operator") else {}
         ),
@@ -536,12 +575,11 @@ def trigger_template_config(
         ],
         **_template_target(template),
         "instructions": template.get("instructions"),
-        "linkBack": (
-            default_link_back(str(template.get("source")), str(template.get("event")))
-            if link_back is None
-            else link_back
-        ),
-        **({"linkBackTouched": True} if link_back is not None else {}),
+        # The form starts some events checked, where the person sees and can clear it; an
+        # agent posts on the person's behalf only when they asked it to.
+        # A non-bool is kept so trigger_config_error refuses it, not read as off.
+        "linkBack": False if link_back is None else link_back,
+        "linkBackTouched": True,
         "worker": {
             "placement": "managed" if managed else "same_host",
             "agentId": None,
@@ -589,7 +627,10 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
     scope_label = event.get("scope_label", template["scope_label"])
     prefix, is_group = _scope_prefix(event), bool(event.get("scope_is_group"))
     entries = _scope_entries(prefix, scope)
-    if len(entries) < (2 if is_group else 1):
+    if event.get("scope_hidden"):
+        if entries:
+            return f"scope isn't used for {event['id']}: leave it out"
+    elif len(entries) < (2 if is_group else 1):
         if is_group:
             return (
                 "scope must name at least two people besides you for a group DM; one person "
@@ -792,7 +833,7 @@ def _join_and(words: list[str]) -> str:
 
 def slack_trigger_channels(config: dict[str, Any]) -> list[str] | None:
     """The Slack channels *config* watches, or ``None`` when it watches no channels."""
-    if config.get("source") != "slack" or config.get("event") in ("dm", "group_dm"):
+    if config.get("source") != "slack" or config.get("event") in _SLACK_PERSON_EVENTS:
         return None
     return _scope_list(_strip_scope_prefix(str(config.get("scope") or ""), "#"))
 
@@ -808,6 +849,9 @@ def _strip_scope_prefix(scope: str, prefix: str) -> str:
         return scope
     return re.sub(rf"(^|,)({_WS}*)(?:{re.escape(prefix)})+", r"\1\2", scope)
 
+
+# Slack events that watch a person's conversations rather than named channels.
+_SLACK_PERSON_EVENTS = ("dm", "group_dm", "dm_to_me", "mention")
 
 _SLACK_ID = re.compile(r"[CDGUW][A-Z0-9]{6,}")
 _SLACK_CHANNEL_NAME = re.compile(r"[a-z0-9._-]+")
@@ -1133,6 +1177,35 @@ def _describe_google_calendar_filter(fields: dict[str, Any]) -> str:
     return f"that {_join_and(phrases)}" if phrases else ""
 
 
+def _describe_gmail_filter(fields: dict[str, Any]) -> str:
+    phrases = []
+    for c in fields["conditions"]:
+        value = f'"{_trim(c["value"])}"'
+        negative = c["operator"] == "not_contains"
+        are = "aren't" if negative else "are"
+        field_id = c["field"]
+        if field_id == "from":
+            phrases.append(f"{are} from an address or name containing {value}")
+        elif field_id == "to":
+            phrases.append(f"{are} addressed to an address or name containing {value}")
+        elif field_id == "topic":
+            phrases.append(f"are about {_trim(c['value'])}")
+        else:
+            have = "don't have" if negative else "have"
+            phrases.append(f"{have} {value} in the subject")
+    return f"that {_join_and(phrases)}" if phrases else ""
+
+
+def _gmail_label_name(label: str) -> str:
+    """A label as both the prompt and its search show it: quotes and braces would break the query."""
+    return re.sub(r'["{}]', "", label).strip()
+
+
+def _gmail_label_query(label: str) -> str:
+    """The Gmail search operator for one label, e.g. ``in:inbox`` or ``label:"Customers"``."""
+    return "in:inbox" if label.lower() == "inbox" else f'label:"{label}"'
+
+
 @dataclass(frozen=True)
 class _SourceText:
     """The source-specific sentences a prompt's steps are built from."""
@@ -1195,6 +1268,8 @@ def _source_text(source: str, fields: dict[str, Any], shared: bool) -> _SourceTe
         return _pagerduty_text(fields, handled, start_none)
     if source == "google_calendar":
         return _google_calendar_text(fields, handled, start_none)
+    if source == "gmail":
+        return _gmail_text(fields, handled, start_none)
     return _github_text(fields, shared, handled, start_none)
 
 
@@ -1285,6 +1360,38 @@ def _slack_text(fields: dict[str, Any], handled: str) -> _SourceText:
     }
     watched = f" {filter_text}" if filter_text != "" else ""
     event_id = fields["event"]
+    if event_id == "dm_to_me":
+        return _SourceText(
+            **base,
+            watch=f"Watch: new Slack direct messages and group DMs sent to you by anyone{watched}",
+            search=(
+                "List your direct-message and group-DM conversations with your Slack tools "
+                "(users.conversations with types im,mpim, exclude_archived true, limit 1000, following "
+                "the cursor), then read the messages posted in each since that time, oldest first. "
+                "Skip a conversation with no new messages. Your own messages and replies inside a "
+                "thread don't start a new session."
+                + (only or " Every other message counts.")
+                + _slack_cant_read("your direct messages")
+            ),
+            details="the sender, the conversation's channel ID, the message text and permalink",
+        )
+    if event_id == "mention":
+        return _SourceText(
+            **base,
+            watch=f"Watch: new Slack messages that mention you{watched}",
+            search=(
+                "Find messages that mention you with your Slack tools: search for your own handle "
+                "(search.messages, sorted by timestamp, newest first, following the cursor only while "
+                "the page's oldest message is still after that time). Keep only messages whose text contains "
+                "your Slack user ID as <@ID>, posted since that time, oldest first. Skip any result in a direct "
+                "message or group DM (an im or mpim conversation), since dm_to_me covers those. "
+                "Messages you posted "
+                "yourself don't start a new session."
+                + (only or " Every other message counts.")
+                + _slack_cant_read("messages that mention you")
+            ),
+            details="the channel or conversation, the author, the message text and permalink",
+        )
     if event_id in ("dm", "group_dm"):
         people = _slack_people(fields["scope"])
         if event_id == "dm":
@@ -1599,6 +1706,57 @@ def _google_calendar_text(fields: dict[str, Any], handled: str, start_none: str)
     )
 
 
+def _gmail_text(fields: dict[str, Any], handled: str, start_none: str) -> _SourceText:
+    labels = [name for name in map(_gmail_label_name, _scope_list(fields["scope"])) if name] or [
+        "INBOX"
+    ]
+    where = _join_and(
+        ["your inbox" if label.lower() == "inbox" else f'label "{label}"' for label in labels]
+    )
+    if len(labels) == 1:
+        label_query = _gmail_label_query(labels[0])
+    else:
+        label_query = "{" + " ".join(_gmail_label_query(label) for label in labels) + "}"
+    filter_text = _describe_gmail_filter(fields)
+    watched = f" {filter_text}" if filter_text != "" else ""
+    if filter_text != "":
+        tail = (
+            f" Only emails {filter_text} count. Check the conditions against each message's From, "
+            "To, Cc and Subject headers yourself, ignoring case."
+        )
+    else:
+        tail = " Every email counts."
+    return _SourceText(
+        watch=f"Watch: new Gmail emails in {where}{watched}",
+        search=(
+            f"Use your Gmail tools to search for the messages in {where} received since that time, "
+            f'for example users.messages.list with q set to "{label_query} after:<that time in Unix '
+            'seconds>". A search by time can include older messages, so keep only the ones whose '
+            "internalDate is since that time. Messages you sent, drafts, spam and trash don't count; "
+            "you are the account your Gmail tools use. Ask only for each message's ID, thread ID, "
+            "headers and labels, never its body." + tail
+        ),
+        read_order=(
+            "The tool lists newest first: follow nextPageToken until you have read every page, then "
+            "work through the results oldest first by their internalDate. If you can't read every "
+            f"page, {start_none} in this run and keep the previous check time."
+        ),
+        created_at="received",
+        item="email",
+        fence="gmail-message",
+        title='"Gmail <message ID>"',
+        details=(
+            "the email's message ID, thread ID, sender, recipients, date and subject, never its "
+            "body,"
+        ),
+        link_back=lambda link: (
+            f'For each email {handled}, create a draft reply in its thread with the text "{link}", '
+            "and never send it."
+        ),
+        opening="newly received email",
+    )
+
+
 def _github_text(
     fields: dict[str, Any], shared: bool, handled: str, start_none: str
 ) -> _SourceText:
@@ -1666,7 +1824,12 @@ def _github_text(
     )
 
 
-def _slack_worker_posting(link_back: bool, session_link: str) -> str:
+def _slack_worker_posting(link_back: bool, session_link: str, person_wide: bool) -> str:
+    if person_wide and not link_back:
+        return (
+            f"{_POSTING_INSTRUCTIONS}\nDo not send an acknowledgement, a session link or any reply in "
+            "Slack. Your result goes on your task, where the person reads it."
+        )
     if link_back:
         start = (
             "As soon as you start working on a Slack message, call sys_session_get_info to obtain your "
@@ -1873,7 +2036,9 @@ def _render_prompt(source: str, fields: dict[str, Any], ctx: dict[str, Any]) -> 
     link_back = fields.get("linkBack") is True
     manager_posts_link = link_back and source != "slack"
     worker_posting = (
-        _slack_worker_posting(link_back, ctx["sessionLink"])
+        _slack_worker_posting(
+            link_back, ctx["sessionLink"], person_wide=fields["event"] in ("dm_to_me", "mention")
+        )
         if source == "slack"
         else _POSTING_INSTRUCTIONS
     )

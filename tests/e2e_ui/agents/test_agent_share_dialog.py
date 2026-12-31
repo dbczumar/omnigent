@@ -10,13 +10,16 @@ server and SPA.
 
 from __future__ import annotations
 
+import os
+import re
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from playwright.sync_api import Browser, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from tests._helpers.browser import user_page
 from tests.e2e_ui.collaboration._multi_user_server import (
@@ -28,6 +31,8 @@ from tests.e2e_ui.collaboration._multi_user_server import (
 _OWNER = {"X-Forwarded-Email": ADMIN_EMAIL}
 _TEAMMATE_EMAIL = "sam@ui.test"
 _TEAMMATE = {"X-Forwarded-Email": _TEAMMATE_EMAIL}
+_DESKTOP = {"width": 1280, "height": 800}
+_PHONE = {"width": 390, "height": 844}
 
 
 @pytest.fixture(scope="module")
@@ -88,9 +93,11 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
 
         # Shares live on the agent's board, which its first chat turns on.
         open_share()
-        expect(dialog.get_by_test_id("agent-share-not-started")).to_be_visible()
-        expect(dialog.get_by_test_id("agent-share-submit")).to_be_disabled()
-        dialog.get_by_role("button", name="Done").click()
+        expect(dialog.get_by_role("status")).to_have_text(
+            f"Open a chat with {name} first. You can share it once it has started."
+        )
+        expect(dialog.get_by_role("button", name="Share", exact=True)).to_have_count(0)
+        dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden()
         with page.expect_response(
             lambda resp: (
@@ -101,19 +108,25 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
             row.click()
         assert opened.value.ok
 
+        # Once started, the agent shares through its project's share form.
         open_share()
-        expect(dialog.get_by_test_id("agent-share-not-started")).to_have_count(0)
-        expect(dialog.get_by_test_id("agent-share-with-team")).to_be_disabled()
-        expect(dialog).to_contain_text("Teams aren't set up yet")
-        expect(dialog.get_by_test_id("agent-share-acts-as-you")).to_contain_text(
+        expect(dialog.get_by_text("Open a chat with")).to_have_count(0)
+        expect(dialog.get_by_test_id("factory-share-warning")).to_have_text(
             "They'll be able to act as you."
         )
-        dialog.get_by_label("Person").fill(_TEAMMATE_EMAIL)
-        dialog.get_by_test_id("agent-share-submit").click()
-        expect(dialog.get_by_test_id("agent-share-done")).to_have_text(
-            f"Shared with {_TEAMMATE_EMAIL} as Editor."
+        dialog.get_by_role("combobox", name="Email").fill(_TEAMMATE_EMAIL)
+        dialog.get_by_role("combobox", name="Level for the new share").click()
+        editor = page.get_by_role("option", name="Editor")
+        expect(editor).to_have_attribute("aria-selected", "true")
+        # Choosing it closes the menu; Escape could close the whole form instead.
+        editor.click()
+        expect(editor).to_be_hidden()
+        dialog.get_by_role("button", name="Share", exact=True).click()
+        expect(dialog.get_by_role("list", name="People with access")).to_contain_text(
+            _TEAMMATE_EMAIL, timeout=30_000
         )
-        dialog.get_by_role("button", name="Done").click()
+        expect(dialog.get_by_label(f"Level for {_TEAMMATE_EMAIL}")).to_have_text("Editor")
+        dialog.get_by_role("button", name="Close").click()
         expect(dialog).to_be_hidden()
 
         # It stays in the owner's own list.
@@ -131,3 +144,70 @@ def test_share_from_row_menu_gives_editor_access_and_moves_nothing(
         shared_section = page.get_by_test_id("sidebar-agents-shared")
         expect(shared_section).to_contain_text("Shared with me", timeout=30_000)
         expect(shared_section.get_by_test_id(f"sidebar-agent-{agent_id}")).to_contain_text(name)
+
+
+def _screenshot(page: Page, name: str) -> None:
+    folder = os.environ.get("OMNIGENT_E2E_SCREENSHOT_DIR")
+    if folder:
+        page.screenshot(path=str(Path(folder) / f"{name}.png"))
+
+
+def _height(control: Locator) -> float:
+    box = control.bounding_box()
+    assert box is not None, control
+    return box["height"]
+
+
+def test_share_form_speaks_of_the_agent_on_desktop_and_phone(
+    browser: Browser, multi_user_server: MultiUserServer
+) -> None:
+    """The form names the agent, not its board, labels Email, and fits a phone at 44px."""
+    server = multi_user_server
+    name = f"Share copy agent {uuid.uuid4().hex[:6]}"
+    created = httpx.post(
+        f"{server.base_url}/v1/omni-agents",
+        json={"name": name},
+        headers=_OWNER,
+        timeout=30.0,
+    )
+    created.raise_for_status()
+    agent_id = created.json()["id"]
+    # Shares live on the agent's board, which its owner turns on.
+    httpx.post(
+        f"{server.base_url}/v1/omni-agents/{agent_id}/activate", headers=_OWNER, timeout=30.0
+    ).raise_for_status()
+
+    with user_page(browser, headers=_OWNER, viewport=_DESKTOP) as page:
+        page.goto(server.public_url)
+        row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent_id}")
+        expect(row).to_contain_text(name, timeout=30_000)
+        row.hover()
+        page.get_by_test_id(f"sidebar-agent-{agent_id}-menu").click()
+        page.get_by_test_id(f"sidebar-agent-{agent_id}-share").click()
+        desktop = page.get_by_role("dialog", name=f"Share {name}")
+        expect(desktop).to_be_visible()
+        expect(desktop).not_to_contain_text(re.compile(r"board|ticket", re.IGNORECASE))
+        expect(desktop.get_by_text("Editors can chat with it and hand it work.")).to_be_visible()
+        expect(desktop.get_by_role("combobox", name="Email", exact=True)).to_be_visible()
+        expect(desktop.get_by_test_id("factory-share-warning")).to_have_text(
+            "They'll be able to act as you."
+        )
+        _screenshot(page, "agent-share-form-desktop")
+
+    with user_page(browser, headers=_OWNER, viewport=_PHONE) as page:
+        page.goto(f"{server.public_url}/agents/{agent_id}")
+        page.get_by_test_id("agent-settings-share").click(timeout=30_000)
+        phone = page.get_by_role("dialog", name=f"Share {name}")
+        expect(phone).to_be_visible()
+        expect(phone).not_to_contain_text(re.compile(r"board|ticket", re.IGNORECASE))
+        email = phone.get_by_role("combobox", name="Email", exact=True)
+        expect(email).to_be_visible()
+        # The dialog zooms in; measure once that scale settles.
+        phone.evaluate("el => Promise.all(el.getAnimations().map((a) => a.finished))")
+        for control in (
+            email,
+            phone.get_by_role("combobox", name="Level for the new share"),
+            phone.get_by_role("button", name="Share", exact=True),
+        ):
+            assert _height(control) >= 44, control
+        _screenshot(page, "agent-share-form-phone")

@@ -181,6 +181,7 @@ from omnigent.stores.conversation_store import (
     STARTUP_WITHDRAWN,
     STUCK_LABEL_KEY,
     STUCK_NOTIFIED_LABEL_KEY,
+    TIMER_WAKE_FAILURE_LABEL_PREFIX,
     BoundedSessionOwner,
     CleanupArchivedLaunchError,
     ConcurrentLabelInsert,
@@ -197,6 +198,7 @@ from omnigent.stores.conversation_store import (
     DeliveryClaim,
     LabelChange,
     LoopSessionSupersededError,
+    PendingInputCancellation,
     ProfileHostBinding,
     ProjectFence,
     ProjectFenceOptions,
@@ -284,6 +286,8 @@ _DELETE_METADATA_BATCH_SIZE = 100
 _DELETE_LABEL_BATCH_SIZE = 100
 _LABEL_KEY_BATCH_SIZE = 500
 _USAGE_METADATA_BATCH_SIZE = 500
+#: Item pairs read in one batch; well under the bound-parameter limits of every backend.
+_GET_ITEMS_CHUNK = 200
 # Remembered external ids checked per call. An id past the bound is not reported present,
 # so its session is read again, which is safe.
 _MAX_EXTERNAL_ID_PROBES = 200
@@ -5453,7 +5457,11 @@ class SqlAlchemyConversationStore(ConversationStore):
                     SqlConversationLabel.key == "omnigent.last_task_error_code",
                 )
             ).one_or_none()
-        if row is None or row.value not in {"runner_disconnected", "runner_interrupted"}:
+        if row is None or row.value not in {
+            "runner_disconnected",
+            "runner_interrupted",
+            "server_restarted",
+        }:
             return None
         return row.updated_at
 
@@ -5549,6 +5557,28 @@ class SqlAlchemyConversationStore(ConversationStore):
     # The host listing list_host_startup_work_page filters; an override or a replacement
     # of the method no longer matches it.
     _startup_work_listing = list_host_conversation_ids
+
+    def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:
+        """Count each host's sessions that are running or waiting on it.
+
+        Reads the metadata table only: a session's archived flag lives in the
+        conversations table, which may be another database, so an archived session
+        counts until its live status settles.
+        """
+        if not host_ids:
+            return {}
+        active = [encode_session_live_status("running"), encode_session_live_status("waiting")]
+        with self._session("count_active_sessions_by_host") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.host_id, func.count())
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.host_id.in_(list(host_ids)),
+                    SqlConversationMetadata.live_status.in_(active),
+                )
+                .group_by(SqlConversationMetadata.host_id)
+            ).all()
+        return {str(host_id): int(count) for host_id, count in rows}
 
     def list_host_startup_work_page(
         self,
@@ -5879,8 +5909,15 @@ class SqlAlchemyConversationStore(ConversationStore):
 
     def settle_pending_inputs(self, conversation_id: str, *, cancel: bool = False) -> list[str]:
         """Settle startup and queued inputs under the same lock as claims and appends."""
+        return self._settle_pending_inputs(conversation_id, cancel=cancel).submitted
 
-        def write(session: Session) -> list[str]:
+    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+        return self._settle_pending_inputs(conversation_id, cancel=True)
+
+    def _settle_pending_inputs(
+        self, conversation_id: str, *, cancel: bool
+    ) -> PendingInputCancellation:
+        def write(session: Session) -> PendingInputCancellation:
             self._lock_conversation(session, conversation_id)
             rows = _pending_inputs_to_settle(session, conversation_id)
             submitted = [row.id for row in rows if row.status == encode_item_status("incomplete")]
@@ -5897,14 +5934,16 @@ class SqlAlchemyConversationStore(ConversationStore):
                 for row in rows:
                     if row.status == encode_item_status("in_progress"):
                         row.status = encode_item_status("failed")
-                return submitted
+                return PendingInputCancellation(submitted, [])
             remaining = rows
+            deleted: list[str] = []
             if cancel:
                 remaining = []
                 for row in rows:
                     if row.status == encode_item_status("incomplete"):
                         remaining.append(row)
                     else:
+                        deleted.append(row.id)
                         session.delete(row)
             if not remaining:
                 session.execute(
@@ -5928,7 +5967,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 )
                 if label is not None and label.value == "failed":
                     _clear_launch_failure(session, conversation_id, clear_claim=False)
-            return submitted
+            return PendingInputCancellation(submitted, deleted)
 
         return run_write_transaction(self._conv_session_immediate, "settle_pending_inputs", write)
 
@@ -6140,6 +6179,26 @@ class SqlAlchemyConversationStore(ConversationStore):
             return None
         [data] = self._decode_item_data_batch([row.data])
         return _to_item(row, data)
+
+    def get_items(
+        self, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], ConversationItem]:
+        wanted = list(dict.fromkeys(refs))
+        found: dict[tuple[str, str], ConversationItem] = {}
+        with self._conv_session("get_items") as session:
+            for start in range(0, len(wanted), _GET_ITEMS_CHUNK):
+                rows = session.scalars(
+                    select(SqlConversationItem).where(
+                        SqlConversationItem.workspace_id == current_workspace_id(),
+                        tuple_(SqlConversationItem.conversation_id, SqlConversationItem.id).in_(
+                            wanted[start : start + _GET_ITEMS_CHUNK]
+                        ),
+                    )
+                ).all()
+                decoded = self._decode_item_data_batch([row.data for row in rows])
+                for row, data in zip(rows, decoded, strict=True):
+                    found[(row.conversation_id, row.id)] = _to_item(row, data)
+        return found
 
     def factory_delivery_saved(
         self, conversation_id: str, item_id: str, *, candidate: NewConversationItem | None = None
@@ -6644,7 +6703,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 "id": item_id,
                 "conversation_id": conversation_id,
                 "response_id": item.response_id,
-                "created_at": now,
+                "created_at": item.created_at if item.created_at is not None else now,
                 "status": encode_item_status(item.status),
                 "type": encode_item_type(item.type),
                 "data": data,
@@ -11696,6 +11755,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 and not key.startswith(FAMILY_PIN_LABEL_PREFIX)
                 # A loop's timer stays with its session; the fork has none.
                 and not key.startswith(LOOP_TIMER_LABEL_PREFIX)
+                and not key.startswith(TIMER_WAKE_FAILURE_LABEL_PREFIX)
                 and not key.startswith(SCHEDULED_TASK_PENDING_RUN_LABEL_PREFIX)
                 and not key.startswith(f"{_SANDBOX_REPO_LABEL_KEY}.")
                 and not (source_workspace_missing and key.startswith("omnigent.last_task_error_"))

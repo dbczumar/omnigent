@@ -33,6 +33,7 @@ _SOURCES = {
         },
         "ask": "Investigate every Omnigent PagerDuty alert.",
         "watches": 'Watches: new PagerDuty incidents on services whose name contains "Omnigent"',
+        "row": "PagerDuty · Incident triggered · services containing “Omnigent”",
     },
     "jira": {
         "template": {
@@ -45,6 +46,21 @@ _SOURCES = {
         "ask": "Triage every new high-priority OPS ticket in Jira.",
         "watches": 'Watches: new Jira tickets matching this JQL: project = "OPS" AND '
         'priority = "High"',
+        "row": "Jira · Ticket created · project “OPS”",
+    },
+    "gmail": {
+        "template": {
+            "source": "gmail",
+            "event": "received",
+            "scope": "INBOX",
+            "scope_operator": "in",
+            "conditions": [{"field": "from", "operator": "contains", "value": "example.com"}],
+            "instructions": "Read the email and draft a reply.",
+        },
+        "ask": "Watch my email for anything from example.com and draft a reply.",
+        "watches": "Watches: new Gmail emails in your inbox that are from an address or name "
+        'containing "example.com"',
+        "row": "Gmail · Email received · labels “INBOX”",
     },
 }
 
@@ -90,7 +106,8 @@ def test_an_agent_asked_to_watch_a_service_makes_the_automation(
     assert (task["session_mode"], task["rrule"]) == ("continue", "FREQ=MINUTELY;INTERVAL=10")
 
     row = _open_task_row(page, base_url, task_name)
-    expect(row).to_contain_text("Runs when new items match")
+    # The row names what the watch reads, not just that it's a watch.
+    expect(row).to_contain_text(str(case["row"]))
     row.get_by_test_id("task-row-menu").click()
     page.get_by_test_id("task-edit").click()
     page.get_by_role("button", name="Advanced settings (optional)", exact=True).click()

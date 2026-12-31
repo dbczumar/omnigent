@@ -42,7 +42,7 @@ from tests._helpers.session import bundle_files, post_session_bundle
 from tests.e2e.conftest import configure_mock_llm, get_mock_requests
 
 _TITLE = "Ship the export fix"
-_REPLY = "Builder hasn't picked up the export fix yet. Send it again, or shall I do it?"
+_REPLY = "Builder didn't start the export fix, so I've taken it on."
 
 
 def _spec(mock: str) -> dict[str, Any]:
@@ -119,7 +119,7 @@ async def test_a_stalled_hand_off_note_is_a_quiet_system_line_and_the_agent_repl
     }
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    configure_mock_llm(mock, [{"text": _REPLY}], match="don't say it again")
+    configure_mock_llm(mock, [{"text": _REPLY}], match="Don't ask them what to do")
     with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
         stack.start_host(env=env, cwd=workspace)
         with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
@@ -184,17 +184,20 @@ async def test_a_stalled_hand_off_note_is_a_quiet_system_line_and_the_agent_repl
             assert first_line.endswith(" min]"), first_line
             assert "HANDED_OFF_TASK" not in first_line and _TITLE not in first_line
             # The agent still gets the whole note, and answers the person in its own words.
-            assert _TITLE in body and "don't say it again" in body, body
+            # It tells the agent to act on the stall itself and say so after, not to ask.
+            assert _TITLE in body and "Don't ask them what to do" in body, body
+            assert "`take_over`" in body and "whether to" not in body, body
+            assert "no longer needed" in body and "no access only Builder has" in body, body
             poll_until(
                 lambda: any(
-                    "don't say it again" in json.dumps(request)
+                    "Don't ask them what to do" in json.dumps(request)
                     for request in get_mock_requests(mock)
                 ),
                 timeout_s=120,
             )
             poll_until(lambda: _REPLY in json.dumps(chat_items()), timeout_s=120)
             # The stall is said once, in the task's stuck line; the web hides the note's
-            # status line for a hand-off, and the agent only asks what to do next.
+            # status line for a hand-off, and the agent only says what it did.
             stuck_lines = [
                 item["resource"]["text"]
                 for item in chat_items()

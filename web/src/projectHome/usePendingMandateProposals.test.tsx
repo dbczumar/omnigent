@@ -19,7 +19,10 @@ function serve(status: (read: number) => number, items: object[] = [{ id: "propo
   let reads = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => {
+    vi.fn(async (input: RequestInfo | URL) => {
+      // A 401 also asks /v1/me whether the sign-in still holds; it does, and isn't a proposal read.
+      if (!String(input instanceof Request ? input.url : input).includes("/mandate-proposals"))
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
       reads += 1;
       const code = status(reads);
       const body =

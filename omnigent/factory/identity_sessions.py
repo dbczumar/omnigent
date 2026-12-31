@@ -64,7 +64,9 @@ from omnigent.factory.session_overlay import (
 from omnigent.factory.ticket_store import parse_id
 from omnigent.inference_config import normalize_inference_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
+from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.folders import is_agent_folder
+from omnigent.onboarding.sandboxes.types import RepoWorkspace
 from omnigent.planes.api import (
     RoleSessionAuthority,
     RoleSessionReply,
@@ -102,6 +104,18 @@ _ROLE_START_WAIT = 40.0
 # A pending start retries an unavailable session plane after 1 s, then backs off to once a minute.
 _PENDING_RETRY_BASE_S = 1.0
 _PENDING_RETRY_MAX_S = 60.0
+
+
+def nothing_to_preserve(session: Conversation) -> bool:
+    """Whether a restart can start the teammate afresh instead of continuing its folder.
+
+    A session whose start never bound a folder, or never bound a host, and whose runner
+    isn't live, has no work on disk to carry over. Its failed start is archived and the
+    teammate starts where a new start would.
+    """
+    if session.host_id is not None and session.workspace is not None:
+        return False
+    return not runner_seen_is_fresh(session.runner_last_seen)
 
 
 def unbound_sandbox_start(
@@ -191,32 +205,63 @@ class TicketWorker:
     #: server has nowhere to run the worker.
     chat_host_id: str | None = None
     chat_workspace: str | None = None
+    #: The mode of the session that asked for the work, which the worker never exceeds:
+    #: a chat that asks before changes doesn't hand them to a worker that doesn't.
+    permission_ceiling: str | None = None
+    #: Refuse the start, with :class:`NoWorktreeForWorker`, rather than run a worker meant
+    #: to have a *branch_name* in its host's shared folder, as a moved worker that had one.
+    require_worktree: bool = False
+    #: The repo whose host clone the worker's worktree is made from, in place of its folder.
+    repository: RepoWorkspace | None = None
+    #: Refuse the start, as *require_worktree* does, when its host folder or repo can't be
+    #: branched from, for a new worker that asks for a repo instead. A start with no host
+    #: folder yet still goes ahead: that's for a host to settle, not a repo.
+    needs_repository: bool = False
+    #: A folder inside the agent's own folder to start in, as an answer to the repo ask
+    #: named, made when it's missing. A start whose folder won't do is refused, as
+    #: *needs_repository*'s is.
+    folder: str | None = None
 
 
+class NoWorktreeForWorker(OmnigentError):
+    """A worker that must have a git worktree of its own can't get one where it would start."""
+
+    def __init__(self, cause: str, *, host_unreachable: bool = False) -> None:
+        super().__init__(f"No git worktree can be made for this worker: {cause}")
+        #: Why, in plain words, e.g. ``"its folder /home/a/notes on host b can't be branched
+        #: from: not a git repository: /home/a/notes"``.
+        self.cause = cause
+        #: The host to make it on isn't connected, which no other repo would change.
+        self.host_unreachable = host_unreachable
+
+
+#: Why a worker with no host or folder to start in has no worktree.
+_NO_HOST_FOLDER_CAUSE = "it has no host folder to make one from"
 #: How long a worker's start waits to learn whether its host folder is a git repo.
 _WORKTREE_PROBE_TIMEOUT_S = 15.0
 
 
 async def _ticket_worktree_branch(
     request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
-) -> str | None:
-    """*ticket*'s branch when its worker can get a worktree: a host folder in a git repo.
+) -> tuple[str | None, str | None]:
+    """*ticket*'s branch when its worker can get a worktree, else why it can't.
 
     A sandbox already gives each worker its own clone. A folder the host reports isn't a
-    git repo can't have a worktree, so its worker starts there as before. A host that's
-    unreachable or slow to answer keeps the branch: the start then makes the worktree or
-    fails as any start on that host would, never falling back to the shared folder.
+    git repo can't have a worktree, so its worker starts there as before, and the cause,
+    in plain words, is what its ticket says. A host that's unreachable or slow to answer
+    keeps the branch: the start then makes the worktree or fails as any start on that host
+    would, never falling back to the shared folder.
     """
     if ticket.branch_name is None or fields.get("host_type") == "managed":
-        return None
+        return None, None
     host_id = fields.get("host_id") or project.config.get("host_id")
     workspace = fields.get("workspace") or project.config.get("workspace")
     if not isinstance(host_id, str) or not isinstance(workspace, str) or not workspace:
-        return None
+        return None, _NO_HOST_FOLDER_CAUSE
     registry = getattr(request.app.state, "host_registry", None)
     conn = registry.get(host_id) if registry is not None else None
     if registry is None or conn is None:
-        return ticket.branch_name
+        return ticket.branch_name, None
     from omnigent.server.routes._host_worktree import (
         WorktreeHostUnavailableError,
         WorktreeProxyError,
@@ -231,12 +276,90 @@ async def _ticket_worktree_branch(
     except (WorktreeHostUnavailableError, TimeoutError):
         # Slow or gone, not a plain folder: the start goes on to the host with the branch.
         _logger.info("Could not check %s for a worktree; making one", workspace)
-    except WorktreeProxyError:
-        _logger.info(
-            "The worker for ticket %s starts in %s: not a git repo", ticket.ticket_id, workspace
+    except WorktreeProxyError as exc:
+        if str(exc).startswith("host returned "):
+            # A malformed answer is the host's fault, not a sign the folder is plain.
+            _logger.info("Host answered badly for %s; making a worktree anyway", workspace)
+            return ticket.branch_name, None
+        _logger.info("The worker for ticket %s starts in %s: %s", ticket.ticket_id, workspace, exc)
+        name = getattr(conn.hello, "name", None) or host_id
+        detail = str(exc).removeprefix("worktree listing failed: ")
+        return None, f"its folder {workspace} on host {name} can't be branched from: {detail}"
+    return ticket.branch_name, None
+
+
+async def _ticket_repository_folder(
+    request: Request,
+    factory: FactoryRuntime,
+    project: Project,
+    fields: Mapping[str, Any],
+    ticket: TicketWorker,
+) -> tuple[str | None, str | None]:
+    """The host clone of *ticket*'s repo that its worktree is made from, else why there's
+    none. Neither when it names no repo.
+
+    A clone that couldn't be fetched is still used, and the task says it may be stale.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to clone on, rather
+        than start the worker in the agent's own folder.
+    """
+    from omnigent.factory.worker_repos import cached_clone, note_on_task, stale_clone_note
+
+    repo = ticket.repository
+    if repo is None or ticket.branch_name is None or fields.get("host_type") == "managed":
+        return None, None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
+    if conn is None:
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(
+            f"{where} isn't connected to clone {repo.url} on", host_unreachable=True
         )
-        return None
-    return ticket.branch_name
+    try:
+        folder, current = await cached_clone(host_registry=registry, host_conn=conn, repo=repo)
+    except ValueError as exc:
+        _logger.info("The worker for ticket %s has no clone: %s", ticket.ticket_id, exc)
+        name = getattr(conn.hello, "name", None) or host_id
+        return None, f"host {name} {exc}"
+    if not current:
+        await asyncio.to_thread(
+            note_on_task, factory, project, ticket.ticket_id, stale_clone_note(repo)
+        )
+    return folder, None
+
+
+async def _ticket_local_folder(
+    request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
+) -> tuple[str | None, str | None]:
+    """The host path of the folder *ticket* names inside the agent's own folder, else why
+    it won't do. Neither when it names none.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to check it on.
+    """
+    from omnigent.factory.worker_repos import resolve_local_folder
+
+    if ticket.folder is None or fields.get("host_type") == "managed":
+        return None, None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    root = fields.get("workspace") or project.config.get("workspace")
+    if not isinstance(root, str) or not root:
+        return None, f"{ticket.folder} won't do: there's no agent folder to find it in"
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
+    if conn is None:
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(f"{where} isn't connected", host_unreachable=True)
+    try:
+        return (
+            await resolve_local_folder(
+                host_registry=registry, host_conn=conn, root=root, path=ticket.folder
+            ),
+            None,
+        )
+    except ValueError as exc:
+        _logger.info("The folder for ticket %s won't do: %s", ticket.ticket_id, exc)
+        return None, f"the folder {ticket.folder} won't do: {exc}"
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -548,6 +671,7 @@ async def start_identity_session(
     trigger: str | None = None,
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     trigger = trigger or ("automatic" if caller.source_session_id is not None else "manual")
     with _identity_session_attempt(factory, caller, identity_id, trigger=trigger) as result:
@@ -561,6 +685,7 @@ async def start_identity_session(
                 attempt=result,
                 ticket=ticket,
                 chat_placement=chat_placement,
+                require_agent_host=require_agent_host,
             )
         )
     return result
@@ -585,6 +710,7 @@ async def _authorized_start_identity_session(
     attempt: dict[str, Any],
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     def is_live_router(*, refresh_project: bool = False) -> bool:
         project = (
@@ -666,7 +792,41 @@ async def _authorized_start_identity_session(
                 else None,
                 ticket=ticket,
                 chat_placement=chat_placement,
+                require_agent_host=require_agent_host,
             )
+
+
+async def _hold_coordinator_to_its_tools(
+    factory: FactoryRuntime,
+    project: Project,
+    identity_id: str,
+    session_id: str,
+) -> None:
+    """Give an agent board's coordinator, the router's own session, only coordination tools.
+
+    On every start or resume, so a coordinator started before this existed gets it too, and
+    a role's session that stopped coordinating (its board changed router) gets its tools back.
+    """
+    from omnigent.factory.coordinator_tools import (
+        ensure_coordinator_tools,
+        release_coordinator_tools,
+    )
+    from omnigent.omni_agents.wakes import is_agent_board
+    from omnigent.runtime import get_policy_store
+
+    # The store the policy hooks read, so the change holds on the next tool call.
+    policy_store = get_policy_store()
+    coordinates = is_agent_board(project) and identity_id == router_identity(factory, project)
+    try:
+        if not coordinates:
+            await asyncio.to_thread(release_coordinator_tools, policy_store, session_id)
+        elif not await asyncio.to_thread(ensure_coordinator_tools, policy_store, session_id):
+            _logger.warning("Coordinator session %s runs without its tool allowlist", session_id)
+    except Exception:
+        # The session is already running: a store error leaves it as it was, not unstarted.
+        _logger.warning(
+            "Couldn't set coordinator session %s's tool allowlist", session_id, exc_info=True
+        )
 
 
 async def replace_identity_session(
@@ -804,7 +964,11 @@ async def _replace_identity_session(
             )
         ):
             return project, target, session, router_session
-        if session.host_id is None or session.workspace is None:
+        # Only a host folder's session may restart afresh; a sandbox keeps its clone on its host.
+        if (session.host_id is None or session.workspace is None) and (
+            uses_sandbox_placement(target.session_overrides, project.config)
+            or not nothing_to_preserve(session)
+        ):
             raise OmnigentError(
                 "The teammate has no workspace to preserve", code=ErrorCode.CONFLICT
             )
@@ -986,7 +1150,7 @@ async def _replace_identity_session(
             sessions = factory.conversation_store
             if sessions is None:
                 raise OmnigentError("The role session changed; retry", code=ErrorCode.CONFLICT)
-            if current_session.host_id is not None:
+            if not nothing_to_preserve(current_session):
                 return await replace_bound(
                     current_project, current_target_identity, current_session, current_router
                 )
@@ -1039,6 +1203,7 @@ async def _start_identity_session(
     router_check: Callable[[], bool] | None = None,
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     """Resume the identity's live session, or start one.
 
@@ -1333,6 +1498,42 @@ async def _start_identity_session(
             )
         )
 
+    def saved_host(identity: ProjectIdentity) -> str | None:
+        """The host a new session for *identity* starts on, or ``None`` when it has none."""
+        if uses_sandbox_placement(identity.session_overrides, project.config):
+            return None
+        host_id = identity.session_overrides.get("host_id") or project.config.get("host_id")
+        if host_id == SANDBOX_HOST_CHOICE:
+            return None
+        if host_id:
+            return host_id
+        placement = chat_host(identity)
+        return placement[0] if placement is not None else None
+
+    def replaced_by_start(session: Conversation, identity: ProjectIdentity) -> bool:
+        """Whether a start replaces *session* rather than resuming it.
+
+        Only a session with no host or runner is replaced, and only once the role has a
+        saved host to start the new one on: one that never ran, or one whose last run
+        failed, since a resume can't place a session that has lost its host. One still
+        being placed, one a move settled, and a ticket's worker are left alone; so is one
+        whose item count is unknown, as a conversation from before the counter may hold
+        history.
+        """
+        if (
+            ticket is not None
+            or session.host_id is not None
+            or session.runner_id is not None
+            or session.next_position is None
+            or (session.next_position != 0 and session.live_status != "failed")
+            or saved_host(identity) is None
+        ):
+            return False
+        state = session.labels.get(STARTUP_LABEL)
+        if state == "failed":
+            return STARTUP_SETTLED_BY_LABEL not in session.labels
+        return state != "pending"
+
     def resolve_settings(prepared: IdentityStart | None = None) -> _RoleSettings | None:
         current = current_session_id(snapshot)
         existing = (
@@ -1340,7 +1541,11 @@ async def _start_identity_session(
             if factory._sessions is not None and current is not None
             else None
         )
-        if existing is not None and resumable(existing, snapshot.id):
+        if (
+            existing is not None
+            and resumable(existing, snapshot.id)
+            and not replaced_by_start(existing, snapshot)
+        ):
             return None
         settings = settings_for(snapshot, validate_own_agent=True, prepared=prepared)
         if settings.agent is not None:
@@ -1389,11 +1594,44 @@ async def _start_identity_session(
             "The role's host changed while its agent was being copied; retry",
             code=ErrorCode.CONFLICT,
         )
-    worktree_branch = (
-        await _ticket_worktree_branch(request, project, validated.start.fields, ticket)
+    repo_folder, no_clone_cause = (
+        await _ticket_repository_folder(request, factory, project, validated.start.fields, ticket)
         if validated is not None and ticket is not None
-        else None
+        else (None, None)
     )
+    if (
+        ticket is not None
+        and (ticket.require_worktree or ticket.needs_repository)
+        and no_clone_cause is not None
+    ):
+        raise NoWorktreeForWorker(no_clone_cause)
+    if repo_folder is None and validated is not None and ticket is not None:
+        repo_folder, no_folder_cause = await _ticket_local_folder(
+            request, project, validated.start.fields, ticket
+        )
+        if no_folder_cause is not None:
+            raise NoWorktreeForWorker(no_folder_cause)
+    worktree_branch, no_worktree_cause = (
+        await _ticket_worktree_branch(
+            request,
+            project,
+            {**validated.start.fields, "workspace": repo_folder}
+            if repo_folder is not None
+            else validated.start.fields,
+            ticket,
+        )
+        if validated is not None and ticket is not None
+        else (None, None)
+    )
+    if (
+        ticket is not None
+        and no_worktree_cause is not None
+        and (
+            ticket.require_worktree
+            or (ticket.needs_repository and no_worktree_cause != _NO_HOST_FOLDER_CAUSE)
+        )
+    ):
+        raise NoWorktreeForWorker(no_worktree_cause)
     client_surface = resolve_session_surface(request.headers)
     browser_labels = (
         browser_agent_tools_creation_labels(request.headers) if started_by is None else {}
@@ -1414,7 +1652,11 @@ async def _start_identity_session(
             if factory._sessions is not None and own_session_id is not None
             else None
         )
-        if existing is not None and resumable(existing, identity.id):
+        if (
+            existing is not None
+            and resumable(existing, identity.id)
+            and not replaced_by_start(existing, identity)
+        ):
             return own_session_id, RoleSessionReply(session_id=existing.id, joined=True)
         if factory._project_store is not None:
             current = factory._project_store.get(project.id, user_id=project.user_id)
@@ -1429,6 +1671,8 @@ async def _start_identity_session(
         ):
             raise OmnigentError("The role settings changed; retry", code=ErrorCode.CONFLICT)
         fields = dict(validated.start.fields)
+        if repo_folder is not None:
+            fields["workspace"] = repo_folder
         managed = fields.get("host_type") == "managed"
         placement = () if managed else ("workspace", "git")
         for field in ("agent_id", *placement):
@@ -1447,6 +1691,11 @@ async def _start_identity_session(
             ) or with_project_defaults(identity.session_overrides, project.config).get(
                 "base_branch"
             )
+            if ticket is not None and repo_folder is not None and ticket.repository is not None:
+                # The clone is the repo's, not the role's: the branch the task names, else
+                # the repo's default branch as just fetched.
+                branch = ticket.repository.branch
+                base = f"origin/{branch}" if branch else "origin/HEAD"
             fields["git"] = {"branch_name": worktree_branch}
             if base:
                 fields["git"]["base_branch"] = base
@@ -1454,6 +1703,21 @@ async def _start_identity_session(
         if not fields.get("agent_id"):
             raise OmnigentError(
                 f"Connect a host to start the {identity.name}",
+                code=ErrorCode.FACTORY_ROLE_AGENT_REQUIRED,
+            )
+        if (
+            ticket is None
+            and not managed
+            and identity_key(identity.id) == LEAD_IDENTITY_UUID
+            and require_agent_host
+            and agent_block(project.config) is not None
+            and not uses_sandbox_placement(identity.session_overrides, project.config)
+            and saved_host(identity) is None
+        ):
+            # An agent's Lead needs its host saved; one started without it never gets placed.
+            # Only the user's start refuses; the factory's own restarts keep their behavior.
+            raise OmnigentError(
+                f"Choose a host for the {identity.name} before starting it",
                 code=ErrorCode.FACTORY_ROLE_AGENT_REQUIRED,
             )
         from omnigent.factory.role_launch import require_role_launch_flags
@@ -1471,7 +1735,11 @@ async def _start_identity_session(
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
                     **(
-                        {"ticket_worker": ticket.ticket_id, "ticket_review": ticket.review}
+                        {
+                            "ticket_worker": ticket.ticket_id,
+                            "ticket_review": ticket.review,
+                            "permission_ceiling": ticket.permission_ceiling,
+                        }
                         if ticket is not None
                         else {}
                     ),
@@ -1482,6 +1750,7 @@ async def _start_identity_session(
             title=identity.name if ticket is None else f"{identity.name} · {ticket.title}",
             fields=fields,
             ticket_id=ticket.ticket_id if ticket is not None else None,
+            permission_ceiling=ticket.permission_ceiling if ticket is not None else None,
             identity_source=caller.source_session_id,
             stopped_session_id=expected
             if fields.get("host_type") == "managed"
@@ -1658,6 +1927,8 @@ async def _start_identity_session(
         "session_id": started.session_id,
         "created": not started.joined,
     }
+    if ticket is None:
+        await _hold_coordinator_to_its_tools(factory, project, snapshot.id, started.session_id)
     if (
         ticket is None
         and snapshot.active_session_id
@@ -1667,6 +1938,17 @@ async def _start_identity_session(
         result["session_notice"] = (
             "Started a new session because the previous session is no longer resumable."
         )
+    if (
+        ticket is not None
+        and ticket.branch_name is not None
+        and worktree_branch is None
+        and validated is not None
+        and validated.start.fields.get("host_type") != "managed"
+    ):
+        # A worker meant to get its own branch starts in its host's folder instead.
+        result["shared_folder"] = True
+        if no_worktree_cause is not None:
+            result["no_worktree_cause"] = no_worktree_cause
     return result
 
 
@@ -1694,7 +1976,9 @@ def create_identity_session_router(access: FactoryAccess) -> APIRouter:
                 empty_object = False
             if not empty_object:
                 raise HTTPException(status_code=422, detail="This route accepts no launch fields")
-        return await start_identity_session(request, factory, caller, identity_id)
+        return await start_identity_session(
+            request, factory, caller, identity_id, require_agent_host=True
+        )
 
     @router.post("/projects/{project_id}/identities/{identity_id}/session/stop")
     async def stop_session(

@@ -1,15 +1,13 @@
 // A session terminal as one pane of a split: the terminal view, marked as a terminal surface so
 // pane keys and focus routing find it, taking the keyboard when it connects or is asked to.
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import type { ConnectionState } from "@/components/blocks/TerminalSession";
 import type { TerminalInfo } from "@/hooks/useTerminals";
 import { TERMINAL_SURFACE_ATTRIBUTE } from "@/lib/paneSurfaces";
 
-const TerminalView = lazy(() =>
-  import("@/components/blocks/TerminalView").then((module) => ({ default: module.TerminalView })),
-);
+import { terminalViewChunk } from "./terminalViewChunk";
 
 /** The field a terminal reads keys from. */
 const TERMINAL_INPUT = "textarea";
@@ -49,6 +47,7 @@ export function TerminalPaneSurface({
   resumeTarget,
   resumePending,
 }: TerminalPaneSurfaceProps) {
+  const TerminalView = terminalViewChunk.useComponent();
   const surfaceRef = useRef<HTMLDivElement>(null);
   const [connected, setConnected] = useState(false);
   const focusOnConnectRef = useRef(focusOnConnect);

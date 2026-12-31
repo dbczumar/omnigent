@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ from omnigent.factory.beta.kpi_values import (
 from omnigent.factory.beta.kpis import get_tool, set_tool
 from omnigent.factory.beta.mandates import propose_tool
 from omnigent.factory.beta.memory import (
+    MemoryEdit,
     MemoryList,
     MemoryRead,
     MemorySearch,
@@ -60,9 +62,10 @@ from omnigent.factory.beta.usage import TelemetryOptions, telemetry
 from omnigent.factory.beta.work_rules_tools import SetWorkRules
 from omnigent.factory.beta.work_rules_tools import get_tool as get_work_rules_tool
 from omnigent.factory.beta.work_rules_tools import set_tool as set_work_rules_tool
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import IDENTITY_MAX_COUNT, LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, WRAPPER_TAGS, defuse_tags
 from omnigent.factory.memory_layout import (
+    PROJECT_DECISIONS_PREFIX,
     PROJECT_MEMORY_ENTRY_CONVENTIONS,
     PROJECT_MEMORY_FOLDERS,
     PROJECT_MEMORY_LAYOUT_HELP,
@@ -126,6 +129,8 @@ TOOLS: dict[str, BetaTool] = {
         "Reserve one Slack reply for a ticket's slack-thread label. Only the current "
         "router session may call. Give the ticket UUID and exact text to post. "
         "No slot, no post: post once to the returned channel_id and thread_ts only. "
+        "With top_level=true, it reserves a post at the top level of the ticket's linked "
+        "channel instead, and returns no thread_ts. "
         "Duplicates and hourly limits are refused. Then call slack_thread_reply_record.",
         ReplySlot.model_json_schema(),
         reserve_slack_reply,
@@ -209,17 +214,15 @@ TOOLS: dict[str, BetaTool] = {
     ),
     "mandate_propose": BetaTool(
         "Propose a replacement project mandate for a person to review and accept. "
-        "It replaces this session's earlier proposals that still wait. In an Omni Agent's "
-        "own project, it instead writes the agent's mandate at once, kept in a history "
-        "Managers can undo. Needs Editor access.",
+        "It replaces this session's earlier proposals that still wait. Needs Editor access.",
         {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "expected_mandate": {
                     "type": "string",
-                    "description": "The mandate the text was written from. In an Omni "
-                    "Agent's project, nothing is written if the mandate changed since.",
+                    "description": "The mandate the text was written from. An Omni Agent's "
+                    "board saves nothing if the mandate changed since; other projects ignore it.",
                 },
             },
             "required": ["text"],
@@ -444,14 +447,85 @@ def _reachable(
 
 
 def _ticket_memory_path(path: str, role: str | None, ticket_id: str) -> str:
-    """The path a ticket's worker means by *path*, as given.
+    """The path a ticket's worker means by *path*.
 
-    The bare ``working-state`` shortcut is the worker's checkpoint, kept for its ticket.
-    The role-wide path spelled out in full is not, so it stays where it is and is refused.
+    A worker keeps its notes with its ticket, so its role's own area, named in full or
+    by a relative path, is its ticket's folder there; ``working-state`` is the ticket's
+    checkpoint. Another ticket's folder stays where it is and is refused.
     """
-    if role is not None and path.lstrip("/") == "working-state":
-        return working_state_path(role, ticket_id)
-    return _memory_path(path, role)
+    if role is None:
+        return _memory_path(path, role)
+    own = f"/identities/{role}"
+    path = "/" + path.lstrip("/")
+    if not any(in_prefix(path, area) for area in ("/project", "/identities")):
+        path = own + path
+    if in_prefix(path, own) and not _ticket_folder(path):
+        folder = working_state_path(role, ticket_id).removesuffix("/working-state")
+        path = folder + path.removeprefix(own)
+    return validate_path(path)
+
+
+def _named_role_path(call: BetaToolCall, path: str, role: str | None) -> str:
+    """*path* with a role named by its name (``/identities/Copywriter/…``) given its key.
+
+    Only a name exactly one of the project's roles has, in any case, is read as that
+    role; the area checks then decide whether the session may use it.
+    """
+    parts = path.split("/")
+    if role is None or len(parts) < 3 or parts[0] or parts[1] != "identities":
+        return path
+    named = parts[2]
+    if named == role:
+        return path
+    if named == LEAD_IDENTITY_UUID:
+        key = "orchestrator"
+    else:
+        page = call.runtime.identities.list_identities(
+            call.project.id, limit=IDENTITY_MAX_COUNT + 1
+        )
+        matches = [item for item in page.items if item.name.casefold() == named.casefold()]
+        if len(matches) > 1:
+            raise BetaStoreError(
+                f"More than one role is named {named!r}, so name your role's area by its "
+                f"key: /identities/{role}/"
+            )
+        if not matches:
+            return path
+        key = "orchestrator" if matches[0].id == LEAD_IDENTITY_UUID else matches[0].id
+    return "/".join(["", "identities", key, *parts[3:]])
+
+
+_TICKET_SOURCE_REF = re.compile(r"T-[0-9]{1,9}", re.IGNORECASE)
+MEMORY_SOURCE_SHAPE = (
+    'Give `source` as an object, such as {"kind": "pr", "ref": "<the PR link or number>"} '
+    'or {"kind": "ticket", "ref": "<the ticket number>"}. Its kind is one of file, ci_run, '
+    "doc, pr, ticket or work_result. Nothing was saved."
+)
+DESCRIPTION_DROPPED = "`description` isn't kept in this memory, so it was dropped."
+
+
+def _memory_write_arguments(arguments: Any) -> tuple[Any, str | None]:
+    """*arguments* in memory_write's shape, and a note on what was dropped.
+
+    Agents also have a person's own ``memory_write``, which takes ``content``, a
+    ``description`` and no source object; the same intent is read here.
+    """
+    if not isinstance(arguments, Mapping):
+        return arguments, None
+    args = dict(arguments)
+    if "text" not in args and "content" in args:
+        args["text"] = args.pop("content")
+    note = None
+    if "description" in args:
+        del args["description"]
+        note = DESCRIPTION_DROPPED
+    source = args.get("source")
+    if isinstance(source, str):
+        ref = source.strip()
+        if not _TICKET_SOURCE_REF.fullmatch(ref):
+            raise BetaStoreError(MEMORY_SOURCE_SHAPE)
+        args["source"] = {"kind": "ticket", "ref": ref}
+    return args, note
 
 
 def _memory_path(path: str, role: str | None) -> str:
@@ -469,19 +543,53 @@ def _memory_output(value: Any) -> str:
     return f"{UNTRUSTED_INPUT_NOTICE}\n\n<untrusted_content>\n{text}\n</untrusted_content>"
 
 
+def _invalid_memory_arguments(exc: ValidationError) -> str:
+    """Name the fields a memory call got wrong, so the agent can fix its next try."""
+    unexpected, missing = [], []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error.get("loc", ()))
+        if not field:
+            continue
+        if error.get("type") == "extra_forbidden":
+            unexpected.append(f"`{field}`")
+        elif error.get("type") == "missing":
+            missing.append(f"`{field}`")
+    parts = []
+    if unexpected:
+        parts.append("unexpected " + ", ".join(unexpected))
+    if missing:
+        parts.append("missing " + ", ".join(missing))
+    detail = f": {'; '.join(parts)}" if parts else ""
+    return f"Invalid memory tool arguments{detail}."
+
+
 def _memory_run(operation: str, call: BetaToolCall) -> str:
     memory = ProjectMemory(call.runtime.beta, call.project.id)
     model = {
         "read": MemoryRead,
         "delete": MemoryRead,
         "write": MemoryWrite,
+        "edit": MemoryEdit,
         "list": MemoryList,
         "search": MemorySearch,
     }[operation]
+    arguments, note = (
+        _memory_write_arguments(call.arguments) if operation == "write" else (call.arguments, None)
+    )
     try:
-        options = model.model_validate(call.arguments)
+        options = model.model_validate(arguments)
     except ValidationError as exc:
-        raise BetaStoreError("Invalid memory tool arguments") from exc
+        raise BetaStoreError(_invalid_memory_arguments(exc)) from exc
+    result = _memory_change(call, operation, options, memory)
+    return f"{result}\n{note}" if note else result
+
+
+def _memory_change(
+    call: BetaToolCall,
+    operation: str,
+    options: MemoryRead | MemoryWrite | MemoryEdit | MemoryList | MemorySearch,
+    memory: ProjectMemory,
+) -> str:
     ticket_id = _worker_ticket(call)
     if isinstance(options, (MemoryList, MemorySearch)):
         role = _memory_role(call, writing=False) if ticket_id is not None else None
@@ -489,10 +597,18 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         if isinstance(options, MemoryList):
             return _memory_output(memory.list_entries(options, reachable))
         return _memory_output(memory.search(options, reachable))
-    writing = operation in {"write", "delete"}
+    writing = operation in {"write", "edit", "delete"}
     role = _memory_role(call, writing=writing)
-    # A ticket's worker writes only its own ticket, so the board's shared rules don't apply.
-    if writing and ticket_id is None and agent_block(call.project.config) is not None:
+    # A ticket's worker otherwise changes only its own ticket: its shared writes on an
+    # agent's board follow the audience rules, so what it learns reaches later tasks.
+    if (
+        writing
+        and agent_block(call.project.config) is not None
+        and (
+            ticket_id is None
+            or (operation == "write" and in_prefix("/" + options.path.lstrip("/"), "/project"))
+        )
+    ):
         # An agent's board keeps each fact with its audience (see beta.agent_memory).
         assert isinstance(options, (MemoryWrite, MemoryRead))
         changed = agent_memory_change(call, options, role)
@@ -500,10 +616,12 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
             return changed
     if writing and role is None:
         raise BetaStoreError("Only the current session of a project role can change memory.")
+    given = "/" + options.path.lstrip("/") if role is not None else options.path
+    named = _named_role_path(call, given, role)
     if ticket_id is not None:
-        path = _ticket_memory_path(options.path, role, ticket_id)
+        path = _ticket_memory_path(named, role, ticket_id)
     else:
-        path = _memory_path(options.path, role)
+        path = _memory_path(named, role)
     reachable = _reachable(call, ticket_id, role)
     if reachable is not None and not reachable(path):
         raise BetaStoreError(
@@ -516,17 +634,22 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
             raise BetaStoreError("A ticket's worker can only change its own ticket's memory")
         if not any(in_prefix(path, area) for area in ("/project", f"/identities/{role}")):
             raise BetaStoreError("A role cannot change another role's memory")
+        if isinstance(options, MemoryEdit):
+            result = memory.edit(path, options.edits, options.append_text)
+            return f"Memory edited at {path} ({result['bytes']} bytes)."
         if isinstance(options, MemoryWrite):
             memory.write(path, options.text)
             if in_prefix(path, "/project") and not any(
                 in_prefix(path, f"/project/{folder}") for folder in PROJECT_MEMORY_FOLDERS
             ):
                 return (
-                    "Memory saved.\nSuggested /project/ folders: "
+                    f"Memory saved at {path}.\nSuggested /project/ folders: "
                     + ", ".join(PROJECT_MEMORY_FOLDERS)
                     + ". Consider moving this entry to one of them."
                 )
-            return "Memory saved."
+            return f"Memory saved at {path}."
+        if in_prefix(path, PROJECT_DECISIONS_PREFIX):
+            raise BetaStoreError("Only a person removes a project decision")
         return "Memory deleted." if memory.delete(path) else "Memory entry not found."
     entry = memory.read(path)
     return _memory_output(entry) if entry is not None else "Memory entry not found."
@@ -538,7 +661,9 @@ _PATH_HELP = (
     "can see; uncited, it is saved only for the person the task is for. "
     "Each role's notes are under /identities/<role>/. "
     "A path under neither is taken to be in your role's own area."
-    " Save a checkpoint at working-state; a ticket worker's checkpoint is kept for its ticket."
+    " Save a checkpoint at working-state to restore it in your role's next session."
+    " Keep working-state under about 7 KB because launch shows only the first part;"
+    " put stable notes in other entries. A ticket worker's checkpoint is kept for its ticket."
     f" {PROJECT_MEMORY_LAYOUT_HELP} {PROJECT_MEMORY_ENTRY_CONVENTIONS}"
 )
 _PAGING_HELP = (
@@ -561,7 +686,17 @@ for _operation, _model, _level, _description, _help in (
         "write",
         MemoryWrite,
         LEVEL_EDIT,
-        "Save or replace one entry in this project's memory.",
+        "Save or replace one entry in this project's memory. "
+        "Prefer memory_edit for small changes.",
+        _PATH_HELP,
+    ),
+    (
+        "edit",
+        MemoryEdit,
+        LEVEL_EDIT,
+        "Change parts of an existing memory entry without resending its full text. "
+        "Prefer memory_edit over memory_write for small changes. Each old_text must match "
+        "exactly once; the whole call is refused if any edit fails.",
         _PATH_HELP,
     ),
     (

@@ -77,6 +77,24 @@ def system_config_runner_bootstrap(files: Mapping[str, str]) -> AbstractContextM
     return _bootstrap(files, _RUN_RUNNER)
 
 
+def system_config_module_bootstrap(
+    files: Mapping[str, str], module: str, args: tuple[str, ...] = ()
+) -> AbstractContextManager[str]:
+    """
+    :func:`system_config_runner_bootstrap` for any module, such as the host daemon.
+
+    :param files: Contents by path under ``/etc``, as for the runner's.
+    :param module: The module to run as ``__main__``, e.g. ``"omnigent.host._daemon_entry"``.
+    :param args: Its command-line arguments, e.g. ``("--server", base_url)``.
+    :returns: A context whose value is Python source for ``python -c``.
+    """
+    run = (
+        f"sys.argv = {[module, *args]!r}\n"
+        f'runpy.run_module({module!r}, run_name="__main__", alter_sys=True)'
+    )
+    return _bootstrap(files, run)
+
+
 @contextmanager
 def _bootstrap(files: Mapping[str, str], run: str) -> Iterator[str]:
     # An overlay's upper layer cannot live on overlayfs, which /tmp can be.

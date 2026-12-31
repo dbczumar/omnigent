@@ -113,7 +113,6 @@ vi.mock("@/hooks/useSession", async (importOriginal) => ({
     error: id && id === failedSession.id ? new Error("Snapshot unavailable") : null,
   }),
 }));
-vi.mock("@/hooks/useWorkingLabelTick", () => ({ useWorkingLabelTick: () => 0 }));
 // A project Home's Reply composer checks edit access through the sidebar's sessions.
 vi.mock("@/hooks/usePermissions", async (importOriginal) => ({
   ...(await importOriginal<typeof PermissionsModule>()),
@@ -415,6 +414,26 @@ describe("side-chat working indicator", () => {
     );
     expect(screen.getByText("Earlier session history")).toBeInTheDocument();
     expect(screen.getByTestId("working-indicator")).toBeInTheDocument();
+    act(() =>
+      entry.setState({
+        blocks: [
+          ...entry.getState().blocks,
+          ...itemsToBlocks([
+            {
+              id: "reply",
+              response_id: "turn",
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              phase: "final_answer",
+              content: [{ type: "output_text", text: "Hello!" }],
+            },
+          ]),
+        ],
+      }),
+    );
+    expect(screen.getByText("Hello!")).toBeVisible();
+    expect(screen.queryByTestId("working-indicator")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(localStorage.getItem(`omnigent.sideChatInherited:${childId}`)).toBeNull();
   });
@@ -859,6 +878,15 @@ describe("side chat attach picker", () => {
     input.addEventListener("click", clicked);
     fireEvent.click(trigger);
     expect(clicked).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("side chat box's name", () => {
+  it("names the box for screen readers, not by its placeholder alone", () => {
+    renderPane(<SideChatPane childId={childId} />);
+    expect(screen.getByRole("textbox", { name: "Ask a side question" })).toBe(
+      screen.getByTestId("side-chat-input"),
+    );
   });
 });
 
@@ -2983,7 +3011,7 @@ describe("side-chat scroll position", () => {
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "end" });
   });
 
-  it("follows the list's size while the reader is at the end", () => {
+  it("follows list growth until the reader opens a trace", () => {
     // A reply's last markdown update can land after the render that changed the turn.
     const observers: { callback: () => void; targets: Element[]; disconnect: () => void }[] = [];
     vi.stubGlobal(
@@ -3011,7 +3039,26 @@ describe("side-chat scroll position", () => {
       expect(
         screen.getByText("Ask a question here without affecting the main conversation."),
       ).toBeInTheDocument();
-      act(() => conversation.setState({ blocks: earlierAnswer }));
+      const tools = itemsToBlocks([
+        {
+          id: "cmd",
+          response_id: "turn_earlier",
+          type: "function_call",
+          name: "Bash",
+          arguments: "{}",
+          call_id: "cmd",
+          status: "completed",
+        },
+        {
+          id: "out",
+          response_id: "turn_earlier",
+          type: "function_call_output",
+          call_id: "cmd",
+          output: "ok",
+          status: "completed",
+        },
+      ]);
+      act(() => conversation.setState({ blocks: [...tools, ...earlierAnswer] }));
       const answer = screen.getByText("Earlier side-chat answer");
       const list = observers.find((observer) => observer.targets.some((t) => t.contains(answer)))!;
 
@@ -3019,8 +3066,8 @@ describe("side-chat scroll position", () => {
       act(() => list.callback());
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "end" });
 
-      scrollReaderUp();
       scrollIntoView.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /^Worked\b/, expanded: false }));
       act(() => list.callback());
       expect(scrollIntoView).not.toHaveBeenCalled();
 
@@ -4111,8 +4158,32 @@ describe("Send to main chat", () => {
         "(session conv_main) with sys_session_message.",
       "agent_side",
       undefined,
-      { pinnedConversationId: childId },
+      { pinnedConversationId: childId, hidden: true },
     );
+  });
+
+  it("shows one plain line in place of the instruction once the send succeeds", async () => {
+    renderSideChat();
+    expect(screen.queryByTestId("side-chat-sent-to-main")).toBeNull();
+    fireEvent.click(screen.getByTestId("side-chat-send-to-main"));
+    await waitFor(() =>
+      expect(screen.getByTestId("side-chat-sent-to-main")).toHaveTextContent(
+        "Sent a summary to the main chat.",
+      ),
+    );
+    expect(screen.queryByText(/sys_session_message/)).toBeNull();
+    expect(screen.queryByText(/conv_main/)).toBeNull();
+  });
+
+  it("doesn't claim the summary was sent when the send fails", async () => {
+    send.mockRejectedValueOnce(new Error("Session message refused"));
+    renderSideChat();
+    fireEvent.click(screen.getByTestId("side-chat-send-to-main"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(screen.queryByTestId("side-chat-sent-to-main")).toBeNull();
   });
 
   it.each([

@@ -18,18 +18,21 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Query, Request
 
 from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeError
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.access import project_access
 from omnigent.factory.project_settings import factory_enabled, project_config_view
 from omnigent.factory.session_overlay import auto_compact_window_value
+from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.task_projects import TASK_PROJECT_CONFIG_KEY
 from omnigent.runner.identity import PROJECT_MOVE_TARGET_HEADER
 from omnigent.server.agent_session_scope import agent_scope_enabled
-from omnigent.server.auth import AuthProvider
+from omnigent.server.auth import LEVEL_MANAGE, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes._session_create_validation import (
     factory_project_runtime_target,
@@ -55,9 +58,14 @@ from omnigent.stores.project_store import (
 )
 from omnigent.stores.project_store.factory_seal import open_factory_settings_batch
 
+if TYPE_CHECKING:
+    from omnigent.factory.runtime import FactoryRuntime
+
 _logger = logging.getLogger(__name__)
 _DEFAULT_PROJECT_PAGE = 50
 _MAX_PROJECT_PAGE = 200
+# Config keys only a person may change, as agent-origin PATCHes are refused for them.
+_AGENT_PROTECTED_CONFIG_KEYS = (FACTORY_CONFIG_KEY, TASK_PROJECT_CONFIG_KEY)
 
 
 def _to_response(
@@ -151,12 +159,17 @@ def _shared_header_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def shared_project_response(project: Project, level: int) -> dict[str, Any]:
-    """A project shared with the caller, with only its header's facts from the owner's config."""
+    """A project shared with the caller, with only its header's facts from the owner's config.
+
+    ``omni_agent_id`` is read before the header keeps only its own config keys, so a shared
+    Omni Agent's backing project stays marked for the sidebar to leave out.
+    """
     return {
         **_to_response(project, config=_shared_header_config(project.config)),
         "shared": True,
         "permission_level": level,
         "owner_id": project.user_id,
+        "omni_agent_id": project.id if agent_block(project.config) is not None else None,
     }
 
 
@@ -254,6 +267,13 @@ def create_projects_router(
                 {"project_id": ""},
             )
         _check_auto_compact_window(body.config)
+        if body.config and TASK_PROJECT_CONFIG_KEY in body.config and request_from_agent(request):
+            # Only scaling a task up links a project to it; otherwise an agent could make a
+            # project naming any task and then point that task's label at it.
+            raise OmnigentError(
+                "Only a person can change a project's rules, approvals or task link",
+                code=ErrorCode.FORBIDDEN,
+            )
         if body.factory_enabled:
             await _validate_factory_runtime(request, user_id, body.config)
         project = await asyncio.to_thread(
@@ -402,12 +422,16 @@ def create_projects_router(
         expected_runtime_config: dict[str, Any] | None = None
         _check_auto_compact_window(body.config)
         if body.config is not None and request_from_agent(request):
-            # The factory block holds the mandate and approvals; an agent's session may
-            # change its project's name and icon, not those.
+            # The factory block holds the mandate and approvals, and the task link is set
+            # only by scaling a task up; an agent's session may change its project's name
+            # and icon, not those.
             current = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-            if current is not None and body.config.get("factory") != current.config.get("factory"):
+            if current is not None and any(
+                body.config.get(key) != current.config.get(key)
+                for key in _AGENT_PROTECTED_CONFIG_KEYS
+            ):
                 raise OmnigentError(
-                    "Only a person can change a project's rules or approvals",
+                    "Only a person can change a project's rules, approvals or task link",
                     code=ErrorCode.FORBIDDEN,
                 )
         if body.config is not None:
@@ -431,6 +455,9 @@ def create_projects_router(
             "user_id": user_id,
             "name": body.name,
             "config": body.config,
+            # A settings or icon save leaves the agent block out; dropping it would
+            # turn an agent's project into a plain folder.
+            "keep_agent_block": True,
         }
         if expected_runtime_config is not None:
             update_kwargs["expected_runtime_config"] = expected_runtime_config
@@ -446,67 +473,124 @@ def create_projects_router(
 
     @router.delete("/projects/{project_id}")
     async def delete_project(request: Request, project_id: str) -> dict[str, Any]:
-        """Delete one of the caller's projects.
+        """Delete one of the caller's projects, or a Factory project they manage.
 
         Member sessions are not deleted; they are left for the caller to
         unfile (clearing their ``project_id``). Factory tickets must first be
         explicitly removed through POST ``/projects/{project_id}/tickets:delete-all``
         until its ``remaining`` count is zero; this DELETE never removes tickets.
+        A Manager of a Factory project that is on deletes it as its owner would,
+        unless the access provider has custom transactional grant cleanup.
 
         :param request: The incoming request, used to identify the user.
         :param project_id: The project to delete.
         :returns: ``{"id": ..., "object": "project.deleted", "deleted": True}``.
         :raises OmnigentError: 401 if unauthenticated, 404 if not found / not
-            owned by the caller; 409 if tickets remain or another bounded
+            owned or managed by the caller; 403 for a member without Manage or an
+            agent acting for a Manager; 409 if tickets remain or another bounded
             share-cleanup batch requires retrying DELETE.
         """
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
-        with project_store.project_deletion_scope():
-            factory = getattr(request.app.state, "factory", None)
-            project = None
-            cleanup_users = None
-            if factory is not None:
-                project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-                if factory.tables_ready() and project is not None and "factory" in project.config:
-                    remaining = await asyncio.to_thread(
-                        factory.tickets.count_project_tickets, project.id, limit=1
-                    )
-                    if remaining:
-                        raise OmnigentError(
-                            "Delete this project's tickets first",
-                            code=ErrorCode.CONFLICT,
-                        )
-                    cleanup_users = await asyncio.to_thread(factory.project_cleanup_users, project)
-                    if not await asyncio.to_thread(factory.prepare_project_deletion, project):
-                        raise OmnigentError(
-                            "Project cleanup is incomplete; retry deletion",
-                            code=ErrorCode.CONFLICT,
-                        )
-            deleted = await asyncio.to_thread(project_store.delete, project_id, user_id=user_id)
-            if not deleted:
-                raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
-            if factory is not None and project is not None:
-                # The project is committed: its agents return to their owner
-                # here, bounded and best-effort, never inside the deletion's
-                # transaction — a deletion that failed above left them
-                # project-scoped, exactly where they were.
-                await asyncio.to_thread(factory.detach_deleted_project_agents, project)
-                # The project is committed; collect cleanup failures without leaking their content.
-                (cleanup,) = await asyncio.gather(
-                    asyncio.to_thread(
-                        factory.delete_project_data, project, user_ids=cleanup_users
-                    ),
-                    return_exceptions=True,
-                )
-                if isinstance(cleanup, Exception):
-                    _logger.warning(
-                        "Post-delete Factory cleanup failed for project %s (%s)",
-                        project_id,
-                        type(cleanup).__name__,
-                    )
-            # Drop the folder from the owner's other connected clients live.
-            announce_projects_changed(user_id)
-            return {"id": project_id, "object": "project.deleted", "deleted": True}
+        await delete_project_and_factory_data(request, project_store, project_id, user_id)
+        return {"id": project_id, "object": "project.deleted", "deleted": True}
 
     return router
+
+
+def _project_to_delete(
+    request: Request,
+    factory: FactoryRuntime,
+    project_store: ProjectStore,
+    project_id: str,
+    user_id: str | None,
+) -> Project | None:
+    """The caller's own project, or a Factory project a person deletes with Manage.
+
+    :raises OmnigentError: As clearing the project's tickets refuses the caller.
+    """
+    owned = project_store.get(project_id, user_id=user_id)
+    if owned is not None or not (factory.may_be_enabled() and factory.tables_ready()):
+        return owned
+    if not factory.enabled_for(user_id):
+        return None
+    if not factory.supports_manager_project_deletion():
+        return None
+    project = factory.project(project_id, refresh_gate=False)
+    if (
+        project is None
+        or not factory_enabled(project.config)
+        or not factory.enabled_for(project.user_id)
+    ):
+        return None
+    project_access(
+        factory, project_id, user_id, min_level=LEVEL_MANAGE, cleanup=True, project=project
+    )
+    if request_from_agent(request):
+        raise OmnigentError("Only a person can do this, not an agent", code=ErrorCode.FORBIDDEN)
+    return project
+
+
+async def delete_project_and_factory_data(
+    request: Request, project_store: ProjectStore, project_id: str, user_id: str | None
+) -> None:
+    """Delete one of *user_id*'s projects, or a Factory project they manage, with its Factory data.
+
+    :raises OmnigentError: 404 if not found or not owned; 409 if tickets remain or share
+        cleanup needs another try.
+    """
+    with project_store.project_deletion_scope():
+        factory = getattr(request.app.state, "factory", None)
+        project = None
+        cleanup_users = None
+        owner_id = user_id
+        if factory is not None:
+            project = await asyncio.to_thread(
+                _project_to_delete, request, factory, project_store, project_id, user_id
+            )
+            if project is not None:
+                owner_id = project.user_id
+            if factory.tables_ready() and project is not None and "factory" in project.config:
+                remaining = await asyncio.to_thread(
+                    factory.tickets.count_project_tickets, project.id, limit=1
+                )
+                if remaining:
+                    raise OmnigentError(
+                        "Delete this project's tickets first",
+                        code=ErrorCode.CONFLICT,
+                    )
+                cleanup_users = await asyncio.to_thread(factory.project_cleanup_users, project)
+                if not await asyncio.to_thread(factory.prepare_project_deletion, project):
+                    raise OmnigentError(
+                        "Project cleanup is incomplete; retry deletion",
+                        code=ErrorCode.CONFLICT,
+                    )
+        if owner_id != user_id:
+            deleted = await asyncio.to_thread(
+                project_store.delete, project_id, user_id=owner_id, actor_user_id=user_id
+            )
+        else:
+            deleted = await asyncio.to_thread(project_store.delete, project_id, user_id=owner_id)
+        if not deleted:
+            raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+        if factory is not None and project is not None:
+            # The project is committed: its agents return to their owner
+            # here, bounded and best-effort, never inside the deletion's
+            # transaction — a deletion that failed above left them
+            # project-scoped, exactly where they were.
+            await asyncio.to_thread(factory.detach_deleted_project_agents, project)
+            # The project is committed; collect cleanup failures without leaking their content.
+            (cleanup,) = await asyncio.gather(
+                asyncio.to_thread(factory.delete_project_data, project, user_ids=cleanup_users),
+                return_exceptions=True,
+            )
+            if isinstance(cleanup, Exception):
+                _logger.warning(
+                    "Post-delete Factory cleanup failed for project %s (%s)",
+                    project_id,
+                    type(cleanup).__name__,
+                )
+        # Drop the folder from the owner's and a deleting Manager's other clients live.
+        announce_projects_changed(owner_id)
+        if owner_id != user_id:
+            announce_projects_changed(user_id)

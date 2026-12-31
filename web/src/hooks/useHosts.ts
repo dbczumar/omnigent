@@ -10,6 +10,7 @@ import { useSessionUpdatesConnected } from "@/hooks/useSessionUpdatesConnected";
 import { reducedUiPollingEnabled } from "@/lib/capabilities";
 import { authenticatedFetch } from "@/lib/identity";
 import { getOmnigentPollIntervals, getOmnigentServerIdentity } from "@/lib/host";
+import { withReadDeadline } from "@/lib/queryRetry";
 import { harnessAccountKey } from "@/lib/nativeHarnessModes";
 import { ApiError, apiErrorFromResponse } from "@/lib/sessionsApi";
 import type { NativeModelOption } from "@/lib/types";
@@ -52,6 +53,11 @@ export interface Host {
   build_commit?: string | null;
   /** Whether the host runs the server's commit; null/absent when either commit is unknown. */
   on_server_build?: boolean | null;
+  /**
+   * Whether the deployment marks this host fallback-only: a picker defaults to it
+   * only when no other host is online. Absent on older servers, and false there.
+   */
+  fallback_only?: boolean;
   /** Non-secret account metadata reported by newer hosts. */
   harness_accounts?: Record<string, HarnessAccount> | null;
   /** Whether this connected host supports on-demand account probes. */
@@ -196,7 +202,7 @@ export function useHosts(options: UseHostsOptions = {}) {
     // Every consumer shares the one unfiltered list, so a page mixing pickers
     // and badges polls /v1/hosts once; pickers filter it in `select`.
     queryKey: HOSTS_QUERY_KEY,
-    queryFn: () => fetchHosts(true),
+    queryFn: () => withReadDeadline((signal) => fetchHosts(true, undefined, signal)),
     select: includeSandbox ? undefined : select,
     enabled,
     // Readiness is pushed live via WS (hosts_changed → invalidate in
@@ -225,12 +231,18 @@ export function useHosts(options: UseHostsOptions = {}) {
   });
 }
 
-async function fetchHostModelOptions(
+function fetchHostModelOptions(hostId: string, harness: string): Promise<NativeModelOption[]> {
+  return withReadDeadline((signal) => readHostModelOptions(hostId, harness, signal));
+}
+
+async function readHostModelOptions(
   hostId: string,
   harness: string,
+  signal: AbortSignal,
 ): Promise<NativeModelOption[]> {
   const res = await authenticatedFetch(
     `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/model-options`,
+    { signal },
   );
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;

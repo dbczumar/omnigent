@@ -8,7 +8,8 @@ must not land there:
   the chat waits as a pending save until the person picks [Save for everyone] or
   [Keep it mine] in the chat.
 - A role session's shared write must cite a source everyone with access can see (a
-  file, CI run, doc, PR, ticket or work result). Uncited, it is saved for the person
+  file, CI run, doc or PR; a ticket or work result only on a Manager's task, since
+  only the requester and Managers see a task). Otherwise it is saved for the person
   the session's task is for, in their own memory.
 - Every shared entry records its source: what it cites, the date, and the person it
   came from. Managers may delete any shared entry; a person may delete those that
@@ -34,6 +35,7 @@ from omnigent.factory.beta.memory import (
     validate_path,
 )
 from omnigent.factory.beta.store import BetaStoreError
+from omnigent.factory.memory_layout import PROJECT_DECISIONS_PREFIX
 from omnigent.omni_agents.mandate_edits import estimate_tokens
 from omnigent.omni_agents.memory import (
     MEMORY_SAVE_FENCE,
@@ -41,7 +43,12 @@ from omnigent.omni_agents.memory import (
     personal_root,
     preferences_path,
 )
-from omnigent.omni_agents.scope import front_lead_scope, task_requester
+from omnigent.omni_agents.scope import (
+    cited_task_requester,
+    front_lead_scope,
+    is_task_worker,
+    task_requester,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MAX_CONTENT_BYTES, MemoryActor
 from omnigent.stores.memory_store import validate_path as validate_personal_path
@@ -56,8 +63,16 @@ SAVE_FOR_EVERYONE = "everyone"
 KEEP_IT_MINE = "mine"
 NO_SOURCE = (
     "Shared memory must cite a `source` everyone with access can see: a file, CI run, "
-    "doc, PR, ticket or work result. Nothing was saved."
+    "doc or PR, or on a Manager's task its ticket or work result. Nothing was saved."
 )
+NO_ONES_TASK = (
+    "This session's task isn't one person's, and only a task's requester and Managers "
+    "see it, so it can't be the `source` of shared memory. Keep it on the ticket, where "
+    "its audience can see it, or cite a file, CI run, doc or PR everyone with access can "
+    "see. Nothing was saved."
+)
+#: Sources only a task's requester and Managers can see.
+TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
 SAVE_NOT_FOUND = "Memory save not found"
 
 
@@ -105,6 +120,10 @@ def save_personal(factory: FactoryRuntime, person: str, path: str, text: str) ->
     _personal_store(factory, person).write(MemoryActor(ACTOR_TYPE_USER, person), path, text)
 
 
+def _manages(level: int | None) -> bool:
+    return (level or 0) >= LEVEL_MANAGE
+
+
 def _deleted(deleted: bool) -> str:
     return "Memory deleted." if deleted else "Memory entry not found."
 
@@ -137,6 +156,9 @@ def _ask(call: BetaToolCall, person: str, path: str, text: str) -> str:
     personal_path(call.project.id, path)
     if len(text.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise BetaStoreError(f"text exceeds {MAX_CONTENT_BYTES} bytes")
+    if in_prefix(path, PROJECT_DECISIONS_PREFIX):
+        # Decisions come only from a person's answer; a pending save there could never land.
+        raise BetaStoreError("Project decisions come only from a person's answer on a ticket")
     entry = ProjectMemory(call.runtime.beta, call.project.id).read(path)
     _check_may_change(entry, call.level, person)
     save_id = uuid.uuid4().hex
@@ -149,6 +171,38 @@ def _ask(call: BetaToolCall, person: str, path: str, text: str) -> str:
         "Ask them in one short line whether everyone should know this, and end your reply "
         "with this block exactly; the chat shows it as [Save for everyone] and [Keep it "
         f"mine]:\n\n```{MEMORY_SAVE_FENCE}\n{block}\n```"
+    )
+
+
+CITED_ONLY_ADDS = (
+    "This session isn't on that task, so for its requester it only adds new entries to "
+    "their own memory. Their preferences and existing entries change only from their "
+    "chat or their task's worker. Use a new path. Nothing was saved."
+)
+
+
+def _own_notes(call: BetaToolCall, role: str, path: str, refusal: str) -> BetaStoreError:
+    """*refusal*, naming where the role's own notes would keep what *path* holds."""
+    from omnigent.factory.beta.tools import _worker_ticket
+
+    if not in_prefix(path, "/project"):
+        return BetaStoreError(refusal)
+    rest = path.removeprefix("/project")
+    ticket_id = _worker_ticket(call)
+    folder = f"/identities/{role}" + (f"/tickets/{ticket_id}" if ticket_id else "")
+    return BetaStoreError(
+        f"{refusal} To keep it in your role's own notes instead, write it to {folder}{rest} "
+        "with no `source`."
+    )
+
+
+def _on_a_ticket(call: BetaToolCall) -> bool:
+    """Whether *call*'s session works a ticket: linked to one, or labelled its worker."""
+    from omnigent.factory.beta.tools import _worker_ticket
+
+    return (
+        is_task_worker(call.runtime, call.project.id, call.conversation)
+        or _worker_ticket(call) is not None
     )
 
 
@@ -202,12 +256,33 @@ def agent_memory_change(
     assert isinstance(options, MemoryWrite)
     if options.source is None:
         if requester is None:
-            raise BetaStoreError(NO_SOURCE)
-        personal = personal_path(project.id, path)
-        save_personal(factory, requester, personal, options.text)
-        return (
-            f"No source cited, so this was saved only for {requester}, in their own "
-            f"memory at {personal}."
+            raise _own_notes(call, role, path, NO_SOURCE)
+        return _save_for(call, requester, path, options.text, "No source cited")
+    # A session linked to no ticket (the Lead, say) acts for the person whose task it
+    # cites. It gets their say over what's shared, not their right to replace entries:
+    # anything in its context can name a ticket.
+    may_change_level, may_change_person = requester_level, requester
+    if requester is None and options.source.kind == "ticket" and not _on_a_ticket(call):
+        requester = cited_task_requester(factory, project.id, options.source.ref)
+        requester_level = factory.project_level(project, requester) if requester else None
+        if requester is not None and requester_level is None:
+            # They've left the agent: its content no longer goes to them.
+            requester = None
+        if requester is not None and not _manages(requester_level):
+            personal = personal_path(project.id, path)
+            if personal == preferences_path(project.id) or (
+                _personal_store(factory, requester).get(
+                    MemoryActor(ACTOR_TYPE_USER, requester), personal
+                )
+                is not None
+            ):
+                raise BetaStoreError(CITED_ONLY_ADDS)
+    # A Manager's answer on their own task is shared at once; anyone else's stays theirs.
+    if options.source.kind in TASK_SOURCE_KINDS and not _manages(requester_level):
+        if requester is None:
+            raise BetaStoreError(NO_ONES_TASK)
+        return _save_for(
+            call, requester, path, options.text, "A task isn't a source everyone can see"
         )
     source = {
         "kind": options.source.kind,
@@ -216,9 +291,20 @@ def agent_memory_change(
         "by": role,
         "from": requester,
     }
-    _check_may_change(memory.read(path), requester_level, requester)
+    _check_may_change(memory.read(path), may_change_level, may_change_person)
     memory.write(path, options.text, source)
     return f"Memory saved for everyone, citing {options.source.kind} {options.source.ref}."
+
+
+def _save_for(call: BetaToolCall, requester: str, path: str, text: str, why: str) -> str:
+    """Save a role's write in its requester's own memory, saying why it wasn't shared."""
+    project = call.project
+    personal = personal_path(project.id, path)
+    save_personal(call.runtime, requester, personal, text)
+    if personal == preferences_path(project.id):
+        # Preferences load in full into their chat and their tasks' workers.
+        call.edited.append(project)
+    return f"{why}, so this was saved only for {requester}, in their own memory at {personal}."
 
 
 def _pending(

@@ -23,13 +23,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
-import type { ServerInfo } from "@/lib/capabilities";
+import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
+import { FALLBACK_SERVER_INFO, type ServerInfo } from "@/lib/capabilities";
 import { factoryKeys } from "@/lib/factoryApi";
 import * as identity from "@/lib/identity";
 import { ApiError } from "@/lib/apiError";
 import type * as ClipboardModule from "@/lib/clipboard";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
+import { type SidebarConfig, sidebarConfig } from "@/lib/sidebarConfig";
 import { USER_SESSION_TITLE_MAX_CHARS } from "@/lib/sessionTitles";
 import { sessionActionRestrictions, type SessionActionSource } from "@/lib/sessionCapabilities";
 
@@ -141,6 +142,7 @@ vi.mock("@/hooks/useConversations", async () => {
         id: `p_${name}`,
         name,
         icon: mocks.projectIcons[name],
+        factory_enabled: true,
       })),
     }),
     useProjectSessions: () => ({
@@ -286,6 +288,13 @@ function CurrentPath() {
 // Route so `useParams` populates), making that row the active one — the
 // rest of the suite renders at `/` where no row is active. `info` pins the
 // server sharing policy via CapabilitiesProvider (default "loading" → on).
+// `config` overrides the app's sidebar config, as an embedding client does.
+// The Projects "+" makes boards, so it shows only with Factory on.
+const FACTORY_INFO: ServerInfo = {
+  ...FALLBACK_SERVER_INFO,
+  features: { ...FALLBACK_SERVER_INFO.features, factory: true },
+};
+
 function renderSidebar(
   activeId?: string,
   info?: ServerInfo,
@@ -293,10 +302,17 @@ function renderSidebar(
     open = true,
     header,
     qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  }: { open?: boolean; header?: ReactElement; qc?: QueryClient } = {},
+    config,
+  }: {
+    open?: boolean;
+    header?: ReactElement;
+    qc?: QueryClient;
+    config?: Partial<SidebarConfig>;
+  } = {},
 ) {
   let sidebarOpen = open;
   let currentInfo = info;
+  const sidebarSettings = { ...sidebarConfig, ...config };
   // Build a FRESH element tree per render: re-rendering the identical element
   // reference lets React bail out without re-invoking the sidebar, which
   // would swallow a `mockConversations` swap applied mid-test.
@@ -309,7 +325,7 @@ function renderSidebar(
     );
     const tree = (
       <QueryClientProvider client={qc}>
-        <SidebarDataProvider>
+        <SidebarDataProvider config={sidebarSettings}>
           <TooltipProvider>
             <MemoryRouter initialEntries={[activeId ? `/c/${activeId}` : "/"]}>
               {activeId ? (
@@ -442,7 +458,7 @@ describe("quick pin/unpin hover button", () => {
 
   it("tints the new-project icon selector with the active theme accent", () => {
     mocks.projects = ["Sprint 42"];
-    renderSidebar();
+    renderSidebar(undefined, FACTORY_INFO);
     fireEvent.click(screen.getByTestId("new-project"));
 
     const iconSelector = screen.getByTestId("new-project-icon");
@@ -456,7 +472,7 @@ describe("quick pin/unpin hover button", () => {
     // evaluate media queries, so assert the responsive classes: base `flex`
     // (shown at every breakpoint) with the fade + hover/focus reveals from `md`.
     mocks.projects = ["Sprint 42"];
-    renderSidebar();
+    renderSidebar(undefined, FACTORY_INFO);
 
     const wrapper = screen.getByTestId("new-project").closest(".transition-opacity");
     expect(wrapper).not.toBeNull();
@@ -1127,6 +1143,39 @@ describe("quick-archive owner gate", () => {
     renderSidebar();
 
     expect(screen.getByTestId("quick-archive-conversation")).toBeInTheDocument();
+  });
+});
+
+describe("pin affordances when pins hold only the viewer's sessions", () => {
+  // With `pinsIncludeShared` off, the pin toggle refuses someone else's session,
+  // so neither the hover button nor the menu item is offered on that row.
+  it("offers no pin on a row the viewer doesn't own", () => {
+    mockConversations([{ ...CONV, owner: "other@example.com" }]);
+    renderSidebar(undefined, undefined, { config: { pinsIncludeShared: false } });
+    openSharedTab();
+
+    expect(screen.getByRole("link", { name: /My Session/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("quick-pin-conversation")).toBeNull();
+    fireEvent.contextMenu(screen.getByRole("link", { name: /My Session/ }));
+    expect(screen.getByTestId("archive-conversation")).toBeInTheDocument();
+    expect(screen.queryByTestId("pin-conversation")).toBeNull();
+  });
+
+  it.each([
+    { row: "a row the viewer owns", shared: false, pinsIncludeShared: false },
+    {
+      row: "a row the viewer doesn't own when pins include shared sessions",
+      shared: true,
+      pinsIncludeShared: true,
+    },
+  ])("still offers both pin affordances on $row", ({ shared, pinsIncludeShared }) => {
+    if (shared) mockConversations([{ ...CONV, owner: "other@example.com" }]);
+    renderSidebar(undefined, undefined, { config: { pinsIncludeShared } });
+    if (shared) openSharedTab();
+
+    expect(screen.getByTestId("quick-pin-conversation")).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole("link", { name: /My Session/ }));
+    expect(screen.getByTestId("pin-conversation")).toBeInTheDocument();
   });
 });
 
@@ -2096,6 +2145,8 @@ describe("two-step move menu", () => {
   it.each([false, true])(
     "does not offer project filing for a Factory role (mobile=%s)",
     (mobile) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       mocks.isMobile = mobile;
       mockConversations([{ ...CONV, labels: { "omnigent.project_identity_id": "reviewer-role" } }]);
       renderSidebar(
@@ -2112,6 +2163,8 @@ describe("two-step move menu", () => {
     { mobile: true, factoryRole: false },
     { mobile: true, factoryRole: true },
   ])("offers searchable Projects and Nests (%j)", async ({ mobile, factoryRole }) => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     mocks.isMobile = mobile;
     mocks.projects = ["Sprint 42"];
     const destination = {

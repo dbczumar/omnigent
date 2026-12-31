@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.tsx";
 import { PageLoading } from "./components/PageLoading";
+import { SignedOutPage } from "./components/SignedOutPage";
 import { ThemeProvider } from "./components/theme/ThemeProvider";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ImageLightboxProvider } from "./components/ImageLightbox";
@@ -22,14 +23,18 @@ import { CapabilitiesProvider } from "./lib/CapabilitiesContext";
 import { followPullRequestMetadataGate } from "./lib/pullRequestMetadata/lifecycle";
 import { ExtensionProvider } from "./extensions/ExtensionProvider";
 import { createBootServerInfo, followServerInfo, withBootTimeout } from "./lib/bootCapabilities";
-import { isLoginRedirectPending, resolveIdentity, setSessionHostResolver } from "./lib/identity";
+import {
+  isLoginRedirectPending,
+  onSignInLost,
+  resolveIdentity,
+  setSessionHostResolver,
+} from "./lib/identity";
 import { hideNativeChatTerminalBar } from "./lib/nativeChatTerminalBar";
 import { applyDesktopAppAttribute } from "./lib/desktopAppLayout";
 import { markMissingHighlightInheritance } from "./lib/highlightInheritance";
 import { applyMacElectronShellAttribute } from "./lib/nativeBridge";
 import { applyMobileAppTargetAttribute } from "./lib/mobileAppTargets";
 import { initNativeInsets } from "./lib/nativeInsets";
-import { initBrowserTelemetry } from "./lib/telemetry";
 import {
   applyStoredUiFontSize,
   applyUiFontFamily,
@@ -45,10 +50,14 @@ import "katex/dist/katex.min.css";
 import "streamdown/styles.css";
 import "./index.css";
 
-// Start tracing before any request fires so fetch/XHR are patched in time
-// and a trace begins in the browser. No-op unless a collector endpoint is
-// configured (VITE_OTEL_EXPORTER_OTLP_ENDPOINT).
-initBrowserTelemetry();
+// Start tracing only when a collector endpoint is configured
+// (VITE_OTEL_EXPORTER_OTLP_ENDPOINT). Startup does not wait for the tracing
+// code, so requests sent before it loads are not traced from the browser.
+if (import.meta.env.VITE_OTEL_EXPORTER_OTLP_ENDPOINT?.trim()) {
+  void import("./lib/telemetry")
+    .then(({ initBrowserTelemetry }) => initBrowserTelemetry())
+    .catch((error: unknown) => console.warn("Browser telemetry failed to start", error));
+}
 
 // Single client at module scope — shared across the whole app.
 //
@@ -207,4 +216,12 @@ root.render(
 // a proxy-less deploy is unaffected.
 void bootIdentityGate.then(() => {
   if (isLoginRedirectPending()) root.render(<PageLoading label="Opening sign-in…" />);
+});
+
+// Without a login page, a refused sign-in would leave the shell's pollers and
+// sockets asking the server for as long as the tab stays open. Unmounting the
+// shell stops them.
+onSignInLost(() => {
+  void queryClient.cancelQueries();
+  root.render(<SignedOutPage />);
 });

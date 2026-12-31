@@ -22,7 +22,6 @@ from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
     CLAUDE_FRAMEWORK_CONTEXT_FILE,
     CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE,
-    CLAUDE_INSTRUCTIONS_UPDATE_FILE,
     CLAUDE_STARTUP_CONTEXT_FILE,
     CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
     _offset_after_last_main_reply,
@@ -33,9 +32,11 @@ from omnigent.harnesses.claude_native.bridge import (
     read_bridge_id,
     read_claude_session_id,
     read_claude_status_model,
+    read_instructions_update,
     read_permission_hook_config,
     read_seen_claude_session_ids,
     record_hook_event,
+    sandboxed_transcript_root,
     transcript_has_forked_from_marker,
     transcript_has_recent_local_command,
     url_component,
@@ -44,8 +45,10 @@ from omnigent.harnesses.claude_native.bridge import (
 from omnigent.native.elicitation_reattach import (
     HELD_POLL_READ_TIMEOUT_S,
     PRE_RESOLVED_ELICITATION_TTL_S,
+    RESOLVED_ELSEWHERE_HEADER,
 )
 from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
+from omnigent.runtime.project_instructions_notice import hook_chunk, startup_context_parts
 from omnigent.util.json_serialization import json_value_is_unencodable
 
 # The observer path (the default, most frequent invocation — Claude blocks
@@ -216,7 +219,10 @@ def main(argv: list[str] | None = None) -> int:
         print("omnigent claude hook: expected JSON object", file=sys.stderr)
         return 0
     output = record_hook_payload(
-        Path(args.bridge_dir), payload, conversation_url=args.conversation_url
+        Path(args.bridge_dir),
+        payload,
+        conversation_url=args.conversation_url,
+        check_transcript_root=args.sandboxed_transcripts,
     )
     if output is not None:
         print(json.dumps(output))
@@ -230,6 +236,7 @@ def record_hook_payload(
     conversation_url: str | None = None,
     env: Mapping[str, str] | None = None,
     diagnostics: TextIO | None = None,
+    check_transcript_root: bool = True,
 ) -> dict[str, object] | None:
     """
     Record one Claude hook event for the forwarder.
@@ -245,6 +252,8 @@ def record_hook_payload(
         active session URL can be built.
     :param env: The hook terminal's environment; ``None`` reads this process's.
     :param diagnostics: Where failure messages go; ``None`` is stderr.
+    :param check_transcript_root: Whether to look up the root. Host relay calls
+        always check; subprocesses check only for a sandboxed launch.
     :returns: The hook's output for Claude (the SessionStart banner), or ``None``.
     """
     from omnigent.harnesses.claude_native.lifecycle import record_hook_lifecycle
@@ -254,7 +263,10 @@ def record_hook_payload(
     if payload.get("hook_event_name") == "Stop" and isinstance(transcript_path, str):
         try:
             (bridge_dir / ARMED_MARKER).stat()
-            anchor = _offset_after_last_main_reply(transcript_path)
+            anchor = _offset_after_last_main_reply(
+                transcript_path,
+                sandboxed_transcript_root(bridge_dir) if check_transcript_root else None,
+            )
         except Exception:  # noqa: BLE001 - instrumentation must not affect Claude.
             anchor = None
         if anchor is not None:
@@ -268,13 +280,15 @@ def record_hook_payload(
         rotated_session_id = _rotate_session_on_clear(bridge_dir)
         if rotated_session_id:
             payload["omnigent_clear_rotated_to"] = rotated_session_id
-    elif _is_claude_branch_session_start(payload):
+    elif _is_claude_branch_session_start(
+        payload, sandboxed_transcript_root(bridge_dir) if check_transcript_root else None
+    ):
         payload["omnigent_fork_detected"] = True
         rotated_session_id = _rotate_session_on_fork(bridge_dir)
         if rotated_session_id:
             payload["omnigent_fork_rotated_to"] = rotated_session_id
     try:
-        record_hook_event(bridge_dir, payload)
+        record_hook_event(bridge_dir, payload, check_transcript_root=check_transcript_root)
     except Exception as exc:  # noqa: BLE001 - hook must not break Claude Code.
         print(
             f"omnigent claude hook: failed to record hook: {exc}",
@@ -326,7 +340,9 @@ def _annotate_resume_session_context(bridge_dir: Path, payload: dict[str, object
     payload["omnigent_claude_session_was_seen"] = new_claude_session_id in seen
 
 
-def _is_claude_branch_session_start(payload: dict[str, object]) -> bool:
+def _is_claude_branch_session_start(
+    payload: dict[str, object], transcript_root: Path | None = None
+) -> bool:
     """
     Return whether a ``SessionStart`` payload represents Claude ``/fork``.
 
@@ -338,6 +354,8 @@ def _is_claude_branch_session_start(payload: dict[str, object]) -> bool:
 
     :param payload: Hook payload read from Claude Code stdin, e.g.
         ``{"hook_event_name": "SessionStart", "source": "resume"}``.
+    :param transcript_root: A sandboxed session's transcript root, or ``None``
+        when unsandboxed.
     :returns: ``True`` when the event should fork the active Omnigent session.
     """
     if payload.get("hook_event_name") != "SessionStart" or payload.get("source") != "resume":
@@ -355,6 +373,7 @@ def _is_claude_branch_session_start(payload: dict[str, object]) -> bool:
         time.time(),
         source_claude_session_id=current_claude_session_id,
         wait_timeout_s=_FORK_TRANSCRIPT_WAIT_S,
+        transcript_root=transcript_root,
     )
 
 
@@ -364,6 +383,7 @@ def _payload_transcript_has_recent_branch_command(
     *,
     source_claude_session_id: str | None = None,
     wait_timeout_s: float = 0.0,
+    transcript_root: Path | None = None,
 ) -> bool:
     """
     Return whether Claude's transcript reports a fork signal.
@@ -382,6 +402,8 @@ def _payload_transcript_has_recent_branch_command(
         non-empty source id.
     :param wait_timeout_s: Maximum seconds to wait for Claude to
         flush the fork marker, e.g. ``1.0``.
+    :param transcript_root: A sandboxed session's transcript root, or ``None``
+        when unsandboxed.
     :returns: ``True`` when the transcript contains a recent
         ``/branch`` or ``/fork`` signal for the hook session.
     """
@@ -398,11 +420,13 @@ def _payload_transcript_has_recent_branch_command(
             path,
             claude_session_id=claude_session_id,
             source_claude_session_id=source_claude_session_id,
+            transcript_root=transcript_root,
         ) or transcript_has_recent_local_command(
             path,
             claude_session_id=claude_session_id,
             recorded_at=recorded_at,
             command_names=_FORK_COMMAND_NAMES,
+            transcript_root=transcript_root,
         ):
             return True
         if time.monotonic() >= deadline:
@@ -1237,6 +1261,9 @@ def _main_permission_request(argv: list[str]) -> int:
         ),
         on_held=lambda: held.__setitem__(0, True),
     )
+    # Settled by the terminal's own answer: Claude is already past this prompt, so no decision.
+    if resp is not None and resp.headers.get(RESOLVED_ELSEWHERE_HEADER):
+        return 0
     # The server returns an empty 200 when its wait ends without a verdict.
     if resp is None or not resp.content:
         decision: dict[str, object] | None = None
@@ -1484,6 +1511,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m omnigent.harnesses.claude_native.hook")
     parser.add_argument("--bridge-dir", required=True)
     parser.add_argument("--conversation-url")
+    parser.add_argument("--sandboxed-transcripts", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -1493,50 +1521,47 @@ def _main_framework_context(
     """Return persistent startup context or consume one pending prompt notice."""
     args = _parse_evaluate_policy_args(argv)
     payload = sys.stdin.read()
-    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     if instructions_update:
-        filename = CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        return _emit_additional_context(
+            "UserPromptSubmit",
+            read_instructions_update(Path(args.bridge_dir), args.part, args.chunk),
+        )
+    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     path = Path(args.bridge_dir) / filename
     prompt_path = Path(args.bridge_dir) / CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE
-    claimed_path = None
     try:
-        if instructions_update:
-            claimed = path.with_name(f"{path.name}.{secrets.token_hex(16)}.claimed")
-            os.rename(path, claimed)
-            claimed_path = path = claimed
         if startup:
-            text = ""
+            launch = ""
             with contextlib.suppress(FileNotFoundError):
-                text = path.read_text(encoding="utf-8")
+                launch = path.read_text(encoding="utf-8")
+            update = ""
             with contextlib.suppress(FileNotFoundError):
-                current = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
+                update = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
                     encoding="utf-8"
                 )
-                text = "\n\n".join(part for part in (current, text) if part)
+            if args.part is None:
+                text = "\n\n".join(part for part in (update, launch) if part)
+            else:
+                binding, rest = startup_context_parts(update, launch)
+                text = hook_chunk(binding if args.part == "binding" else rest, args.chunk)
         else:
             text = path.read_text(encoding="utf-8")
         if not startup:
-            if not instructions_update and not _context_matches_prompt(prompt_path, payload):
+            if not _context_matches_prompt(prompt_path, payload):
                 # Another prompt's context, e.g. one written after Claude queued this prompt.
                 return 0
-            if not instructions_update:
-                path.unlink(missing_ok=True)
-                prompt_path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            prompt_path.unlink(missing_ok=True)
     except OSError:
         return 0
-    finally:
-        if claimed_path is not None:
-            with contextlib.suppress(OSError):
-                claimed_path.unlink(missing_ok=True)
+    return _emit_additional_context("SessionStart" if startup else "UserPromptSubmit", text)
+
+
+def _emit_additional_context(event_name: str, text: str) -> int:
     if text:
         sys.stdout.write(
             json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart" if startup else "UserPromptSubmit",
-                        "additionalContext": text,
-                    }
-                }
+                {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}}
             )
         )
     return 0
@@ -1570,6 +1595,10 @@ def _parse_evaluate_policy_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--bridge-dir", required=True)
     parser.add_argument("--hook-started-at", type=float)
+    # Session start context is split into payloads that each fit the inline limit.
+    parser.add_argument("--part", choices=("binding", "rest"))
+    # Each part is cut into pieces under the cap, one hook per piece.
+    parser.add_argument("--chunk", type=int)
     return parser.parse_args(argv)
 
 

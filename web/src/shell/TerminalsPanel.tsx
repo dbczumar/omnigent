@@ -25,7 +25,7 @@
 
 import { TerminalIcon, XIcon } from "lucide-react";
 import type { CSSProperties } from "react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useIOSNativeKeyboardInset } from "@/hooks/useIOSNativeKeyboardInset";
@@ -33,11 +33,8 @@ import { terminalTabKey } from "@/hooks/useTerminals";
 import { cn } from "@/lib/utils";
 import { NewTerminalButton } from "./NewTerminalButton";
 import { TerminalStatusBadge } from "./terminalStatus";
+import { terminalViewChunk } from "./terminalViewChunk";
 import { useTerminalSplit } from "./useTerminalSplit";
-
-const TerminalView = lazy(() =>
-  import("@/components/blocks/TerminalView").then((m) => ({ default: m.TerminalView })),
-);
 
 interface TerminalsPanelProps {
   open: boolean;
@@ -76,6 +73,7 @@ export function TerminalsPanel({
   fluid = false,
   readOnly = false,
 }: TerminalsPanelProps) {
+  const TerminalView = terminalViewChunk.useComponent();
   const [expanded, setExpanded] = useState(false);
   const ref = useRef<HTMLElement>(null);
   const {

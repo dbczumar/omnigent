@@ -63,6 +63,9 @@ def test_delivery_identity_and_original_enqueue_time_survive_retry_and_restore(
     )
     first = pending_inputs.record("conv", [_text_block("private first")], stable_id="a" * 32)
     original = pending_inputs.delivery_attributes_for("conv", first)
+    original_context = pending_inputs.delivery_attributes_for(
+        "conv", first, with_submit_context=True
+    )
     now = 101.0
     assert (
         pending_inputs.record("conv", [_text_block("private first")], stable_id="a" * 32) == first
@@ -85,6 +88,11 @@ def test_delivery_identity_and_original_enqueue_time_survive_retry_and_restore(
         "last_delivery_stage": "forward_accepted",
     }
     assert restored["input_enqueued_at_ms"] == 100000
+    restored_context = pending_inputs.delivery_attributes_for(
+        "conv", first, with_submit_context=True
+    )
+    for key in ("queued_behind", "state_at_submit"):
+        assert restored_context[key] == original_context[key]
     assert "private first" not in repr(restored)
     redrained = pending_inputs.resolve("conv", first)
     assert redrained is not None and redrained.interrupted is interrupted
@@ -656,6 +664,59 @@ def test_shell_failure_and_rollback_do_not_reactivate_retained_correlation(
     assert pending_inputs.resolve_oldest("conv_a") is None
     replay = pending_inputs.resolve_shell_command("conv_a", "ls")
     assert replay is not None and replay.pending_id == first
+
+
+def test_retired_shell_correlation_does_not_make_a_later_skip_look_back_to_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed shell kept only for correlation is not an input the next prompt queued behind."""
+    now = [1000.0]
+    monkeypatch.setattr(pending_inputs, "_now", lambda: now[0])
+    monkeypatch.setattr(pending_inputs.time, "time", lambda: now[0])
+    shell = pending_inputs.record("conv_a", [_text_block("!ls")], stable_id="a" * 32)
+    pending_inputs.mark_delivery_stage("conv_a", shell, "forward_accepted")
+    pending_inputs.mark_lifecycle("conv_a", "a" * 32, stage="native_turn_failed")
+    now[0] += 120.0
+    prompt = pending_inputs.record("conv_a", [_text_block("ordinary prompt")], stable_id="b" * 32)
+    pending_inputs.mark_delivery_stage("conv_a", prompt, "forward_accepted")
+    pending_inputs.record("conv_a", [_text_block("later prompt")], stable_id="c" * 32)
+
+    match = pending_inputs.resolve_matching_text("conv_a", "later prompt")
+    [skipped] = match.skipped
+    attrs = pending_inputs.missing_native_record_attributes(
+        pending_inputs.classify_missing_native_record(skipped)
+    )
+
+    assert skipped.pending_id == prompt
+    assert attrs["queued_behind"] == 0
+    assert attrs["predecessor_gap_ms"] == 120_000
+    assert attrs["trigger"] == "other"
+
+
+def test_interrupted_predecessor_does_not_make_a_later_skip_back_to_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An input the person stopped is kept for reconciliation but is not a live predecessor."""
+    now = [1000.0]
+    monkeypatch.setattr(pending_inputs, "_now", lambda: now[0])
+    monkeypatch.setattr(pending_inputs.time, "time", lambda: now[0])
+    stopped = pending_inputs.record("conv_a", [_text_block("stopped")], stable_id="a" * 32)
+    pending_inputs.mark_delivery_stage("conv_a", stopped, "forward_accepted")
+    pending_inputs.mark_interrupted("conv_a", [stopped])
+    now[0] += 120.0
+    prompt = pending_inputs.record("conv_a", [_text_block("idle prompt")], stable_id="b" * 32)
+    pending_inputs.mark_delivery_stage("conv_a", prompt, "forward_accepted")
+    pending_inputs.record("conv_a", [_text_block("later prompt")], stable_id="c" * 32)
+
+    match = pending_inputs.resolve_matching_text("conv_a", "later prompt")
+    [skipped] = match.skipped
+    attrs = pending_inputs.missing_native_record_attributes(
+        pending_inputs.classify_missing_native_record(skipped)
+    )
+
+    assert skipped.pending_id == prompt
+    assert attrs["queued_behind"] == 0
+    assert attrs["trigger"] == "other"
 
 
 @pytest.mark.parametrize("hold", [False, True])
@@ -1253,6 +1314,32 @@ def test_mark_interrupted_skips_held_and_unknown_entries() -> None:
     assert pending_inputs.pending_ids("conv_a") == [held, queued]
 
 
+def test_mark_interrupted_returns_only_the_ids_it_flagged() -> None:
+    """The interrupt response lists these ids, so held and unknown ones are left out."""
+    held = pending_inputs.record("conv_a", [_text_block("held")])
+    queued = pending_inputs.record("conv_a", [_text_block("queued")])
+    drained = pending_inputs.resolve_oldest("conv_a", hold=True)
+    assert drained is not None and drained.pending_id == held
+
+    flagged = pending_inputs.mark_interrupted("conv_a", [held, queued, "pending_unknown"])
+    pending_inputs.restore("conv_a", drained)
+
+    assert flagged == [queued]
+    assert pending_inputs.mark_interrupted("conv_unknown", [queued]) == []
+
+
+def test_mark_interrupted_flags_only_the_sends_queued_before_the_read() -> None:
+    """A send recorded after the Stop read is not reported as cancelled."""
+    before_stop = pending_inputs.record("conv_a", [_text_block("before stop")])
+    queued_at_stop = pending_inputs.pending_ids("conv_a")
+    after_stop = pending_inputs.record("conv_a", [_text_block("after stop")])
+
+    flagged = pending_inputs.mark_interrupted("conv_a", queued_at_stop)
+
+    assert flagged == [before_stop]
+    assert after_stop not in flagged
+
+
 def test_native_interrupt_cancels_only_inputs_the_agent_had_taken() -> None:
     """A turn interrupted outside web Stop cancels the steers it held, not later sends."""
     steered = pending_inputs.record("conv_a", [_text_block("steered")], stable_id="a" * 32)
@@ -1437,3 +1524,26 @@ def test_queued_plain_prompt_recorded_after_a_later_one_is_still_lost(
     [skipped] = match.skipped
     assert skipped.content == [_text_block(older)]
     assert match.uncertain == []
+
+
+def test_runner_held_conversation_ids_lists_only_runner_taken_live_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a live, uninterrupted message a runner accepted and never started counts as held."""
+    clock = [1_000.0]
+    monkeypatch.setattr(pending_inputs, "_now", lambda: clock[0])
+    accepted = pending_inputs.record("conv_accepted", [_text_block("a")])
+    pending_inputs.mark_delivery_stage("conv_accepted", accepted, "forward_accepted")
+    pending_inputs.record("conv_started", [_text_block("b")], stable_id="c" * 32)
+    pending_inputs.mark_lifecycle("conv_started", "c" * 32, stage="native_turn_started")
+    pending_inputs.record("conv_queued", [_text_block("c")])
+    requested = pending_inputs.record("conv_requested", [_text_block("d")])
+    pending_inputs.mark_delivery_stage("conv_requested", requested, "forward_requested")
+    cancelled = pending_inputs.record("conv_cancelled", [_text_block("e")])
+    pending_inputs.mark_interrupted("conv_cancelled", [cancelled])
+    pending_inputs.mark_delivery_stage("conv_cancelled", cancelled, "forward_accepted")
+
+    assert pending_inputs.runner_held_conversation_ids() == ["conv_accepted"]
+
+    clock[0] += pending_inputs._TTL_S + 1
+    assert pending_inputs.runner_held_conversation_ids() == []

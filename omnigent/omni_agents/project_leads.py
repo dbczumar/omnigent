@@ -7,7 +7,7 @@ progress comes back as messages to the project's live Lead, which moves its own 
 
 - ``project_agent_list``: for a project's Lead, the agents its owner can use, each with
   whether this project may file on it yet.
-- ``project_lead_report``: for an agent's Lead, a milestone report on one of its tickets
+- ``project_lead_report``: for an agent's Lead, a progress report on one of its tickets
   that sits under another project's ticket, sent to that project's Lead. The report
   names only the two tickets, the stage and whether a person is needed; any note is
   fenced as untrusted text.
@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, Project
@@ -35,7 +35,12 @@ from omnigent.factory.identities import router_identity
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.stages import project_stages
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import (
+    AGENT_LIST_FOR_LEAD_TOOL_NAME,
+    LEAD_MESSAGE_TOOL_NAME,
+    LEAD_REPORT_TOOL_NAME,
+    agent_block,
+)
 from omnigent.omni_agents.scope import front_lead_scope
 from omnigent.planes.project_records import LEAD_IDENTITY_UUID, factory_settings
 from omnigent.server.auth import LEVEL_EDIT
@@ -48,9 +53,6 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.server.omni_agents import OmniAgentService
 
-AGENT_LIST_FOR_LEAD_TOOL_NAME = "project_agent_list"
-LEAD_REPORT_TOOL_NAME = "project_lead_report"
-LEAD_MESSAGE_TOOL_NAME = "project_lead_message"
 NOTE_MAX_CHARS = 1000
 MESSAGE_MAX_CHARS = 4000
 #: The automatic-turn kind reports and Omni's messages are delivered as.
@@ -85,6 +87,22 @@ class LeadReport(BaseModel):
         max_length=NOTE_MAX_CHARS,
         description="One or two sentences on what changed, without private detail.",
     )
+    # Agents reach for `message` (the word the other lead tools use), so it's an alias.
+    message: str | None = Field(
+        default=None,
+        max_length=NOTE_MAX_CHARS,
+        description="Another name for `note`; send one of the two, not both.",
+    )
+
+    @model_validator(mode="after")
+    def _one_note(self) -> LeadReport:
+        if not self.message:
+            return self
+        # Two different notes would be a guess about which one the sender meant.
+        if self.note and self.note != self.message:
+            raise ValueError("send the note once, as `note` or `message`, not two different texts")
+        self.note = self.message
+        return self
 
 
 class LeadMessage(BaseModel):
@@ -103,7 +121,7 @@ _SCHEMAS = [
             "outside requester: file it with project_ticket_file(project_id=<id>), then "
             "place that ticket under yours with ticket_child_place(child_project_id=<id>), "
             "so your ticket links to the agent's work. The agent reports to you at each "
-            "milestone; move your ticket from those reports, and read the agent's board "
+            "step; move your ticket from those reports, and read the agent's board "
             "with ticket_children or project_board_read when a report is missing. When "
             "`can_file` is false, the agent's owner must add this project to its board "
             "readers first."
@@ -113,10 +131,11 @@ _SCHEMAS = [
     {
         "name": LEAD_REPORT_TOOL_NAME,
         "description": (
-            "For an agent's Lead: report a milestone on one of your tickets that another "
+            "For an agent's Lead: report progress on one of your tickets that another "
             "project placed under its own ticket. Send one when the ticket moves stage, "
             "needs a person, or finishes. The report goes to that project's Lead, naming "
-            "both tickets, the stage and whether a person is needed, with your short note."
+            "both tickets, the stage and whether a person is needed, with your short note "
+            "in `note` (`message` works too)."
         ),
         "inputSchema": LeadReport.model_json_schema(),
     },
@@ -376,7 +395,7 @@ class ProjectLeadTools:
             status = f"finished ({stage.outcome})"
         person = needs_human(ticket.labels) is not None
         lines = [
-            f"[Milestone report from agent {own.id}, not from your project] Its ticket "
+            f"[Progress report from agent {own.id}, not from your project] Its ticket "
             f"{ticket.id}, placed under your ticket {parent.ticket_id}, is {status}."
         ]
         if person:

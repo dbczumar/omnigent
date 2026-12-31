@@ -20,18 +20,20 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, Generic, Literal, TypeVar, cast
 
 from sqlalchemy import (
     LargeBinary,
     String,
     Table,
+    and_,
     bindparam,
     case,
     delete,
     func,
     insert,
     inspect,
+    literal,
     or_,
     select,
     text,
@@ -86,7 +88,6 @@ from omnigent.db.utils import (
     run_write_transaction,
 )
 from omnigent.entities import Project
-from omnigent.factory.priority import priority_rank
 from omnigent.factory.session_ids import UUID_SESSION_IDS, SessionIdCodec, public_session_id
 from omnigent.factory.stages import STAGES_MAX
 from omnigent.factory.ticket_kinds import is_kind_id, project_kinds
@@ -125,6 +126,10 @@ ACTOR_LEVEL_CAP_PAYLOAD_KEY = "actor_level_cap"
 #: Set by the store alone on a label edit that leaves needs-human and the assignee unchanged.
 #: An event written without it, such as by an older server, is not treated as routine.
 LABEL_ROUTINE_PAYLOAD_KEY = "label_routine"
+#: Set by the store alone on a label edit that raises needs-human (see
+#: :func:`~omnigent.factory.asks.raises_ask`). Editing an already-waiting ticket's assignee
+#: leaves it unset, so such an edit is not a new question for a person.
+NEEDS_HUMAN_RAISED_PAYLOAD_KEY = "needs_human_raised"
 #: Informational owner snapshot in the public event payload, independent of its author.
 TICKET_OWNER_PAYLOAD_KEY = "ticket_owner_id"
 # Readers must hide this key before digest workers begin writing frozen manifests.
@@ -234,6 +239,10 @@ class TicketNumberCorruptionError(TicketStoreError):
 
 class TicketProjectNotFoundError(TicketStoreError):
     """The parent project disappeared before the ticket write."""
+
+
+class TicketParentNotFoundError(TicketStoreError):
+    """The ticket a new ticket was to be filed under isn't on the project."""
 
 
 class TicketNumberExhaustedError(TicketStoreError):
@@ -426,6 +435,9 @@ class TicketEvent:
     #: Whether the write recorded this label edit as routine
     #: (see :data:`LABEL_ROUTINE_PAYLOAD_KEY`).
     label_routine: bool = False
+    #: Whether the write raised needs-human (see :data:`NEEDS_HUMAN_RAISED_PAYLOAD_KEY`), or
+    #: ``None`` for an event written before the store recorded it.
+    needs_human_raised: bool | None = None
 
 
 def public_event_payload(event: TicketEvent) -> dict[str, Any]:
@@ -440,6 +452,22 @@ def public_event_payload(event: TicketEvent) -> dict[str, Any]:
             ACTOR_LEVEL_CAP_PAYLOAD_KEY,
         )
     }
+
+
+def parent_on_another_project(event: TicketEvent | PendingNotification) -> dict[str, str] | None:
+    """The parent ticket a link change put *event*'s ticket under, when it's on another project.
+
+    Only the child's side of a placement carries it; ``None`` for every other event.
+    """
+    payload = getattr(event, "payload", None) or {}
+    changes = payload.get("changes")
+    parent = changes.get("parent") if isinstance(changes, dict) else None
+    if not isinstance(parent, dict):
+        return None
+    project_id, ticket_id = parent.get("project_id"), parent.get("ticket_id")
+    if not isinstance(project_id, str) or not isinstance(ticket_id, str):
+        return None
+    return parent if project_id != event.project_id else None
 
 
 @dataclass(frozen=True)
@@ -579,13 +607,13 @@ class TicketChange:
     the same write, so the reply and those marks are saved or fail together.
     """
 
+    priority: int | None = None
     owner_id: str | None = None
     title: str | None = None
     description: str | None = None
     stage_id: str | None = None
     labels: list[dict[str, str]] | None = None
     related_ids: Sequence[str] | None = None
-    priority: int | None = None
     latest_update: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     comment: dict[str, Any] | None = None
@@ -760,6 +788,7 @@ def _ticket(row: SqlProjectTicket) -> Ticket:
         title=row.title,
         description=row.description,
         stage_id=row.stage_id,
+        priority=priority,
         labels=list(row.labels or []),
         related_ids=_unpack_related(row.related_ids),
         latest_update=row.latest_update,
@@ -770,7 +799,6 @@ def _ticket(row: SqlProjectTicket) -> Ticket:
         created_at=row.created_at,
         updated_at=row.updated_at,
         number=number,
-        priority=priority or 0,
     )
 
 
@@ -855,6 +883,88 @@ def _note_link(
     if not _has_room(row, stage_move=False):
         return []
     return [_append(session, row, "updated", payload, actor, session_ids=session_ids)]
+
+
+def _link_child_rows(
+    session: Session,
+    parent: TicketRef,
+    child: TicketRef,
+    parent_row: SqlProjectTicket,
+    child_row: SqlProjectTicket,
+    *,
+    position: int | None,
+    actor: EventActor,
+    session_ids: SessionIdCodec,
+) -> FamilyWrite:
+    """Insert *child* into *parent*'s children at *position*, or move it there, in *session*.
+
+    The caller has locked both rows, in one order for every writer, and commits the link
+    with whatever else its transaction writes, so a link is never half made. Checks and
+    events are :meth:`SqlAlchemyProjectTicketStore.place_child`'s.
+    """
+    current = _unpack_ref(child_row.parent_ref)
+    if current is not None and current != parent and _claims_child(session, current, child):
+        raise TicketStoreError(
+            "That ticket already has a parent; remove it from that parent first"
+        )
+    ancestor = _unpack_ref(parent_row.parent_ref)
+    for _depth in range(FAMILY_DEPTH_MAX):
+        if ancestor is None:
+            break
+        if ancestor == child:
+            raise TicketStoreError("A ticket can't be a child of its own descendant")
+        ancestor = _parent_of(session, ancestor)
+    else:
+        if ancestor is not None:
+            raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
+    children = _unpack_refs(parent_row.child_refs)
+    existing = child in children
+    if not existing and len(children) >= CHILDREN_MAX:
+        raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
+    before = children.index(child) if existing else None
+    if existing:
+        children.remove(child)
+    index = len(children) if position is None else min(position, len(children))
+    children.insert(index, child)
+    if before == index:
+        return FamilyWrite(_family(parent_row), _ticket(parent_row), [], _ticket(child_row), [])
+    parent_row.child_refs = _pack_refs(children)
+    parent_events = [
+        _append(
+            session,
+            parent_row,
+            "updated",
+            {
+                "changes": {
+                    "children": {
+                        "action": "moved" if existing else "added",
+                        **child.view(),
+                        "position": index,
+                    }
+                }
+            },
+            actor,
+            session_ids=session_ids,
+        )
+    ]
+    child_events = []
+    if not existing:
+        child_row.parent_ref = _pack_refs([parent])
+        child_events = _note_link(
+            session,
+            child_row,
+            {"changes": {"parent": parent.view()}},
+            actor,
+            session_ids=session_ids,
+        )
+    flush_envelope_rows(session)
+    return FamilyWrite(
+        _family(parent_row),
+        _ticket(parent_row),
+        [_event(event, session_ids) for event in parent_events],
+        _ticket(child_row),
+        [_event(event, session_ids) for event in child_events],
+    )
 
 
 def _family(row: SqlProjectTicket) -> TicketFamily:
@@ -951,6 +1061,8 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
     payload = dict(row.payload)
     written_cap = payload.pop(ACTOR_LEVEL_CAP_PAYLOAD_KEY, None)
     label_routine = payload.pop(LABEL_ROUTINE_PAYLOAD_KEY, None) is True
+    raised = payload.pop(NEEDS_HUMAN_RAISED_PAYLOAD_KEY, None)
+    needs_human_raised = raised if isinstance(raised, bool) else None
     return TicketEvent(
         workspace_id=row.workspace_id,
         project_id=row.project_id,
@@ -971,6 +1083,7 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
         created_at=row.created_at,
         notification_state=row.notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
     )
 
 
@@ -1108,7 +1221,7 @@ class SqlAlchemyProjectTicketStore:
 
     def create_ticket(self, project_id: str, **fields: Any) -> Ticket:
         """Create a ticket; see :meth:`create_ticket_recording`, which also returns its events."""
-        ticket, _ = self.create_ticket_recording(project_id, **fields)
+        ticket, _, _ = self.create_ticket_recording(project_id, **fields)
         return ticket
 
     def create_ticket_recording(
@@ -1118,6 +1231,7 @@ class SqlAlchemyProjectTicketStore:
         title: str,
         description: str,
         actor: EventActor,
+        priority: int = 0,
         stage_id: str | None = None,
         choose_stage: StageChoice | None = None,
         check_project: Callable[[Session, Project], None] | None = None,
@@ -1130,12 +1244,17 @@ class SqlAlchemyProjectTicketStore:
         | None = None,
         payload: dict[str, Any] | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
-        priority: int = 0,
-    ) -> tuple[Ticket, list[TicketEvent]]:
+        parent: TicketRef | None = None,
+    ) -> tuple[Ticket, list[TicketEvent], FamilyWrite | None]:
         """Create a ticket with its ``created`` event at position 0, in one transaction.
 
-        Returns the ticket and the events it recorded, read from the committed rows so no
-        later read is needed to know them.
+        Returns the ticket, the events it recorded, and with *parent* what linking it
+        wrote: the parent's events and the child's link events, which the child's own
+        list doesn't hold. Everything is read from the committed rows, so no later read
+        is needed to know it.
+
+        *parent* makes the new ticket its parent's last child in the same transaction, with
+        :meth:`place_child`'s checks. A missing parent refuses the whole create.
 
         Give its stage as *stage_id*, or *choose_stage* to pick it with the project row
         locked first, the order a stage edit locks in, so the stage can't be removed
@@ -1148,6 +1267,11 @@ class SqlAlchemyProjectTicketStore:
         project_id = _require_id(project_id, "project")
         if (stage_id is None) == (choose_stage is None):
             raise TicketStoreError("give stage_id or choose_stage")
+        parent_ref = None
+        if parent is not None:
+            parent_ref = self._ref(parent.project_id, parent.ticket_id)
+            if parent_ref is None:
+                raise TicketParentNotFoundError("parent ticket not found")
         ticket_id = uuid.uuid4().hex
         checked_labels = _labels(labels)
         packed_related = _pack_related(related_ids)
@@ -1155,7 +1279,7 @@ class SqlAlchemyProjectTicketStore:
         numbers_ready = self._ticket_numbers_ready()
 
         # Rows are built per attempt: a retried transaction must add fresh objects.
-        def write(session: Session) -> tuple[Ticket, list[TicketEvent]]:
+        def write(session: Session) -> tuple[Ticket, list[TicketEvent], FamilyWrite | None]:
             project = _lock_project(session, project_id)
             if project is None:
                 raise TicketProjectNotFoundError("project not found")
@@ -1187,6 +1311,7 @@ class SqlAlchemyProjectTicketStore:
                 title=title,
                 description=description,
                 stage_id=stage,
+                priority=priority,
                 labels=checked_labels,
                 related_ids=packed_related,
                 latest_update="",
@@ -1195,12 +1320,16 @@ class SqlAlchemyProjectTicketStore:
                 next_event_position=1,
                 created_at=now,
                 updated_at=now,
-                priority=priority,
+                # Deferred link columns raise when read unset, and a new ticket has no links yet.
+                child_refs=None,
+                parent_ref=None,
             )
             _keep_filter_columns(session, row)
             if numbers_ready:
                 session.add(row)
             created = {**(payload or {}), **attribution, **recorded}
+            if priority:
+                created["priority"] = priority
             event_rows = [_event_row(row, 0, "created", created, actor, now, self._session_ids)]
             session.add(event_rows[0])
             for kind, event_payload in recorded_events:
@@ -1209,31 +1338,57 @@ class SqlAlchemyProjectTicketStore:
                         session, row, kind, event_payload, actor, session_ids=self._session_ids
                     )
                 )
+            family = None
+            if parent_ref is not None:
+                parent_row = _family_row(
+                    session, parent_ref, include_number=numbers_ready, lock=True
+                )
+                if parent_row is None:
+                    raise TicketParentNotFoundError("parent ticket not found")
+                family = _link_child_rows(
+                    session,
+                    parent_ref,
+                    TicketRef(project_id, ticket_id),
+                    parent_row,
+                    row,
+                    position=None,
+                    actor=actor,
+                    session_ids=self._session_ids,
+                )
             if not numbers_ready:
+                values = {
+                    "workspace_id": current_workspace_id(),
+                    "project_id": row.project_id,
+                    "id": row.id,
+                    "title": row.title,
+                    "description": row.description,
+                    "stage_id": row.stage_id,
+                    "priority": row.priority,
+                    "tags": row.labels,
+                    "related_ids": row.related_ids,
+                    "latest_update": row.latest_update,
+                    "requested_by": row.requested_by,
+                    "comment_count": row.comment_count,
+                    "next_event_position": row.next_event_position,
+                    "created_at": row.created_at,
+                    "updated_at": row.updated_at,
+                    "owner_id": row.owner_id,
+                    "assignee_id": row.assignee_id,
+                    "kind": row.kind,
+                }
+                # Only a filed-under-parent write has link columns to store; leaving them
+                # out keeps the plain insert valid on schemas that predate those columns.
+                if family is not None:
+                    values["parent_ref"] = row.parent_ref
+                    values["child_refs"] = row.child_refs
                 with session.no_autoflush:
-                    session.execute(
-                        insert(SqlProjectTicket).values(
-                            workspace_id=current_workspace_id(),
-                            project_id=row.project_id,
-                            id=row.id,
-                            title=row.title,
-                            description=row.description,
-                            stage_id=row.stage_id,
-                            tags=row.labels,
-                            related_ids=row.related_ids,
-                            latest_update=row.latest_update,
-                            requested_by=row.requested_by,
-                            comment_count=row.comment_count,
-                            next_event_position=row.next_event_position,
-                            created_at=row.created_at,
-                            updated_at=row.updated_at,
-                            owner_id=row.owner_id,
-                            assignee_id=row.assignee_id,
-                            kind=row.kind,
-                        )
-                    )
+                    session.execute(insert(SqlProjectTicket).values(**values))
             flush_envelope_rows(session)
-            return _ticket(row), [_event(event, self._session_ids) for event in event_rows]
+            return (
+                _ticket(row),
+                [_event(event, self._session_ids) for event in event_rows],
+                family,
+            )
 
         try:
             return _sized(
@@ -1284,6 +1439,32 @@ class SqlAlchemyProjectTicketStore:
         with self._session("select_tickets") as session:
             rows = select_envelope_rows(session, statement, SqlProjectTicket)
             return {ticket.id: ticket for ticket in map(_ticket, rows)}
+
+    def get_tickets_across(
+        self, project_ids: Sequence[str], ticket_ids: Sequence[str]
+    ) -> dict[str, Ticket]:
+        """The tickets among *ticket_ids* on any of *project_ids*, by id, in one primary-key
+        read; unknown ids are left out. At most :data:`TICKET_READ_MAX` ids."""
+        if len(ticket_ids) > TICKET_READ_MAX:
+            raise TicketStoreError(f"read at most {TICKET_READ_MAX} tickets at once")
+        projects = sorted(
+            {parsed for value in project_ids if (parsed := parse_id(value)) is not None}
+        )
+        ids = sorted({parsed for value in ticket_ids if (parsed := parse_id(value)) is not None})
+        if not projects or not ids:
+            return {}
+        statement = _ticket_select(include_number=self._ticket_numbers_ready()).where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id.in_(projects),
+            SqlProjectTicket.id.in_(ids),
+        )
+        with self._session("select_tickets_across") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+            return {ticket.id: ticket for ticket in map(_ticket, rows)}
+
+    def ticket_numbers_ready(self) -> bool:
+        """Whether tickets have stable numbers yet, so a number names one ticket for good."""
+        return self._ticket_numbers_ready()
 
     def get_ticket_by_number(self, project_id: str, number: int) -> Ticket | None:
         """A project's ticket by its alternate number, or ``None``."""
@@ -1556,38 +1737,44 @@ class SqlAlchemyProjectTicketStore:
         project_id: str,
         *,
         stage_id: str | None = None,
+        order: Literal["newest", "priority"] = "newest",
         owner: OwnerSelection = None,
         kind: str | None = None,
         stage_ids: Sequence[str] = (),
         after: str | None = None,
         limit: int = 50,
-        by_priority: bool = False,
     ) -> Page[Ticket]:
         """A bounded ticket page, optionally in one stage and with an indexed value (see
         :meth:`_list_tickets`), without the role names a user-facing view needs."""
         return self._list_tickets(
             project_id,
             stage_id=stage_id,
+            order=order,
             owner=owner,
             kind=kind,
             stage_ids=stage_ids,
             after=after,
             limit=limit,
-            by_priority=by_priority,
         )[0]
 
-    def scan_project_keys(self, after: tuple[int, str] | None) -> list[tuple[int, str]]:
-        """Four project keys and a lookahead, without opening their content."""
-        stmt = select(SqlProject.workspace_id, SqlProject.id)
+    def scan_project_keys(
+        self, after: tuple[int, str] | None, limit: int = 5
+    ) -> list[tuple[int, str]]:
+        """*limit* keys of projects with tickets, without opening their content.
+
+        Read off the tickets' primary key, so the rotation skips the many projects that have
+        no board instead of spending a scan slot on each.
+        """
+        ticket = SqlProjectTicket
+        key = (ticket.workspace_id, ticket.project_id)
+        stmt = select(*key)
         if after is not None:
-            stmt = stmt.where(
-                keyset_after(self._dialect, (SqlProject.workspace_id, SqlProject.id), after)
-            )
+            stmt = stmt.where(keyset_after(self._dialect, key, after))
         with self._session("scan_project_keys") as session:
             return [
                 (workspace, project)
                 for workspace, project in session.execute(
-                    stmt.order_by(SqlProject.workspace_id, SqlProject.id).limit(5)
+                    stmt.group_by(*key).order_by(*key).limit(limit)
                 )
             ]
 
@@ -1813,24 +2000,24 @@ class SqlAlchemyProjectTicketStore:
         project_id: str,
         *,
         stage_id: str | None = None,
+        order: Literal["newest", "priority"] = "newest",
         owner: OwnerSelection = None,
         kind: str | None = None,
         stage_ids: Sequence[str] = (),
         after: str | None = None,
         limit: int = 50,
-        by_priority: bool = False,
     ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
         """Open a board page and role names through one cipher batch."""
         return self._list_tickets(
             project_id,
             stage_id=stage_id,
+            order=order,
             owner=owner,
             kind=kind,
             stage_ids=stage_ids,
             after=after,
             limit=limit,
             include_roles=True,
-            by_priority=by_priority,
         )
 
     def _list_tickets(
@@ -1838,20 +2025,18 @@ class SqlAlchemyProjectTicketStore:
         project_id: str,
         *,
         stage_id: str | None = None,
+        order: Literal["newest", "priority"] = "newest",
         owner: OwnerSelection = None,
         kind: str | None = None,
         stage_ids: Sequence[str] = (),
         after: str | None = None,
         limit: int = 50,
         include_roles: bool = False,
-        by_priority: bool = False,
     ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
-        """A project's tickets newest first, optionally in one stage and one indexed lane.
+        """A project's tickets, optionally in one stage and one indexed lane.
 
-        With *by_priority*, one stage's tickets in work order instead: Urgent to Low, then
-        those without a priority, each level newest first, one range of
-        ``ix_project_tickets_stage_priority`` per level. It takes a *stage_id* and no lane.
-
+        Newest first by default; priority order requires a stage and no lane, and merges
+        bounded ranges of ``ix_project_tickets_stage_priority`` in work order.
         Unfiltered, served by ``ix_project_tickets_stage`` or ``ix_project_tickets_created``.
         With *owner* or *kind* (see :func:`ticket_filter`), each stage is one range of
         the corresponding filter index: *stage_id*, or else each of the project's
@@ -1864,13 +2049,17 @@ class SqlAlchemyProjectTicketStore:
         """
         project_id = _require_id(project_id, "project")
         limit = _page_limit(limit, TICKET_PAGE_MAX)
-        lane = ticket_filter(owner=owner, kind=kind)
-        if by_priority:
-            if stage_id is None or lane is not None:
-                raise TicketStoreError("a priority listing reads one stage without a filter")
+        if order not in ("newest", "priority"):
+            raise TicketStoreError("Choose newest or priority order")
+        if order == "priority":
+            if stage_id is None or owner is not None or kind is not None:
+                raise TicketStoreError(
+                    "priority order requires stage_id and no owner or kind filter"
+                )
             return self._list_by_priority(
                 project_id, stage_id, after, limit, include_roles=include_roles
             )
+        lane = ticket_filter(owner=owner, kind=kind)
         cursor = None
         if after is not None:
             created_at, last_id = _split_cursor(after, 2)
@@ -1931,67 +2120,66 @@ class SqlAlchemyProjectTicketStore:
         *,
         include_roles: bool,
     ) -> tuple[Page[Ticket], dict[str, str | EnvelopeDecodeError]]:
-        # The order work is taken in: Urgent (1) to Low (4), then no priority (0), each
-        # newest first. Each level is one backward range of the stage-priority index, so a
-        # page reads at most limit + 1 keys from each and the chosen rows by primary key.
-        none_rank = priority_rank(0)
-        start_rank, resume = 1, None
+        """Merge five bounded index ranges, then open only the requested page in one query."""
+        levels = (1, 2, 3, 4, 0)
+        cursor = None
+        first = 0
         if after is not None:
-            level, created_at, last_id = _split_cursor(after, 3)
-            start_rank = _cursor_int(level, bits=16)
-            if not 1 <= start_rank <= none_rank:
-                raise TicketStoreError("malformed cursor")
-            resume = (_cursor_int(created_at), _require_id(last_id, "cursor"))
+            prefix, level, created_at, last_id = _split_cursor(after, 4)
+            priority = _cursor_int(level, bits=32)
+            if prefix != "p" or priority not in levels:
+                raise TicketStoreError("malformed priority cursor")
+            first = levels.index(priority)
+            cursor = (_cursor_int(created_at), _require_id(last_id, "cursor"))
         ranges = []
-        for rank in range(start_rank, none_rank + 1):
-            keys = select(
-                SqlProjectTicket.priority, SqlProjectTicket.created_at, SqlProjectTicket.id
-            ).where(
+        for index, priority in enumerate(levels[first:]):
+            statement = (
+                select(SqlProjectTicket.priority, SqlProjectTicket.created_at, SqlProjectTicket.id)
+                .where(
+                    SqlProjectTicket.workspace_id == current_workspace_id(),
+                    SqlProjectTicket.project_id == project_id,
+                    SqlProjectTicket.stage_id == stage_id,
+                    SqlProjectTicket.priority == priority,
+                    *(self._newest_after(cursor) if index == 0 else ()),
+                )
+                .with_hint(
+                    SqlProjectTicket,
+                    "FORCE INDEX (ix_project_tickets_stage_priority)",
+                    dialect_name="mysql",
+                )
+                .order_by(SqlProjectTicket.created_at.desc(), SqlProjectTicket.id.desc())
+                .limit(limit + 1)
+            )
+            ranges.append(select(statement.subquery()))
+        candidates = (union_all(*ranges) if len(ranges) > 1 else ranges[0]).subquery()
+
+        def ordering(columns: Any) -> tuple[Any, ...]:
+            return (
+                case((columns.priority == 0, 5), else_=columns.priority),
+                columns.created_at.desc(),
+                columns.id.desc(),
+            )
+
+        page = select(candidates).order_by(*ordering(candidates.c)).limit(limit + 1).subquery()
+        statement = (
+            _ticket_select(include_number=self._ticket_numbers_ready())
+            .with_hint(SqlProjectTicket, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+            .where(
                 *_project_scope(project_id),
-                SqlProjectTicket.stage_id == stage_id,
-                SqlProjectTicket.priority == (0 if rank == none_rank else rank),
+                SqlProjectTicket.id.in_(select(page.c.id)),
             )
-            if resume is not None and rank == start_rank:
-                keys = keys.where(
-                    keyset_after(
-                        self._dialect,
-                        (SqlProjectTicket.created_at, SqlProjectTicket.id),
-                        resume,
-                        descending=True,
-                    )
-                )
-            newest = keys.order_by(SqlProjectTicket.created_at.desc(), SqlProjectTicket.id.desc())
-            ranges.append(select(newest.limit(limit + 1).subquery()))
-        statement = union_all(*ranges) if len(ranges) > 1 else ranges[0]
-        rows: list[SqlProjectTicket] = []
-        names: dict[str, str | EnvelopeDecodeError] = {}
-        with self._session("list_tickets_by_priority") as session:
-            found_keys = sorted(
-                session.execute(statement).all(), key=lambda key: (key[1], key[2]), reverse=True
+            .order_by(*ordering(SqlProjectTicket))
+        )
+        with self._session("list_priority_tickets") as session:
+            rows, names = self._open_page(
+                session, statement, project_id, include_roles=include_roles
             )
-            found_keys.sort(key=lambda key: priority_rank(key[0]))
-            ordered = found_keys[: limit + 1]
-            chosen = [ticket_id for _level, _created_at, ticket_id in ordered[:limit]]
-            if chosen:
-                # A row may change after its key was read; only rows still in the stage
-                # are returned.
-                by_id = _hinted(
-                    _ticket_select(include_number=self._ticket_numbers_ready()).where(
-                        *_project_scope(project_id),
-                        SqlProjectTicket.id.in_(chosen),
-                        SqlProjectTicket.stage_id == stage_id,
-                    ),
-                    "PRIMARY",
-                )
-                rows, names = self._open_page(
-                    session, by_id, project_id, include_roles=include_roles
-                )
-        found = {row.id: _ticket(row) for row in rows}
-        tickets = [found[ticket_id] for ticket_id in chosen if ticket_id in found]
-        if len(ordered) <= limit:
-            return Page(tickets), names
-        level, created_at, last_id = ordered[limit - 1]
-        return Page(tickets, f"{priority_rank(level)}:{created_at}:{last_id}"), names
+        tickets = [_ticket(row) for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit and tickets:
+            last = tickets[-1]
+            next_cursor = f"p:{last.priority}:{ticket_cursor(last)}"
+        return Page(tickets, next_cursor), names
 
     def _open_page(
         self, session: Session, stmt: Any, project_id: str, *, include_roles: bool
@@ -2225,8 +2413,9 @@ class SqlAlchemyProjectTicketStore:
             )
             if row is None:
                 return None
-            moves = set(changes) == {"stage_id"} and stage_id != row.stage_id
+            moves = stage_id != row.stage_id and _moves_alone(row.labels, changes)
             routine = "labels" in changes and _label_edit_routine(row.labels, changes["labels"])
+            raised = "labels" in changes and _raises_needs_human(row.labels, changes["labels"])
             for name, value in changes.items():
                 setattr(row, name, value)
             _keep_filter_columns(session, row)
@@ -2239,6 +2428,7 @@ class SqlAlchemyProjectTicketStore:
                 stage_move=moves,
                 session_ids=self._session_ids,
                 label_routine=routine,
+                needs_human_raised=raised,
             )
             flush_envelope_rows(session)
             return _ticket(row)
@@ -2312,75 +2502,15 @@ class SqlAlchemyProjectTicketStore:
                 if row is None:
                     return None
                 rows[ref] = row
-            parent_row, child_row = rows[parent], rows[child]
-            current = _unpack_ref(child_row.parent_ref)
-            if (
-                current is not None
-                and current != parent
-                and _claims_child(session, current, child)
-            ):
-                raise TicketStoreError(
-                    "That ticket already has a parent; remove it from that parent first"
-                )
-            ancestor = _unpack_ref(parent_row.parent_ref)
-            for _depth in range(FAMILY_DEPTH_MAX):
-                if ancestor is None:
-                    break
-                if ancestor == child:
-                    raise TicketStoreError("A ticket can't be a child of its own descendant")
-                ancestor = _parent_of(session, ancestor)
-            else:
-                if ancestor is not None:
-                    raise TicketStoreError(f"Tickets nest at most {FAMILY_DEPTH_MAX} levels deep")
-            children = _unpack_refs(parent_row.child_refs)
-            existing = child in children
-            if not existing and len(children) >= CHILDREN_MAX:
-                raise TicketStoreError(f"A ticket can have at most {CHILDREN_MAX} children")
-            before = children.index(child) if existing else None
-            if existing:
-                children.remove(child)
-            index = len(children) if position is None else min(position, len(children))
-            children.insert(index, child)
-            if before == index:
-                return FamilyWrite(
-                    _family(parent_row), _ticket(parent_row), [], _ticket(child_row), []
-                )
-            parent_row.child_refs = _pack_refs(children)
-            parent_events = [
-                _append(
-                    session,
-                    parent_row,
-                    "updated",
-                    {
-                        "changes": {
-                            "children": {
-                                "action": "moved" if existing else "added",
-                                **child.view(),
-                                "position": index,
-                            }
-                        }
-                    },
-                    actor,
-                    session_ids=self._session_ids,
-                )
-            ]
-            child_events = []
-            if not existing:
-                child_row.parent_ref = _pack_refs([parent])
-                child_events = _note_link(
-                    session,
-                    child_row,
-                    {"changes": {"parent": parent.view()}},
-                    actor,
-                    session_ids=self._session_ids,
-                )
-            flush_envelope_rows(session)
-            return FamilyWrite(
-                _family(parent_row),
-                _ticket(parent_row),
-                [_event(event, self._session_ids) for event in parent_events],
-                _ticket(child_row),
-                [_event(event, self._session_ids) for event in child_events],
+            return _link_child_rows(
+                session,
+                parent,
+                child,
+                rows[parent],
+                rows[child],
+                position=position,
+                actor=actor,
+                session_ids=self._session_ids,
             )
 
         return _sized(lambda: run_write_transaction(self._session_immediate, "place_child", write))
@@ -2451,6 +2581,83 @@ class SqlAlchemyProjectTicketStore:
             lambda: run_write_transaction(self._session_immediate, "remove_child", write)
         )
 
+    def replace_child(
+        self, parent: TicketRef, old: TicketRef, new: TicketRef, *, actor: EventActor
+    ) -> tuple[FamilyWrite, FamilyWrite] | None:
+        """Put *new* in *old*'s place among *parent*'s children, in one transaction.
+
+        *old* loses its back-link. The count never grows, so a full list still swaps, and
+        a failure leaves both as they were. Checks are :meth:`place_child`'s.
+
+        :returns: What was written for *new*, with all of *parent*'s events, and for *old*;
+            or ``None`` when any ticket is missing.
+        :raises TicketStoreError: When *old* isn't one of *parent*'s children, or for a
+            refused placement.
+        """
+        refs = [self._ref(ref.project_id, ref.ticket_id) for ref in (parent, old, new)]
+        if any(ref is None for ref in refs):
+            return None
+        parent, old, new = cast("list[TicketRef]", refs)
+        if len({parent, old, new}) < 3:
+            raise TicketStoreError("A ticket can't take its own place")
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> tuple[FamilyWrite, FamilyWrite] | None:
+            rows: dict[TicketRef, SqlProjectTicket] = {}
+            for ref in sorted((parent, old, new)):
+                row = _family_row(session, ref, include_number=numbers_ready, lock=True)
+                if row is None:
+                    return None
+                rows[ref] = row
+            parent_row, old_row = rows[parent], rows[old]
+            children = _unpack_refs(parent_row.child_refs)
+            if old not in children:
+                raise TicketStoreError("That ticket isn't one of this ticket's children")
+            index = children.index(old)
+            children.remove(old)
+            parent_row.child_refs = _pack_refs(children)
+            removed = _note_link(
+                session,
+                parent_row,
+                {"changes": {"children": {"action": "removed", **old.view(), "position": index}}},
+                actor,
+                session_ids=self._session_ids,
+            )
+            detached: list[SqlProjectTicketEvent] = []
+            if _unpack_ref(old_row.parent_ref) == parent:
+                old_row.parent_ref = None
+                detached = _note_link(
+                    session,
+                    old_row,
+                    {"changes": {"parent": None}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            added = _link_child_rows(
+                session,
+                parent,
+                new,
+                parent_row,
+                rows[new],
+                position=index,
+                actor=actor,
+                session_ids=self._session_ids,
+            )
+            events = [_event(event, self._session_ids) for event in removed]
+            gone = FamilyWrite(
+                added.family,
+                added.parent,
+                [],
+                _ticket(old_row),
+                [_event(event, self._session_ids) for event in detached],
+            )
+            return replace(added, parent_events=[*events, *added.parent_events]), gone
+
+        return _sized(
+            lambda: run_write_transaction(self._session_immediate, "replace_child", write)
+        )
+
     def edit_ticket(
         self,
         project_id: str,
@@ -2513,11 +2720,12 @@ class SqlAlchemyProjectTicketStore:
             _check_kinds(kind for kind, _ in change.events)
             changed = _changed_fields(row, change)
             events: list[SqlProjectTicketEvent] = []
-            stage_move = set(changed) == {"stage_id"}
+            stage_move = _moves_alone(row.labels, changed)
             if changed:
                 routine = "labels" in changed and _label_edit_routine(
                     row.labels, changed["labels"]
                 )
+                raised = "labels" in changed and _raises_needs_human(row.labels, changed["labels"])
                 for name, value in changed.items():
                     setattr(row, name, value)
                 events.append(
@@ -2530,6 +2738,7 @@ class SqlAlchemyProjectTicketStore:
                         stage_move=stage_move,
                         session_ids=self._session_ids,
                         label_routine=routine,
+                        needs_human_raised=raised,
                     )
                 )
             if change.comment is not None:
@@ -3794,6 +4003,33 @@ class SqlAlchemyProjectTicketStore:
         with self._session("count_card_session_links") as session:
             return dict(session.execute(statement, _card_params(project_id, ids)).tuples().all())
 
+    def card_session_ids_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[str]]:
+        """:meth:`card_session_ids` for cards on any boards, as ``(board id, ticket id)``, in
+        one batch: a list over many boards reads its links once, not once a board."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        found: dict[tuple[str, str], list[str]] = {key: [] for key in keys}
+        statement = _card_pairs_session_ids_statement(len(keys))
+        with self._session("read_card_session_links_across") as session:
+            for card, session_id in session.execute(statement, _card_pairs_params(keys)):
+                found[keys[card]].append(self._session_ids.to_public(session_id))
+        return found
+
+    def card_session_totals_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], int]:
+        """:meth:`card_session_totals` for cards on any boards, as ``(board id, ticket id)``."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        statement = _card_pairs_session_totals_statement(len(keys))
+        with self._session("count_card_session_links_across") as session:
+            counted = dict(session.execute(statement, _card_pairs_params(keys)).tuples().all())
+        return {key: counted.get(index, 0) for index, key in enumerate(keys)}
+
     def card_asks(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, TicketEvent]:
         """The latest ask per requested card, using bounded index seeks in one statement."""
         project_id = _require_id(project_id, "project")
@@ -4112,6 +4348,27 @@ class SqlAlchemyProjectTicketStore:
         with self._session("scan_linked_tickets") as session:
             return {keys[found] for found in session.scalars(stmt) if found in keys}
 
+    def scan_parent_refs(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, TicketRef]:
+        """The parent of each of up to a hundred tickets that has one, by ticket id."""
+        if len(ticket_ids) > 100:
+            raise TicketStoreError("parent scan takes at most a hundred tickets")
+        project = parse_id(project_id)
+        keys = {parsed: ticket_id for ticket_id in ticket_ids if (parsed := parse_id(ticket_id))}
+        if project is None or not keys:
+            return {}
+        stmt = select(SqlProjectTicket.id, SqlProjectTicket.parent_ref).where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id == project,
+            SqlProjectTicket.id.in_(list(keys)),
+            SqlProjectTicket.parent_ref.is_not(None),
+        )
+        with self._session("scan_parent_refs") as session:
+            return {
+                keys[ticket]: parent
+                for ticket, stored in session.execute(stmt)
+                if ticket in keys and (parent := _unpack_ref(stored)) is not None
+            }
+
     def has_event(self, project_id: str, ticket_id: str, event_id: str) -> bool:
         """Whether the ticket holds an event with *event_id*, by primary key."""
         key = self._ticket_key(project_id, ticket_id)
@@ -4243,6 +4500,58 @@ class SqlAlchemyProjectTicketStore:
             (_ticket(row), TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs)))
             for row in rows
         ]
+
+    def list_recent_families_per_board(
+        self, project_ids: Sequence[str], *, limit: int = TICKET_PAGE_MAX
+    ) -> dict[str, list[tuple[Ticket, TicketFamily]]]:
+        """:meth:`list_recent_families_across` for each board on its own: every board keeps its
+        *limit* newest tickets, as its own read would, in one statement. A window ranks each
+        board's tickets by the same order that read uses."""
+        ids = list(dict.fromkeys(_require_id(value, "project") for value in project_ids))
+        found: dict[str, list[tuple[Ticket, TicketFamily]]] = {value: [] for value in ids}
+        if not ids:
+            return found
+        workspace = current_workspace_id()
+        newest_first = (SqlProjectTicket.updated_at.desc(), SqlProjectTicket.id.desc())
+        ranked = (
+            select(
+                SqlProjectTicket.workspace_id.label("workspace_id"),
+                SqlProjectTicket.project_id.label("project_id"),
+                SqlProjectTicket.id.label("ticket_id"),
+                func.row_number()
+                .over(partition_by=SqlProjectTicket.project_id, order_by=newest_first)
+                .label("position"),
+            )
+            .where(
+                SqlProjectTicket.workspace_id == workspace,
+                SqlProjectTicket.project_id.in_(ids),
+            )
+            .subquery("ranked")
+        )
+        statement = (
+            _ticket_select(include_number=self._ticket_numbers_ready())
+            .options(undefer(SqlProjectTicket.parent_ref), undefer(SqlProjectTicket.child_refs))
+            .join(
+                ranked,
+                and_(
+                    ranked.c.workspace_id == SqlProjectTicket.workspace_id,
+                    ranked.c.project_id == SqlProjectTicket.project_id,
+                    ranked.c.ticket_id == SqlProjectTicket.id,
+                ),
+            )
+            .where(
+                SqlProjectTicket.workspace_id == workspace,
+                ranked.c.position <= max(1, limit),
+            )
+            .order_by(SqlProjectTicket.project_id, *newest_first)
+        )
+        with self._session("list_recent_tickets_per_board") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+        for row in rows:
+            ticket = _ticket(row)
+            family = TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
+            found.setdefault(ticket.project_id, []).append((ticket, family))
+        return found
 
     def count_project_tickets(self, project_id: str, *, limit: int = 5_000) -> int:
         """Count at most *limit* tickets without opening customer payloads."""
@@ -4504,6 +4813,37 @@ def _lock_project(session: Session, project_id: str) -> Project | None:
     return project_entity(row) if row is not None else None
 
 
+def _raises_needs_human(
+    before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether a label edit raises needs-human, as the ask it opens: a new or changed value."""
+    # Imported here: these modules import this store.
+    from omnigent.factory.asks import raises_ask
+
+    return raises_ask(before, after)
+
+
+def _moves_alone(labels: Sequence[Mapping[str, Any]], changed: Mapping[str, Any]) -> bool:
+    """Whether *changed* is a stage move on its own, so it may use the reserved events.
+
+    A close also drops the ticket's wait, since a closed ticket waits on nothing; that
+    must not cost a full ticket its last move.
+    """
+    # Imported here: stall's imports reach this store.
+    from omnigent.factory.stall import WAITING_LABEL
+
+    if "stage_id" not in changed or not set(changed) <= {"stage_id", "labels"}:
+        return False
+    if "labels" not in changed:
+        return True
+
+    def pairs(items: Sequence[Mapping[str, Any]]) -> list[tuple[Any, Any]]:
+        return [(label.get("key"), label.get("value")) for label in items]
+
+    kept = [label for label in labels if label.get("key") != WAITING_LABEL]
+    return len(kept) < len(labels) and pairs(changed["labels"]) == pairs(kept)
+
+
 def _label_edit_routine(
     before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
 ) -> bool:
@@ -4597,6 +4937,79 @@ def _card_session_totals_statement(cards: int) -> Any:
         ranges.append(
             select(bindparam(f"card_{index}", type_=String()), func.count()).select_from(limited)
         )
+    return union_all(*ranges)
+
+
+def _card_keys(cards: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The distinct ``(board id, ticket id)`` cards of one batch, validated and in order."""
+    if not cards:
+        return []
+    keys = list(
+        dict.fromkeys(
+            (_require_id(project_id, "project"), _require_id(ticket_id, "ticket"))
+            for project_id, ticket_id in cards
+        )
+    )
+    if len(keys) > TICKET_PAGE_MAX:
+        raise ValueError("Too many ticket cards")
+    return keys
+
+
+def _card_pairs_params(cards: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    """Bind values for a card batch across boards, one board and ticket per card."""
+    params: dict[str, Any] = {"workspace_id": current_workspace_id()}
+    for index, (project_id, ticket_id) in enumerate(cards):
+        params[f"project_{index}"] = project_id
+        params[f"ticket_{index}"] = ticket_id
+    return params
+
+
+def _card_pair_range(index: int) -> Any:
+    link = SqlProjectTicketSession
+    return select(link.session_id, link.created_at).where(
+        link.workspace_id == bindparam("workspace_id"),
+        link.project_id == bindparam(f"project_{index}"),
+        link.ticket_id == bindparam(f"ticket_{index}"),
+    )
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_session_ids_statement(cards: int) -> Any:
+    link = SqlProjectTicketSession
+    ranges = []
+    for index in range(cards):
+        newest = (
+            _card_pair_range(index)
+            .with_hint(
+                link, "FORCE INDEX (ix_project_ticket_sessions_created)", dialect_name="mysql"
+            )
+            .order_by(link.created_at.desc(), link.session_id.desc())
+            .limit(CARD_SESSIONS_MAX)
+            .subquery()
+        )
+        ranges.append(
+            select(literal(index).label("card"), newest.c.session_id, newest.c.created_at)
+        )
+    candidates = union_all(*ranges).subquery()
+    return select(candidates.c.card, candidates.c.session_id).order_by(
+        candidates.c.card, candidates.c.created_at.desc(), candidates.c.session_id.desc()
+    )
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_session_totals_statement(cards: int) -> Any:
+    link = SqlProjectTicketSession
+    ranges = []
+    for index in range(cards):
+        limited = (
+            _card_pair_range(index)
+            .with_only_columns(link.session_id)
+            .with_hint(link, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+            .order_by(link.session_id)
+            .limit(CARD_AGENTS_TOTAL_MAX + 1)
+            .subquery()
+        )
+        ranges.append(select(literal(index).label("card"), func.count()).select_from(limited))
     return union_all(*ranges)
 
 
@@ -4755,6 +5168,7 @@ def _event_row(
     notification_state: int = NOTIFICATION_PENDING,
     *,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     stored_session = (
@@ -4766,13 +5180,21 @@ def _event_row(
     stored_payload = {
         key: value
         for key, value in payload.items()
-        if key not in (ACTOR_LEVEL_CAP_PAYLOAD_KEY, LABEL_ROUTINE_PAYLOAD_KEY)
+        if key
+        not in (
+            ACTOR_LEVEL_CAP_PAYLOAD_KEY,
+            LABEL_ROUTINE_PAYLOAD_KEY,
+            NEEDS_HUMAN_RAISED_PAYLOAD_KEY,
+        )
     }
     stored_payload[TICKET_OWNER_PAYLOAD_KEY] = ticket.owner_id
     if actor.level_cap is not None:
         stored_payload[ACTOR_LEVEL_CAP_PAYLOAD_KEY] = actor.level_cap
     if label_routine:
         stored_payload[LABEL_ROUTINE_PAYLOAD_KEY] = True
+    if kind == "updated" and "labels" in (payload.get("changes") or {}):
+        # Written either way, so an event without it reads as one from an older writer.
+        stored_payload[NEEDS_HUMAN_RAISED_PAYLOAD_KEY] = needs_human_raised
     return SqlProjectTicketEvent(
         project_id=ticket.project_id,
         ticket_id=ticket.id,
@@ -4804,6 +5226,7 @@ def _append(
     stage_move: bool = False,
     session_ids: SessionIdCodec,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     """Add an event at the locked ticket's next position and advance its counters."""
@@ -4825,6 +5248,7 @@ def _append(
         session_ids,
         notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
         event_id=event_id,
     )
     session.add(event)

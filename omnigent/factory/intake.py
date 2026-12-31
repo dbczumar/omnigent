@@ -12,15 +12,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import board_reads, redaction, tickets
-from omnigent.factory.access import not_found, project_access
+from omnigent.factory.access import author_kind, not_found, project_access
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.priority import PriorityName, priority_level, priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
-from omnigent.factory.ticket_store import EventActor, parse_id
+from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED, EventActor, parse_id
 from omnigent.omni_agents.escalation import labels_for_new_ticket
 from omnigent.server.auth import LEVEL_EDIT
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 AUDIT_STREAM = "ticket_intakes"
 
@@ -35,6 +37,14 @@ class IntakeTicket(BaseModel):
     priority: PriorityName | None = Field(
         default=None,
         description="urgent, high, medium or low, when the request makes the level obvious.",
+    )
+    kind: Literal["review"] | None = Field(
+        default=None,
+        description=(
+            "review when the request asks for a review of a pull request or change: its "
+            "ticket can only be done with the review's findings, and with a link to the posted "
+            "review when it names a pull request."
+        ),
     )
 
 
@@ -184,6 +194,51 @@ def resolve_intake_person(
     return filed_for_person(factory, source, actor)
 
 
+#: Who the source task's line about work filed elsewhere comes from.
+FILED_ELSEWHERE_ACTOR_NAME = "back-office"
+
+
+def _note_filed(
+    factory: FactoryRuntime, own: Project, task_id: str, target: Project, ticket_id: str
+) -> None:
+    """One line on the back office's task naming the agent and ticket its work went to."""
+    event = factory.tickets.append_event(
+        own.id,
+        task_id,
+        kind="comment",
+        payload={
+            "text": f"Filed on agent {target.name} as ticket {ticket_id}.",
+            "audience": "human",
+            "system_actor": FILED_ELSEWHERE_ACTOR_NAME,
+            "filed": {"project_id": target.id, "ticket_id": ticket_id},
+        },
+        actor=EventActor(user_id=own.user_id, agent_id=TASK_PROGRESS_AGENT_ID),
+        notification_state=NOTIFICATION_SKIPPED,
+        event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"omnigent:filed:{target.id}:{ticket_id}").hex,
+    )
+    if event is not None:
+        factory.ticket_activity_hinted(own.id, (task_id,))
+
+
+def _intake_source(
+    factory: FactoryRuntime, own: Project, task_id: str | None
+) -> list[dict[str, str]]:
+    """The source of a ticket an agent files on another board: the shareable part of the
+    task's it's filed for, else the filing agent's; none from a board that isn't an agent's."""
+    from omnigent.omni_agents import agent_block
+    from omnigent.omni_agents.task_source import agent_source, shared_source_labels
+
+    if task_id is not None:
+        parent_id = parse_id(task_id)
+        task = factory.tickets.get_ticket(own.id, parent_id) if parent_id is not None else None
+        inherited = shared_source_labels(task.labels) if task is not None else []
+        if inherited:
+            return inherited
+    if agent_block(own.config) is None:
+        return []
+    return agent_source(own.name, when=int(time.time())).labels()
+
+
 def file_ticket(
     factory: FactoryRuntime,
     source: Conversation,
@@ -205,11 +260,14 @@ def file_ticket(
         effective_actor,
         arguments.project_id,
         reading=False,
+        filing=True,
         projects=projects,
     )
     filed_for = authorize_person(
         factory, source, own, target, effective_actor, reuse_projects=projects is not None
     )
+    # A back office files one of its agent's tasks, which both boards then name.
+    task_id = board_reads.back_office_task(factory, own, source)
     found: list[dict[str, Any]] = []
     title = redaction.scan_text(
         tickets._text(arguments.title, "title", tickets.TITLE_MAX_CHARS),
@@ -220,7 +278,7 @@ def file_ticket(
     title = defuse_tags(title, WRAPPER_TAGS)
     description = fenced_data(
         "FOREIGN_TICKET",
-        f"Request from project {own.id}",
+        f"Request from project {own.id}" + (f", task {task_id}" if task_id else ""),
         description,
     )
     if len(description) > tickets.DESCRIPTION_MAX_CHARS:
@@ -229,16 +287,20 @@ def file_ticket(
             f"can be at most {tickets.DESCRIPTION_MAX_CHARS} characters",
             code=ErrorCode.INVALID_INPUT,
         )
-    labels = labels_for_new_ticket(target, [])
+    labels = labels_for_new_ticket(target, _intake_source(factory, own, task_id))
     payload: dict[str, Any] = {
         "title": title,
         "description": description,
         "labels": labels,
         "source": {"project_id": own.id},
     }
+    if task_id is not None:
+        payload["source"].update({"ticket_id": task_id, "agent_name": own.name})
     level = priority_level(arguments.priority) if arguments.priority is not None else 0
     if level:
         payload["priority"] = priority_name(level)
+    if arguments.kind is not None:
+        payload["source"]["kind"] = arguments.kind
     if found:
         payload["redacted"] = found
 
@@ -251,7 +313,7 @@ def file_ticket(
     payload["source"]["request_id"] = reserve_admission(factory, own, target, source, filed_for)
     with tickets._store_errors():
         # Keep the created event, so the intake route can push it.
-        ticket, recorded = factory.tickets.create_ticket_recording(
+        ticket, recorded, _ = factory.tickets.create_ticket_recording(
             target.id,
             title=title,
             description=description,
@@ -264,6 +326,15 @@ def file_ticket(
         )
     # Use the normal created-event path, with its saved author and delivery rules.
     factory.ticket_events_written(ticket, recorded)
+    if task_id is not None:
+        _note_filed(factory, own, task_id, target, ticket.id)
+    factory.queue_usage(
+        "ticket.filed",
+        project_id=target.id,
+        session_id=source.id,
+        author=author_kind(source.id, source.labels.get(PROJECT_IDENTITY_LABEL_KEY)),
+        subject_id=ticket.id,
+    )
     redaction.log_stored_redactions(target.id, found)
     return {"object": "project.intake_ticket", "project_id": target.id, "id": ticket.id}
 

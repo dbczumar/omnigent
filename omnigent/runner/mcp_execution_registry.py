@@ -26,11 +26,27 @@ _executing_operation: ContextVar[tuple[str, str] | None] = ContextVar(
     "executing_mcp_operation", default=None
 )
 
+
+def executing_operation_id(session_id: str) -> str | None:
+    """The id of the forwarded MCP operation running *session_id*'s current tool, if any."""
+    operation = _executing_operation.get()
+    return operation[1] if operation is not None and operation[0] == session_id else None
+
+
 # Private runner/server protocol fields. The detached error is only actionable
 # when the caller can prove it still owns the matching operation locally.
 MCP_OPERATION_ID_PARAM = "_omnigent_operation_id"
 RUNNER_MCP_EXECUTION_DETACHED_CODE = -32098
 RUNNER_MCP_EXECUTION_DETACHED_MESSAGE = "Runner MCP execution detached."
+# Error data on a detached response whose call never reached the runner: the
+# runner may then say the tool didn't run. Without it the outcome is unknown.
+RUNNER_MCP_EXECUTION_NOT_STARTED_DATA: JsonObject = {"executed": False}
+# Tool errors for a call that failed on the way to the runner. Agents repeat them
+# in replies, and their guidance quietly retries only the first wording.
+MCP_CALL_NOT_RUN_MESSAGE = "The call didn't go through, so nothing ran. Call it again."
+MCP_CALL_OUTCOME_UNKNOWN_MESSAGE = (
+    "The connection dropped during the call, so it may have run. Check before calling it again."
+)
 
 
 class McpExecutionConflict(RuntimeError):

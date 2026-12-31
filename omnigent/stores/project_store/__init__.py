@@ -181,6 +181,7 @@ class ProjectStore(ABC):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        keep_agent_block: bool = False,
     ) -> Project | None:
         """
         Update mutable fields of an owned project.
@@ -196,6 +197,8 @@ class ProjectStore(ABC):
             to leave it unchanged. An empty dict clears the stored defaults.
         :param expected_runtime_config: If set, reject the write when the locked
             row's Factory enabled state or runtime target no longer matches it.
+        :param keep_agent_block: Keep the stored ``omni_agent`` block when *config*
+            leaves it out.
         :returns: The updated :class:`Project`, or ``None`` if not found.
         :raises OmnigentError: ``ALREADY_EXISTS`` if the new name collides with
             another of the owner's projects.
@@ -233,7 +236,9 @@ class ProjectStore(ABC):
         ...
 
     @abstractmethod
-    def delete(self, project_id: str, *, user_id: str | None) -> bool:
+    def delete(
+        self, project_id: str, *, user_id: str | None, actor_user_id: str | None = None
+    ) -> bool:
         """
         Delete an owned project. Idempotent.
 
@@ -242,6 +247,7 @@ class ProjectStore(ABC):
 
         :param project_id: Opaque project identifier.
         :param user_id: The requesting owner.
+        :param actor_user_id: A deleting Manager whose grant must survive cleanup retries.
         :returns: ``True`` if removed; ``False`` if not found / not owned.
         """
         ...
@@ -261,6 +267,15 @@ class ProjectStore(ABC):
         self, ids: builtins.list[str] | None, *, user_id: str | None
     ) -> ProjectOrderPreference:
         """Save owned IDs; unranked projects append. Null retains IDs in alphabetical mode."""
+        raise NotImplementedError
+
+    def get_agent_order(self, *, user_id: str | None) -> builtins.list[str] | None:
+        """Read the saved order of the user's agent projects; None means creation order."""
+        del user_id
+        return None
+
+    def save_agent_order(self, ids: builtins.list[str], *, user_id: str | None) -> None:
+        """Save the order of owned agent project IDs; unranked agents append."""
         raise NotImplementedError
 
     def get_for_access(self, project_ids: Sequence[str]) -> dict[str, Project]:

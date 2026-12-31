@@ -16,6 +16,8 @@ export const SANDBOX_STAGE_LABELS: Record<string, string | undefined> = {
   cloning: "Cloning repository",
   starting: "Connecting host",
   connecting: "Starting agent",
+  // A first message waiting for its restarted host; it goes out once the host is back.
+  reconnecting: "Waiting for your host to come back",
 };
 
 /** A launch that failed or waits on the user is no longer making progress. */

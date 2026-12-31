@@ -4,6 +4,7 @@
 import type { ComponentType } from "react";
 import {
   GitHubIcon,
+  GmailIcon,
   GoogleCalendarIcon,
   JiraIcon,
   LinearIcon,
@@ -17,7 +18,7 @@ import {
 } from "@/lib/savedWorkflowRun";
 
 export type TriggerSource =
-  "jira" | "slack" | "github" | "linear" | "pagerduty" | "google_calendar";
+  "jira" | "slack" | "github" | "linear" | "pagerduty" | "google_calendar" | "gmail";
 
 /** Where the manager starts each worker: next to itself, or in a new sandbox. */
 export type WorkerPlacement = "same_host" | "managed";
@@ -168,6 +169,8 @@ export interface TriggerEvent {
   scopePrefix?: "#" | "@";
   /** The scope lists every member of one group, so it has no equals/in operator. */
   scopeIsGroup?: boolean;
+  /** The event watches everything of its kind, so it takes no scope; the form hides the scope row. */
+  scopeHidden?: boolean;
   /** Condition fields that don't apply to this event, e.g. Author when the scope is the sender. */
   hiddenFields?: string[];
   /** The inline value the event names, defaulting to "me". */
@@ -305,6 +308,20 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
         scopePrefix: "@",
         scopeIsGroup: true,
       },
+      {
+        id: "dm_to_me",
+        label: "Direct message or group DM sent to you",
+        authorAction: "send you a direct message or a group DM",
+        scopeHidden: true,
+        linkBackDefault: false,
+      },
+      {
+        id: "mention",
+        label: "Message that mentions you",
+        authorAction: "mention you in a message",
+        scopeHidden: true,
+        linkBackDefault: false,
+      },
     ],
     scopeLabel: "channel",
     scopePlaceholder: "eng-support, bugs",
@@ -336,26 +353,27 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
         id: "issue",
         label: "Issue opened",
         authorAction: "open an issue in this repository",
-        hiddenFields: ["reviewer"],
+        hiddenFields: ["reviewer", "commenter"],
       },
       {
         id: "pr",
         label: "Pull request opened",
         authorAction: "open a pull request in this repository",
+        hiddenFields: ["commenter"],
         itemPlural: "pull requests",
       },
       {
         id: "any",
         label: "Issue or pull request opened",
         authorAction: "open an issue or pull request in this repository",
-        hiddenFields: ["reviewer"],
+        hiddenFields: ["reviewer", "commenter"],
         itemPlural: "issues and pull requests",
       },
       {
         id: "review",
         label: "Review requested",
         authorAction: "open a pull request in this repository",
-        hiddenFields: ["assignee", "reviewer"],
+        hiddenFields: ["assignee", "reviewer", "commenter"],
         target: {
           word: "from",
           label: "Reviewer",
@@ -366,6 +384,16 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
         description:
           "Runs your automation each time a matching review is requested on an open pull request that isn't a draft, including re-requests. Requests made before this automation existed are skipped.",
         // Commenting a session link on every review request is noisy on others' pull requests.
+        linkBackDefault: false,
+      },
+      {
+        id: "comment",
+        label: "New pull request comment",
+        authorAction: "comment on a pull request in this repository",
+        description:
+          'Runs your automation each time a matching pull request gets new comments, line comments or reviews with a comment. The new comments on one pull request that a check finds go to one session. Comments posted before this automation existed, and comments ending with "Sent with Omnigent", are skipped.',
+        itemPlural: "pull request comments",
+        // A session link after every comment would add a comment of its own each time.
         linkBackDefault: false,
       },
     ],
@@ -387,6 +415,12 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
         label: "Reviewer",
         operators: ["is", "is_not"],
         placeholder: "username or org/team",
+      },
+      {
+        id: "commenter",
+        label: "Commenter",
+        operators: ["is", "is_not"],
+        placeholder: "me, or a username",
       },
       {
         id: "qualifiers",
@@ -543,6 +577,53 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
     itemPlural: "events",
     toolsExample: "a Google Calendar MCP server",
   },
+  gmail: {
+    source: "gmail",
+    icon: GmailIcon,
+    iconClassName: "text-red-600 dark:text-red-400",
+    title: "Gmail emails",
+    description: "Watch your mailbox for new email and start a session for each.",
+    name: "Gmail emails",
+    // A draft reply holds the link, so it reaches no one until the owner sends it.
+    events: [
+      {
+        id: "received",
+        label: "Email received",
+        authorAction: "email you",
+        linkBackDefault: false,
+      },
+    ],
+    scopeLabel: "label",
+    scopePlaceholder: "INBOX, Customers",
+    defaultScope: "INBOX",
+    scopeWord: "in",
+    scopeOperators: ["in"],
+    fields: [
+      {
+        id: "from",
+        label: "From",
+        operators: ["contains", "not_contains"],
+        placeholder: "ana@example.com or example.com",
+      },
+      {
+        id: "to",
+        label: "To",
+        operators: ["contains", "not_contains"],
+        placeholder: "support@example.com",
+      },
+      {
+        id: "subject",
+        label: "Subject",
+        operators: ["contains", "not_contains"],
+        placeholder: "invoice",
+      },
+      { id: "topic", label: "Email", operators: ["about"], placeholder: "a customer request" },
+    ],
+    instructionsPlaceholder: "Read the email, look up what it asks about and draft a reply.",
+    linkBackLabel: "Save the session link as a draft reply",
+    itemPlural: "emails",
+    toolsExample: "a Gmail MCP server",
+  },
 };
 
 /** The fields a new trigger starts with: the default event, nothing else filled. */
@@ -608,6 +689,7 @@ export function triggerScope(source: TriggerSource, eventId: string) {
     placeholder: event.scopePlaceholder ?? template.scopePlaceholder,
     prefix: event.scopePrefix ?? "",
     isGroup: event.scopeIsGroup === true,
+    hidden: event.scopeHidden === true,
   };
 }
 
@@ -777,7 +859,14 @@ function triggerPromptHeadings(prompt: string): TriggerPromptHeadings {
 const POSTING_INSTRUCTIONS = `Anything you post for this, such as a comment, reply, message, issue or pull request, ends with a line "${OMNIGENT_ATTRIBUTION}", since it posts with the owner's account.`;
 
 /** How a Slack worker replies: one start reply with its session link, then only new results. */
-function slackWorkerPostingInstructions(linkBack: boolean, sessionLink: string): string {
+function slackWorkerPostingInstructions(
+  linkBack: boolean,
+  sessionLink: string,
+  personWide: boolean,
+): string {
+  if (personWide && !linkBack) {
+    return `${POSTING_INSTRUCTIONS}\nDo not send an acknowledgement, a session link or any reply in Slack. Your result goes on your task, where the person reads it.`;
+  }
   const start = linkBack
     ? `As soon as you start working on a Slack message, call sys_session_get_info to obtain your session_id and substitute it for ${SESSION_LINK_ID_PLACEHOLDER} in the link below; if your Slack tool takes Markdown rather than Slack mrkdwn, write the link as [Omni Session](<url>) instead. Then reply once in the message's thread with exactly the lines between <slack-reply> and </slack-reply>, without those marker lines:\n<slack-reply>\n:hourglass_flowing_sand: Omnigent is working on it...\n\nTrack progress: <${sessionLink}|Omni Session>\n${OMNIGENT_ATTRIBUTION}\n</slack-reply>\n`
     : "Do not send an acknowledgement or a session link. ";
@@ -1017,6 +1106,7 @@ const SERVICE_NAMES: Record<TriggerSource, string> = {
   linear: "Linear",
   pagerduty: "PagerDuty",
   google_calendar: "Google Calendar",
+  gmail: "Gmail",
 };
 
 /** The service a template watches, e.g. "Jira". */
@@ -1067,6 +1157,37 @@ export function isTriggerPrompt(prompt: string): boolean {
 export function triggerPromptSource(prompt: string): TriggerSource | null {
   const body = stripTriggerHeader(prompt);
   return TRIGGER_SOURCES.find((source) => body.startsWith(triggerPromptOpening(source))) ?? null;
+}
+
+/**
+ * What a template watch covers, e.g. `PagerDuty · Incident triggered · services containing “Omnigent”`,
+ * or null when the prompt has no readable header. Lists show it where a generic
+ * "runs when new items match" would hide which service the watch reads.
+ */
+export function triggerWatchSummary(prompt: string): string | null {
+  const config = decodeTriggerPrompt(prompt);
+  if (config === null) return null;
+  const parts = [
+    triggerServiceName(config.source),
+    triggerEvent(config.source, config.event).label,
+    triggerScopeSummary(config),
+  ];
+  return parts.filter((part) => part !== "").join(" · ");
+}
+
+function triggerScopeSummary(config: TriggerConfig): string {
+  const label = triggerScope(config.source, config.event).label;
+  const names = triggerScopeEntries(config.source, config);
+  if (names.length === 0) return "";
+  // Labels with a space, e.g. "group DM with", don't take a plural "s".
+  const plural = label.includes(" ") ? label : `${label}s`;
+  if (config.scopeOperator === "contains") {
+    return `${plural} containing “${config.scope.trim()}”`;
+  }
+  // Older configs omit the operator; several names then meant "in".
+  const operator = config.scopeOperator ?? (names.length > 1 ? "in" : "is");
+  const quoted = names.map((name) => `“${name}”`).join(", ");
+  return operator === "in" || names.length > 1 ? `${plural} ${quoted}` : `${label} ${quoted}`;
 }
 
 /** Whether a trigger prompt sends every match to one task session. */
@@ -1350,7 +1471,8 @@ export function triggerFieldsComplete(
   instructionsMaxChars: number = MAX_INSTRUCTIONS_CHARS,
 ): boolean {
   const instructions = fields.instructions.trim();
-  const isGroup = source !== undefined && triggerScope(source, fields.event).isGroup;
+  const scope = source === undefined ? undefined : triggerScope(source, fields.event);
+  const isGroup = scope?.isGroup === true;
   const entries =
     source === undefined ? scopeList(fields.scope) : triggerScopeEntries(source, fields);
   return (
@@ -1358,7 +1480,7 @@ export function triggerFieldsComplete(
     fields.conditions.every(
       (c) => c.field !== "reviewer" || parseGithubReviewer(c.value) !== null,
     ) &&
-    entries.length >= (isGroup ? 2 : 1) &&
+    (scope?.hidden === true ? entries.length === 0 : entries.length >= (isGroup ? 2 : 1)) &&
     (isGroup || !singleValueScope(fields) || !fields.scope.includes(",")) &&
     fields.conditions.every(triggerConditionFilledIn) &&
     instructions !== "" &&
@@ -1504,6 +1626,11 @@ function githubValue(value: string): string {
   return /[\s"]/.test(v) ? `"${v.replace(/"/g, "")}"` : v;
 }
 
+/** A user search value: `me` is the owner, as `@me`; a typed `@` is dropped. */
+function githubUser(value: string): string {
+  return value.trim().toLowerCase() === "me" ? "@me" : githubValue(value).replace(/^@/, "");
+}
+
 /** A requested reviewer: the owner, a user login, or an `org/team`. */
 export type GithubReviewer =
   { kind: "me" } | { kind: "user"; login: string } | { kind: "team"; org: string; slug: string };
@@ -1536,7 +1663,7 @@ export function githubReviewerQualifier(reviewer: string): string {
 export function compileGithubQuery(fields: TriggerFields): string {
   const parts = scopeList(fields.scope).map((repo) => `repo:${repo}`);
   if (fields.event === "issue") parts.push("is:issue");
-  if (fields.event === "pr") parts.push("is:pr");
+  if (fields.event === "pr" || fields.event === "comment") parts.push("is:pr");
   // No time bound: each run re-reads the whole queue and filters by timeline event time.
   if (fields.event === "review") {
     parts.push("is:pr", "is:open", "-is:draft", githubReviewerQualifier(fields.target ?? ""));
@@ -1544,12 +1671,11 @@ export function compileGithubQuery(fields: TriggerFields): string {
   for (const c of fields.conditions) {
     const negate = c.operator === "is_not" ? "-" : "";
     if (c.field === "label") parts.push(`${negate}label:${githubValue(c.value)}`);
-    if (c.field === "author")
-      parts.push(`${negate}author:${githubValue(c.value).replace(/^@/, "")}`);
+    if (c.field === "author") parts.push(`${negate}author:${githubUser(c.value)}`);
     if (c.field === "assignee") {
-      const who =
-        c.value.trim().toLowerCase() === "me" ? "@me" : githubValue(c.value).replace(/^@/, "");
-      parts.push(c.operator === "empty" ? "no:assignee" : `${negate}assignee:${who}`);
+      parts.push(
+        c.operator === "empty" ? "no:assignee" : `${negate}assignee:${githubUser(c.value)}`,
+      );
     }
     if (c.field === "reviewer") parts.push(`${negate}${githubReviewerQualifier(c.value)}`);
     if (c.field === "qualifiers") parts.push(c.value.trim());
@@ -1566,10 +1692,14 @@ const SLACK_CHANNEL_NAME = /^[a-z0-9._-]+$/;
  * The channels a Slack channel trigger watches, as bare names and IDs, e.g.
  * `["eng", "C0123ABCD"]`. `null` for a direct-message trigger and for other sources.
  */
+/** Slack events about the person rather than a channel; they take no channel scope. */
+const SLACK_PERSON_EVENTS = ["dm", "group_dm", "dm_to_me", "mention"];
+
+/** Slack channels for a trigger, or null when its event names no channel. */
 export function slackTriggerChannels(
   trigger: Pick<TriggerConfig, "source" | "event" | "scope">,
 ): string[] | null {
-  if (trigger.source !== "slack" || trigger.event === "dm" || trigger.event === "group_dm") {
+  if (trigger.source !== "slack" || SLACK_PERSON_EVENTS.includes(trigger.event ?? "")) {
     return null;
   }
   return scopeList(stripScopePrefix(trigger.scope, "#"));
@@ -1694,6 +1824,31 @@ function describeGoogleCalendarFilter(fields: TriggerFields): string {
   return phrases.length === 0 ? "" : `that ${joinAnd(phrases)}`;
 }
 
+/** The Gmail condition rows as a clause, e.g. `that have "invoice" in the subject`; "" with none. */
+function describeGmailFilter(fields: TriggerFields): string {
+  const phrases = fields.conditions.map((c) => {
+    const value = `"${c.value.trim()}"`;
+    const not = c.operator === "not_contains";
+    if (c.field === "from")
+      return `${not ? "aren't" : "are"} from an address or name containing ${value}`;
+    if (c.field === "to")
+      return `${not ? "aren't" : "are"} addressed to an address or name containing ${value}`;
+    if (c.field === "topic") return `are about ${c.value.trim()}`;
+    return `${not ? "don't have" : "have"} ${value} in the subject`;
+  });
+  return phrases.length === 0 ? "" : `that ${joinAnd(phrases)}`;
+}
+
+/** A label as both the prompt and its search show it: quotes and braces would break the query. */
+function gmailLabelName(label: string): string {
+  return label.replace(/["{}]/g, "").trim();
+}
+
+/** The Gmail search operator for one label, e.g. `in:inbox` or `label:"Customers"`. */
+function gmailLabelQuery(label: string): string {
+  return label.toLowerCase() === "inbox" ? "in:inbox" : `label:"${label}"`;
+}
+
 /** Calendar entries that aren't meetings, whichever event the trigger fires on. */
 const GOOGLE_CALENDAR_NOT_MEETINGS =
   "cancelled events and working location, focus time, out of office and birthday entries";
@@ -1808,6 +1963,24 @@ function githubReviewer(reviewer: string): { who: string; match: string } {
   };
 }
 
+/** Commenter rows as Watch-line text (e.g. " not by you") and the sentence that filters comments. */
+function githubCommenters(fields: TriggerFields): { watch: string; only: string } {
+  const rows = fields.conditions.filter((c) => c.field === "commenter");
+  if (rows.length === 0) return { watch: "", only: "" };
+  const login = (c: TriggerCondition) => c.value.trim().replace(/^@/, "");
+  const who = (c: TriggerCondition) =>
+    login(c).toLowerCase() === "me" ? "you" : JSON.stringify(login(c));
+  // A comment has one author, so several Commenter "is" rows are alternatives.
+  const included = rows.filter((c) => c.operator !== "is_not").map(who);
+  const excluded = rows.filter((c) => c.operator === "is_not").map((c) => `not by ${who(c)}`);
+  const byWho = joinAnd([...(included.length ? [`by ${included.join(" or ")}`] : []), ...excluded]);
+  const mentionsMe = rows.some((c) => login(c).toLowerCase() === "me");
+  return {
+    watch: ` ${byWho}`,
+    only: ` Only comments and reviews ${byWho} count, comparing logins ignoring case${mentionsMe ? "; you are your own GitHub login (for example gh api user --jq .login)" : ""}.`,
+  };
+}
+
 /** How the Jira prompt names the assignee, e.g. "assigned to you". */
 function jiraAssignedTo(target: string | undefined): string {
   const value = (target ?? "").trim();
@@ -1873,6 +2046,41 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
       title: '"Slack <channel> <message ts>"',
       linkBack: (link: string) => `Reply "${link}" in the thread of each message ${handled}.`,
     };
+    if (fields.event === "dm_to_me") {
+      const watched = filter !== "" ? ` ${filter}` : "";
+      return {
+        ...slack,
+        watch: () =>
+          `Watch: new Slack direct messages and group DMs sent to you by anyone${watched}`,
+        search: () =>
+          "List your direct-message and group-DM conversations with your Slack tools " +
+          "(users.conversations with types im,mpim, exclude_archived true, limit 1000, following " +
+          "the cursor), then read the messages posted in each since that time, oldest first. " +
+          "Skip a conversation with no new messages. Your own messages and replies inside a " +
+          "thread don't start a new session." +
+          (only || " Every other message counts.") +
+          slackCantRead("your direct messages"),
+        details: "the sender, the conversation's channel ID, the message text and permalink",
+      };
+    }
+    if (fields.event === "mention") {
+      const watched = filter !== "" ? ` ${filter}` : "";
+      return {
+        ...slack,
+        watch: () => `Watch: new Slack messages that mention you${watched}`,
+        search: () =>
+          "Find messages that mention you with your Slack tools: search for your own handle " +
+          "(search.messages, sorted by timestamp, newest first, following the cursor only while " +
+          "the page's oldest message is still after that time). Keep only messages whose text contains " +
+          "your Slack user ID as <@ID>, posted since that time, oldest first. Skip any result in a direct " +
+          "message or group DM (an im or mpim conversation), since dm_to_me covers those. " +
+          "Messages you posted " +
+          "yourself don't start a new session." +
+          (only || " Every other message counts.") +
+          slackCantRead("messages that mention you"),
+        details: "the channel or conversation, the author, the message text and permalink",
+      };
+    }
     if (fields.event === "dm" || fields.event === "group_dm") {
       const people = slackPeople(fields.scope);
       const watched = filter !== "" ? ` ${filter}` : "";
@@ -2043,7 +2251,70 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
       title: '"Google Calendar <event ID>"',
     };
   }
+  if (source === "gmail") {
+    const named = scopeList(fields.scope)
+      .map(gmailLabelName)
+      .filter((l) => l !== "");
+    const labels = named.length > 0 ? named : ["INBOX"];
+    const where = joinAnd(
+      labels.map((l) => (l.toLowerCase() === "inbox" ? "your inbox" : `label "${l}"`)),
+    );
+    const labelQuery =
+      labels.length === 1
+        ? gmailLabelQuery(labels[0])
+        : `{${labels.map(gmailLabelQuery).join(" ")}}`;
+    const filter = describeGmailFilter(fields);
+    return {
+      watch: () => `Watch: new Gmail emails in ${where}${filter !== "" ? ` ${filter}` : ""}`,
+      search: () =>
+        `Use your Gmail tools to search for the messages in ${where} received since that time, for example users.messages.list with q set to "${labelQuery} after:<that time in Unix seconds>". A search by time can include older messages, so keep only the ones whose internalDate is since that time. Messages you sent, drafts, spam and trash don't count; you are the account your Gmail tools use. Ask only for each message's ID, thread ID, headers and labels, never its body.` +
+        (filter !== ""
+          ? ` Only emails ${filter} count. Check the conditions against each message's From, To, Cc and Subject headers yourself, ignoring case.`
+          : " Every email counts."),
+      readOrder: `The tool lists newest first: follow nextPageToken until you have read every page, then work through the results oldest first by their internalDate. If you can't read every page, ${startNone} in this run and keep the previous check time.`,
+      createdAt: "received",
+      item: "email",
+      fence: "gmail-message",
+      title: '"Gmail <message ID>"',
+      details:
+        "the email's message ID, thread ID, sender, recipients, date and subject, never its body,",
+      linkBack: (link) =>
+        `For each email ${handled}, create a draft reply in its thread with the text "${link}", and never send it.`,
+      opening: "newly received email",
+    };
+  }
   const query = compileGithubQuery(fields);
+  if (fields.event === "comment") {
+    const commenters = githubCommenters(fields);
+    const updatedQuery = `${query} updated:>=<that time>`;
+    // Creation order doesn't change mid-read, so one update second is stepped through by creation time.
+    const secondQuery = `${query} updated:<that second>..<that second>`;
+    const titlePrefix = '"GitHub <owner/repo>#<number> comments "';
+    // Comments from the noted second wait for the next run, so every comment at a title's time was read with it.
+    const handledBefore = `the time at the end of the latest such title is the newest comment already handled: drop the pull request's comments and reviews whose time is at or before it, and skip the pull request if none are left. A pending entry is never resent`;
+    return {
+      watch: () =>
+        `Watch: new comments${commenters.watch} on GitHub pull requests matching: ${query}`,
+      search: () =>
+        `Use the GitHub CLI or your GitHub tools to search for: ${updatedQuery}, oldest first by update, 100 at a time (for example gh api -X GET search/issues -f q=${shellQuote(updatedQuery)} -f sort=updated -f order=asc -f per_page=100). A new comment updates its pull request, so these are the pull requests that can have one. Don't page through the results: a pull request updated while you read moves to the end and shifts the rest back, so the next page could skip one. Instead, whenever a search returns 100, read every pull request updated in the same second as its last result, then search again for ${query} updated:><that second>, and keep going until a search returns fewer. To read one second, search for ${query} updated:<that second>..<that second>, oldest first by creation, 100 at a time (for example gh api -X GET search/issues -f q=${shellQuote(secondQuery)} -f sort=created -f order=asc -f per_page=100), and whenever that returns 100, search it again adding created:>=<the last result's creation time>, until it returns fewer. Skip pull requests you have already seen. If a search of one second returns 100 pull requests you have all seen already, more than 100 were created and updated in the same second and can't all be read: count the read as incomplete and say in your reply that conditions can narrow the search. For each pull request, read every page of its conversation comments (gh api -X GET repos/<owner>/<repo>/issues/<number>/comments -f since=<that time> -f per_page=100 --paginate), its review comments on lines of code (gh api -X GET repos/<owner>/<repo>/pulls/<number>/comments -f since=<that time> -f per_page=100 --paginate) and its reviews (gh api -X GET repos/<owner>/<repo>/pulls/<number>/reviews -f per_page=100 --paginate). A comment's time is when it was created (created_at) and a review's is when it was submitted (submitted_at). since also returns older comments edited later, so a comment counts only if its time is at or after that time. A review counts only if its time is at or after that time and it has a body, since its line comments arrive as review comments. Comments and reviews whose text ends with a "${OMNIGENT_ATTRIBUTION}" line don't count: this automation and its sessions post those.${commenters.only}`,
+      readOrder: `Read every page of the search and of each pull request's comments and reviews. A pull request with any comments that count is one commented pull request, carrying all of them; the <newest comment time> in its title is the latest of their times, in ISO 8601 UTC. Work through the commented pull requests oldest first by the earliest time among their comments that count. If you can't read them all, ${startNone} in this run and keep the previous check time.`,
+      createdAt: "commented",
+      leaveOut:
+        "Leave out comments and reviews whose time falls in the same second as the time you noted or later: more can still arrive in that second, and the next run picks them all up together.",
+      item: "commented pull request",
+      fence: "github-pull-request",
+      title: '"GitHub <owner/repo>#<number> comments <newest comment time>"',
+      details:
+        "the pull request's number, link, title and body, then each of its comments that count, oldest first: its author, whether it is a conversation comment, a review comment (with its file path and line) or a review (with its state), its link, its time, and its text",
+      linkBack: (link) => `Comment "${link}" on each pull request ${handled}.`,
+      opening: "pull request with new comments",
+      skip: shared
+        ? `For each commented pull request, look for earlier deliveries of its comments to the task session, including any on a "${DELIVERY_PENDING}" line: check your replies and your own earlier calls in this session that sent task messages, then the task messages from your session in your task session's latest items (sys_session_get_history, tail_items ${TASK_SESSION_HISTORY_ITEMS}), for titles that start with ${titlePrefix}. If there is one, ${handledBefore}.`
+        : `For each commented pull request, look for sessions you started for its comments earlier, including any on a "${DELIVERY_PENDING}" line: check the sessions your earlier replies in this session say you started, and call sys_session_list once with include_archived true, and created_by_this_session true when the tool offers it, following next_cursor through every page, for sessions whose created_by_session_id is your session ID and whose title starts with ${titlePrefix}. If the listed rows have no archived field, the runner predates include_archived and listed only active sessions, so rely on your earlier replies for archived ones. If there is one, ${handledBefore}. sys_session_get_info with no arguments returns your session ID and agent ID.`,
+      partialCheckpoint: "the previous check time",
+      watermark: true,
+    };
+  }
   if (fields.event === "review") {
     const { who, match } = githubReviewer(fields.target ?? "");
     return {
@@ -2192,7 +2463,11 @@ export function renderTriggerPrompt(
   const followsThreads = text.followsThreads === true;
   const workerPostingInstructions =
     source === "slack"
-      ? slackWorkerPostingInstructions(fields.linkBack, ctx.sessionLink)
+      ? slackWorkerPostingInstructions(
+          fields.linkBack,
+          ctx.sessionLink,
+          fields.event === "dm_to_me" || fields.event === "mention",
+        )
       : POSTING_INSTRUCTIONS;
   const pendingLines = [
     `"${DELIVERY_PENDING}"`,

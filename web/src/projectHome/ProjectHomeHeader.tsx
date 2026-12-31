@@ -20,9 +20,17 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { create } from "zustand";
 import { ProjectLandingIcon } from "@/components/ProjectIconPicker";
+import { useHeaderFit } from "@/projectHome/useHeaderFit";
 import { useProjectHomePaletteCommands } from "@/projectHome/useProjectHomePaletteCommands";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -72,6 +80,7 @@ import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
 import { ProjectHeaderChips } from "./ProjectHeaderChips";
+import { ProjectTeamChips } from "./ProjectTeamChips";
 import { projectLeadId, useProjectHeaderRead } from "./projectLead";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
@@ -173,7 +182,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const [searchParams] = useSearchParams();
   const factoryFeature = useFactoryFeature();
   const serverInfo = useServerInfo();
-  const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
+  const {
+    owner,
+    projectId: factoryProjectId,
+    betaAvailable,
+    permissionLevel,
+  } = useFactoryProject(projectName);
   // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
   const { ownerId, sharedConfig } = useProjectHeaderRead(factoryProjectId);
   const location = useLocation();
@@ -261,13 +275,20 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
       return false;
     }
   };
+  const titleRowRef = useRef<HTMLDivElement>(null);
+  const titleFit = useHeaderFit(titleRowRef);
   const canEditIcon =
     (serverInfo !== "loading" && !factoryFeature && !searchParams.has(PROJECT_ID_PARAM)) || owner;
   if (isMobile) return null;
   return (
     <div
+      ref={titleRowRef}
       data-factory-project-title={factoryProjectId !== null ? "" : undefined}
-      className={cn("flex min-w-0 items-center gap-3", factoryProjectId !== null && "flex-1")}
+      // The row, not the whole header, is what the chips and spend must fit beside the title.
+      className={cn(
+        "flex min-w-0 items-center gap-3",
+        factoryProjectId !== null && "@container/project-title flex-1",
+      )}
     >
       <ProjectLandingIcon
         projectId={projectId}
@@ -296,22 +317,42 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         onRename={renameProject}
         restoreFocus={restoreTitleFocus}
         factory={factoryProjectId !== null}
+        crowded={titleFit.crowded}
       />
-      <div
-        className={cn(
-          "flex items-center gap-2",
-          factoryProjectId !== null ? "ml-auto min-w-0 pl-3" : "shrink-0",
-        )}
-      >
-        {factoryProjectId !== null && (
-          <ProjectHeaderChips
-            targetDate={config?.target_date ?? sharedConfig?.target_date}
-            leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
-          />
-        )}
-        {factoryProjectId !== null && betaAvailable && (
-          <FactoryProjectSpend projectId={factoryProjectId} />
-        )}
+      {/* The team and spend keep their natural widths: the fit folds them rather than
+          truncating them, and only then do the date and lead chips truncate. Clipped, so what
+          still can't fit never draws over the actions. Shrinks far ahead of the title, except in
+          a crowded row, where the title gives way first. The padding keeps focus rings. */}
+      {factoryProjectId !== null && (
+        <>
+          {/* The free space the meta could still take, measured to decide when to fold. */}
+          <div aria-hidden data-fit-slack className="-ml-3 min-w-0 grow-[1000] basis-0" />
+          <div
+            data-testid="project-header-meta"
+            data-fit-squeeze
+            className={cn(
+              "flex min-w-0 items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3",
+              titleFit.crowded ? "shrink" : "shrink-[1000]",
+            )}
+          >
+            <ProjectHeaderChips
+              targetDate={config?.target_date ?? sharedConfig?.target_date}
+              leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
+              collapsed={titleFit.crowded}
+            />
+            <ProjectTeamChips
+              projectId={factoryProjectId}
+              canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+              folded={titleFit.teamFolded}
+            />
+            {betaAvailable && (
+              <FactoryProjectSpend projectId={factoryProjectId} short={titleFit.spendShort} />
+            )}
+          </div>
+        </>
+      )}
+      {/* Outside the Factory branch, so an open menu or dialog survives the Factory lookup. */}
+      <div className="flex shrink-0 items-center gap-2">
         <ProjectHomeActions projectName={projectName} />
       </div>
     </div>
@@ -321,17 +362,36 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
 /** The phone page's own title row, as Tasks and Automations have, with its labeled create action. */
 export function ProjectPhoneHeading({ projectName: routeName }: { projectName: string }) {
   const { projectName } = useProjectHomeConfig(routeName);
-  const { projectId, pending, canCreateSession } = useFactoryProject(projectName);
+  const { projectId, pending, canCreateSession, owner, permissionLevel } =
+    useFactoryProject(projectName);
+  const teamRowRef = useRef<HTMLDivElement>(null);
+  const teamFit = useHeaderFit(teamRowRef);
   return (
-    <div className="flex shrink-0 items-start justify-between gap-4 px-4 pb-3">
-      <h1 className="line-clamp-3 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
-      {/* A Factory project creates tickets, from its own menu; until it's known, offer neither. */}
-      {projectId === null && !pending && (
-        <ProjectNewSessionButton
-          projectName={projectName}
-          canCreateSession={canCreateSession}
-          className="h-11 shrink-0"
-        />
+    <div className="flex shrink-0 flex-col gap-2 px-4 pb-3">
+      <div className="flex items-start justify-between gap-4">
+        <h1 className="line-clamp-3 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
+        {/* A Factory project creates tickets, from its own menu; until it's known, offer neither. */}
+        {projectId === null && !pending && (
+          <ProjectNewSessionButton
+            projectName={projectName}
+            canCreateSession={canCreateSession}
+            className="h-11 shrink-0"
+          />
+        )}
+      </div>
+      {projectId !== null && (
+        <div
+          ref={teamRowRef}
+          data-fit-squeeze
+          className="flex min-w-0 items-center overflow-x-clip"
+        >
+          <ProjectTeamChips
+            projectId={projectId}
+            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+            folded={teamFit.teamFolded}
+          />
+          <div aria-hidden data-fit-slack className="min-w-0 grow basis-0" />
+        </div>
       )}
     </div>
   );
@@ -346,6 +406,7 @@ function ProjectHomeName({
   onRename,
   restoreFocus,
   factory,
+  crowded = false,
 }: {
   projectName: string;
   canRename: boolean;
@@ -356,6 +417,8 @@ function ProjectHomeName({
   restoreFocus: { current: boolean };
   /** A wide Factory header keeps a readable title beside its actions. */
   factory: boolean;
+  /** The header's parts can't fit even folded, so the title gives way first. */
+  crowded?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [savedName, setSavedName] = useState(projectName);
@@ -372,8 +435,19 @@ function ProjectHomeName({
     if (await onRename(savedName, newName)) setSavedName(newName);
   };
   return (
-    <div className={cn("min-w-0 flex-1", factory && "min-w-16 @3xl/project-header:min-w-24")}>
-      <h1 title={savedName} className="min-w-0 truncate text-xl font-medium text-foreground">
+    <div
+      className={cn(
+        "min-w-0 flex-1",
+        // A board's title keeps its full width: the chips and spend beside it give way first.
+        factory && "min-w-16 flex-auto @3xl/project-header:min-w-24",
+        factory && crowded && "shrink-[1000]",
+      )}
+    >
+      <h1
+        title={savedName}
+        data-fit-squeeze
+        className="min-w-0 truncate text-xl font-medium text-foreground"
+      >
         {canRename && editing ? (
           <InlineRenameInput
             initialValue={draftName}
@@ -396,6 +470,7 @@ function ProjectHomeName({
               titleButton.current = button;
             }}
             type="button"
+            data-fit-squeeze
             disabled={renaming}
             onClick={() => {
               setEditing(true);
@@ -491,7 +566,7 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
       {projectId !== null && (
         <>
           {/* Phones keep their compact Lead control. */}
-          {boardOpen && isMobile && (
+          {isMobile && (
             <ProjectLeadButton
               projectId={projectId}
               plain={isPhone}
@@ -548,7 +623,7 @@ function FactoryHeaderBoardActions({
               aria-expanded={open}
               aria-controls={open ? "project-session-panel" : undefined}
               className="w-7 min-w-0 px-0 xl:@3xl/project-header:w-auto xl:@3xl/project-header:max-w-56 xl:@3xl/project-header:px-2.5"
-              aria-label={`Chat with ${lead.name}`}
+              aria-label="Chat"
               onClick={() => {
                 if (open) {
                   closeComposer();
@@ -566,7 +641,7 @@ function FactoryHeaderBoardActions({
               <span className="hidden truncate xl:@3xl/project-header:block">Chat</span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">Chat with {lead.name}</TooltipContent>
+          <TooltipContent side="bottom">Chat</TooltipContent>
         </Tooltip>
       )}
       {canEdit && <FactoryProjectActions projectId={projectId} onNewTicket={closeComposer} />}
@@ -731,6 +806,15 @@ function ProjectHomeActionsMenu({
       : null;
   const [sharing, setSharing] = useState<string | null>(null);
   if (sharing !== null && sharing !== shareProjectId) setSharing(null);
+  // A session's Project Share link opens this dialog, and is consumed only once it can.
+  const shareRequested = searchParams.get("share") === "open";
+  useEffect(() => {
+    if (!shareRequested || shareProjectId === null) return;
+    setSharing(shareProjectId);
+    const next = new URLSearchParams(searchParams);
+    next.delete("share");
+    replaceSearchParams(next);
+  }, [shareRequested, shareProjectId, searchParams, replaceSearchParams]);
   // Set as the menu closes, so its focus return doesn't pull focus out of the dialog.
   const opening = useRef<
     "stages" | "mandate" | "share" | "homeSpace" | "tool" | "connections" | null
@@ -1104,6 +1188,8 @@ export function useProjectTicketSearchNavigation() {
     if (query.trim() !== "" && ["home", "rules"].includes(searchParams.get("tab") ?? "")) {
       const next = new URLSearchParams(searchParams);
       next.delete("tab");
+      // The view's chat stays with that view; the Board brings back its own.
+      next.delete(PROJECT_PANEL_SESSION_PARAM);
       replaceSearchParams(next);
     }
   };

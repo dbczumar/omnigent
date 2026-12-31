@@ -30,12 +30,23 @@ from omnigent.debug_logging import add_audit_attrs
 from omnigent.entities import Conversation
 from omnigent.errors import ElicitationDeclinedError, ErrorCode, OmnigentError
 from omnigent.harnesses.codex_native.elicitation import codex_elicitation_id
+from omnigent.native.elicitation_reattach import RESOLVED_ELSEWHERE_HEADER
 from omnigent.native.native_coding_agents import (
     native_coding_agent_for_harness,
     native_coding_agent_for_wrapper_label,
 )
 from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
+from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_ASK_MESSAGE,
+    INLINE_JOB_MESSAGE,
+    allow_window,
+    asks_after_refusal,
+    inline_job_check,
+    record_inline_job_verdict,
+    writes_files,
+)
+from omnigent.omni_agents.inline_jobs import REFUSED as INLINE_JOB_REFUSED
 from omnigent.pi_extension_ui import timeout_seconds, to_elicitation_params, to_ui_response
 from omnigent.policies.types import EvaluationContext, PolicyResult
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RunnerRouter, routing_host_session
@@ -66,6 +77,7 @@ from omnigent.server._elicitation_registry import (
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
 )
+from omnigent.server.activity_measures import observe_inline_job_guard
 from omnigent.server.auth import (
     LEVEL_EDIT,
     LEVEL_READ,
@@ -101,6 +113,7 @@ from omnigent.server.routes._sessions.common import (
 )
 from omnigent.server.routes._sessions.helpers import (
     CWD_PLACED_TOOLS,
+    USER_DECLINED_TOOL_CALL_MESSAGE,
     _allow_all_edits_eligible,
     _allow_auto_mode_eligible,
     _allow_remember_eligible,
@@ -116,6 +129,7 @@ from omnigent.server.routes._sessions.helpers import (
     _publish_policy_denied,
     _resolve_harness,
     _structured_ask_user_question,
+    user_declined_reason,
 )
 from omnigent.server.routes._sessions.orchestration import (
     _hold_native_ask_gate,
@@ -126,6 +140,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _spawn_native_blocked_notice_forward,
     _spawn_routing_backing,
 )
+from omnigent.server.scheduled.task_policies import mark_cost_budget_denied
 from omnigent.server.schemas import (
     ElicitationRequestParams,
 )
@@ -471,17 +486,22 @@ def _native_ask_verdict_response(
     :param result: The ASK result, for the reason and the deciding policy.
     :param engine: The engine that decided it, for Pi's ask-mode ack.
     :param approved: Whether the human accepted.
-    :param decline_reason: The reason for an explicit decline, e.g.
-        ``"Approve running Bash?"`` (``""`` uses a default); ``None`` when
-        the human didn't decline.
+    :param decline_reason: The denial text for an explicit decline, from
+        :func:`user_declined_reason`, used for a tool call only; other phases
+        keep the policy's reason. ``None`` when the human didn't decline.
     :returns: The JSON verdict response.
     """
     body: dict[str, Any]
     if decline_reason is not None:
-        body = {
-            "result": "POLICY_ACTION_DENY",
-            "reason": decline_reason or "Approval was declined.",
-        }
+        # A tool call's reason reaches the model as a hook block, so it must name the
+        # person's decision. A prompt-submit or request Reject is shown to the person, so
+        # it keeps the policy's own reason.
+        reason = (
+            decline_reason or USER_DECLINED_TOOL_CALL_MESSAGE
+            if phase == Phase.TOOL_CALL
+            else result.reason or "Approval was declined."
+        )
+        body = {"result": "POLICY_ACTION_DENY", "reason": reason}
         gate = "declined"
     elif approved:
         body = {"result": "POLICY_ACTION_ALLOW", **_pi_ask_ack(phase, engine)}
@@ -742,26 +762,51 @@ def register_hooks_routes(
             )
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
+            from omnigent.factory.worker_reads import (
+                answers_own_ticket_prompt,
+                answers_read_prompt,
+            )
             from omnigent.omni_agents.unprompted import (
-                front_lead_runs_unprompted,
+                UNATTENDED_RUN_REFUSAL,
+                front_lead_prompt_answer,
                 is_read_only_factory_lookup,
             )
 
-            if is_read_only_factory_lookup(tool_name) or await asyncio.to_thread(
-                front_lead_runs_unprompted, factory, conv, tool_name
+            answer = (
+                "allow"
+                if is_read_only_factory_lookup(tool_name)
+                else await asyncio.to_thread(front_lead_prompt_answer, factory, conv, tool_name)
+            )
+            if answer is None and (
+                await asyncio.to_thread(answers_read_prompt, factory, conv, tool_name, tool_input)
+                or await asyncio.to_thread(
+                    answers_own_ticket_prompt, factory, conv, tool_name, tool_input
+                )
             ):
+                answer = "allow"
+            if answer is not None:
+                decision: dict[str, Any] = {"behavior": answer}
+                if answer == "deny":
+                    decision["message"] = UNATTENDED_RUN_REFUSAL
                 return Response(
                     content=json.dumps(
                         {
                             "hookSpecificOutput": {
                                 "hookEventName": "PermissionRequest",
-                                "decision": {"behavior": "allow"},
+                                "decision": decision,
                             }
                         }
                     ),
                     media_type="application/json",
                 )
 
+        failure_watch = getattr(request.app.state, "failure_watch", None)
+        if failure_watch is not None and conv.project_id:
+            from omnigent.db.db_models import current_workspace_id
+
+            # A person must answer it, and the watch's rotation may not reach this board
+            # for many minutes, so its next pass looks here first.
+            failure_watch.note_prompt(current_workspace_id(), conv.project_id)
         try:
             preview_str = json.dumps(tool_input or {}, ensure_ascii=False)
         except (TypeError, ValueError):
@@ -918,8 +963,15 @@ def register_hooks_routes(
         if result is None:
             # Disconnect or timeout. Either way Claude is no
             # longer waiting on this response; empty 2xx → Claude
-            # defers to its built-in TUI prompt (fail-ask).
-            return Response(status_code=status.HTTP_200_OK)
+            # defers to its built-in TUI prompt (fail-ask). A prompt a
+            # mirrored result settled in the TUI is flagged by header, so
+            # the hook can tell it apart without a body old hooks would parse.
+            headers = (
+                {RESOLVED_ELSEWHERE_HEADER: "1"}
+                if getattr(request.state, "elicitation_resolved_elsewhere", False)
+                else None
+            )
+            return Response(status_code=status.HTTP_200_OK, headers=headers)
 
         behavior = "allow" if result.action == "accept" else "deny"
         decision: dict[str, Any] = {"behavior": behavior}
@@ -941,6 +993,18 @@ def register_hooks_routes(
             feedback = result.content.get("feedback")
             if isinstance(feedback, str) and feedback.strip():
                 decision["message"] = feedback
+        if (
+            is_claude
+            and behavior == "deny"
+            and result.action == "decline"
+            # A plan rejection's note is the revision to make, and a cancelled question
+            # is not a declined tool call, so neither takes the decision framing.
+            and tool_name not in ("ExitPlanMode", "AskUserQuestion")
+        ):
+            # Claude Code shows this message to the model as the denial's reason. A Reject
+            # is the person's decision, so say so rather than leave a bare deny to read as a
+            # block, and keep any note they typed inside that framing.
+            decision["message"] = user_declined_reason(result.content)
         if not is_claude:
             # These bridges consume the verdict without Claude's input/permission updates.
             return Response(
@@ -1450,6 +1514,76 @@ def register_hooks_routes(
                 content=json.dumps({"result": "POLICY_ACTION_ALLOW"}),
                 media_type="application/json",
             )
+        if (
+            phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and writes_files(str(data.get("name") or ""), data.get("arguments"))
+        ):
+            verdict, turn_started = await asyncio.to_thread(
+                inline_job_check,
+                conversation_store,
+                session_id,
+                data.get("name"),
+                data.get("arguments"),
+            )
+            if verdict is not None and turn_started is not None:
+                observe_inline_job_guard(session_id, verdict, str(data.get("name")))
+                await asyncio.to_thread(
+                    record_inline_job_verdict,
+                    conversation_store,
+                    session_id,
+                    verdict,
+                    turn_started,
+                )
+            if verdict == INLINE_JOB_REFUSED:
+                return Response(
+                    content=json.dumps(
+                        {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_MESSAGE}
+                    ),
+                    media_type="application/json",
+                )
+        if (
+            phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and await asyncio.to_thread(
+                asks_after_refusal, conversation_store, session_id, data.get("name")
+            )
+        ):
+            return Response(
+                content=json.dumps(
+                    {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_ASK_MESSAGE}
+                ),
+                media_type="application/json",
+            )
+        shipping_factory = getattr(request.app.state, "factory", None)
+        command = (
+            data.get("arguments", {}).get("command")
+            if phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and data.get("name") == "Bash"
+            and isinstance(data.get("arguments"), dict)
+            else None
+        )
+        if shipping_factory is not None and isinstance(command, str) and conv.git_branch:
+            from omnigent.factory.worker_shipping import ask_for_refusal, shipping_refusal
+
+            # A worker's merge rule is a prefix fixed at launch; this holds it to the
+            # reviewed commit once its sign-offs are in.
+            refused = await asyncio.to_thread(shipping_refusal, shipping_factory, conv, command)
+            if refused is not None:
+                reason, question = refused
+                if question is not None:
+                    try:
+                        await asyncio.to_thread(ask_for_refusal, shipping_factory, conv, question)
+                    except Exception:
+                        # The refusal stands either way; only the ticket's ask is missed.
+                        _logger.warning(
+                            "Couldn't ask for session %s's refused merge", conv.id, exc_info=True
+                        )
+                return Response(
+                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": reason}),
+                    media_type="application/json",
+                )
         # A native harness calls this hook once per tool call. Keep the
         # synchronous store reads below off the event loop shared by all sessions.
         agent = await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
@@ -1520,14 +1654,21 @@ def register_hooks_routes(
 
         build_needed = await asyncio.to_thread(_classify)
         if build_needed is PolicyBuild.NONE:
-            return Response(
-                content=json.dumps(
-                    _no_policy_allow_body(
-                        _caps, session_id, policy_store, conv.root_conversation_id
-                    )
-                ),
-                media_type="application/json",
+            body = _no_policy_allow_body(
+                _caps, session_id, policy_store, conv.root_conversation_id
             )
+            window = body.get(ALLOW_CACHE_FIELD)
+            if isinstance(window, float):
+                # A reused answer is never checked again, so it must not outlast the
+                # point where a person's turn starts getting its writes refused.
+                window = await asyncio.to_thread(
+                    allow_window, conversation_store, session_id, window
+                )
+                if window > 0:
+                    body[ALLOW_CACHE_FIELD] = window
+                else:
+                    del body[ALLOW_CACHE_FIELD]
+            return Response(content=json.dumps(body), media_type="application/json")
 
         # A deployment's connection factory may fetch credentials over the network.
         # The guards call no LLM, so only the full build needs it.
@@ -1704,7 +1845,7 @@ def register_hooks_routes(
                             engine,
                             approved=verdict is not None and verdict.action == "accept",
                             decline_reason=(
-                                result.reason or ""
+                                user_declined_reason(verdict.content)
                                 if verdict is not None and verdict.action == "decline"
                                 else None
                             ),
@@ -1740,7 +1881,8 @@ def register_hooks_routes(
                                     effects=effects,
                                 )
                             except ElicitationDeclinedError as exc:
-                                approved, decline_reason = False, exc.args[0]
+                                approved = False
+                                decline_reason = user_declined_reason(exc.content)
                                 # Explicit user decline: interrupt the native
                                 # harness BEFORE returning the hook deny so the
                                 # Escape key reaches Claude Code's tmux pane first.
@@ -1832,6 +1974,11 @@ def register_hooks_routes(
         # not gated on write access.
         if result.action == PolicyAction.DENY and phase == Phase.TOOL_CALL:
             _publish_policy_denied(session_id, result.denial_reason, phase.value)
+        # An automation's run is recorded as stopped at its budget by this mark, since
+        # the agent words the stop in its own way. Gated on write access, like the
+        # marker below.
+        if not is_read_only:
+            await mark_cost_budget_denied(conversation_store, session_id, phase, result)
         # An LLM_RESPONSE DENY reaches the harness only after the assistant
         # text already streamed through the runner relay, whose terminal
         # flush would persist it as a normal assistant message. Mark the

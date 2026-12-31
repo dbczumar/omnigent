@@ -590,6 +590,21 @@ def test_list_worktrees_non_git_path_fails(tmp_path: Path) -> None:
     assert exc.value.message == f"not a git repository: {plain}"
 
 
+def test_list_worktrees_of_a_home_relative_plain_folder_is_not_the_hosts_own_repo(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's ``~/...`` folder is looked up in home, not from where the host runs."""
+    home = (tmp_path / "home").resolve()
+    (home / "omni-agents" / "triage-1a2b3c4d").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    # The host process runs inside a repository of its own.
+    monkeypatch.chdir(git_repo)
+    with pytest.raises(WorktreeError) as exc:
+        list_worktrees(repo_path="~/omni-agents/triage-1a2b3c4d")
+    assert exc.value.message.startswith("not a git repository: ")
+    assert str(home) in exc.value.message
+
+
 def test_list_worktrees_preserves_invalid_config_error(git_repo: Path) -> None:
     """A broken config is not evidence that an existing repository is non-Git."""
     (git_repo / ".git" / "config").write_text("[broken\n")

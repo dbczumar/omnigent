@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import BrowserContext, Request, Route, WebSocketRoute
 
-from tests._helpers.sidebar_baseline import WHOLE_SIDEBAR_INIT_SCRIPT
+from tests._helpers.sidebar_baseline import FIRST_VISIT_DONE_INIT_SCRIPT, WHOLE_SIDEBAR_INIT_SCRIPT
 from tests.helpers.ui_configuration import isolate_playwright_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -201,9 +201,17 @@ def _same_origin(url: str, base_url: str) -> bool:
 _APP_SHELL_EMPTY_LISTS = ("/v1/omni-agents", "/v1/omni-agents/deleted")
 
 
+#: A plain new chat asks the host for its starting model; no answer keeps the saved one.
+_CHAT_DEFAULTS_PATH = re.compile(r"/v1/hosts/[^/]+/harnesses/[^/]+/chat-defaults$")
+
+
 def _register_app_shell_defaults(contract: BrowserContract) -> None:
     for path in _APP_SHELL_EMPTY_LISTS:
         contract.json(path, {"object": "list", "data": []})
+    contract.json(_CHAT_DEFAULTS_PATH, {"model": None, "effort": None})
+    # The boot watchdog polls /health while the entry bundle is held back. A non-200
+    # answer keeps the boot screen up, which is the state these tests inspect.
+    contract.response("/health", status=503)
 
 
 @pytest.fixture
@@ -212,6 +220,8 @@ def browser_contract(
     context: BrowserContext,
     browser_base_url: str,
 ) -> Iterator[BrowserContract]:
+    if request.node.get_closest_marker("first_visit_product_default") is None:
+        context.add_init_script(FIRST_VISIT_DONE_INIT_SCRIPT)
     if request.node.get_closest_marker("sidebar_product_default") is None:
         context.add_init_script(WHOLE_SIDEBAR_INIT_SCRIPT)
     contract = BrowserContract(context=context, base_url=browser_base_url)

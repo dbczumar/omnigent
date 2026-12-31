@@ -18,20 +18,25 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from omnigent.db.beta_factory_models import BETA_FACTORY_DOC_PAYLOAD_MAX_STORED_BYTES
 from omnigent.factory.beta.store import (
     BetaCapError,
+    BetaRevisionConflictError,
     BetaStoreError,
     BetaValueTooLargeError,
     Doc,
     SqlAlchemyBetaFactoryStore,
 )
+from omnigent.factory.decisions import DECISIONS_MAX, decisions_guidance
 from omnigent.factory.identity_store import api_identity_id
 from omnigent.factory.instructions import fenced_data, inert_json, read_once_per_pass
+from omnigent.factory.memory_layout import (
+    PROJECT_DECISIONS_PREFIX,
+)
 from omnigent.factory.memory_layout import (
     PROJECT_MEMORY_ENTRY_CONVENTIONS as PROJECT_MEMORY_ENTRY_CONVENTIONS,
 )
@@ -48,7 +53,7 @@ from omnigent.factory.memory_layout import (
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.identity_store import ProjectIdentity
-    from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.runtime import FactoryRuntime, RoleMemoryGuidance
 
 _logger = logging.getLogger(__name__)
 MAX_PATH_BYTES = 512
@@ -108,7 +113,9 @@ def working_state_guidance(
         "## Saved role working state\n"
         f"The following checkpoint was saved {owner} in project memory by an earlier session "
         "or a person with Editor access. Check it against the current ticket board before "
-        "resuming. Save updated progress with Factory's memory_write tool at "
+        "resuming. Keep working state under about 7 KB because launch shows only the first part; "
+        "put stable notes in other entries. Save progress with Factory's memory_edit for "
+        "small changes, or memory_write for a rewrite, at "
         f"{path}.\n\n"
     )
     label = "ROLE_WORKING_STATE"
@@ -128,20 +135,27 @@ def working_state_guidance(
 def role_memory_guidance(
     runtime: FactoryRuntime,
     project: Project,
-    identity: ProjectIdentity,
+    identity: ProjectIdentity | None,
     ticket_id: str | None = None,
-) -> str | None:
-    """A role's checkpoint, then the project's shared memory index, read once per refresh pass.
+) -> RoleMemoryGuidance:
+    """A role's checkpoint, then the project's shared memory index and its decisions.
 
-    The index page is read first, and the checkpoint comes from it when it's there. Later
-    sessions in a pass reuse only the index, so they read their checkpoint by its key.
-    A failed read is logged and leaves out only its own block.
+    A session without a role, such as a person's chat with an agent, gets only the index.
+
+    The index and decisions are read once per refresh pass, from one page when it holds
+    all of memory. The checkpoint comes from that page when it's there; later sessions in
+    a pass reuse only the index, so they read their checkpoint by its key. A failed read
+    is logged and leaves out only its own block.
     """
+    from omnigent.factory.runtime import RoleMemoryGuidance
+
     listed: dict[str, Doc] = {}
-    index = read_once_per_pass(
+    index, decisions = read_once_per_pass(
         ("project_memory_index", project.id),
-        partial(_memory_index_or_none, runtime, project, listed),
+        partial(_shared_memory_or_none, runtime, project, listed),
     )
+    if identity is None:
+        return RoleMemoryGuidance(None, "\n\n".join(b for b in (index, decisions) if b) or None)
     try:
         state = working_state_guidance(runtime, project, identity, ticket_id, listed=listed)
     except Exception as error:  # noqa: BLE001 - A failed checkpoint must not drop the index.
@@ -152,24 +166,60 @@ def role_memory_guidance(
             type(error).__name__,
         )
         state = None
-    return "\n\n".join(block for block in (state, index) if block) or None
+    index_text = "\n\n".join(block for block in (index, decisions) if block) or None
+    return RoleMemoryGuidance(state, index_text)
 
 
-def _memory_index_or_none(
+def _decisions_or_none(runtime: FactoryRuntime, project: Project) -> str | None:
+    """The project's decisions a person settled, or ``None`` when reading them fails."""
+    memory = ProjectMemory(runtime.beta, project.id)
+    try:
+        listed = memory.list_entries(
+            MemoryList(path_prefix=PROJECT_DECISIONS_PREFIX, page_size=DECISIONS_MAX)
+        )
+        entries = [memory.read(entry["path"]) for entry in listed["entries"]]
+        return decisions_guidance([entry for entry in entries if entry is not None])
+    except Exception as error:  # noqa: BLE001 - Failed decisions must not drop the other blocks.
+        _logger.warning(
+            "Couldn't read the project decisions of project %s (%s)",
+            project.id,
+            type(error).__name__,
+        )
+        return None
+
+
+def _shared_memory_or_none(
     runtime: FactoryRuntime, project: Project, listed: dict[str, Doc]
-) -> str | None:
-    """The index from one page, whose documents are kept in *listed* for this launch."""
+) -> tuple[str | None, str | None]:
+    """The index and decisions blocks, from one page kept in *listed* for this launch.
+
+    When the page is all of memory it holds every decision too; otherwise they're read
+    on their own.
+    """
     try:
         page = runtime.beta.list_docs(project.id, "memory", limit=SCAN_PAGE)
-        listed.update((doc.key, doc) for doc in page.items)
-        return memory_index(page.items)
     except Exception as error:  # noqa: BLE001 - A failed index must not drop the checkpoint.
         _logger.warning(
             "Couldn't read the shared memory index for project %s (%s)",
             project.id,
             type(error).__name__,
         )
-        return None
+        return None, _decisions_or_none(runtime, project)
+    listed.update((doc.key, doc) for doc in page.items)
+    try:
+        index = memory_index(page.items)
+    except Exception as error:  # noqa: BLE001 - A failed index must not drop the checkpoint.
+        _logger.warning(
+            "Couldn't build the shared memory index for project %s (%s)",
+            project.id,
+            type(error).__name__,
+        )
+        index = None
+    if index is None or page.next_cursor is not None or page.unreadable:
+        return index, _decisions_or_none(runtime, project)
+    entries = [entry for entry in map(_entry, page.items) if entry is not None]
+    decided = [entry for entry in entries if in_prefix(entry["path"], PROJECT_DECISIONS_PREFIX)]
+    return index, decisions_guidance(decided[:DECISIONS_MAX])
 
 
 def memory_index(docs: Iterable[Doc]) -> str:
@@ -232,7 +282,8 @@ class MemoryWrite(BaseModel):
         description=(
             "Replacement text, at most 16,384 UTF-8 bytes. The stored payload must also fit "
             "16,383 bytes, including encryption overhead. A write that exceeds either limit "
-            "is refused and keeps the previous entry. Never save secrets."
+            "is refused and keeps the previous entry. Prefer memory_edit for small changes. "
+            "Never save secrets."
         )
     )
     source: MemorySource | None = Field(
@@ -242,6 +293,89 @@ class MemoryWrite(BaseModel):
             "with access can already see count. Ignored elsewhere."
         ),
     )
+
+
+class MemoryNotFoundError(BetaRevisionConflictError):
+    """A missing or damaged entry cannot be edited into existence."""
+
+
+class MemoryMatchError(BetaRevisionConflictError):
+    """An exact replacement cannot safely identify its target."""
+
+
+def _edit_text_bytes(text: str) -> int:
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeError as exc:
+        raise BetaStoreError("Memory text must be valid UTF-8") from exc
+    if size > MAX_TEXT_BYTES:
+        raise MemorySizeError("edit text", MAX_TEXT_BYTES)
+    return size
+
+
+class MemoryReplacement(BaseModel):
+    """One exact replacement in the text left by the preceding edits."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, revalidate_instances="always")
+    old_text: str = Field(
+        min_length=1,
+        max_length=MAX_TEXT_BYTES,
+        description=(
+            "Non-empty text to replace, at most 16,384 UTF-8 bytes. Must match the current "
+            "text exactly once when this edit is applied."
+        ),
+    )
+    new_text: str = Field(
+        max_length=MAX_TEXT_BYTES,
+        description="Replacement text, at most 16,384 UTF-8 bytes; empty deletes the match.",
+    )
+
+    @field_validator("old_text", "new_text")
+    @classmethod
+    def text_limit(cls, text: str) -> str:
+        _edit_text_bytes(text)
+        return text
+
+
+class MemoryEdit(BaseModel):
+    """Prefer memory_edit over memory_write for small changes; any failed edit refuses the call."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: str = Field(description="Memory path under /project/ or /identities/<role>/")
+    edits: list[MemoryReplacement] = Field(
+        default_factory=list,
+        max_length=20,
+        description=(
+            "Up to 20 edits applied in order. Each old_text must match the current text "
+            "exactly once. The whole call is refused if any edit fails. Prefer memory_edit "
+            "over memory_write for small changes. All old_text, new_text and append_text "
+            "together must fit 32,768 UTF-8 bytes."
+        ),
+    )
+    append_text: str | None = Field(
+        default=None,
+        max_length=MAX_TEXT_BYTES,
+        description=(
+            "Text to append after all edits, at most 16,384 UTF-8 bytes. Supply at least "
+            "one edit or append_text. The resulting entry must fit 16,384 UTF-8 bytes "
+            "and the stored payload limit, including encryption overhead. Never save secrets."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def request_limits(self) -> Self:
+        if not self.edits and self.append_text is None:
+            raise BetaStoreError("Supply at least one edit or append_text")
+        size = sum(
+            _edit_text_bytes(text)
+            for edit in self.edits
+            for text in (edit.old_text, edit.new_text)
+        )
+        if self.append_text is not None:
+            size += _edit_text_bytes(self.append_text)
+        if size > 2 * MAX_TEXT_BYTES:
+            raise MemorySizeError("edit request", 2 * MAX_TEXT_BYTES)
+        return self
 
 
 class MemoryRead(BaseModel):
@@ -316,7 +450,10 @@ def memory_key(path: str) -> str:
 
 
 def _entry(doc: Doc) -> dict[str, Any] | None:
-    payload = doc.payload
+    return _payload_entry(doc.key, doc.payload)
+
+
+def _payload_entry(key: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     if payload.get("v") != 1:
         return None
     path, text = payload.get("path"), payload.get("text")
@@ -324,11 +461,16 @@ def _entry(doc: Doc) -> dict[str, Any] | None:
         return None
     try:
         validate_path(path)
-        if memory_key(path) != doc.key or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+        if memory_key(path) != key or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             return None
     except (BetaStoreError, UnicodeError):
         return None
     entry: dict[str, Any] = {"path": path, "text": text}
+    decision = payload.get("decision")
+    if isinstance(decision, dict) and all(
+        isinstance(key, str) and isinstance(value, str) for key, value in decision.items()
+    ):
+        entry["decision"] = decision
     source = payload.get("source")
     if isinstance(source, dict) and all(
         isinstance(key, str) and (value is None or isinstance(value, str))
@@ -372,14 +514,23 @@ class ProjectMemory:
         self.project_id = project_id
 
     def write(
-        self, path: str, text: str, source: Mapping[str, str | None] | None = None
+        self,
+        path: str,
+        text: str,
+        source: Mapping[str, str | None] | None = None,
+        *,
+        decision: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Save *text* at *path*, replacing any entry there.
 
         :param source: What the entry cites and who it came from; stored with the
             text and returned by reads and listings.
+        :param decision: Set only by the server when a person settles a rule conflict.
+            Decision paths take nothing else, so no agent or person can write one as text.
         """
         validate_path(path)
+        if decision is None and in_prefix(path, PROJECT_DECISIONS_PREFIX):
+            raise BetaStoreError("Project decisions come only from a person's answer on a ticket")
         try:
             size = len(text.encode("utf-8"))
         except UnicodeError as exc:
@@ -390,6 +541,8 @@ class ProjectMemory:
             payload: dict[str, Any] = {"v": 1, "path": path, "text": text}
             if source is not None:
                 payload["source"] = dict(source)
+            if decision is not None:
+                payload["decision"] = dict(decision)
             saved = self.store.put_doc(self.project_id, "memory", memory_key(path), payload)
         except BetaValueTooLargeError as exc:
             # The stored envelope also has a limit, including encryption overhead.
@@ -399,6 +552,58 @@ class ProjectMemory:
         if not saved:
             raise BetaStoreError("Memory is unavailable for this project")
         return {key: value for key, value in payload.items() if key != "v"}
+
+    def edit(
+        self,
+        path: str,
+        edits: list[MemoryReplacement] | list[dict[str, str]],
+        append_text: str | None = None,
+    ) -> dict[str, str | int]:
+        validate_path(path)
+        options = MemoryEdit.model_validate(
+            {"path": path, "edits": edits, "append_text": append_text}
+        )
+        key = memory_key(path)
+
+        def change(current: dict[str, Any]) -> dict[str, Any] | None:
+            entry = _payload_entry(key, current)
+            if entry is None:
+                raise MemoryNotFoundError("Memory entry not found")
+            text = entry["text"]
+            for index, edit in enumerate(options.edits):
+                first = text.find(edit.old_text)
+                if first < 0:
+                    raise MemoryMatchError(f"Memory edit {index} matched nothing")
+                if text.find(edit.old_text, first + 1) >= 0:
+                    raise MemoryMatchError(f"Memory edit {index} matched more than one place")
+                text = text[:first] + edit.new_text + text[first + len(edit.old_text) :]
+            text += options.append_text or ""
+            if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+                raise MemorySizeError("text", MAX_TEXT_BYTES)
+            if text == entry["text"]:
+                return None
+            return {"v": 1, "path": path, "text": text}
+
+        try:
+            saved = self.store.update_doc(
+                self.project_id,
+                "memory",
+                key,
+                change,
+                conflict_message="Memory entry not found",
+                return_payload=True,
+            )
+        except (MemoryNotFoundError, MemoryMatchError):
+            raise
+        except BetaRevisionConflictError as exc:
+            raise MemoryNotFoundError(str(exc)) from exc
+        except BetaValueTooLargeError as exc:
+            raise MemorySizeError(
+                "stored payload", BETA_FACTORY_DOC_PAYLOAD_MAX_STORED_BYTES
+            ) from exc
+        if saved is None:
+            raise BetaStoreError("Memory is unavailable for this project")
+        return {"path": path, "bytes": len(saved["text"].encode("utf-8"))}
 
     def read(self, path: str) -> dict[str, Any] | None:
         validate_path(path)

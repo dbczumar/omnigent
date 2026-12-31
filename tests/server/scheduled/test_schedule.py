@@ -89,7 +89,7 @@ def test_trigger_header_is_only_the_first_complete_line() -> None:
 
 
 @pytest.mark.parametrize(
-    "source", ["Jira", "Slack", "GitHub", "Linear", "PagerDuty", "Google Calendar"]
+    "source", ["Jira", "Slack", "GitHub", "Linear", "PagerDuty", "Google Calendar", "Gmail"]
 )
 def test_trigger_automations_are_recognized_by_their_opening_sentence(task, source) -> None:
     from dataclasses import replace

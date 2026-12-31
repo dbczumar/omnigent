@@ -49,6 +49,18 @@ class DailyCostDelta:
     delta_usd: float
 
 
+@dataclass(frozen=True)
+class PendingInputCancellation:
+    """What :meth:`ConversationStore.cancel_pending_inputs` did to a session's saved inputs.
+
+    :param submitted: Submitted input ids that remain, now cancelled, e.g. ``["item_a1"]``.
+    :param deleted: Unsent input ids the cancel deleted, e.g. ``["item_b2"]``.
+    """
+
+    submitted: list[str]
+    deleted: list[str]
+
+
 class StartupAttemptSuperseded(Exception):
     """The failed launch no longer owns the session's startup."""
 
@@ -379,6 +391,9 @@ LOOP_TIMER_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "current"
 # Server-owned: set once another session supersedes this one (/clear, /rewind). No loop
 # arms or fires here afterwards, so one armed as its viewers moved on can't tick unseen.
 LOOP_TIMER_SUPERSEDED_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "superseded"
+# Server-owned: a repeating timer's wakes in a row that reached no runner, as
+# ``<count>:<first failed at>`` under the timer's ID.
+TIMER_WAKE_FAILURE_LABEL_PREFIX = "omnigent.timer_wake_failures."
 
 
 class LoopSessionSupersededError(Exception):
@@ -387,6 +402,12 @@ class LoopSessionSupersededError(Exception):
 
 # The run whose agent has appended real activity; copied history never sets it.
 SCHEDULED_TASK_ACTIVITY_LABEL_KEY = "omnigent.scheduled_task_activity"
+# The outcome the agent reported for a run, which its end saves as failed.
+SCHEDULED_TASK_OUTCOME_LABEL_KEY = "omnigent.scheduled_task_outcome"
+# Server-owned: the automation run whose cost budget denied one of the session's
+# calls. The agent words a budget stop in its own way, so a run is recorded as
+# stopped at its budget by this, not by its reply.
+SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY = "omnigent.scheduled_task_cost_budget_denied"
 
 # Server-owned: marks the copy an automation starts each run from (its source
 # session). The value is the task id; runs never inherit it.
@@ -644,6 +665,8 @@ _FORK_ONLY_DROPPED_LABEL_KEYS = IMPORT_PROVENANCE_LABEL_KEYS | {
     SCHEDULED_TASK_LAUNCH_LABEL_KEY,
     # Nor does the automation keep policies on a fork, or on what a fork launches.
     SCHEDULED_TASK_POLICIES_LABEL_KEY,
+    # Nor did a fork's run hit the automation's budget.
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
     # Closing seals only that child (a stopped side chat, a closed sub-agent);
     # forking it is how the user continues it as a session of its own.
     CLOSED_LABEL_KEY,
@@ -1102,6 +1125,14 @@ class ConversationStore(ABC):
         """
         raise NotImplementedError
 
+    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+        """Cancel saved inputs as :meth:`settle_pending_inputs` does with ``cancel=True``.
+
+        Also reports the unsent inputs it deleted, read in the same transaction, so an
+        input saved just before the cancel is reported if and only if it was deleted.
+        """
+        raise NotImplementedError
+
     supports_session_recovery = False
     #: Whether :meth:`replace_label_if` is atomic across concurrent writers. The default
     #: reads then writes, so only stores that override it atomically set this.
@@ -1143,6 +1174,10 @@ class ConversationStore(ABC):
     ) -> list[str]:
         """Page the sessions assigned to a host, including not-yet-launched sessions."""
         return []
+
+    def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:  # noqa: ARG002
+        """Count each host's running or waiting sessions; a store without them reports none."""
+        return {}
 
     def list_host_startup_work_page(
         self,
@@ -1704,6 +1739,17 @@ class ConversationStore(ABC):
         :returns: The item, or ``None``.
         """
         ...
+
+    def get_items(
+        self, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], ConversationItem]:
+        """Fetch many persisted items by (conversation id, item id); absent ones are left out.
+
+        :param refs: Pairs such as ``[("conv_abc123", "item_1")]``.
+        :returns: Each found item under its pair.
+        """
+        found = {ref: self.get_item(*ref) for ref in dict.fromkeys(refs)}
+        return {ref: item for ref, item in found.items() if item is not None}
 
     def factory_delivery_saved(
         self, conversation_id: str, item_id: str, *, candidate: NewConversationItem | None = None

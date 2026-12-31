@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -13,15 +14,29 @@ import httpx
 import pytest
 
 from omnigent.db.utils import generate_agent_id
-from omnigent.entities import ConversationItem, MessageData, NewConversationItem
+from omnigent.entities import (
+    ConversationItem,
+    FunctionCallData,
+    FunctionCallOutputData,
+    MessageData,
+    NewConversationItem,
+)
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.host.frames import (
     HARNESS_NOT_CONFIGURED_ERROR_CODE,
     HostLaunchRunnerFrame,
     decode_host_frame,
 )
+from omnigent.host.host_load import HostLoad
 from omnigent.runner.identity import token_bound_runner_id
-from omnigent.server.host_session_recovery import HostSessionRecoverer, record_turn
+from omnigent.runtime import pending_elicitations
+from omnigent.server import host_session_recovery, session_live_state
+from omnigent.server.host_session_recovery import (
+    HostSessionRecoverer,
+    record_turn,
+    unanswered_questions,
+    with_reask,
+)
 from omnigent.server.managed_hosts import ManagedSandboxConfig, ManagedSandboxDeployment
 from omnigent.server.routes._sessions.helpers import _launch_runner_on_host_impl
 from omnigent.server.startup_inputs import ManagedStartupInputs
@@ -31,7 +46,7 @@ from omnigent.session_recovery import (
     RECOVERY_PROMPT,
 )
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
-from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID
+from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID, RUNNER_LIVENESS_TTL_S
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, CLOSED_LABEL_VALUE
 
@@ -226,6 +241,112 @@ async def test_host_recovery_claim_is_shared_between_replicas(
     )
     await service.recover(recovery.connection, ["new"])
     recovery.initializer.initialize.assert_awaited_once()
+
+
+def question_call(
+    store: SqlAlchemyConversationStore, session_id: str, *, answered: bool = False
+) -> None:
+    questions = [{"question": "Which color?", "header": "Color", "options": []}]
+    items = [
+        NewConversationItem(
+            response_id="turn-1",
+            type="function_call",
+            data=FunctionCallData(
+                agent="claude",
+                name="AskUserQuestion",
+                arguments=json.dumps({"questions": questions}),
+                call_id="call_q",
+            ),
+        )
+    ]
+    if answered:
+        items.append(
+            NewConversationItem(
+                response_id="turn-1",
+                type="function_call_output",
+                data=FunctionCallOutputData(call_id="call_q", output="Red"),
+            )
+        )
+    store.append(session_id, items)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_on_an_unanswered_question_is_told_to_ask_it_again(
+    recovery: Any,
+) -> None:
+    question_call(recovery.store, recovery.conv.id)
+    await recovery.service.recover(recovery.connection, [])
+    recovery.initializer.initialize.assert_awaited_once()
+    assert recovery.initializer.initialize.call_args.kwargs["recovery_prompt"] == with_reask(
+        RECOVERY_PROMPT, ["Which color?"]
+    )
+
+
+@pytest.fixture
+def live_state(recovery: Any) -> Any:
+    session_live_state.configure(recovery.store)
+    yield recovery
+    session_live_state.submit("test barrier", lambda: None).result(timeout=10)
+    session_live_state.configure(None)
+    pending_elicitations.reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["waiting", "running"])
+async def test_a_card_its_dead_runner_left_behind_does_not_block_recovery(
+    live_state: Any, status: str
+) -> None:
+    # As left by a server that restarted before its deferred card clear ran.
+    store, session_id = live_state.store, live_state.conv.id
+    question_call(store, session_id)
+    store.set_pending_elicitation_count(session_id, 1)
+    store.set_session_live_status(session_id, status)
+    live_state.clock[0] += RUNNER_LIVENESS_TTL_S + 1
+    await live_state.service.recover(live_state.connection, [])
+    live_state.initializer.initialize.assert_awaited_once()
+    assert live_state.initializer.initialize.call_args.kwargs["recovery_prompt"] == with_reask(
+        RECOVERY_PROMPT, ["Which color?"]
+    )
+    assert not store.get_conversation(session_id).pending_elicitation_count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["this_server", "live_runner", "online_runner", "closed"])
+async def test_a_card_that_can_still_be_answered_keeps_the_session_waiting(
+    live_state: Any, holder: str
+) -> None:
+    store, session_id = live_state.store, live_state.conv.id
+    store.set_pending_elicitation_count(session_id, 1)
+    store.set_session_live_status(session_id, "waiting")
+    live_runners = []
+    if holder == "this_server":
+        pending_elicitations.record_publish(
+            session_id, {"type": "response.elicitation_request", "elicitation_id": "card"}
+        )
+    elif holder == "live_runner":
+        live_runners = ["old"]
+    elif holder == "online_runner":
+        live_state.online.add("old")
+    else:
+        store.set_labels(session_id, {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE})
+    live_state.clock[0] += RUNNER_LIVENESS_TTL_S + 1
+    await live_state.service.recover(live_state.connection, live_runners)
+    live_state.initializer.initialize.assert_not_awaited()
+    conv = store.get_conversation(session_id)
+    assert conv.pending_elicitation_count == 1
+    assert conv.live_status == "waiting"
+
+
+@pytest.mark.parametrize("case", ["answered", "before_last_user_message", "none"])
+def test_only_the_current_turns_open_question_is_asked_again(recovery: Any, case: str) -> None:
+    store, session_id = recovery.store, recovery.conv.id
+    if case == "answered":
+        question_call(store, session_id, answered=True)
+    elif case == "before_last_user_message":
+        question_call(store, session_id)
+        user_input(store, session_id, "Never mind, do something else")
+    assert unanswered_questions(store, session_id) == []
+    assert with_reask(RECOVERY_PROMPT, []) == RECOVERY_PROMPT
 
 
 @pytest.mark.asyncio
@@ -740,7 +861,8 @@ async def test_opt_out_then_reenable_does_not_revive_old_episode(recovery: Any) 
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-@pytest.mark.parametrize("input_kind", ["echo", "new-turn", "authored"])
+# A person's web send mirrored back is still the turn's echo.
+@pytest.mark.parametrize("input_kind", ["echo", "person-echo", "new-turn", "authored"])
 def test_native_input_echo_preserves_turn_evidence(
     recovery: Any, stopped: bool, input_kind: str
 ) -> None:
@@ -758,11 +880,13 @@ def test_native_input_echo_preserves_turn_evidence(
                     role="user",
                     content=[{"type": "input_text", "text": "Continue the task"}],
                     user_authored=input_kind == "authored",
+                    sent_by_person=input_kind == "person-echo",
                 ),
             )
         ],
     )
-    assert store.get_session_recovery(conv.id) == (before if input_kind == "echo" else None)
+    kept = input_kind in {"echo", "person-echo"}
+    assert store.get_session_recovery(conv.id) == (before if kept else None)
 
 
 def test_delayed_terminal_cannot_close_a_new_turn(recovery: Any) -> None:
@@ -1220,3 +1344,107 @@ async def test_refused_launch_fails_the_queued_input_and_is_not_retried(recovery
         assert restarted.submitted == []
     finally:
         await restarted.inputs.shutdown()
+
+
+def _overloaded(connection: Any, load1: float, *, at: float | None = None) -> None:
+    import time
+
+    connection.host_load = HostLoad(load1=load1, cpu_count=8)
+    connection.host_load_at = time.time() if at is None else at
+
+
+@pytest.mark.asyncio
+async def test_a_resume_waits_while_its_host_is_overloaded(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart's resumes would pile onto a saturated host, so each waits for headroom."""
+    _overloaded(recovery.connection, 40.0)
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        assert recovery.launch.await_count == 0
+        _overloaded(recovery.connection, 8.0)
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
+    await recovery.service.recover(recovery.connection, [])
+    assert pauses == [host_session_recovery.RECOVERY_LOAD_POLL_S]
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_stays_hot_only_delays_its_resumes(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
+    await recovery.service.recover(recovery.connection, [])
+    assert sum(pauses) == host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_load_wait_is_capped_and_spent_budget_never_waits_again(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    sleep = AsyncMock()
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
+    cap = host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
+    assert await recovery.service._wait_for_load_headroom(recovery.connection, cap) == 0.0
+    assert sleep.await_count == int(cap / host_session_recovery.RECOVERY_LOAD_POLL_S)
+    assert await recovery.service._wait_for_load_headroom(recovery.connection, 0.0) == 0.0
+    assert sleep.await_count == int(cap / host_session_recovery.RECOVERY_LOAD_POLL_S)
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_resume_rereads_the_session_after_the_wait(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Input sent while a resume waits on load wins: the resume starts over from fresh reads."""
+    _overloaded(recovery.connection, 40.0)
+
+    async def pause(_seconds: float) -> None:
+        user_input(recovery.store, recovery.conv.id)
+        _overloaded(recovery.connection, 8.0)
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
+    await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()
+    recovery.initializer.initialize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "unknown", "under_the_line"])
+async def test_a_resume_does_not_wait_without_a_fresh_overload(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    if case == "stale":
+        _overloaded(recovery.connection, 40.0, at=1.0)
+    elif case == "under_the_line":
+        _overloaded(recovery.connection, 15.9)
+    sleep = AsyncMock()
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
+    await recovery.service.recover(recovery.connection, [])
+    sleep.assert_not_awaited()
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_connection_ends_the_load_wait(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    service = recovery.service
+
+    async def pause(_seconds: float) -> None:
+        service.hosts.get = lambda _: object()
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
+    await service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()

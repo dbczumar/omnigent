@@ -9,7 +9,7 @@
 import type * as TerminalSessionModule from "./TerminalSession";
 import type * as TerminalsModule from "@/lib/terminals";
 
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, act, useMemo, useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +39,7 @@ import {
   writeTerminalClipboardPreference,
 } from "@/lib/terminalClipboardPreferences";
 import type { ConnectionState } from "./TerminalSession";
+import type { TerminalFilePathLinks } from "./TerminalLinkProvider";
 import {
   TerminalView,
   RECONNECT_BACKOFF_MS,
@@ -100,12 +101,15 @@ const terminalSessionMock = vi.hoisted(() => ({
     adaptCodexPalette: boolean;
     onClipboardRequest?: (text: string, copyEvent?: ClipboardEvent) => void;
     onFileLink?: (uri: string) => boolean;
+    filePathLinks?: TerminalFilePathLinks;
     onState: (state: ConnectionState) => void;
     onActivity?: () => void;
     onInput?: () => void;
     dispose: ReturnType<typeof vi.fn>;
     setTheme: ReturnType<typeof vi.fn>;
     setClipboardEnabled: ReturnType<typeof vi.fn>;
+    setInputEnabled: ReturnType<typeof vi.fn>;
+    setInputLabel: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
     pasteCommand: ReturnType<typeof vi.fn>;
     sendTouchKey: ReturnType<typeof vi.fn>;
@@ -124,6 +128,8 @@ vi.mock("./TerminalSession", async (importOriginal) => ({
     dispose = vi.fn();
     setTheme = vi.fn();
     setClipboardEnabled = vi.fn();
+    setInputEnabled = vi.fn();
+    setInputLabel = vi.fn();
     focus = vi.fn();
     pasteCommand = vi.fn((_text: string, onResult: (error: string | null) => void) => {
       onResult(null);
@@ -153,6 +159,8 @@ vi.mock("./TerminalSession", async (importOriginal) => ({
       focusOnConnect = true,
       adaptCodexPalette = false,
       onFileLink?: (uri: string) => boolean,
+      _surfaceColors?: unknown,
+      filePathLinks?: TerminalFilePathLinks,
     ) {
       terminalSessionMock.instances.push({
         url,
@@ -162,12 +170,15 @@ vi.mock("./TerminalSession", async (importOriginal) => ({
         adaptCodexPalette,
         onClipboardRequest,
         onFileLink,
+        filePathLinks,
         onState,
         onActivity,
         onInput,
         dispose: this.dispose,
         setTheme: this.setTheme,
         setClipboardEnabled: this.setClipboardEnabled,
+        setInputEnabled: this.setInputEnabled,
+        setInputLabel: this.setInputLabel,
         focus: this.focus,
         pasteCommand: this.pasteCommand,
         sendTouchKey: this.sendTouchKey,
@@ -480,6 +491,41 @@ describe("control-mode terminal", () => {
     ).toBe(true);
     expect(openFile).toHaveBeenCalledWith("src/app.ts", { line: 42, endLine: 50 });
   });
+
+  it("links a printed path once the session's files confirm it, and opens it", async () => {
+    const client = new QueryClient();
+    client.setQueryData(["workspace-dir-listing", "conv_abc", "src"], {
+      files: [
+        { path: "src/app.ts", type: "file" },
+        { path: "src/lib", type: "directory" },
+      ],
+      truncated: false,
+    });
+    const openFile = vi.fn();
+    render(
+      <QueryClientProvider client={client}>
+        <FileViewerHarness openFile={openFile} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    const links = terminalSessionMock.instances[0].filePathLinks!;
+
+    const target = await links.resolve("/home/u/ws/src/app.ts:42");
+    expect(target).toEqual({ path: "src/app.ts", line: 42 });
+    expect(await links.resolve("src/missing.ts")).toBeNull();
+    expect(await links.resolve("src/lib")).toBeNull();
+    expect(await links.resolve("/etc/hosts")).toBeNull();
+
+    links.open(target!);
+    expect(openFile).toHaveBeenCalledWith("src/app.ts", { line: 42 });
+  });
+
+  it("leaves printed paths plain without a query client", async () => {
+    render(<FileViewerHarness openFile={vi.fn()} />);
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+
+    expect(await terminalSessionMock.instances[0].filePathLinks!.resolve("src/app.ts")).toBeNull();
+  });
 });
 
 describe("terminal clipboard", () => {
@@ -764,6 +810,36 @@ describe("terminal clipboard", () => {
       }
     },
   );
+
+  it("keeps a hidden terminal inert and its input off until it is shown", async () => {
+    const view = render(
+      <TerminalView sessionId="conv_abc" terminalId="terminal_claude_main" active={false} />,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    const [inst] = terminalSessionMock.instances;
+    expect(screen.getByTestId("terminal-view")).toHaveAttribute("inert");
+    expect(inst.setInputEnabled).toHaveBeenLastCalledWith(false);
+    expect(inst.setInputLabel).toHaveBeenCalledWith("Terminal input: claude main");
+
+    view.rerender(<TerminalView sessionId="conv_abc" terminalId="terminal_claude_main" />);
+    expect(screen.getByTestId("terminal-view")).not.toHaveAttribute("inert");
+    expect(inst.setInputEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps a grid's unselected cell usable: on screen, though not shown", async () => {
+    render(
+      <TerminalView
+        sessionId="conv_abc"
+        terminalId="terminal_claude_main"
+        active={false}
+        shown={false}
+        takesDrops
+      />,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    expect(screen.getByTestId("terminal-view")).not.toHaveAttribute("inert");
+    expect(terminalSessionMock.instances[0].setInputEnabled).toHaveBeenLastCalledWith(true);
+  });
 
   it("does not copy selections from an inactive terminal", async () => {
     writeTerminalClipboardPreference("allow");

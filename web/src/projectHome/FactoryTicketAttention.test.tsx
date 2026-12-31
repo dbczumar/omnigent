@@ -446,6 +446,35 @@ it.each([
   expect(detail).toHaveTextContent("The rest of this question hasn’t loaded here.");
 });
 
+// The server keeps a whole question now, so a long one folds at a word for display only.
+it("folds a long whole question at a word and shows all of it behind Show more", () => {
+  const question_ = "Should I stash the unpushed work and rebase onto a fresh worktree?";
+  const stored =
+    "Context: " + "the two local checkouts each have unpushed commits. ".repeat(12) + question_;
+  expect(Array.from(stored).length).toBeGreaterThan(600);
+  renderAsk({ ...question, question: stored }, stored);
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  expect(detail).not.toHaveTextContent(question_);
+  // Folded on a whole word, not mid-word.
+  expect(detail).toHaveTextContent(/the two local…Show more/);
+  const showMore = within(detail).getByRole("button", { name: "Show more" });
+  // A phone's touch floor: each control is drawn at least 44px tall.
+  for (const name of ["Show more", "Reply", "See the full ask"]) {
+    expect(within(detail).getByRole("button", { name })).toHaveClass("max-md:min-h-11");
+  }
+  fireEvent.click(showMore);
+  expect(detail).toHaveTextContent(question_);
+  expect(detail).not.toHaveTextContent("hasn’t loaded");
+});
+
+it("folds a long question without spaces where it is, not back to its first word", () => {
+  const stored = "Context: " + "要不要先变基".repeat(120) + "？";
+  renderAsk({ ...question, question: stored }, stored);
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  expect(detail).toHaveTextContent(/Context: 要不要先变基要不要/);
+  expect(detail).toHaveTextContent(/…Show more/);
+});
+
 // Structured buttons leave authored choice lines readable when a cut ask expands.
 const emptyStemAsk = `Reply with A or B.\nA. Compact\nB. ${"Spacious ".repeat(60)}Tail retained only in the full comment.`;
 it.each([
@@ -610,6 +639,52 @@ it.each([
   expect(within(detail).getByRole("button", { name: "Reply" })).toBeInTheDocument();
 });
 
+it.each([
+  ["question", "Question for you"],
+  ["risk-ok", "Your approval is needed"],
+])("reads the viewer's own mention in a %s ask as Needs you does", async (reason, title) => {
+  const stored = `@${VIEWER} The review is in. CI failed after @${VIEWER} reverted the flag.`;
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, reason, question: stored }}
+          askText={`${stored}\nThe log is attached, @${VIEWER}.`}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const detail = screen.getByRole("region", { name: title });
+  expect(detail).toHaveTextContent("The review is in. CI failed after you reverted the flag.");
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+  // The whole comment behind Show more reads the same way.
+  fireEvent.click(within(detail).getByRole("button", { name: "Show more" }));
+  expect(detail).toHaveTextContent("The log is attached, you.");
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+});
+
+it("folds a cut question after the viewer's mention is dropped", () => {
+  const body = "Pick a layout. ".repeat(40).trim();
+  const stored = `@${VIEWER} ${body}`.slice(0, 500);
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, options: [], question: stored }}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  const shown = stored.slice(`@${VIEWER} `.length);
+  expect(detail).toHaveTextContent(`${shown[0]!.toUpperCase()}${shown.slice(1).trimEnd()}…`);
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+  fireEvent.click(within(detail).getByRole("button", { name: "Show more" }));
+  expect(detail).toHaveTextContent("The rest of this question hasn’t loaded here.");
+});
+
 it("renders structured choices even when the question lists different choices", async () => {
   const post = vi.fn(async () => ({}));
   render(
@@ -636,4 +711,20 @@ it("renders structured choices even when the question lists different choices", 
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith("Decision: Keep current", expect.anything()),
   );
+});
+
+it("starts the when-line with the time when no one is named", () => {
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, raised_by_user_id: null, raised_at: Date.now() / 1000 }}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const line = screen.getByTestId("factory-ticket-decision").querySelector("p.text-xs");
+  expect(line?.textContent?.trim()).not.toMatch(/^·/);
+  expect(line?.textContent?.trim()).not.toBe("");
 });

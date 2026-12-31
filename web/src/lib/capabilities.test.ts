@@ -496,6 +496,34 @@ describe("resolveServerInfo after a failed read", () => {
     expect(getCachedServerInfo()).not.toBe(BOOT_FALLBACK_SERVER_INFO);
   });
 
+  it("gives up on a hung boot read and retries until the server answers", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    // The first read never answers, as one sent to a pod that rolled away mid-request.
+    fetchMock
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+          }),
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ features: { workflows: true } }));
+    const { BOOT_FALLBACK_SERVER_INFO, getCachedServerInfo, isFeatureEnabled, resolveServerInfo } =
+      await import("./capabilities");
+    let settled: unknown = "pending";
+    void resolveServerInfo().then((answer) => (settled = answer));
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settled).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(BOOT_FALLBACK_SERVER_INFO);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const recovered = getCachedServerInfo();
+    expect(recovered).not.toBe(BOOT_FALLBACK_SERVER_INFO);
+    expect(isFeatureEnabled(recovered!, "workflows")).toBe(true);
+  });
+
   it("does not retry an answer a retry can't change", async () => {
     fetchMock.mockResolvedValue(mockErrorResponse(404));
     const { BOOT_FALLBACK_SERVER_INFO, resolveServerInfo } = await import("./capabilities");
@@ -595,6 +623,55 @@ it.each([
   [{ sharing_mode: "on" }, false],
 ])("parses session_leave_enabled fail closed for %j", async (body, expected) => {
   expect((await probe(body)).session_leave_enabled).toBe(expected);
+});
+
+describe("resolveServerInfo user_directory_available", () => {
+  // Only an explicit false rules Members out. A server that predates the field
+  // omits it, and Members then follows the usual admin and single-user rules.
+  it.each([
+    [true, true, true],
+    [false, false, false],
+    [undefined, undefined, true],
+    ["false", undefined, true],
+  ] as const)("reads %j as %j, so Members can load: %j", async (advertised, decoded, available) => {
+    const resolved = await probe({
+      sharing_mode: "on",
+      ...(advertised === undefined ? {} : { user_directory_available: advertised }),
+    });
+    const { userDirectoryAvailable } = await import("./capabilities");
+    expect(resolved.user_directory_available).toBe(decoded);
+    expect(userDirectoryAvailable(resolved)).toBe(available);
+  });
+
+  it("leaves Members to the usual rules while the probe loads", async () => {
+    const { userDirectoryAvailable } = await import("./capabilities");
+    expect(userDirectoryAvailable("loading")).toBe(true);
+  });
+});
+
+describe("resolveServerInfo sharing_settings_editable", () => {
+  // Only an explicit false rules the Sharing page out. A server that predates
+  // the field omits it, and Sharing then follows the usual admin and
+  // single-user rules.
+  it.each([
+    [true, true, true],
+    [false, false, false],
+    [undefined, undefined, true],
+    ["false", undefined, true],
+  ] as const)("reads %j as %j, so Sharing can load: %j", async (advertised, decoded, available) => {
+    const resolved = await probe({
+      sharing_mode: "on",
+      ...(advertised === undefined ? {} : { sharing_settings_editable: advertised }),
+    });
+    const { sharingSettingsAvailable } = await import("./capabilities");
+    expect(resolved.sharing_settings_editable).toBe(decoded);
+    expect(sharingSettingsAvailable(resolved)).toBe(available);
+  });
+
+  it("leaves Sharing to the usual rules while the probe loads", async () => {
+    const { sharingSettingsAvailable } = await import("./capabilities");
+    expect(sharingSettingsAvailable("loading")).toBe(true);
+  });
 });
 
 describe("resolveServerInfo scheduled_task_session_modes", () => {

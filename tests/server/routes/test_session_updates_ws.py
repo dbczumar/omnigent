@@ -1563,6 +1563,48 @@ def test_projects_changed_event_forwards_to_client(
         assert frame["type"] == "projects_changed"
 
 
+def test_automations_changed_event_forwards_to_the_owner(
+    app: FastAPI, stores, fast_rescan: None
+) -> None:
+    """An ``automations_changed`` announcement reaches the owner's open client.
+
+    A watched source's check starting or finishing changes what the automation
+    list shows, and the list has no other push. The frame lets the web refetch the
+    list instead of waiting for its fallback poll.
+    """
+    s1 = _seed_session(stores, owner=ALICE, title="watched")
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates", headers={"X-Forwarded-Email": ALICE}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "watch", "session_ids": [s1]}))
+        _recv_until(ws, {"snapshot"})
+        sessions_routes.announce_automations_changed(ALICE)
+        frame = _recv_until(ws, {"automations_changed"})
+        assert frame == {"type": "automations_changed"}
+
+
+def test_automations_changed_event_does_not_reach_another_user(
+    app: FastAPI, stores, fast_rescan: None
+) -> None:
+    """An owner's automation change is not pushed to a different user's open client."""
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates", headers={"X-Forwarded-Email": BOB}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "watch", "session_ids": []}))
+        _recv_until(ws, {"snapshot"})
+        sessions_routes.announce_automations_changed(ALICE)
+        # Bob's own stream then gets a marker event; anything Alice's change sent arrives first.
+        sessions_routes.user_session_stream.publish(BOB, {"type": "projects_changed"})
+        seen: list[str] = []
+        for _ in range(50):
+            frame_type = ws.receive_json()["type"]
+            seen.append(frame_type)
+            if frame_type == "projects_changed":
+                break
+        assert "projects_changed" in seen
+        assert "automations_changed" not in seen
+
+
 def test_updates_disconnect_does_not_close_a_socket_the_client_left(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1613,3 +1655,19 @@ def test_frames_report_comment_level_only_when_advertised(
         (item,) = changed["items"]  # type: ignore[misc]
         assert item["title"] == "renamed"
         assert item["permission_level"] == expected
+
+
+def test_tasks_changed_event_forwards_its_ids_to_the_reader(
+    app: FastAPI, stores, fast_rescan: None
+) -> None:
+    """A task filed on a board the reader can read reaches their open client as an id-only
+    frame, so the Tasks list, tray and sidebar re-read at once instead of on their poll."""
+    s1 = _seed_session(stores, owner=ALICE, title="watched")
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates", headers={"X-Forwarded-Email": ALICE}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "watch", "session_ids": [s1]}))
+        _recv_until(ws, {"snapshot"})
+        sessions_routes.announce_tasks_changed(ALICE, "board-1", "task-1")
+        frame = _recv_until(ws, {"tasks_changed"})
+        assert frame == {"type": "tasks_changed", "project_id": "board-1", "ticket_id": "task-1"}

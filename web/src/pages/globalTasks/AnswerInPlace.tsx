@@ -18,6 +18,7 @@ import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
+  type AnswerableTask,
   answerTaskPrompt,
   approveTask,
   type GlobalTask,
@@ -67,7 +68,7 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
 }
 
 /**
- * Approve and Deny for a task's permission prompt, delivered as the session's own card
+ * Approve and Reject for a task's permission prompt, delivered as the session's own card
  * delivers them. A prompt that needs more than yes or no opens the session instead.
  */
 function AnswerApproval({
@@ -126,7 +127,10 @@ function AnswerApproval({
     <Button
       size="xs"
       variant={answerable ? "outline" : "default"}
-      className={answerable ? undefined : "bg-pink-600 text-white hover:bg-pink-700"}
+      className={cn(
+        "mobile-hit-area",
+        !answerable && "bg-primary text-primary-foreground hover:bg-primary/90",
+      )}
       componentId="global-tasks.review-approval"
       onClick={() => navigate(`/c/${encodeURIComponent(approval.session_id)}`)}
     >
@@ -137,7 +141,8 @@ function AnswerApproval({
     <div
       className={cn(
         "flex flex-wrap items-center gap-2",
-        inline ? "shrink-0 justify-end" : "mt-1.5",
+        // On phones the 44px hit areas need a 20px gap from Reply's, or a tap between them is ambiguous.
+        inline ? "shrink-0 justify-end" : "mt-1.5 max-md:mt-2.5",
       )}
       data-testid={`answer-${taskId}`}
       data-prompt-read={loaded || undefined}
@@ -151,13 +156,13 @@ function AnswerApproval({
       )}
       {answerable && sending ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
-          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Denying…"}
+          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : answerable ? (
         <>
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
             componentId="global-tasks.approve-approval"
             onClick={() => answer("accept")}
           >
@@ -165,11 +170,12 @@ function AnswerApproval({
           </Button>
           <Button
             size="xs"
+            className="mobile-hit-area"
             variant="outline"
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
           >
-            Deny
+            Reject
           </Button>
         </>
       ) : null}
@@ -179,7 +185,7 @@ function AnswerApproval({
 }
 
 /**
- * Approve and Deny for a prompt the person answers through the agent: the worker runs as
+ * Approve and Reject for a prompt the person answers through the agent: the worker runs as
  * the agent, so its session isn't theirs to open, and the row is the only place to answer.
  */
 function AnswerThroughAgent({
@@ -204,7 +210,8 @@ function AnswerThroughAgent({
     <div
       className={cn(
         "flex flex-wrap items-center gap-2",
-        inline ? "shrink-0 justify-end" : "mt-1.5",
+        // On phones the 44px hit areas need a 20px gap from Reply's, or a tap between them is ambiguous.
+        inline ? "shrink-0 justify-end" : "mt-1.5 max-md:mt-2.5",
       )}
       data-testid={`answer-${task.id}`}
       onClick={stop}
@@ -216,17 +223,17 @@ function AnswerThroughAgent({
         </span>
       )}
       {!approval.yes_no ? (
-        <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
+        <span className="text-xs text-muted-foreground">Needs more than approve or reject</span>
       ) : answer.isPending || answer.isSuccess ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
-          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+          {answer.variables === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : (
         <>
           {pinned !== "decline" && (
             <Button
               size="xs"
-              className="bg-pink-600 text-white hover:bg-pink-700"
+              className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
               componentId="global-tasks.approve-approval"
               onClick={() => answer.mutate("accept")}
             >
@@ -236,11 +243,12 @@ function AnswerThroughAgent({
           {pinned !== "accept" && (
             <Button
               size="xs"
+              className="mobile-hit-area"
               variant="outline"
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
             >
-              Deny
+              Reject
             </Button>
           )}
         </>
@@ -249,148 +257,140 @@ function AnswerThroughAgent({
   );
 }
 
-/** Approve, Hold or Reply, written to the task's ticket without leaving the list. */
-export function AnswerInPlace({
-  task,
-  inline = false,
-  onOpenTask,
-}: {
-  task: GlobalTask;
-  inline?: boolean;
-  /** Opens the task, where a question with many or long answers is answered. */
-  onOpenTask?: () => void;
-}) {
+/** A task's answers, shown in its row's open Reply panel, written without leaving the list. */
+export function AnswerInPlace({ task }: { task: GlobalTask }) {
   if (task.ask == null && task.approval?.through_agent)
-    return <AnswerThroughAgent task={task} approval={task.approval} inline={inline} />;
+    return <AnswerThroughAgent task={task} approval={task.approval} inline={false} />;
   if (task.ask == null && task.approval)
-    return <AnswerApproval taskId={task.id} approval={task.approval} inline={inline} />;
-  return <AnswerOnTicket task={task} inline={inline} onOpenTask={onOpenTask} />;
+    return <AnswerApproval taskId={task.id} approval={task.approval} inline={false} />;
+  return <AnswerOnTicket task={task} />;
 }
 
-/** At most this many offered answers show as buttons, and only when each is short. */
-const MAX_LISTED_CHOICES = 2;
-const MAX_LISTED_CHOICE_LENGTH = 24;
+/** One of a question's offered answers: a light pill, sent with one click. */
+export const CHOICE_CLASS =
+  "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-link hover:bg-primary/10";
+const PRIMARY_CLASS = "mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90";
 
-function AnswerOnTicket({
+/**
+ * A ticket ask's answers: what a task row's Reply opens, and a chat's Waiting card too, so
+ * an answer on either is the same write to the ticket.
+ */
+export function AnswerOnTicket({
   task,
-  inline,
-  onOpenTask,
+  onAnswered,
 }: {
-  task: GlobalTask;
-  inline: boolean;
-  onOpenTask?: () => void;
+  task: AnswerableTask;
+  onAnswered?: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");
+  // A sign-off's change request is written only once asked for.
+  const [writingChanges, setWritingChanges] = useState(false);
   const answer = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+    onSuccess: () => {
+      onAnswered?.();
+      return queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+    },
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
+  // A pull request's sign-off: the app records its current head, and changes take words.
+  const isCommitSignOff = task.ask?.reason === "approved" || task.ask?.reason === "owner-ok";
   const offered = isQuestion ? (task.ask?.options ?? []) : [];
-  // More, or longer, answers than fit a row are picked in the task: Reply opens it.
-  const fits =
-    offered.length <= MAX_LISTED_CHOICES &&
-    offered.every((choice) => choice.length <= MAX_LISTED_CHOICE_LENGTH);
-  const choices = fits ? offered : [];
-  const replyOpensTask = !fits && onOpenTask != null;
-  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  const composing = isQuestion || !isCommitSignOff || writingChanges;
+  const typed = text.trim();
 
   return (
-    // The row opens the task; clicks on its answers stay here. Inline, it sits to the
-    // question's right in a list row, and a reply drops to its own line under the row's
-    // text so the title and question stay readable; otherwise below it, as in a card.
-    <div
-      className={cn(
-        "flex flex-wrap items-center gap-2",
-        !inline
-          ? "mt-1.5"
-          : replying
-            ? "order-last basis-full pl-7"
-            : "max-w-[60%] shrink-0 justify-end",
-      )}
-      data-testid={`answer-${task.id}`}
-      onClick={stop}
-      onKeyDown={stop}
-    >
+    <div className="flex flex-col gap-2" data-testid={`answer-${task.id}`}>
       {!isQuestion && (
-        <>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             size="xs"
-            className="bg-pink-600 text-white hover:bg-pink-700"
+            className={PRIMARY_CLASS}
             componentId="global-tasks.approve"
-            disabled={answer.isPending}
+            // A change request being written isn't dropped by a stray sign-off.
+            disabled={answer.isPending || (isCommitSignOff && typed !== "")}
             onClick={() => answer.mutate(() => approveTask(task))}
           >
-            Approve
+            {isCommitSignOff ? "Looks good, sign it off" : "Approve"}
           </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            componentId="global-tasks.hold"
-            disabled={answer.isPending}
-            onClick={() => answer.mutate(() => holdTask(task))}
-          >
-            Hold
-          </Button>
-        </>
-      )}
-      {choices.map((choice, index) => (
-        <Button
-          key={choice}
-          size="xs"
-          variant={index === 0 ? "default" : "outline"}
-          className={cn(
-            "h-auto min-h-6 max-w-full py-0.5 text-left break-words whitespace-normal",
-            index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
+          {isCommitSignOff ? (
+            !writingChanges && (
+              <Button
+                size="xs"
+                className="mobile-hit-area"
+                variant="outline"
+                componentId="global-tasks.request-changes"
+                disabled={answer.isPending}
+                onClick={() => setWritingChanges(true)}
+              >
+                I have changes
+              </Button>
+            )
+          ) : (
+            <Button
+              size="xs"
+              className="mobile-hit-area"
+              variant="outline"
+              componentId="global-tasks.hold"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate(() => holdTask(task))}
+            >
+              Hold
+            </Button>
           )}
-          componentId="global-tasks.choice"
-          disabled={answer.isPending}
-          onClick={() => answer.mutate(() => replyToTask(task, choice))}
-        >
-          {choice}
-        </Button>
-      ))}
-      {!replying ? (
-        <Button
-          size="xs"
-          variant="outline"
-          componentId="global-tasks.reply"
-          disabled={answer.isPending}
-          onClick={() => (replyOpensTask ? onOpenTask() : setReplying(true))}
-        >
-          Reply
-        </Button>
-      ) : (
+        </div>
+      )}
+      {offered.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {offered.map((choice) => (
+            <Button
+              key={choice}
+              size="xs"
+              variant="ghost"
+              className={CHOICE_CLASS}
+              componentId="global-tasks.choice"
+              disabled={answer.isPending}
+              onClick={() => answer.mutate(() => replyToTask(task, choice))}
+            >
+              {choice}
+            </Button>
+          ))}
+        </div>
+      )}
+      {composing && (
         <form
-          className="flex flex-1 items-center gap-2"
+          className="flex items-center gap-2 rounded-lg border border-border bg-background py-1 pr-1 pl-2.5"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!text.trim()) return;
-            answer.mutate(() => replyToTask(task, text.trim()));
+            if (!typed) return;
+            answer.mutate(() => replyToTask(task, typed));
           }}
         >
           <input
-            autoFocus
+            autoFocus={offered.length === 0}
             value={text}
             aria-label={`Reply to ${task.title}`}
-            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm"
+            placeholder={
+              offered.length > 0 ? "Something else…" : isQuestion ? "Type your answer…" : "Reply…"
+            }
+            className="h-7 min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-muted-foreground"
             onChange={(event) => setText(event.target.value)}
           />
           <Button
             size="xs"
+            className={PRIMARY_CLASS}
             type="submit"
             componentId="global-tasks.reply.send"
-            disabled={answer.isPending || !text.trim()}
+            disabled={answer.isPending || !typed}
           >
             Send
           </Button>
         </form>
       )}
       {answer.error && (
-        <span role="alert" className="text-xs text-destructive">
+        <span role="alert" className="text-sm text-destructive">
           {answer.error instanceof Error ? answer.error.message : "Couldn't answer"}
         </span>
       )}

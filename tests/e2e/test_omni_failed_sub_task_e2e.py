@@ -1,14 +1,16 @@
-"""E2E: a sub-task whose worker failed for good flags it, its task and Omni's hand-off at once.
+"""E2E: a sub-task whose worker failed for good flags it and its task, not Omni's hand-off.
 
 A real ``omnigent server`` and host. Omni handed a job to Builder, which filed it as its own
 task and split part of it out as a sub-task. That sub-task's worker turn was refused at the
 model budget, so restarting it would only meet the same refusal. The server's failure watch
-names the cause on the sub-task straight away, carries it up to the task and to Omni's
-hand-off, and each chat gets one line about it.
+names the cause on the sub-task straight away and carries it up to Builder's task, and
+Builder's chat gets one line about it. Builder's stall stays with Builder: Omni's hand-off
+isn't flagged and Omni's chat hears nothing.
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -91,7 +93,7 @@ def _worker(db_uri: str, project_id: str, ticket_id: str, owner: str, agent_id: 
 
 
 @pytest.mark.timeout(420)
-async def test_a_failed_sub_task_worker_flags_its_task_and_hand_off_with_one_line_each(
+async def test_a_failed_sub_task_worker_flags_its_task_but_leaves_the_hand_off(
     tmp_path: Path, isolated_mock_llm_server_url: str
 ) -> None:
     mock = isolated_mock_llm_server_url
@@ -254,25 +256,25 @@ async def test_a_failed_sub_task_worker_flags_its_task_and_hand_off_with_one_lin
 
             # The watch checks once a minute; each pass carries the flag one level up.
             poll_until(
-                lambda: stuck(omni["id"], handed.id) is not None and lines(omni_chat.id),
+                lambda: stuck(builder_id, task.id) is not None and lines(thread.id),
                 timeout_s=300,
             )
             reference = f"T-{sub_task.number}"
             assert stuck(builder_id, sub_task.id) == f"Work on it stopped: {_CAUSE}"
             assert stuck(builder_id, task.id) == f"Work on {reference} stopped: {_CAUSE}"
-            assert stuck(omni["id"], handed.id) == (
-                f"Builder's T-{task.number} is stuck: work on {reference} stopped: {_CAUSE}"
-            )
             # It wasn't restarted: the same budget would only refuse it again.
             sub_events = tickets.list_events(builder_id, sub_task.id, limit=100).items
             assert not any(
                 "Restarting the worker" in str(event.payload) for event in sub_events
             ), sub_events
-            # Each chat hears it once: Builder's from the sub-task, Omni's from its hand-off.
+            # Builder's chat hears it once, from the sub-task.
             assert lines(thread.id) == [
                 f"{reference} (part of T-{task.number}) is stuck: Work on it stopped: {_CAUSE}."
             ]
-            assert lines(omni_chat.id) == [
-                f"T-{handed.number} is stuck: Builder's T-{task.number} is stuck: work on "
-                f"{reference} stopped: {_CAUSE}."
-            ]
+            # Builder's own stall stays with Builder: a further pass leaves Omni's hand-off
+            # unflagged and Omni's chat quiet.
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                assert stuck(omni["id"], handed.id) is None
+                assert lines(omni_chat.id) == []
+                time.sleep(5)

@@ -27,7 +27,12 @@ import { fixedTerminalSurfaceColors, type TerminalSurfaceColors } from "@/lib/te
 import { splitWorkspaceFileCitation } from "@/components/ai-elements/streamdown-security";
 import { resolveChatFilePath } from "@/hooks/useWorkspaceChangedFiles";
 import { CodexTerminalPalette, codexTerminalTheme } from "./CodexTerminalPalette";
-import { TerminalLinkProvider } from "./TerminalLinkProvider";
+import {
+  TerminalFilePathLinkProvider,
+  type TerminalFilePathLinks,
+  TerminalLinkProvider,
+  type TerminalWorkspaceFileTarget,
+} from "./TerminalLinkProvider";
 import { TERMINAL_FIND_LIMIT, type TerminalFindResults } from "./terminalFind";
 import { parseTmuxRepliesMessage, suppressRepliesTmuxSends } from "./TerminalQueryReplies";
 
@@ -108,11 +113,7 @@ export function terminalTheme(
  */
 export type TerminalFileLinkListener = (uri: string) => boolean;
 
-export interface TerminalWorkspaceFileTarget {
-  path: string;
-  line: number | null;
-  endLine?: number;
-}
+export type { TerminalWorkspaceFileTarget };
 
 /** Resolve an OSC 8 local-file URI to a workspace-relative viewer target. */
 export function resolveTerminalWorkspaceFileLink(
@@ -133,8 +134,22 @@ export function resolveTerminalWorkspaceFileLink(
   } catch {
     return null;
   }
-  const citation = splitWorkspaceFileCitation(`${decodedPath}${url.hash}`);
-  if (url.hash && !citation.hasPosition) return null;
+  const citation = `${decodedPath}${url.hash}`;
+  if (url.hash && !splitWorkspaceFileCitation(citation).hasPosition) return null;
+  return resolveTerminalWorkspaceFileCitation(citation, root, home);
+}
+
+/**
+ * Resolve a file citation printed in a terminal (`src/app.ts:12`, `~/ws/notes.md`) to a
+ * workspace-relative viewer target, or null for a path outside the workspace. Relative
+ * paths are read against the workspace root, as chat reads them.
+ */
+export function resolveTerminalWorkspaceFileCitation(
+  text: string,
+  root: string | null,
+  home: string | null,
+): TerminalWorkspaceFileTarget | null {
+  const citation = splitWorkspaceFileCitation(text);
   const path = resolveChatFilePath(citation.path, root, home)?.path ?? null;
   if (path === null || path.startsWith("/")) return null;
   return { path, line: citation.line, ...(citation.endLine ? { endLine: citation.endLine } : {}) };
@@ -750,6 +765,8 @@ export class TerminalSession implements DraftTerminal {
   private focusOnConnect: boolean;
   /** ``performance.now()`` of the last keystroke; gates clipboard writes. */
   private lastUserInputAt = 0;
+  /** False while the surface is hidden: nothing typed may reach the terminal. */
+  private inputEnabled = true;
   /** Set while the touch key bar's Ctrl waits for the next typed character. */
   private armedCtrl: (() => void) | null = null;
   /** Set while a paste turns into input, which an armed Ctrl must leave alone. */
@@ -795,6 +812,8 @@ export class TerminalSession implements DraftTerminal {
    * :param focusOnConnect: Whether to grab keyboard focus on WS-open.
    * :param onFileLink: Handles OSC 8 local-file links inside the app.
    * :param surfaceColors: The colors to draw in; omitted, the fixed terminal colors.
+   * :param filePathLinks: Checks and opens workspace file paths printed as plain text;
+   *     omitted, such paths stay plain text.
    */
   constructor(
     container: HTMLElement,
@@ -809,6 +828,7 @@ export class TerminalSession implements DraftTerminal {
     adaptCodexPalette = false,
     onFileLink?: TerminalFileLinkListener,
     surfaceColors?: TerminalSurfaceColors,
+    filePathLinks?: TerminalFilePathLinks,
   ) {
     this.container = container;
     this.codexPalette = adaptCodexPalette ? new CodexTerminalPalette() : null;
@@ -849,6 +869,9 @@ export class TerminalSession implements DraftTerminal {
     // Turn bare URLs in terminal output into clickable links; xterm alone
     // renders them as plain text.
     this.term.registerLinkProvider(new TerminalLinkProvider(this.term, activateLink));
+    if (filePathLinks) {
+      this.term.registerLinkProvider(new TerminalFilePathLinkProvider(this.term, filePathLinks));
+    }
     this.term.open(container);
     // Load the GPU renderer after open() (it needs the mounted canvas).
     // Falls back to the DOM renderer when WebGL is unavailable.
@@ -899,6 +922,27 @@ export class TerminalSession implements DraftTerminal {
       },
       { capture: true, signal },
     );
+
+    // While hidden, typing, pasting and IME input stop before xterm's own listeners. The
+    // terminal's replies to queries (cursor position, device attributes) still go out, so a
+    // program starting behind the chat doesn't stall waiting for them.
+    const dropWhileHidden = (event: Event) => {
+      if (this.inputEnabled) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    };
+    for (const type of [
+      "keydown",
+      "keypress",
+      "beforeinput",
+      "input",
+      "paste",
+      "compositionstart",
+      "compositionupdate",
+      "compositionend",
+    ]) {
+      container.addEventListener(type, dropWhileHidden, { capture: true, signal });
+    }
 
     // Bracket xterm's own paste listeners, on its element and textarea, so a
     // one-character paste can't be taken for the letter of an armed Ctrl.
@@ -1013,6 +1057,7 @@ export class TerminalSession implements DraftTerminal {
     });
 
     this.term.attachCustomKeyEventHandler((e) => {
+      if (!this.inputEnabled) return false;
       const payload = terminalKeyEventPayload(e);
       if (payload === null) return true;
       // xterm invokes this handler for keydown, keypress, and keyup.
@@ -1139,6 +1184,25 @@ export class TerminalSession implements DraftTerminal {
   private theme(isDark: boolean, surfaceColors?: TerminalSurfaceColors): ITheme {
     const theme = terminalTheme(isDark, surfaceColors);
     return this.codexPalette ? codexTerminalTheme(theme, isDark) : theme;
+  }
+
+  /**
+   * Take typed input only while the surface is on screen. A pre-warmed attach hidden behind
+   * the chat keeps xterm's input textarea in the page, where automation or a stray focus
+   * could type into the agent's live terminal, so while hidden it leaves the tab order and
+   * whatever is typed at it is dropped.
+   */
+  setInputEnabled(enabled: boolean): void {
+    this.inputEnabled = enabled;
+    const input = this.term.textarea;
+    if (!input) return;
+    input.tabIndex = enabled ? 0 : -1;
+    if (!enabled && document.activeElement === input) input.blur();
+  }
+
+  /** Name the terminal's input for assistive tech and automation, e.g. "Terminal input: claude main". */
+  setInputLabel(label: string): void {
+    this.term.textarea?.setAttribute("aria-label", label);
   }
 
   /** Enable clipboard bridging only for the visible, interactive surface. */

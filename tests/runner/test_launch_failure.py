@@ -7,6 +7,7 @@ import pytest
 from omnigent.errors import ErrorCategory
 from omnigent.llms.errors import REQUEST_SIZE_OVERFLOW_GUIDANCE
 from omnigent.runner.launch_failure import (
+    GATEWAY_CLI_VERSION_CHECK_FAILED,
     HOST_PROCESS_LIMIT,
     FailureDiagnosis,
     budget_exhausted_message,
@@ -20,6 +21,7 @@ from omnigent.runner.launch_failure import (
     diagnose_content_policy_refusal,
     diagnose_model_unavailable,
     plain_budget_api_error,
+    short_model_name,
     turn_error_display_message,
 )
 
@@ -265,15 +267,16 @@ def test_root_wins_over_generic_auth_when_both_markers_present() -> None:
     assert diagnosis.title == "Claude Code can't run as root"
 
 
-def test_unclassified_failure_returns_none() -> None:
-    assert (
-        classify_terminal_failure(
-            command="worker-cli",
-            exit_status=1,
-            output="startup failed\ncomplete setup first",
-        )
-        is None
-    )
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [
+        ("worker-cli", "startup failed\ncomplete setup first"),
+        # A gateway launcher exit without its version-check error stays unclassified.
+        ("env", "Error: claude session failed to launch (exit code 1)"),
+    ],
+)
+def test_unclassified_failure_returns_none(command: str, output: str) -> None:
+    assert classify_terminal_failure(command=command, exit_status=1, output=output) is None
 
 
 # What a Claude Code pane shows when the host is at its process limit: hooks
@@ -307,6 +310,34 @@ def test_host_process_limit_output_matches_any_crash_status(exit_status: int | N
         command="claude", exit_status=exit_status, output=_PROCESS_LIMIT_OUTPUT
     )
     assert diagnosis == HOST_PROCESS_LIMIT
+
+
+# The gateway launcher's pane when its ``databricks --version`` check fails, as
+# tmux captures it: the long line wraps and the exit banner is boxed.
+_GATEWAY_VERSION_TIMEOUT_OUTPUT = (
+    "ERROR Could not parse Databricks CLI version from `databricks --version` output:\n"
+    "'<error reading version: Command '['/usr/local/bin/databricks', '--version']' timed\n"
+    " out after 10 seconds>'\n"
+    "\u256d\u2500 Error \u2500\u256e\n"
+    "\u2502 Claude Code exited with code 1 \u2502\n"
+    "Error: claude session failed to launch (exit code 1)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        _GATEWAY_VERSION_TIMEOUT_OUTPUT,
+        # The discovery probe timed out though a later sample printed a version.
+        "ERROR Could not parse Databricks CLI\n version from `databricks --version` output:"
+        " 'Databricks CLI v1.32.0'\nNo such file or directory",
+    ],
+)
+def test_classifies_gateway_cli_version_check_failure(output: str) -> None:
+    diagnosis = classify_terminal_failure(command="env", exit_status=1, output=output)
+    assert diagnosis == GATEWAY_CLI_VERSION_CHECK_FAILED
+    assert diagnosis.error_code == "gateway_cli_version_check_failed"
+    assert diagnosis.category is ErrorCategory.HOST
 
 
 def test_thread_creation_denied_by_permissions_is_not_a_process_limit() -> None:
@@ -1297,6 +1328,7 @@ def test_compaction_model_failure_code_survives_its_budget_text() -> None:
         ("agent_startup_pending", "still starting"),
         ("codex_thread_not_started", "never ran"),
         ("host_process_limit", "ran out of processes"),
+        ("gateway_cli_version_check_failed", "Databricks CLI version"),
         ("codex_compaction_model_failed", "previous model"),
         ("codex_provider_auth_failed", "model provider's sign-in command"),
         ("provider_auth_failed", "didn't accept the agent's credentials"),
@@ -1332,8 +1364,8 @@ def test_a_budget_refusal_shows_one_plain_line_not_the_gateway_text() -> None:
 
 def test_the_budget_line_names_the_models_by_their_short_names() -> None:
     assert budget_exhausted_message("cat.default.claude-opus-5-6", "claude-opus-5-5") == (
-        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5 "
-        "and is continuing."
+        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5. "
+        "Retry to keep going on it."
     )
     assert budget_exhausted_message("opus", None) == (
         "opus's budget is used up. Pick another model to keep going."
@@ -1355,3 +1387,75 @@ def test_the_budget_line_names_the_models_by_their_short_names() -> None:
 )
 def test_only_claudes_own_budget_api_error_is_rewritten(text: str, plain: str | None) -> None:
     assert plain_budget_api_error(text, "claude-opus-5-6") == plain
+
+
+@pytest.mark.parametrize(
+    ("model", "short"),
+    [
+        ("main_catalog.models.gpt-6-2-astra", "gpt-6-2-astra"),
+        ("us.anthropic.claude-opus-5-6", "claude-opus-5-6"),
+        ("main_catalog.models.claude-opus-4.5", "claude-opus-4.5"),
+        ("openai/gpt-5.4", "openai/gpt-5.4"),
+        ("gpt-5.4", "gpt-5.4"),
+        ("system.ai.gpt-6-1-sol", "gpt-6-1-sol"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
+    ],
+)
+def test_a_model_reads_without_its_gateway_route(model: str, short: str) -> None:
+    assert short_model_name(model) == short
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "API Error: 403 databricks-claude-opus-5-6 is not available for this profile",
+        "API Error: 403 model claude-opus-4-7 isn't available",
+        "API Error: 403 PERMISSION_DENIED: Querying pay-per-token foundation model endpoint "
+        "'databricks-claude-opus-5-6' is disabled for this workspace. Please use the gateway.",
+    ],
+)
+def test_model_refused_403_is_its_own_error_and_names_the_model(message: str) -> None:
+    assert classify_native_turn_error("claude_sdk_auth_failed", message) == ("model_refused")
+    shown = turn_error_display_message("model_refused", message)
+    assert shown.endswith("isn't available for this profile. Pick another model to keep going.")
+    assert "sign in" not in shown.lower() and "authenticate" not in shown.lower()
+
+
+def test_budget_refusal_keeps_its_own_code_over_the_model_refusal_wording() -> None:
+    message = 'API Error: 403 Budget "example" has reached its limit of $1000'
+    assert classify_native_turn_error("claude_sdk_auth_failed", message) == "budget_exhausted"
+
+
+def test_a_permission_denied_that_names_a_model_is_a_model_refusal() -> None:
+    message = "API Error: 403 PERMISSION_DENIED: request for claude-opus-5-6 was denied."
+    assert classify_native_turn_error("claude_sdk_auth_failed", message) == "model_refused"
+    shown = turn_error_display_message("model_refused", message)
+    assert (
+        shown
+        == "claude-opus-5-6 isn't available for this profile. Pick another model to keep going."
+    )
+
+
+def test_the_disabled_endpoint_403_names_the_endpoints_model() -> None:
+    from omnigent.models.claude_model_vocabulary import refused_claude_model
+
+    message = (
+        "API Error: 403 PERMISSION_DENIED: Querying pay-per-token foundation model endpoint "
+        "'databricks-claude-opus-5-6' is disabled for this workspace."
+    )
+    assert refused_claude_model(message) == "databricks-claude-opus-5-6"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "API Error: 401 PERMISSION_DENIED: claude-opus-5-6 is not available",
+        "API Error: 401 Invalid bearer token",
+        "PERMISSION_DENIED: source IP is not allowed by IP ACL",
+        "API Error: 403 PERMISSION_DENIED: token lacks the serving scope",
+    ],
+)
+def test_a_401_or_a_caller_denial_is_never_a_model_refusal(message: str) -> None:
+    from omnigent.models.claude_model_vocabulary import refused_claude_model
+
+    assert refused_claude_model(message) is None

@@ -14,6 +14,7 @@ from typing import Any
 
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, ResolvedAccess
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import FactoryAccess, FactoryCaller
 from omnigent.factory.asks import needs_human, open_ask
 from omnigent.factory.assignees import identity_assignee
@@ -21,7 +22,6 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
-    UNTIMED_WAIT_QUIET_SECONDS,
     genuine_activity,
     stall_rules,
     stall_watched,
@@ -200,10 +200,10 @@ class _NamedSessions:
     roles: dict[str, str] = field(default_factory=dict)
 
 
-def _named_sessions(
-    factory: FactoryRuntime, caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
-) -> _NamedSessions:
-    """Read the sessions, which of them the caller can read, and those ones' names."""
+def _linked_sessions(
+    caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
+) -> tuple[dict[str, Conversation], set[str]]:
+    """Read the sessions and which of them the caller can read: top-level ones on the board."""
     sessions = access.conversation_store.get_conversations(
         session_ids, label_keys=(LATEST_ACTIVITY_ERROR_LABEL_KEY, PROJECT_IDENTITY_LABEL_KEY)
     )
@@ -213,7 +213,14 @@ def _named_sessions(
         if session.parent_conversation_id is None
         and parse_id(session.project_id) == parse_id(caller.project.id)
     ]
-    readable = _readable(access, caller.principal_id, eligible)
+    return sessions, _readable(access, caller.principal_id, eligible)
+
+
+def _named_sessions(
+    factory: FactoryRuntime, caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
+) -> _NamedSessions:
+    """Read the sessions, which of them the caller can read, and those ones' names."""
+    sessions, readable = _linked_sessions(caller, access, session_ids)
     if not readable:
         return _NamedSessions(sessions, readable)
     names: dict[str, str] = {}
@@ -246,6 +253,107 @@ def _named_sessions(
         if (identity_id := sessions[session_id].labels.get(PROJECT_IDENTITY_LABEL_KEY))
     }
     return _NamedSessions(sessions, readable, names, roles)
+
+
+@dataclass(frozen=True)
+class TicketWorkers:
+    """The sessions linked to a ticket that the caller can read, and whether one runs now."""
+
+    #: Newest link first, at most ``CARD_SESSIONS_MAX``.
+    session_ids: list[str]
+    running: bool
+    #: What a running one reports doing in its own task list, the newest that says.
+    step: str | None
+    #: Whether one of the board's top-level workers is stopped on a prompt for the person.
+    prompted: bool = False
+
+
+def session_step(session: Conversation) -> str | None:
+    """The item of the session's own task list that's in progress, as the agent words it."""
+    for todo in session.session_todos:
+        if todo.get("status") == "in_progress":
+            return todo.get("activeForm") or todo.get("content") or None
+    return None
+
+
+def ticket_workers(
+    caller: FactoryCaller,
+    access: FactoryAccess,
+    links: Mapping[str, list[str]],
+) -> dict[str, TicketWorkers]:
+    """Each open ticket's readable linked sessions, judged as the cards' agent rows are:
+    a turn or background work on a live runner is running.
+
+    :param links: The newest links per ticket, as ``card_session_ids`` returns them.
+    """
+    found = boards_ticket_workers(caller.principal_id, access, {caller.project.id: links})
+    return {ticket_id: workers for (_board, ticket_id), workers in found.items()}
+
+
+def boards_ticket_workers(
+    principal_id: str | None,
+    access: FactoryAccess,
+    links: Mapping[str, Mapping[str, list[str]]],
+) -> dict[tuple[str, str], TicketWorkers]:
+    """:func:`ticket_workers` for several boards' tickets, by ``(board id, ticket id)``.
+
+    The sessions and their access are read once for every board, so a list spanning many
+    boards costs no more reads than one board's cards.
+
+    :param links: Each board's newest links per ticket, as ``card_session_ids`` returns them.
+    """
+    candidates = {board: _candidates(dict(board_links)) for board, board_links in links.items()}
+    sessions = (
+        access.conversation_store.get_conversations(
+            list(dict.fromkeys(sid for ids in candidates.values() for sid in ids)),
+            label_keys=(LATEST_ACTIVITY_ERROR_LABEL_KEY, PROJECT_IDENTITY_LABEL_KEY),
+        )
+        if any(candidates.values())
+        else {}
+    )
+    # Top-level sessions filed on the board that links them, as one board's cards count them.
+    eligible = {
+        board: {
+            sid
+            for sid in ids
+            if (session := sessions.get(sid)) is not None
+            and session.parent_conversation_id is None
+            and parse_id(session.project_id) == parse_id(board)
+        }
+        for board, ids in candidates.items()
+    }
+    readable = _readable(
+        access,
+        principal_id,
+        [sessions[sid] for sid in dict.fromkeys(sid for ids in eligible.values() for sid in ids)],
+    )
+    now = now_epoch()
+    found: dict[tuple[str, str], TicketWorkers] = {}
+    for board, board_links in links.items():
+        for ticket_id, session_ids in board_links.items():
+            shown = [
+                session_id
+                for session_id in session_ids
+                if session_id in readable and session_id in eligible[board]
+            ]
+            running = [
+                sessions[session_id]
+                for session_id in shown
+                if _agent_state(sessions[session_id], now) == "running"
+            ]
+            found[(board, ticket_id)] = TicketWorkers(
+                session_ids=shown,
+                running=bool(running),
+                step=next((step for session in running if (step := session_step(session))), None),
+                # Every top-level worker on the board, not only the ones the viewer can read: a
+                # prompt blocks the task for everyone who asked for it, and only a boolean shows.
+                prompted=any(
+                    (sessions[session_id].pending_elicitation_count or 0) > 0
+                    for session_id in session_ids
+                    if session_id in eligible[board]
+                ),
+            )
+    return found
 
 
 def name_linked_sessions(
@@ -338,18 +446,13 @@ def _stall_clocks(
         for label in row["labels"]
         if label.get("key") == "assignee" and label.get("identity_id") and not label.get("removed")
     }
-    # A role's untimed wait is watched only after a day of silence, which the clock shows.
-    quiet = {
-        row["id"]
+    # A role's untimed wait past the first stage is judged like an idle card, as the scanner does.
+    candidates = [
+        row
         for row in watched
         if untimed_wait_watched(
             labels_of[row["id"]], row["stage_id"], first_stage, rules.watched, roles
         )
-    }
-    candidates = [
-        row
-        for row in watched
-        if row["id"] in quiet
         or stall_watched(
             labels_of[row["id"]],
             row["stage_id"],
@@ -368,8 +471,6 @@ def _stall_clocks(
         genuine = genuine_activity(activity.get(row["id"], []))
         if genuine is not None:
             after = rules.minutes_for(row["stage_id"]) * 60
-            if row["id"] in quiet:
-                after = max(after, UNTIMED_WAIT_QUIET_SECONDS)
             clocks[row["id"]] = {"idle_since": genuine.created_at, "after_s": int(after)}
     return clocks
 
@@ -379,8 +480,14 @@ def enrich_ticket_page(
     caller: FactoryCaller,
     access: FactoryAccess,
     page: dict[str, Any],
+    *,
+    stalled_only: bool = False,
 ) -> dict[str, Any]:
-    """Add recorded waits and independent agent rows without inferring progress."""
+    """Enrich one candidate page, optionally keeping only unheld cards past their deadline.
+
+    A regular listing can omit status on a read failure. A stall scan must distinguish
+    that failure from a successful page with no matches.
+    """
     rows = page["data"]
     if not rows:
         return page
@@ -398,10 +505,18 @@ def enrich_ticket_page(
         named = _named_sessions(factory, caller, access, _candidates(links))
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         _logger.warning("Could not read ticket card agent status (%s)", type(exc).__name__)
+        if stalled_only:
+            raise OmnigentError(
+                "Ticket session status unavailable", code=ErrorCode.STORAGE_UNAVAILABLE
+            ) from None
     try:
         stalls = _stall_clocks(factory, caller, rows, totals)
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         _logger.warning("Could not read ticket card stall clocks (%s)", type(exc).__name__)
+        if stalled_only:
+            raise OmnigentError(
+                "Ticket activity unavailable", code=ErrorCode.STORAGE_UNAVAILABLE
+            ) from None
         stalls = {}
     settings = factory_settings(caller.project.config)
     end_stages = {stage.id for stage in project_stages(settings).stages if stage.is_complete}
@@ -446,4 +561,17 @@ def enrich_ticket_page(
             if _stall_claimable(row["id"], agents, totals, links, named.sessions)
             else None,
         }
+    if stalled_only:
+        # Keep the cursor of the scanned page even when none of its cards match.
+        page["data"] = [row for row in rows if _stalled(row["card_status"])]
     return page
+
+
+def _stalled(status: Mapping[str, Any]) -> bool:
+    """A prose wait can have an elapsed clock for reminders but still holds the work."""
+    clock = status["stall"]
+    return (
+        clock is not None
+        and status["wait"] is None
+        and status["observed_at"] - clock["idle_since"] >= clock["after_s"]
+    )

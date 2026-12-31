@@ -31,6 +31,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.errors import OmnigentError
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
+from omnigent.factory.mentions import person_display_name
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.memory import (
     PREFERENCES_LEAF,
@@ -39,7 +40,7 @@ from omnigent.omni_agents.memory import (
     preferences_path,
 )
 from omnigent.omni_agents.scope import front_lead_scope, is_team_session, task_requester
-from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor
 
 if TYPE_CHECKING:
@@ -54,6 +55,8 @@ PREFERENCES_HEADING = "## Saved preferences of "
 PREFERENCES_LABEL = "PREFERENCES"
 #: A chat's note on where a person's remarks are saved.
 SORTING_HEADING = "## Where this person's remarks are saved"
+#: A chat's note on who it's with, so the owner's name elsewhere isn't taken for them.
+WHO_HEADING = "## Who this chat is with"
 #: The owner's one-time review once the agent is shared opens with this.
 SHARE_REVIEW_HEADING = "## First share review"
 #: The tool the owner's chat calls once it has shown the review.
@@ -184,6 +187,46 @@ def sorting_block(person: str, level: int | None, *, shared: bool) -> str:
     )
 
 
+def _known_name(user_id: str) -> str | None:
+    """A name read from an email-style sign-in id; any other id, such as a uuid, has none."""
+    return _display_name(person_display_name(user_id)) if "@" in user_id else None
+
+
+def who_block(person: str, owner: str, level: int | None) -> str:
+    """Who this chat is with and, in someone else's agent, whose it is."""
+    name = _known_name(person)
+    handle = _display_name(person)
+    who = f"{name} ({handle})" if name else f"the person signed in as {handle}"
+    unnamed = (
+        ""
+        if name
+        else " Their name isn't on file: if they ask, say so, give that sign-in id, and use "
+        "a name they tell you."
+    )
+    if person == owner:
+        return f"{WHO_HEADING}\nThis chat is with {who}, the owner of this agent.{unnamed}"
+    if level is not None and level >= LEVEL_MANAGE:
+        role = "a Manager"
+    elif level is not None and level >= LEVEL_EDIT:
+        role = "an Editor"
+    else:
+        role = "a viewer"
+    owner_name = _known_name(owner) or _display_name(owner)
+    if name and name.casefold() == owner_name.casefold():
+        # Two people whose ids read as one name are told apart by their sign-in ids.
+        name, owner_name = handle, _display_name(owner)
+    return (
+        f"{WHO_HEADING}\nThis chat is with {who}, {role} of this agent.{unnamed} "
+        f"Its owner is {owner_name}, who isn't in this chat: where the mandate, memory or "
+        f"a task names {owner_name}, that's the owner. "
+        + (
+            f"Call this person {name}, never {owner_name}."
+            if name
+            else f"Never call this person {owner_name}."
+        )
+    )
+
+
 def share_review_block(owner: str) -> str:
     """The owner's one-time review, once the agent is first shared."""
     name = _display_name(owner)
@@ -245,14 +288,18 @@ class OmniPreferencesInstructionsProvider:
                 _logger.warning("Couldn't read saved preferences", exc_info=True)
                 text = None
             blocks = []
-            if text and text.strip():
-                blocks.append(preferences_block(person, text, for_chat=for_chat))
-            if for_chat and self._runtime.personal_memory(person) is not None:
+            level = None
+            if for_chat:
                 level = (
                     LEVEL_OWNER
                     if person == project.user_id
                     else self._runtime.project_level(project, person)
                 )
+            if for_chat and self._runtime.authenticated and project.user_id:
+                blocks.append(who_block(person, project.user_id, level))
+            if text and text.strip():
+                blocks.append(preferences_block(person, text, for_chat=for_chat))
+            if for_chat and self._runtime.personal_memory(person) is not None:
                 shared = self._runtime.project_has_other_editors(project)
                 blocks.append(sorting_block(person, level, shared=shared))
                 if person == project.user_id and share_review_pending(self._runtime, project):

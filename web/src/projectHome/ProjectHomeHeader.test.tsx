@@ -12,6 +12,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { Link, MemoryRouter, useLocation, useSearchParams } from "react-router-dom";
+import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { toast } from "sonner";
@@ -51,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   realFactoryProject: false,
   owner: true,
   factoryProjectId: null as string | null,
+  permissionLevel: null as number | null,
   canCreateSession: true,
   pending: false,
   error: null as Error | null,
@@ -79,7 +81,7 @@ vi.mock("./useFactoryProject", async (importOriginal) => {
             owner: mocks.owner,
             projectId: mocks.factoryProjectId,
             canEdit: false,
-            permissionLevel: null,
+            permissionLevel: mocks.permissionLevel,
             canCreateSession: mocks.canCreateSession,
             pending: mocks.pending,
             error: mocks.error,
@@ -87,6 +89,30 @@ vi.mock("./useFactoryProject", async (importOriginal) => {
           },
   };
 });
+
+// The chips fetch the team themselves; these tests only check where the heading places them.
+vi.mock("./ProjectTeamChips", () => ({
+  ProjectTeamChips: ({
+    projectId,
+    canManage,
+    folded,
+  }: {
+    projectId: string;
+    canManage: boolean;
+    folded?: boolean;
+  }) => (
+    <div
+      data-testid="team-chips"
+      data-project={projectId}
+      data-manage={String(canManage)}
+      data-folded={String(folded ?? false)}
+    >
+      <div data-fit-team data-width={folded ? 60 : 300} />
+      <span data-fit-team-open data-width={300} />
+      <span data-fit-team-folded data-width={60} />
+    </div>
+  ),
+}));
 
 vi.mock("@/hooks/useIsMobileViewport", async (importOriginal) => ({
   ...(await importOriginal<typeof MobileViewportModule>()),
@@ -195,6 +221,8 @@ function serveProject({
           ),
         );
       }
+      // The header's team chips read each board's team; these boards have none.
+      if (url.pathname.endsWith("/team")) return Response.json({ data: [] });
       if (url.pathname === "/v1/projects" && init?.method === "POST") {
         state.name = (JSON.parse(String(init.body)) as { name: string }).name;
         return Response.json({ id: "project-1", name: state.name });
@@ -336,6 +364,7 @@ beforeEach(() => {
   mocks.realFactoryProject = false;
   mocks.owner = true;
   mocks.factoryProjectId = null;
+  mocks.permissionLevel = null;
   mocks.canCreateSession = true;
   mocks.pending = false;
   mocks.error = null;
@@ -351,6 +380,13 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+// Each project view's search; the Board is the project's plain URL.
+const PROJECT_VIEW_SEARCHES = [
+  ["Board", ""],
+  ["Home", "tab=home"],
+  ["Config", "tab=rules"],
+] as const;
 
 describe("ProjectHomeTitle", () => {
   function TitleSubject({
@@ -1347,54 +1383,65 @@ describe("ProjectHomeTitle", () => {
     }));
   }
 
-  it("keeps only the unboxed Lead and overflow controls on phones and opens their existing actions", async () => {
-    setHeaderViewport(390);
-    serveProject({ leadSession: "session-lead", betaAvailable: true });
-    mocks.factoryFeature = true;
-    mocks.realFactoryProject = true;
-    renderTitle({ factoryAvailable: true, showActions: true });
-    const lead = await screen.findByRole("button", { name: "Open Coordinator chat" });
-    const overflow = screen.getByRole("button", { name: "Project actions for Payments" });
-    expect(screen.getAllByRole("button")).toEqual([lead, overflow]);
-    expect(lead).toHaveAttribute("data-variant", "ghost");
-    expect(lead).toHaveClass("border-none", "shadow-none");
-    expect(overflow).toHaveAttribute("data-variant", "ghost");
-    fireEvent.click(lead);
-    await waitFor(() =>
-      expect(screen.getByTestId("location")).toHaveTextContent("session=session-lead"),
-    );
-    expect(lead).toHaveAttribute("aria-label", "Close Coordinator chat");
+  it.each(PROJECT_VIEW_SEARCHES)(
+    "keeps only the unboxed Lead and overflow controls on phones and opens their existing actions (%s)",
+    async (_view, viewSearch) => {
+      setHeaderViewport(390);
+      serveProject({ leadSession: "session-lead", betaAvailable: true });
+      mocks.factoryFeature = true;
+      mocks.realFactoryProject = true;
+      renderTitle({
+        factoryAvailable: true,
+        showActions: true,
+        initialEntry: `/projects/Payments${viewSearch && `?${viewSearch}`}`,
+      });
+      const lead = await screen.findByRole("button", { name: "Open Coordinator chat" });
+      const overflow = screen.getByRole("button", { name: "Project actions for Payments" });
+      expect(screen.getAllByRole("button")).toEqual([lead, overflow]);
+      expect(lead).toHaveAttribute("data-variant", "ghost");
+      expect(lead).toHaveClass("border-none", "shadow-none");
+      expect(overflow).toHaveAttribute("data-variant", "ghost");
+      fireEvent.click(lead);
+      await waitFor(() =>
+        expect(screen.getByTestId("location")).toHaveTextContent(
+          `?${viewSearch && `${viewSearch}&`}session=session-lead`,
+        ),
+      );
+      expect(lead).toHaveAttribute("aria-label", "Close Coordinator chat");
 
-    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
-    expect(await screen.findByRole("menuitem", { name: "Connections" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Project settings" })).toBeInTheDocument();
-    act(() => useProjectComposerStore.setState({ open: true }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "New ticket" }));
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    const ticketLocation = screen.getByTestId("location").textContent!;
-    expect(new URL(ticketLocation, "https://example.test").search).toBe("?ticket=new");
-    expect(useProjectComposerStore.getState().open).toBe(false);
-    act(() => focusNewTicketTrigger());
-    expect(overflow).toHaveFocus();
+      fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
+      expect(await screen.findByRole("menuitem", { name: "Connections" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "Project settings" })).toBeInTheDocument();
+      act(() => useProjectComposerStore.setState({ open: true }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "New ticket" }));
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      const ticketLocation = screen.getByTestId("location").textContent!;
+      expect(new URL(ticketLocation, "https://example.test").search).toBe(
+        `?${viewSearch && `${viewSearch}&`}ticket=new`,
+      );
+      expect(useProjectComposerStore.getState().open).toBe(false);
+      act(() => focusNewTicketTrigger());
+      expect(overflow).toHaveFocus();
 
-    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Project settings" }));
-    expect(mocks.actions.openSettings).toHaveBeenCalledOnce();
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Project settings" }));
+      expect(mocks.actions.openSettings).toHaveBeenCalledOnce();
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
-    fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Connections" }));
-    expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
-    expect(
-      await within(await screen.findByRole("region", { name: "Slack" })).findByRole("button", {
-        name: "Open",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("menu")).toBeNull();
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "Connections" }), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(overflow).toHaveFocus();
-  });
+      fireEvent.pointerDown(overflow, { button: 0, ctrlKey: false });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Connections" }));
+      expect(await screen.findByRole("dialog", { name: "Connections" })).toBeInTheDocument();
+      expect(
+        await within(await screen.findByRole("region", { name: "Slack" })).findByRole("button", {
+          name: "Open",
+        }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("dialog", { name: "Connections" }), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(overflow).toHaveFocus();
+    },
+  );
 
   it("omits unavailable Connections from the owner's phone menu", async () => {
     setHeaderViewport(390);
@@ -1442,7 +1489,7 @@ describe("ProjectHomeTitle", () => {
       mocks.realFactoryProject = true;
       renderTitle({ factoryAvailable: true, showActions: true });
       const newTicket = await screen.findByRole("button", { name: "New ticket" });
-      if (width >= 1181) await screen.findByRole("button", { name: "Chat with Coordinator" });
+      if (width >= 1181) await screen.findByRole("button", { name: "Chat" });
       expect(newTicket).toHaveAttribute("data-variant", "default");
       expect(screen.getByRole("button", { name: "Connections" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Project settings" })).toBeInTheDocument();
@@ -1485,7 +1532,7 @@ describe("ProjectHomeTitle", () => {
         fireEvent.click(await screen.findByRole("button", { name: "New session" }));
         expect(useProjectComposerStore.getState().open).toBe(true);
       }
-      expect(screen.queryByRole("button", { name: "Chat with Coordinator" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
       expect(screen.queryByRole("button", { name: "New ticket" })).toBeNull();
     },
   );
@@ -1515,20 +1562,115 @@ describe("ProjectHomeTitle", () => {
     expect(screen.getByTestId("project-header-chips")).toHaveTextContent(/Jan 31/);
   });
 
+  it("sizes the team chips by the board's title row, not the whole header", async () => {
+    serveProject({ ownerId: "sam.lee@example.com", sharedConfig: { target_date: "2099-01-31" } });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    renderTitle({ factoryAvailable: true });
+    await screen.findByTestId("project-header-chips");
+    expect(document.querySelector("[data-factory-project-title]")).toHaveClass(
+      "@container/project-title",
+    );
+    // The chips give way before the title, and clip rather than push the actions.
+    expect(screen.getByTestId("project-header-meta")).toHaveClass(
+      "min-w-0",
+      "overflow-x-clip",
+      "shrink-[1000]",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).parentElement).not.toHaveClass(
+      "shrink-[1000]",
+    );
+  });
+
+  it("folds the team when the row squeezes the chips, and opens it again when there's room", async () => {
+    serveProject({ ownerId: "sam.lee@example.com" });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    // jsdom has no layout: each marked part reports its `data-width`, and the meta clips whatever
+    // of the team doesn't fit in the `allowance` it leaves the team.
+    let allowance = 200;
+    const width = (element: HTMLElement) => Number(element.dataset.width ?? 0);
+    const widths = [
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element,
+      ) {
+        return { width: width(this as HTMLElement) } as DOMRect;
+      }),
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (
+        this: Element,
+      ) {
+        if (this.getAttribute("data-testid") !== "project-header-meta") return 0;
+        const team = this.querySelector<HTMLElement>("[data-fit-team]");
+        return Math.max(0, (team ? width(team) : 0) - allowance);
+      }),
+    ];
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      renderTitle({ factoryAvailable: true });
+      const chips = await screen.findByTestId("team-chips");
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "true"));
+      // Folded, the row has room to spare; once that would fit the open team, it opens again.
+      allowance = 400;
+      const slack = document.querySelector<HTMLElement>("[data-fit-slack]")!;
+      slack.dataset.width = "243";
+      act(() => {
+        for (const callback of resized) callback();
+      });
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "false"));
+      // Content the chips load themselves, with no render of the header, folds them again.
+      allowance = 200;
+      slack.dataset.width = "0";
+      act(() => {
+        chips.append(document.createElement("span"));
+      });
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "true"));
+      // Even folded it can't fit, so the title gives way first.
+      expect(screen.getByRole("heading", { level: 1 }).parentElement).not.toHaveClass(
+        "shrink-[1000]",
+      );
+      allowance = -100;
+      act(() => {
+        chips.append(document.createElement("span"));
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("heading", { level: 1 }).parentElement).toHaveClass(
+          "shrink-[1000]",
+        ),
+      );
+      expect(screen.getByTestId("project-header-meta")).toHaveClass("shrink");
+      expect(screen.getByTestId("project-header-meta")).not.toHaveClass("shrink-[1000]");
+      // The date and lead chips have nothing left to give but their labels.
+      expect(screen.getByTestId("project-lead-chip").querySelector("[data-fit-give]")).toHaveClass(
+        "max-w-0",
+      );
+    } finally {
+      for (const spy of widths) spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
     const state = serveProject({ leadSession: "session-lead" });
     mocks.factoryFeature = true;
     mocks.realFactoryProject = true;
     const client = renderTitle({ factoryAvailable: true, showActions: true });
     const newTicket = await screen.findByRole("button", { name: "New ticket" });
-    const chat = await screen.findByRole("button", { name: "Chat with Coordinator" });
-    expect(
-      screen.getAllByRole("button", { name: /^(Chat with Coordinator|New ticket)$/ }),
-    ).toHaveLength(2);
+    const chat = await screen.findByRole("button", { name: "Chat" });
+    expect(screen.getAllByRole("button", { name: /^(Chat|New ticket)$/ })).toHaveLength(2);
     expect(chat).toHaveAttribute("data-variant", "outline");
     expect(newTicket).toHaveAttribute("data-variant", "default");
     // Below xl both are icon-only, so their names come from aria-label.
-    expect(chat).toHaveAttribute("aria-label", "Chat with Coordinator");
+    expect(chat).toHaveAttribute("aria-label", "Chat");
     expect(newTicket).toHaveAttribute("aria-label", "New ticket");
     fireEvent.click(chat);
     await waitFor(() =>
@@ -1550,7 +1692,7 @@ describe("ProjectHomeTitle", () => {
     await act(async () => {
       await client.invalidateQueries({ queryKey: factoryKeys.identities("project-1") });
     });
-    expect(screen.getByRole("button", { name: "Chat with Coordinator" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Chat" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New ticket" })).toHaveAttribute(
       "data-variant",
       "default",
@@ -1562,7 +1704,7 @@ describe("ProjectHomeTitle", () => {
     mocks.factoryFeature = true;
     mocks.realFactoryProject = true;
     renderTitle({ factoryAvailable: true, showActions: true });
-    fireEvent.click(await screen.findByRole("button", { name: "Chat with Coordinator" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent("session=session-started"),
     );
@@ -1576,7 +1718,7 @@ describe("ProjectHomeTitle", () => {
     mocks.owner = false;
     renderTitle({ factoryAvailable: true, showActions: true });
     await screen.findByRole("button", { name: "New ticket" });
-    expect(screen.queryByRole("button", { name: /^Chat with / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
   });
 
   it.each([false, true])("opens owner settings and actions (Factory: %s)", (factoryFeature) => {
@@ -1613,7 +1755,7 @@ describe("ProjectHomeTitle", () => {
     const client = renderTitle({ sharedLevel: level, factoryAvailable: true, showActions: true });
     if (level === 1) {
       expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Chat with Coordinator" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
       expect(screen.queryByRole("button", { name: "New ticket" })).toBeNull();
     }
     expect(screen.queryByRole("button", { name: "Project settings" })).toBeNull();
@@ -1638,6 +1780,26 @@ describe("ProjectHomeTitle", () => {
       button: 0,
     });
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(menu);
+  });
+
+  it("opens the project's Share from a session's Project Share link while beta storage is closed", async () => {
+    mocks.factoryFeature = true;
+    mocks.realFactoryProject = true;
+    // The board's own dialogs wait for beta storage; the header's Share doesn't.
+    serveProject({ leadSession: "session-lead", betaAvailable: false });
+    renderTitle({
+      factoryAvailable: true,
+      showActions: true,
+      showBoard: true,
+      initialEntry: "/projects/Payments?projectId=project-1&share=open",
+    });
+
+    expect(await screen.findByRole("dialog", { name: "Share Payments" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent(
+        /^\/projects\/Payments\?projectId=project-1$/,
+      ),
+    );
   });
 
   it.each(["pending", "error"])("keeps owner actions hidden while membership is %s", (state) => {
@@ -1776,6 +1938,32 @@ describe("ProjectHomeTitle", () => {
     );
     expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    { who: "an owner", owner: true, permissionLevel: LEVEL_EDIT, manage: "true" },
+    { who: "a Manager", owner: false, permissionLevel: LEVEL_MANAGE, manage: "true" },
+    { who: "an Editor", owner: false, permissionLevel: LEVEL_EDIT, manage: "false" },
+  ])("shows a ticket project's team on a phone, under its title, for $who", (access) => {
+    Object.assign(mocks, {
+      isMobile: true,
+      factoryProjectId: "project-1",
+      owner: access.owner,
+      permissionLevel: access.permissionLevel,
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CapabilitiesProvider info={FALLBACK_SERVER_INFO}>
+          <MemoryRouter initialEntries={["/projects/Payments"]}>
+            <ProjectPhoneHeading projectName="Payments" />
+          </MemoryRouter>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
+    const chips = screen.getByTestId("team-chips");
+    expect(chips).toHaveAttribute("data-project", "project-1");
+    expect(chips).toHaveAttribute("data-manage", access.manage);
   });
 });
 

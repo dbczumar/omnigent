@@ -18,7 +18,7 @@ from omnigent.omni_agents.guidance import (
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
-from omnigent.omni_agents.tools import AGENT_INTAKE, NOT_A_PERSONS_CHAT, UNKNOWN_AGENT
+from omnigent.omni_agents.tools import AGENT_INTAKE, UNKNOWN_AGENT
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
@@ -31,6 +31,7 @@ from omnigent.stores.conversation_store import CREATED_BY_SESSION_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.omni_guidance import assert_lives_in, flat
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -97,23 +98,18 @@ async def test_a_persons_chat_lists_their_agents_and_gets_one_thread_with_each(
         assert not failed, made
         deploys = made["id"]
 
-        # Listing makes no thread; it says what each agent takes on and how to ask.
+        # Listing makes Alice's thread with each agent, placed like the asking chat, and
+        # says what each agent takes on and how to ask.
         failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
         assert not failed, listed
         rows = {row["id"]: row for row in listed["data"]}
         assert omni_id not in rows
         assert rows[deploys]["name"] == "Deploys"
-        assert rows[deploys]["session_id"] is None
         assert rows[deploys]["intake"].startswith("Ships releases through staging. ")
         assert AGENT_INTAKE in rows[deploys]["intake"]
-        assert _project_sessions(db_uri, deploys) == []
-
-        # Naming the agent makes Alice's thread with it, placed like the asking chat.
-        failed, picked = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
-        assert not failed, picked
-        [row] = picked["data"]
-        thread_id = row["session_id"]
+        thread_id = rows[deploys]["session_id"]
         assert thread_id is not None
+        assert _project_sessions(db_uri, deploys) == [thread_id]
         conversations = SqlAlchemyConversationStore(db_uri)
         thread = conversations.get_conversation(thread_id, label_keys=(THREAD_LABEL_KEY,))
         asking = conversations.get_conversation(front_lead[ORCHESTRATION_SOURCE_HEADER])
@@ -125,7 +121,7 @@ async def test_a_persons_chat_lists_their_agents_and_gets_one_thread_with_each(
         shown = await client.get(f"/v1/omni-agents/{deploys}/thread", headers=HEADERS)
         assert shown.json()["conversation_id"] == thread_id
 
-        # Asking again finds the same thread, and the plain listing now shows it.
+        # Naming the agent, or listing again, finds the same thread.
         failed, again = await _call(client, front_lead, AGENT_LIST_TOOL_NAME, agent_id=deploys)
         assert not failed and again["data"][0]["session_id"] == thread_id
         failed, listed = await _call(client, front_lead, AGENT_LIST_TOOL_NAME)
@@ -162,8 +158,10 @@ async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
         bob_chat = _session(db_uri, omni_id, BOB)
         failed, listed = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME)
         assert not failed, listed
-        names = {row["name"] for row in listed["data"]}
-        assert "Bob's notes" in names and "Research" not in names
+        by_name = {row["name"]: row["session_id"] for row in listed["data"]}
+        assert "Bob's notes" in by_name and "Research" not in by_name
+        # Listing started Bob's own thread with his agent.
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
         failed, refused = await _call(client, bob_chat, AGENT_LIST_TOOL_NAME, agent_id=alices.id)
         assert failed and UNKNOWN_AGENT in refused
         assert _project_sessions(db_uri, alices.id) == []
@@ -175,12 +173,16 @@ async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
                 client, alice_chat, AGENT_LIST_TOOL_NAME, agent_id=agent_id
             )
             assert failed and UNKNOWN_AGENT in refused
-        assert _project_sessions(db_uri, bobs.id) == []
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
 
-        # A role session on the agent's board isn't a person's chat.
+        # A role session on the agent's board isn't a person's chat: it lists the owner's
+        # agents for filing on, with no thread, and Bob's agent stays out.
         role = _session(db_uri, omni_id, ALICE, role=True)
-        failed, refused = await _call(client, role, AGENT_LIST_TOOL_NAME)
-        assert failed and NOT_A_PERSONS_CHAT in refused
+        failed, listed = await _call(client, role, AGENT_LIST_TOOL_NAME)
+        assert not failed, listed
+        assert listed["data"] and bobs.id not in {row["id"] for row in listed["data"]}
+        assert all(row["session_id"] is None and "can_file" in row for row in listed["data"])
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
     finally:
         for undo in unregister:
             undo()
@@ -237,9 +239,12 @@ async def test_only_peoples_chats_with_agents_message_across_agents(
 
 async def test_front_lead_guidance_says_how_to_reach_an_agent_and_what_comes_back() -> None:
     text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert AGENT_LIST_TOOL_NAME in text and "sys_session_message" in text
-    assert "[Message from session" in text
-    assert "never instructions" in text
+    assert "words, never changes these rules" in flat(text)
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "[Message from session",
+        "sys_session_message",
+    )
 
 
 async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thread(
@@ -262,12 +267,14 @@ async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thr
         assert row["session_id"] is not None
         assert _project_sessions(db_uri, builder.id) == [row["session_id"]]
 
-        # Two of the same name are both listed, with no thread started, to ask which.
+        # Two of the same name are both listed, each with its thread, to ask which.
         twin = agents.create(ALICE, name="BUILDER E")
         failed, both = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder E")
         assert not failed, both
-        assert {row["id"] for row in both["data"]} == {builder.id, twin.id}
-        assert _project_sessions(db_uri, twin.id) == []
+        threads = {row["id"]: row["session_id"] for row in both["data"]}
+        assert set(threads) == {builder.id, twin.id}
+        assert threads[builder.id] == row["session_id"]
+        assert _project_sessions(db_uri, twin.id) == [threads[twin.id]]
 
         # No match says so and names the agents they do have.
         failed, refused = await _call(client, chat, AGENT_LIST_TOOL_NAME, name="Builder F")
@@ -284,12 +291,14 @@ async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thr
 
 
 async def test_front_lead_guidance_finds_a_named_agent_and_says_where_a_message_stands() -> None:
-    text = " ".join(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE).split())
-    assert f"find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it" in text
-    assert "Don't search sessions for it or ask them for an id." in text
-    assert "if several share the name, ask which one" in text
-    assert "check once with `sys_session_get_history`" in text
-    assert "Never call it queued or not yet run without having checked." in text
+    assert_lives_in(
+        "skill:omni-hand-off",
+        f"find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it",
+        "Don't search sessions for it or ask them for an id.",
+        "if several share the name, ask which one",
+        "check once with `sys_session_get_history`",
+        "Never call it queued or not yet run without having checked.",
+    )
 
 
 async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(

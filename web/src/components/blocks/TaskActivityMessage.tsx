@@ -28,7 +28,7 @@ const TaskMarkersContext = createContext<TaskMarkersValue | null>(null);
 /** Lets the transcript's task markers link to the Tasks tab. Without it they're plain text. */
 export const TaskMarkersProvider = TaskMarkersContext.Provider;
 
-const LINK =
+export const ACTIVITY_LINK_CLASS =
   "cursor-pointer rounded-sm font-normal text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** A centered marker in the chat: a sub-agent's or a task's start and end, or a plan change. */
@@ -52,7 +52,11 @@ export function TaskActivityMessage({ activity }: { activity: TaskActivity }) {
   if (activity.kind === "plan") {
     const text = planChangeText(activity);
     content = markers ? (
-      <button type="button" className={LINK} onClick={() => openPlanTab(markers.conversationId)}>
+      <button
+        type="button"
+        className={ACTIVITY_LINK_CLASS}
+        onClick={() => openPlanTab(markers.conversationId)}
+      >
         {text}
       </button>
     ) : (
@@ -66,7 +70,7 @@ export function TaskActivityMessage({ activity }: { activity: TaskActivity }) {
       name = (
         <button
           type="button"
-          className={LINK}
+          className={ACTIVITY_LINK_CLASS}
           onClick={() => openPlanTab(markers.conversationId, activity.stepId)}
         >
           {activity.name}

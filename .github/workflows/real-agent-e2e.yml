@@ -1,0 +1,163 @@
+# Real-agent suites: the learning and journeys cases under tests/e2e, which run a real
+# server and host with Claude Code on a real model. They fail rather than skip when the
+# model is missing, so a green run always means the cases ran.
+#
+# Trigger: workflow_dispatch only, for now. The repo has no model gateway secrets yet, and
+# with none every run fails, so PR and nightly triggers would put a red check on every
+# agent or factory PR. When LLM_API_KEY and GATEWAY_BASE_URL (the same pair
+# flake-stress-e2e.yml uses) are set, restore:
+#
+#   pull_request:
+#     branches: [omni-agents]
+#     paths: [omnigent/omni_agents/**, omnigent/factory/**, tests/e2e/learning/**,
+#             tests/e2e/journeys/**, .github/workflows/real-agent-e2e.yml]
+#   schedule:
+#     - cron: "30 9 * * *"
+#
+# Until both secrets are set, the first step fails with one line saying so.
+name: Real-agent E2E
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-agent-e2e-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  OMNIGENT_CI_PIPELINE: real-agent-e2e
+  # This job never serves the web bundle.
+  OMNIGENT_SKIP_WEB_UI: "true"
+  UV_INDEX_URL: https://pypi.org/simple
+  PIP_INDEX_URL: https://pypi.org/simple
+  # The gateway key reaches the tests only through the profile and --llm-api-key.
+  ANTHROPIC_API_KEY: ""
+  OPENAI_API_KEY: ""
+  CODEX: ""
+  CLAUDE_CODE: ""
+  GATEWAY_PROFILE: ci-gateway
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [learning, journeys]
+
+    steps:
+      - name: Check model gateway secrets
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+        run: |
+          if [ -z "$LLM_API_KEY" ] || [ -z "$GATEWAY_BASE_URL" ]; then
+            echo "::error::The LLM_API_KEY and GATEWAY_BASE_URL repository secrets are missing, so the real-agent suites can't run."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: true
+
+      - name: Cache virtualenv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('.python-version') }}-${{ hashFiles('uv.lock') }}-${{ hashFiles('uv.toml') }}
+
+      - name: Write gateway profile
+        env:
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          # The tests re-append /serving-endpoints to the host.
+          host="${GATEWAY_BASE_URL%/serving-endpoints}"
+          umask 077
+          cat > "$HOME/.databrickscfg" <<CFG
+          [$GATEWAY_PROFILE]
+          host  = $host
+          token = $LLM_API_KEY
+          CFG
+          echo "LLM_API_KEY=$LLM_API_KEY" >> "$GITHUB_ENV"
+          echo "DATABRICKS_BEARER=$LLM_API_KEY" >> "$GITHUB_ENV"
+
+      - name: Install project and test dependencies
+        run: uv sync --locked --extra all --group test
+
+      - name: Set up pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep tmux bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install Claude Code CLI
+        uses: ./.github/actions/setup-harness-cli
+        with:
+          harness: claude
+
+      - name: Check model attribution
+        run: |
+          uv run --no-sync python -c "from omnigent.databricks_ai_gateway import ci_request_tags; ci_request_tags(strict=True)"
+
+      - name: Run ${{ matrix.suite }} suite
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL }}
+          E2E_TMP_BASE: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}
+        run: |
+          mkdir -p "$E2E_TMP_BASE"
+          # Unset, the suites run on the app's model, which they check every case against.
+          if [ -z "$MODEL" ]; then
+            MODEL="$(uv run --no-sync python -c 'from tests.e2e.learning._stack import APP_MODEL; print(APP_MODEL)')"
+          fi
+          model_args=(--model "$MODEL")
+          # No --showlocals: locals hold the key, and the junit artifact isn't masked.
+          uv run --no-sync pytest "tests/e2e/$SUITE" -m live \
+            --llm-api-key "$LLM_API_KEY" --profile "$GATEWAY_PROFILE" "${model_args[@]}" \
+            --timeout=1800 --timeout-method=thread \
+            --basetemp="$E2E_TMP_BASE" \
+            --junitxml="$E2E_TMP_BASE/junit.xml" \
+            -v --tb=long -r a
+
+      - name: Fail if no case ran
+        # The harness skips when a CLI or a private /etc is missing, and an all-skipped
+        # run exits 0.
+        env:
+          JUNIT: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}/junit.xml
+        run: |
+          python3 - <<'PY'
+          import os, sys, xml.etree.ElementTree as ET
+          root = ET.parse(os.environ["JUNIT"]).getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          ran = sum(int(s.get("tests", 0)) - int(s.get("skipped", 0)) for s in suites)
+          if ran == 0:
+              sys.exit("No real-agent case ran: every case was skipped.")
+          PY
+
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: real-agent-${{ matrix.suite }}-junit
+          path: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14

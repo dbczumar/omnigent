@@ -96,6 +96,8 @@ if TYPE_CHECKING:
 class InProcessTicketWrites:
     """Reload caller provenance and dispatch a ticket write once through existing actions."""
 
+    supports_expected_last_position = True
+
     def __init__(self, runtime: "FactoryRuntime", *, app: Any | None = None) -> None:
         self._runtime = runtime
         self._app = app
@@ -978,6 +980,7 @@ class InProcessRoleSessions:
                 **context.state.role_launch_labels,
                 TICKET_WORKER_LABEL_KEY: request.ticket_id,
             }
+        context.state.role_permission_ceiling = request.permission_ceiling
         outcome: LocalRoleSessionReply | None = None
         if isinstance(request, LocalManagedRoleSessionRequest):
             from omnigent.factory.identity_sessions import bind_role_session

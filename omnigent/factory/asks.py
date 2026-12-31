@@ -43,13 +43,19 @@ from omnigent.git_providers import resolve_pr_url
 from omnigent.server.auth import LEVEL_MANAGE
 
 ASK_EVENT = "ask"
+#: Set on an ``ask`` event that rewords an ask still open rather than raising a new one.
+ASK_REWORDED_PAYLOAD_KEY = "reworded"
 QUESTION = "question"
 #: Most people one ask is routed to.
 ASK_RESPONDERS_MAX = 20
 #: Most grants read to find who an ask can be routed to.
 ASK_MEMBERS_MAX = 200
-#: Longest stored question, in code points. web/src/lib/ticketUpdateMessage.ts assumes it.
-ASK_QUESTION_MAX_CHARS = 500
+#: Longest stored question, in code points: a whole comment (``tickets.COMMENT_MAX_CHARS``),
+#: so an ask is kept whole and only its display clamps. web/src/lib/ticketUpdateMessage.ts
+#: assumes it.
+ASK_QUESTION_MAX_CHARS = 2_000
+#: The limit asks raised before were cut at, which the web still reads as possibly cut.
+LEGACY_ASK_QUESTION_MAX_CHARS = 500
 ASK_OPTIONS_MAX = 6
 ASK_OPTION_MAX_CHARS = 120
 _ASKS_FOR_PRODUCT_OK = re.compile(r"product[\s-]*ok|product\s+(?:approv|sign[\s-]*off)", re.I)
@@ -64,6 +70,59 @@ def raises_ask(before: Iterable[Mapping[str, Any]], after: Iterable[Mapping[str,
     """Whether changing labels from *before* to *after* raises a new ask."""
     raised = needs_human(after)
     return raised is not None and raised != needs_human(before)
+
+
+#: The sentence a commit sign-off ask reads as, in place of label or SHA wording.
+COMMIT_SIGN_OFF_QUESTION = "Review the pull request and sign it off."
+_COMMIT_SHA_WORDING = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+_SIGN_OFF_WORDING = re.compile(
+    r"\b(?:sign[\s-]?off|sign it off|approve|approval)\b|`approved`|\blabel\s+`?approved`?\b"
+    r"|\bapproved\s*=",
+    re.I,
+)
+_STATUS_QUESTION = re.compile(r"\b(?:should|shall)\s+(?:i|we)\b", re.I)
+_OWNER_OK_WORDING = re.compile(r"`owner-ok`|\bowner-ok\b", re.I)
+_MERGE_REQUEST = re.compile(
+    r"\s*(?:@\S+\s+)?(?:(?:please|(?:can|could|would|will)\s+you(?:\s+please)?)\s+)?merge\b",
+    re.I,
+)
+
+
+def _owner_mention(owner: str) -> re.Pattern[str]:
+    """An ``@`` mention of *owner*'s full sign-in id, in any case."""
+    return re.compile(rf"(?<![\w@])@{re.escape(owner)}(?![\w]|[.+@-]+[\w])", re.IGNORECASE)
+
+
+def commit_sign_off_ask(
+    reason: str,
+    question: str | None,
+    options: Sequence[str],
+    *,
+    agent: bool,
+    owner: str | None = None,
+) -> tuple[str, str | None]:
+    """Reads an agent's question that asks for a commit's sign-off by its SHA as that
+    sign-off, so its row offers the sign-off buttons.
+
+    Older asks were stored as questions before the app recorded the head itself, and the
+    label or SHA they name stays in their text, so this is read when the ask is. A
+    question still needs a commit SHA with sign-off wording. It keeps its own text when
+    it ``@``-mentions anyone but *owner* (the ticket's decider), or when it is a merge
+    request, a status question or a choice.
+    """
+    if reason != QUESTION or options or not agent or not question:
+        return reason, question
+    unmentioned = _owner_mention(owner).sub(" ", question) if owner else question
+    if (
+        "@" in unmentioned
+        or _OWNER_OK_WORDING.search(question)
+        or _STATUS_QUESTION.search(question)
+        or _MERGE_REQUEST.match(question)
+    ):
+        return reason, question
+    if _COMMIT_SHA_WORDING.search(question) and _SIGN_OFF_WORDING.search(question):
+        return APPROVED_LABEL, COMMIT_SIGN_OFF_QUESTION
+    return reason, question
 
 
 @dataclass(frozen=True)
@@ -83,6 +142,8 @@ class Ask:
     asker: str | None = None
     raised_by_session_id: str | None = None
     options: tuple[str, ...] = ()
+    #: Whether the ask is a standing-rule conflict, marked by ``rule-conflict`` on its write.
+    rule_conflict: bool = False
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -90,6 +151,7 @@ class Ask:
             "responders": list(self.responders),
             "question": self.question,
             "options": list(self.options),
+            **({"rule_conflict": True} if self.rule_conflict else {}),
         }
 
     def view(self, *, owner: str | None = None) -> dict[str, Any]:
@@ -103,24 +165,35 @@ class Ask:
         }
 
     @classmethod
-    def from_event(cls, event: TicketEvent) -> Ask:
+    def from_event(cls, event: TicketEvent, *, owner: str | None = None) -> Ask:
         responders = event.payload.get("responders")
         question = event.payload.get("question")
         options = event.payload.get("options")
         by_person = event.actor.session_id is None
+        asked_options = (
+            tuple(option for option in options if isinstance(option, str))
+            if isinstance(options, list)
+            else ()
+        )
+        reason, text = commit_sign_off_ask(
+            str(event.payload.get("reason") or QUESTION),
+            question if isinstance(question, str) else None,
+            asked_options,
+            agent=not by_person,
+            owner=owner,
+        )
         return cls(
-            reason=str(event.payload.get("reason") or QUESTION),
+            reason=reason,
             responders=tuple(str(user) for user in responders if isinstance(user, str))
             if isinstance(responders, list)
             else (),
-            question=question if isinstance(question, str) else None,
-            options=tuple(option for option in options if isinstance(option, str))
-            if isinstance(options, list)
-            else (),
+            question=text,
+            options=asked_options,
             position=event.position,
             raised_at=event.created_at,
             asker=event.actor.user_id if by_person else None,
             raised_by_session_id=event.actor.session_id,
+            rule_conflict=event.payload.get("rule_conflict") is True,
         )
 
 
@@ -225,7 +298,7 @@ def open_ask(
     if needs_human(labels) is None:
         return None
     if latest is not None:
-        return Ask.from_event(latest)
+        return Ask.from_event(latest, owner=owner)
     pending = pending_sign_offs(
         labels,
         requested_by=requested_by,

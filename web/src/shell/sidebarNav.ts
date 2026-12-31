@@ -13,6 +13,11 @@ import {
 import type { SidebarCustomOrder } from "@/lib/sidebarViewPreferences";
 import { isIndentedSibling, isSessionPinned, orderSessionFamilies } from "@/lib/sessionFamilies";
 
+// Server-owned labels that mark a session something other than a person started.
+const CREATED_BY_SESSION_LABEL_KEY = "omnigent.created_by_session_id";
+const PROJECT_IDENTITY_LABEL_KEY = "omnigent.project_identity_id";
+const TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker";
+
 export const PINNED_CONVERSATION_IDS_STORAGE_KEY = "omnigent:pinned-conversation-ids";
 
 // ── Legacy localStorage pin helpers ───────────────────────────────────────
@@ -112,6 +117,10 @@ export const EXPANDED_PROJECT_SECTIONS_STORAGE_KEY = "omnigent:expanded-project-
 export const COLLAPSED_SESSION_FAMILIES_STORAGE_KEY = "omnigent:collapsed-session-families";
 // A family deleted while collapsed never leaves the list, so keep only the newest ids.
 export const MAX_STORED_COLLAPSED_SESSION_FAMILIES = 500;
+
+// Ids of automation families the user has expanded. Automation families default to
+// collapsed, so their runs don't fill the sidebar; this is the inverse of the collapsed set.
+export const EXPANDED_AUTOMATION_FAMILIES_STORAGE_KEY = "omnigent:expanded-automation-families";
 
 // Snapshot of the active chat's updated_at at the moment the user
 // entered it. Used as the sort key for the active row so subsequent
@@ -214,6 +223,21 @@ export function isSharedAutomationRun(
   const labels = conversation.labels ?? {};
   return Boolean(
     (labels[SCHEDULED_TASK_ORIGIN_LABEL_KEY] && labels[SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY]) ||
+    labels[SCHEDULED_TASK_LAUNCH_LABEL_KEY],
+  );
+}
+
+/**
+ * Whether something other than a person started *conversation*: another
+ * session, a project role or ticket worker, or an automation run.
+ */
+export function isStartedByAgent(conversation: Conversation): boolean {
+  const labels = conversation.labels ?? {};
+  return Boolean(
+    labels[CREATED_BY_SESSION_LABEL_KEY] ||
+    labels[PROJECT_IDENTITY_LABEL_KEY] ||
+    labels[TICKET_WORKER_LABEL_KEY] ||
+    labels[SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY] ||
     labels[SCHEDULED_TASK_LAUNCH_LABEL_KEY],
   );
 }

@@ -928,3 +928,36 @@ def test_sub_agent_label_window_bounds_archived_matches(
     assert matched == ([ids["archived-0"]] if include_archived else [])
     assert (last_id, has_more) == (ids["archived-0"], True)
     assert len([statement for statement in statements if statement.startswith("SELECT")]) == 1
+
+
+def test_append_keeps_the_item_production_time_it_is_given(
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    """An item stamped with when its content was produced keeps that time.
+
+    A turn that ends while the server is down is persisted only after the runner
+    reattaches. Stamping that late append would move the turn's end (and its
+    "Worked for" duration) to the restart time. An item without a time still
+    takes the append time.
+    """
+    conv = conversation_store.create_conversation()
+    produced = NewConversationItem(
+        type="message",
+        response_id="resp_late",
+        created_at=1_700_000_100,
+        data=MessageData(
+            role="assistant", agent="omni", content=[{"type": "output_text", "text": "late"}]
+        ),
+    )
+    plain = NewConversationItem(
+        type="message",
+        response_id="resp_late",
+        data=MessageData(
+            role="assistant", agent="omni", content=[{"type": "output_text", "text": "plain"}]
+        ),
+    )
+    persisted = conversation_store.append(conv.id, [produced, plain])
+    assert persisted[0].created_at == 1_700_000_100
+    assert persisted[1].created_at > 1_700_000_100
+    stored = {item.id: item.created_at for item in conversation_store.list_items(conv.id).data}
+    assert stored[persisted[0].id] == 1_700_000_100

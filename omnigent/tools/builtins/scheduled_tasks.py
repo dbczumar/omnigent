@@ -10,6 +10,7 @@ in-process store.
 * ``sys_scheduled_task_list`` — list the caller's tasks.
 * ``sys_scheduled_task_update`` — update a task's mutable fields.
 * ``sys_scheduled_task_delete`` — delete a task.
+* ``sys_scheduled_task_run`` — start one run of a task now.
 * ``sys_reminder_set`` — send a message into the calling session once, at a
   given time. It is a scheduled task with a one-time ``COUNT=1`` rule that
   continues the session, so it survives runner exits, unlike ``sys_timer_set``.
@@ -107,7 +108,7 @@ _RRULE_DESC = (
 TRIGGER_TEMPLATE_EXAMPLE = (
     '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
     '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
-    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+    '"value": "high"}], "instructions": "Investigate the incident and report what you find."}'
 )
 
 # Mirrors the template forms under New automation, whose prompt the server writes.
@@ -120,7 +121,9 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "prompt, rrule and trigger_config, and leave out session_mode and session_id: you "
         "get the same prompt and polling schedule as that service's template under New "
         "automation. Each check runs with the "
-        "MCP servers of the host it runs on, which reach the service. Per source, its events "
+        "MCP servers of the host it runs on, which reach the service, so a connector missing "
+        "from your own tools doesn't block it; only a result saying the host can't reach "
+        "the service means a connection is missing. Per source, its events "
         "(scope) and condition fields: "
         "pagerduty: 'triggered' (services; scope_operator is, in or contains); urgency, "
         "priority, status, assignee, title. "
@@ -132,18 +135,30 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "reviewer (pr only), qualifiers. "
         "linear: 'created' (teams); label, status, priority, project, assignee, creator, text. "
         "slack: 'posted' (#channels; also follows replies in their threads for a day), 'dm' "
-        "(@sender; no author condition), 'group_dm' (@people); text, topic, author. Slack "
-        "sessions always reply in the message's thread. "
+        "(@sender; no author condition), 'group_dm' (@people), 'dm_to_me' and 'mention' (both "
+        "with no scope): direct messages and group DMs sent to you by anyone, and messages that "
+        "mention you; text, topic, author. Slack sessions always reply in the message's thread. "
         "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
         "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
         "description, which every guest sees. "
+        "gmail: 'received' (labels, e.g. 'INBOX'; scope_operator 'in' only); from, to, "
+        "subject, topic. Sessions get the email's IDs, sender, recipients, date and subject, "
+        "never its body; its link back is a draft reply that is never sent. "
         "Anything invalid is refused with what's valid, so retry with that, and tell the "
         "user what changed in plain words."
     ),
     "properties": {
         "source": {
             "type": "string",
-            "enum": ["pagerduty", "jira", "github", "linear", "slack", "google_calendar"],
+            "enum": [
+                "pagerduty",
+                "jira",
+                "github",
+                "linear",
+                "slack",
+                "google_calendar",
+                "gmail",
+            ],
         },
         "event": {
             "type": "string",
@@ -151,7 +166,10 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         },
         "scope": {
             "type": "string",
-            "description": "Comma-separated, e.g. 'Checkout API, Payments'.",
+            "description": (
+                "Comma-separated, e.g. 'Checkout API, Payments'. Leave out for Slack 'dm_to_me' "
+                "and 'mention'."
+            ),
         },
         "scope_operator": {
             "type": "string",
@@ -202,18 +220,20 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
             "type": "string",
             "description": (
                 "What each started session does with its item, written out in full, e.g. "
-                "'Investigate the incident: ...'."
+                "'Investigate the incident: ...'. Posting to the service, such as a note or "
+                "comment, goes in only when the person asked for it."
             ),
         },
         "link_back": {
             "type": "boolean",
             "description": (
-                "Optional. Post each session's link on its item. Left out, the event's "
-                "default applies."
+                "Optional. Post each session's link on its item, as the person. Only set "
+                "it true when they asked for that post; left out, nothing is posted."
             ),
         },
     },
-    "required": ["source", "event", "scope", "instructions"],
+    # A scope is required except for the events that take none, which the server checks.
+    "required": ["source", "event", "instructions"],
     "additionalProperties": False,
 }
 
@@ -229,13 +249,20 @@ class SysScheduledTaskCreateTool(Tool):
     @classmethod
     def description(cls) -> str:
         """:returns: Human-readable description of the tool."""
+        # Codex drops nested property descriptions, so the no-posting rule lives here too.
         return (
             "Create an automation: a saved prompt that runs an agent session on a "
             "recurring schedule (rrule) or on Omnigent events (trigger_config). "
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
-            "GitHub, Linear, Slack or Google Calendar, a trigger_template in place of "
-            "all three. The workspace is optional: a connected-host "
+            "GitHub, Linear, Slack, Google Calendar or Gmail, a trigger_template in place of "
+            "all three. A watch's sessions only read and report what they find, and a job's "
+            "sessions do the work on each new item. A Slack watch's reply goes in the message's "
+            "thread. Put a post to the service in instructions, or set link_back true, only when "
+            "the person asked for a post; posts are made as the person. Create one only when a "
+            "person, or your requester, asked for a schedule or a watch: a one-off task is not "
+            "that ask. "
+            "The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "
             "connected_host, optionally pin a host and/or a workspace on it; with no "
@@ -345,15 +372,17 @@ class SysScheduledTaskCreateTool(Tool):
                             "description": (
                                 "Optional MCP services every run starts with, as the "
                                 "deployment's service names. The owner must already be "
-                                "connected to each one. Omit for none."
+                                "connected to each one. Omit for none, and for the "
+                                "host's own MCP servers: a run on a host already has them."
                             ),
                         },
                         "max_cost_usd": {
                             "type": "number",
                             "description": (
                                 "Optional per-firing cost budget in USD. Omit unless the "
-                                "user explicitly requests a cost limit; do not invent a "
-                                "budget. Reaching the limit blocks further model requests "
+                                "user explicitly requests a cost limit or a loaded skill "
+                                "sets one; do not invent a budget. Reaching the limit blocks "
+                                "further model requests "
                                 "and tool calls and may leave the task incomplete. "
                                 "Omit for no automation-specific cap."
                             ),
@@ -384,19 +413,25 @@ class SysScheduledTaskCreateTool(Tool):
                         "workspace": {
                             "type": "string",
                             "description": (
-                                "For connected_host: an optional existing absolute runner "
-                                "start path; omit for the host's home directory. For "
-                                "managed_sandbox: an optional repository URL, optionally "
-                                "with #branch; omit for the provider default."
+                                "Usually omit: runs made from an agent's own chat start in "
+                                "the agent's folder on that chat's host. For connected_host: an "
+                                "existing absolute runner start path, only when the user "
+                                "names one; otherwise runs start in the host's home "
+                                "directory. For managed_sandbox: an optional repository "
+                                "URL, optionally with #branch; omit for the provider "
+                                "default. Don't write host paths into the prompt; a run "
+                                "starts where its files are."
                             ),
                         },
                         "host_id": {
                             "type": "string",
                             "description": (
                                 "Optional PIN of a connected host to run on, from the "
-                                "current workspace's host list. Omit to run on the owner's "
-                                "online host at fire time; a failed run is recorded if none "
-                                "is online. Existing managed sandbox hosts cannot be pinned."
+                                "current workspace's host list. Omit to run on the host "
+                                "of the agent's chat that creates the task, or else on the "
+                                "owner's online host at fire time; a failed run is recorded "
+                                "if none is online. Existing managed sandbox hosts cannot be "
+                                "pinned."
                             ),
                         },
                         "execution_target": {
@@ -591,7 +626,8 @@ class SysScheduledTaskUpdateTool(Tool):
                             "description": (
                                 "New per-firing cost budget in USD. Omit to preserve the "
                                 "current setting. Set or change a limit only when the user "
-                                "explicitly requests it; do not invent a budget. Send JSON "
+                                "explicitly requests it or a loaded skill says to; do not "
+                                "invent a budget. Send JSON "
                                 "null only when the user requests removing the cap. "
                                 "Reaching the limit blocks further model requests and tool "
                                 "calls and may leave the task incomplete."
@@ -835,6 +871,48 @@ def reminder_name(message: str, title: str | None = None) -> str:
     if len(first_line) > REMINDER_NAME_CHARS:
         first_line = first_line[: REMINDER_NAME_CHARS - 3] + "..."
     return f"Reminder: {first_line}"
+
+
+class SysScheduledTaskRunTool(Tool):
+    """Run a scheduled task now. Dispatched to ``POST /v1/scheduled-tasks/{id}/run``."""
+
+    @classmethod
+    def name(cls) -> str:
+        """:returns: ``"sys_scheduled_task_run"``."""
+        return "sys_scheduled_task_run"
+
+    @classmethod
+    def description(cls) -> str:
+        """:returns: Human-readable description of the tool."""
+        return (
+            "Run a scheduled task (an automation) now, the same as its Run now button. Use it "
+            "for an automation's first pass and whenever a person asks to run or check an "
+            "automation now, instead of doing the automation's work in this chat. The run's "
+            "results land through the run as usual. Returns the started run."
+        )
+
+    def get_schema(self) -> dict[str, Any]:
+        """:returns: The OpenAI-format tool schema."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name(),
+                "description": self.description(),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scheduled_task_id": {
+                            "type": "string",
+                            "description": (
+                                "The automation to run now (from sys_scheduled_task_list)."
+                            ),
+                        },
+                    },
+                    "required": ["scheduled_task_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
 
 
 class SysReminderSetTool(Tool):

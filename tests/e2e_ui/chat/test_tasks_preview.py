@@ -298,13 +298,14 @@ def test_a_turn_that_moves_a_task_folds_its_work_around_the_markers(
     expect_folded_turn()
 
 
-def test_the_preview_waits_on_you_after_the_agent_answers_mid_plan(
+def test_the_preview_reads_next_after_the_agent_answers_mid_plan(
     page: Page,
     seeded_session: tuple[str, str],
     mock_llm_server_url: str,
 ) -> None:
     """A turn that finishes a step and then answers leaves the next move to the
-    user, so the preview counts the step and says it waits on them, not Stopped.
+    user, so the preview counts the step and names the next one: no question is
+    open, so it doesn't say Waiting on you, and the turn didn't stop, so not Stopped.
 
     :param page: Playwright page fixture.
     :param seeded_session: ``(base_url, session_id)`` from the local server.
@@ -344,14 +345,10 @@ def test_the_preview_waits_on_you_after_the_agent_answers_mid_plan(
 
     expect(page.get_by_text(answer, exact=True)).to_be_visible(timeout=60_000)
     preview = page.locator(_PREVIEW)
-    expect(preview).to_have_text(
-        re.compile(r"^Plan1/2·Waiting on you · Next: Add the TTL branch$"), timeout=15_000
-    )
+    expect(preview).to_have_text(re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000)
     # The snapshot path agrees after a reload.
     page.reload()
-    expect(preview).to_have_text(
-        re.compile(r"^Plan1/2·Waiting on you · Next: Add the TTL branch$"), timeout=15_000
-    )
+    expect(preview).to_have_text(re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000)
 
 
 def test_a_finished_plan_leaves_the_preview_at_the_next_message(

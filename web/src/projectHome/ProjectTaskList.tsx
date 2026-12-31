@@ -1,8 +1,8 @@
 import { ListChecksIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { useViewerId } from "@/hooks/useViewerId";
-import { type GlobalTask, PROJECT_TASKS_DONE_DAYS, projectTasksScope } from "@/lib/globalTasksApi";
+import { type GlobalTask, projectTasksScope } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
@@ -15,8 +15,10 @@ import { groupTasks } from "@/pages/globalTasks/taskGrouping";
 export function ProjectTaskList({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
   const viewerId = useViewerId();
+  // A year of Done tasks starts folded, as on the Tasks page.
+  const [doneOpen, setDoneOpen] = useState(false);
   const { data, error, isLoading } = useTaskList(projectTasksScope(projectId));
-  const groups = useMemo(() => groupTasks(data?.data ?? [], "state"), [data]);
+  const groups = useMemo(() => groupTasks(data?.data ?? [], "state", data?.recovery_asks), [data]);
   const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
   return (
     <div
@@ -42,9 +44,9 @@ export function ProjectTaskList({ projectId }: { projectId: string }) {
           <TaskList
             groups={groups}
             grouping="state"
-            doneDays={PROJECT_TASKS_DONE_DAYS}
             onOpen={open}
             context={{ viewerId }}
+            doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
           />
         )}
       </div>

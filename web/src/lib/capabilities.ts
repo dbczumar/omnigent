@@ -17,7 +17,7 @@
 
 import { ApiError, parseRetryAfterMs } from "./apiError";
 import { hostFetch } from "./host";
-import { isRetryableRequestError, queryRetryDelay } from "./queryRetry";
+import { isRetryableRequestError, queryRetryDelay, startReadDeadline } from "./queryRetry";
 import { isNetworkFailure, observeServerResponse } from "./serverRestart";
 import {
   effectiveQuickPickEnabled,
@@ -76,7 +76,6 @@ export type FeatureKey =
   // Automations can run on Omnigent session and ticket events (`trigger_config`).
   | "session_triggers"
   | "automation_run_history_chart"
-  | "automation_random_minute"
   | "splittable_terminal_view_ui"
   | "sidebar_windowed_rows"
   | "sidebar_owner_filter_all_default"
@@ -153,6 +152,20 @@ export interface ServerInfo {
   single_user: boolean;
   login_url: string | null;
   /**
+   * Whether the server mounts its built-in user directory (``GET /auth/users``),
+   * which Members reads. False in header mode and for an embedder's own auth
+   * provider, which get no ``/auth`` routes. Unset when the server predates the
+   * field; only an explicit false hides Members (see {@link userDirectoryAvailable}).
+   */
+  user_directory_available?: boolean;
+  /**
+   * Whether an admin can change any setting on the Sharing page. False when the
+   * deployment sets every one of them itself, so the page could only show them.
+   * Unset when the server predates the field; only an explicit false hides
+   * Sharing (see {@link sharingSettingsAvailable}).
+   */
+  sharing_settings_editable?: boolean;
+  /**
    * True when accounts mode is on but no admin has been claimed yet —
    * the SPA shows the first-run "Create admin" form instead of login.
    * Flips to false the moment /auth/setup (or any login) creates the
@@ -174,6 +187,8 @@ export interface ServerInfo {
   managed_sandboxes_enabled: boolean;
   /** The create request durably accepts managed sessions' first input. */
   durable_initial_input?: boolean;
+  /** The create request durably accepts a host session's first input, like a managed one. */
+  durable_host_initial_input?: boolean;
   /** The events API can page backwards with newest_first, including shared projects. */
   factory_ticket_events_newest_first?: boolean;
   /**
@@ -941,14 +956,23 @@ export async function fetchServerStartedAt(): Promise<number | null> {
   return startedAtSeconds(data.server_started_at);
 }
 
+/**
+ * Longest one `/v1/info` read may take. A boot read that hangs (a pod rolled
+ * mid-request) then fails and retries like any other; without a deadline the
+ * page stays on the stalled probe's fallback until it is reloaded.
+ */
+export const SERVER_INFO_READ_TIMEOUT_MS = 15_000;
+
 async function readServerInfo(failures: number): Promise<ServerInfo> {
   let failure: unknown;
+  const deadline = startReadDeadline(undefined, SERVER_INFO_READ_TIMEOUT_MS);
+  const { signal } = deadline;
   try {
     // Route through the host transport (`hostFetch`) so the embed hits the
     // proxied omnigent API; standalone `hostFetch` falls back to plain
     // `fetch("/v1/info")`, preserving the original behavior.
     const res = await observeServerResponse(() =>
-      hostFetch("/v1/info", undefined, { hostless: true }),
+      hostFetch("/v1/info", { signal }, { hostless: true }),
     );
     if (res.ok) {
       const data = (await res.json()) as Partial<ServerInfo>;
@@ -967,10 +991,19 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
         accounts_enabled: data.accounts_enabled === true,
         single_user: data.single_user === true,
         login_url: typeof data.login_url === "string" ? data.login_url : null,
+        user_directory_available:
+          typeof data.user_directory_available === "boolean"
+            ? data.user_directory_available
+            : undefined,
+        sharing_settings_editable:
+          typeof data.sharing_settings_editable === "boolean"
+            ? data.sharing_settings_editable
+            : undefined,
         needs_setup: data.needs_setup === true,
         databricks_features: data.databricks_features === true,
         managed_sandboxes_enabled: data.managed_sandboxes_enabled === true,
         durable_initial_input: data.durable_initial_input === true,
+        durable_host_initial_input: data.durable_host_initial_input === true,
         factory_ticket_events_newest_first: data.factory_ticket_events_newest_first === true,
         ticket_activity_push: data.ticket_activity_push === true,
         factory_project_updates: data.factory_project_updates === true,
@@ -1115,7 +1148,12 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
     );
   } catch (error) {
     // Network failure or unreadable body; the check below decides whether to retry.
-    failure = error;
+    // A transport may reject a deadline abort with a plain AbortError, which reads
+    // as lasting; the deadline's own reason keeps it retryable.
+    const aborted = error instanceof DOMException && error.name === "AbortError";
+    failure = signal.aborted && aborted ? signal.reason : error;
+  } finally {
+    deadline.clear();
   }
   serverInfoUpdatedAt = Date.now();
   // A failed refresh keeps the previous answer; only a boot without one retries.
@@ -1152,6 +1190,26 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
  */
 export function getCachedServerInfo(): ServerInfo | null {
   return cachedServerInfo;
+}
+
+/**
+ * Whether Members can load here. Only a server that reports false, because it
+ * mounts no user directory, rules it out. On a server that predates the field,
+ * Members follows the usual admin and single-user rules. While the probe loads
+ * this is true, so a direct /settings/members link keeps Members, but the
+ * Settings nav waits for the answer before it lists Members.
+ */
+export function userDirectoryAvailable(info: ServerInfo | "loading"): boolean {
+  return info === "loading" || info.user_directory_available !== false;
+}
+
+/**
+ * Whether the Sharing page can change anything here. Only an explicit false, from
+ * a server whose deployment sets every sharing setting itself, rules it out; a
+ * server that predates the field doesn't. Returns true while the probe loads.
+ */
+export function sharingSettingsAvailable(info: ServerInfo | "loading"): boolean {
+  return info === "loading" || info.sharing_settings_editable !== false;
 }
 
 /**

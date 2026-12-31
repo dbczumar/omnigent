@@ -50,7 +50,7 @@ import { useConversations } from "@/hooks/useConversations";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { PINNED_CONVERSATION_IDS_STORAGE_KEY } from "./sidebarNav";
-import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { usePaletteCommandsStore } from "@/store/paletteCommands";
 import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
@@ -274,6 +274,8 @@ it.each([
 
 describe("dropping an unpinned session onto a pinned row", () => {
   it("doesn't pin a Factory role's current session", async () => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     vi.mocked(useConversations).mockReturnValue(
       conversationPage([
         conv("conv_c", { labels: { "omnigent.project_identity_id": "reviewer-role" } }),
@@ -289,6 +291,8 @@ describe("dropping an unpinned session onto a pinned row", () => {
   it.each([false, true])(
     "pins it into that slot and renumbers the existing pins (Factory-off role=%s)",
     async (factoryRole) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       if (factoryRole)
         vi.mocked(useConversations).mockReturnValue(
           conversationPage([
@@ -583,9 +587,15 @@ describe("unpinning from a sidebar row", () => {
     expect(mocks.pinFn).not.toHaveBeenCalled();
   });
 
-  // Sonner keeps toasts in module state across mounts.
+  beforeEach(() => {
+    vi.spyOn(globalThis, "setTimeout");
+  });
+
+  // Sonner keeps toasts in module state across mounts. The pill's close timer outlasts the
+  // test, and must not fire once the page is gone.
   afterEach(() => {
     toast.dismiss();
+    for (const { value } of vi.mocked(setTimeout).mock.results) clearTimeout(value);
   });
 
   it.each([

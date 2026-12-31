@@ -1,6 +1,6 @@
-"""Deleting an Omni Agent archives what it owns, so it can be restored for a while.
+"""Archiving an Omni Agent sets aside what it owns until it's unarchived or deleted.
 
-Nothing is hard-deleted. Deleting an agent:
+Archiving (the ``DELETE`` route, kept for older clients) hard-deletes nothing. It:
 
 - archives its live sessions, labeling each so a restore brings back only those;
 - pauses its active automations and schedules;
@@ -9,7 +9,8 @@ Nothing is hard-deleted. Deleting an agent:
 - does the same for the private agents it created that haven't been shared or promoted.
 
 What was archived is kept in the agent's ``omni_agent.deleted`` block, which also hides
-the agent from the Agents list and pickers. Omni can't be deleted, only reset.
+the agent from the Agents list and pickers. Deleting for good (:meth:`AgentDeletion.purge_targets`
+and the stores' deletes) removes the same things. Omni can't be archived or deleted, only reset.
 """
 
 from __future__ import annotations
@@ -167,9 +168,28 @@ class AgentDeletion:
         plans.extend(
             self._mark(actor_id, child, now=now, extra={"with": agent.id}) for child in children
         )
+        self._hand_offs(actor_id, [target for target, _tasks in plans], restore=False)
         for target, tasks in plans:
             self._archive(target, tasks, now=now)
         return plans[0][0]
+
+    def _hand_offs(self, actor_id: str | None, agents: list[OmniAgent], *, restore: bool) -> None:
+        """Cancel, or on restore bring back, the hand-offs *agents* filed on other boards,
+        while their own boards are on. A failure is logged: the delete goes on."""
+        factory = self._factory
+        boards = {agent.id for agent in agents if "factory" in agent.project.config}
+        if factory is None or not boards or not factory.tables_ready():
+            return
+        from omnigent.factory.sub_tasks import (
+            cancel_hand_offs_of_boards,
+            restore_hand_offs_of_boards,
+        )
+
+        change = restore_hand_offs_of_boards if restore else cancel_hand_offs_of_boards
+        try:
+            change(factory, actor_id, boards)
+        except Exception:
+            _logger.warning("Couldn't update the hand-offs of %s", sorted(boards), exc_info=True)
 
     def _mark(
         self, actor_id: str | None, agent: OmniAgent, *, now: int, extra: dict[str, Any]
@@ -202,8 +222,57 @@ class AgentDeletion:
                 self._factory.refresh_project_gate(agent.id, updated)
         _logger.info("Deleted Omni Agent %s", agent.id)
 
-    def restore(self, agent: OmniAgent, *, now: int) -> OmniAgent:
-        """Bring back a deleted agent and everything its delete archived."""
+    # ── Delete for good ───────────────────────────────────────────
+
+    def purge_targets(self, agent: OmniAgent) -> list[OmniAgent]:
+        """The archived *agent* and the agents archived with it, those it made first."""
+        if agent.deleted is None:
+            raise OmnigentError("Archive the agent first", code=ErrorCode.INVALID_INPUT)
+        if agent.deleted_with is not None:
+            raise OmnigentError(
+                "This agent was archived with the agent that made it. Delete that one.",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        owner_id = agent.project.user_id
+        children = [
+            child
+            for child_id in agent.deleted.get("agent_ids") or []
+            if (child := self._service.get(owner_id, child_id, include_deleted=True)) is not None
+            and child.deleted_with == agent.id
+        ]
+        return [*children, agent]
+
+    def all_session_ids(self, agent: OmniAgent) -> list[str]:
+        return [
+            *self._session_ids(agent, archived=True),
+            *self._session_ids(agent, archived=False),
+        ]
+
+    def delete_automations(self, agent: OmniAgent) -> None:
+        if self._tasks is None:
+            return
+        owner = agent.project.user_id
+        tasks = self._tasks.list(owner_user_id=None if owner == RESERVED_USER_LOCAL else owner)
+        for task in tasks:
+            if task.project_id == agent.id:
+                self._tasks.delete(task.id)
+
+    def delete_tickets(self, agent: OmniAgent) -> None:
+        """Remove the agent's board tickets, which must go before its project can."""
+        factory = self._factory
+        if factory is None or not factory.tables_ready() or "factory" not in agent.project.config:
+            return
+        while True:
+            batch = factory.tickets.delete_project_ticket_batch(agent.id)
+            # A batch that removes nothing would loop forever; the project delete then
+            # refuses, so the person can retry.
+            if not batch["remaining"] or not batch["deleted"]:
+                break
+        factory.ticket_activity_hinted(agent.id)
+
+    def restore(self, agent: OmniAgent, actor_id: str | None = None) -> OmniAgent:
+        """Bring back a deleted agent and everything its delete archived; the hand-offs
+        its delete cancelled come back as far as *actor_id* may edit them."""
         if agent.deleted is None:
             return agent
         if agent.deleted_with is not None:
@@ -211,16 +280,16 @@ class AgentDeletion:
                 "This agent was deleted with the agent that made it. Restore that one.",
                 code=ErrorCode.INVALID_INPUT,
             )
-        if (agent.restore_until or 0) <= now:
-            raise OmnigentError(
-                "This agent was deleted too long ago to restore", code=ErrorCode.INVALID_INPUT
-            )
         owner_id = agent.project.user_id
+        restored: list[OmniAgent] = []
         for child_id in (agent.deleted or {}).get("agent_ids") or []:
             child = self._service.get(owner_id, child_id, include_deleted=True)
             if child is not None and child.deleted_with == agent.id:
-                self._unarchive(child)
-        return self._unarchive(agent)
+                restored.append(self._unarchive(child))
+        restored.append(self._unarchive(agent))
+        if actor_id is not None:
+            self._hand_offs(actor_id, restored, restore=True)
+        return restored[-1]
 
     def _unarchive(self, agent: OmniAgent) -> OmniAgent:
         record = agent.deleted or {}

@@ -7,6 +7,7 @@ import pytest
 from omnigent.codex_approval_modes import (
     CODEX_NATIVE_PERMISSION_PRESETS,
     CODEX_NATIVE_PERMISSION_VALUES,
+    codex_create_mode_label,
     codex_permission_preset,
     codex_permission_preset_from_thread_settings,
     codex_permission_switch_confirmed,
@@ -301,3 +302,19 @@ def test_permission_switch_confirmation_wrapped_to_pane_width(pane: str, label: 
 def test_permission_switch_unconfirmed_when_latest_echo_differs(pane: str) -> None:
     """Only the latest echo counts, and it must end with the label."""
     assert not codex_permission_switch_confirmed(pane, "Approve for me")
+
+
+@pytest.mark.parametrize(
+    ("supplied", "expected"),
+    [
+        ("read-only", "read-only"),
+        (None, "approve-for-me"),
+        ("", "approve-for-me"),
+        # Anyone who can edit the session can write the label, so it can't start it looser.
+        ("full-access", "approve-for-me"),
+    ],
+)
+def test_create_mode_label_keeps_the_creators_mode_unless_it_skips_approval(
+    supplied: str | None, expected: str
+) -> None:
+    assert codex_create_mode_label(supplied, "approve-for-me") == expected

@@ -20,7 +20,11 @@ import { writeProjectFolderCollapse } from "@/lib/projectFolderPaginationPrefere
 import { sidebarConfig } from "@/lib/sidebarConfig";
 import { DEFAULT_SIDEBAR_VIEW, writeSidebarViewPreferences } from "@/lib/sidebarViewPreferences";
 import { projectByIdKey } from "@/lib/projectsApi";
-import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import {
+  readSidebarOwnerFilter,
+  writeSidebarOwnerFilter,
+  writeSidebarAgentSessions,
+} from "@/lib/sessionFilterPreferences";
 import { ProjectHomeTitle, ProjectNewSessionButton } from "@/projectHome/ProjectHomeHeader";
 import { ProjectHomePage } from "@/pages/ProjectHomePage";
 import { resetLandingDraft } from "./NewChatDialog";
@@ -104,7 +108,10 @@ class SidebarSocket {
 }
 
 let client: QueryClient;
+// Whether the viewer's own project is a Factory board, which lists under Projects.
+let ownedProjectIsBoard = false;
 afterEach(() => {
+  ownedProjectIsBoard = false;
   cleanup();
   sessionUpdatesSocket.stop();
   SidebarSocket.instances = [];
@@ -122,9 +129,11 @@ function renderSharedProjects(
   stream = false,
   teamScope?: "owned" | "shared",
   showHarness = false,
+  showAgentSessions = false,
 ) {
   localStorage.clear();
   showWholeSidebarForTests();
+  writeSidebarAgentSessions(showAgentSessions);
   writeSidebarViewPreferences({ ...DEFAULT_SIDEBAR_VIEW, show: showHarness ? ["harness"] : [] });
   if (ownerFilter) writeSidebarOwnerFilter(ownerFilter);
   const sharing = {
@@ -153,7 +162,11 @@ function renderSharedProjects(
     identityWait: null as Promise<void> | null,
     moves: [] as { id: string; project_id: string }[],
   };
-  const own = { id: "b".repeat(32), name: "Personal roadmap" };
+  const own = {
+    id: "b".repeat(32),
+    name: "Personal roadmap",
+    ...(ownedProjectIsBoard ? { factory_enabled: true } : {}),
+  };
   const other = {
     id: "a".repeat(32),
     name: "Shared launch plan",
@@ -762,7 +775,7 @@ it("reserves roster watches across two folders within the shared 500-id cap", as
 });
 
 it.each([false, true])(
-  "does not probe ordinary owned folders after expansion, Expand all or a cold remount (factory: %s)",
+  "does not probe ordinary owned folders after expansion or a cold remount (factory: %s)",
   async (factoryOn) => {
     const { own, namesake, sharing, remount } = renderSharedProjects("all", factoryOn);
     const factoryReads = () =>
@@ -783,11 +796,7 @@ it.each([false, true])(
     fireEvent.click(header(namesake.name).querySelector("[data-section-toggle]")!);
     await expandedAndEmpty(namesake.name);
     expect(factoryReads()).toEqual([]);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Project list actions" }), {
-      button: 0,
-      ctrlKey: false,
-    });
-    fireEvent.click(screen.getByTestId("expand-all-projects"));
+    fireEvent.click(header(own.name).querySelector("[data-section-toggle]")!);
     await expandedAndEmpty(own.name);
     expect(factoryReads()).toEqual([]);
     const beforeRemount = sharing.sessionRequests.length;
@@ -854,6 +863,8 @@ it.each(
       false,
       undefined,
       showHarness,
+      // Role sessions only list with the menu's switch on.
+      true,
     );
     const projectId = folder ? namesake.id : "f".repeat(32);
     sharing.ownedRoleProjectId = projectId;
@@ -1100,6 +1111,7 @@ it.each([true, false])(
 );
 
 it("expands only owned folders and collapses manually opened shared folders", async () => {
+  ownedProjectIsBoard = true;
   const { own, other, sharing, remount } = renderSharedProjects("all", true);
   const sharedKey = `shared-project:${other.id}`;
   const savedExpansion = () =>
@@ -1149,6 +1161,9 @@ it("drops a session on its owned folder when a shared folder has the same name",
   const ownedFolder = screen
     .getByRole("button", { name: namesake.name })
     .closest("section")!.parentElement!;
+  const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
+  fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
+  await within(sharedFolder).findByText(/No sessions/);
   const measure = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
@@ -1166,9 +1181,6 @@ it("drops a session on its owned folder when a shared folder has the same name",
     fireEvent.mouseMove(document, { clientX: 100, clientY: 75 });
     fireEvent.mouseUp(document);
     await waitFor(() => expect(sharing.moves).toEqual([{ id: mine.id, project_id: namesake.id }]));
-    const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
-    fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
-    await within(sharedFolder).findByText(/No sessions/);
     expect(await within(ownedFolder).findByText(mine.title)).toBeVisible();
     expect(within(sharedFolder).queryByText(mine.title)).toBeNull();
   } finally {

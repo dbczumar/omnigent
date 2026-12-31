@@ -202,7 +202,7 @@ def test_other_names_bounds_the_query_and_decryption_without_negative_filters(
         sa.event.remove(store._engine, "before_cursor_execute", record_limit)
     assert names == {f"role {index}" for index in range(int(exclude_self), IDENTITY_MAX_COUNT + 1)}
     assert cipher.calls == [("decrypt", 0, IDENTITY_MAX_COUNT + 1)]
-    assert limits == [22]
+    assert limits == [IDENTITY_MAX_COUNT + 2]
     queries = [statement for statement in statements if statement.startswith("SELECT")]
     assert len(queries) == 1
     statement = queries[0]

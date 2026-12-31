@@ -878,8 +878,8 @@ async def test_the_lead_links_and_replaces_the_owners_published_space_and_the_ca
         assert reads(r"FROM omnigent_conversation_metadata") == 6
         assert reads(r"FROM conversation_labels") == 6
         # The gateway gate, the caller and the locked write: authorizing reads no more. The
-        # Omni Agent scope checks that run before every Factory tool call read it once each.
-        assert reads(r"\bFROM projects\b") == 5, statements
+        # Omni Agent scope checks that run before every Factory tool call share one more read.
+        assert reads(r"\bFROM projects\b") == 4, statements
         # One bounded project-share scan gates linking; session grants still enforce privacy.
         assert reads(r"\bFROM project_shares\b") == 1, statements
         assert reads(r"\bFROM session_permissions\b") == 4, statements
@@ -925,10 +925,28 @@ async def test_the_lead_links_and_replaces_the_owners_published_space_and_the_ca
         assert _linked(client, project) == third
         dl.close_debug_log_sink()
     audited = _tool_audit(rows)
+    assert len(audited) == 5
+    assert {a["project_id"] for a in audited} == {project}
+    # Calls refused before dispatch for invalid arguments aren't tagged; only successful
+    # links carry Space-change details.
+    audited = [a for a in audited if "space_id" in a]
     assert [(a["space_id"], a["previous_space_id"]) for a in audited] == [
         (first, ""),
         (second, first),
         (third, second),
+    ]
+    assert [
+        (
+            a["space_caller"],
+            a["space_link_target"],
+            a["space_link_action"],
+            a["space_link_changed"],
+        )
+        for a in audited
+    ] == [
+        ("agent", "factory_project", "link", "true"),
+        ("agent", "factory_project", "replace", "true"),
+        ("agent", "factory_project", "replace", "true"),
     ]
     assert {a["source_session_id"] for a in audited} == {lead[ORCHESTRATION_SOURCE_HEADER]}
 

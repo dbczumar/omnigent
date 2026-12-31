@@ -364,6 +364,11 @@ export interface Session {
    * {@link status} is ``"waiting"``. Absent otherwise.
    */
   backgroundAgents?: BackgroundTaskInfo[];
+  /**
+   * Whether background work, such as a shell, outlives the session's turn on a live runner.
+   * {@link status} reads ``"idle"`` then. Absent on older servers.
+   */
+  backgroundWorkRunning?: boolean;
   createdAt: number;
   /** Unix seconds of the last persisted change (the sidebar's sort key); absent on older servers. */
   updatedAt?: number | null;
@@ -602,7 +607,14 @@ export interface Session {
  * snapshot field clears to null on success).
  */
 export type SandboxLaunchStage =
-  "provisioning" | "action_required" | "cloning" | "starting" | "connecting" | "ready" | "failed";
+  | "provisioning"
+  | "action_required"
+  | "cloning"
+  | "starting"
+  | "connecting"
+  | "reconnecting"
+  | "ready"
+  | "failed";
 
 /**
  * Managed-sandbox launch progress — mirrors

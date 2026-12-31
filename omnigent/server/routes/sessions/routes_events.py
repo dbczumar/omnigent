@@ -9,11 +9,12 @@ import contextlib
 import itertools
 import json
 import secrets
+import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, Literal, Never, cast, get_args
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Literal, Never, cast, get_args
 
 import httpx
 from fastapi import (
@@ -43,6 +44,7 @@ from omnigent.entities import (
 from omnigent.entities.conversation import (
     FAILURE_WATCH_ORIGIN,
     RUNTIME_MESSAGE_ORIGIN,
+    SIDE_CHAT_INFO_ORIGIN,
     parse_item_data,
     without_failure_watch_origin,
     without_runtime_origin,
@@ -141,7 +143,12 @@ from omnigent.server.failed_status_diagnostics import (
 from omnigent.server.feature_flags import Feature
 from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
 from omnigent.server.message_sender import session_sender_context
+from omnigent.server.omni_agent_naming import schedule_naming_at_send
 from omnigent.server.project_session_cleanup import guarded_launch_read
+from omnigent.server.routes._auth_helpers import (
+    SessionAccess,
+    require_access_and_level_sync,
+)
 from omnigent.server.routes._auth_helpers import (
     attribution_user as _attribution_user,
 )
@@ -211,6 +218,7 @@ from omnigent.server.routes._sessions.common import (
     _INTERRUPT_LABEL_KEYS,
     _INTERRUPT_TYPE,
     _MCP_ELICITATION_TYPE,
+    _NATIVE_TERMINAL_ENSURE_FAILED_CODE,
     _RETRY_SESSION_TYPE,
     _RUN_IN_BACKGROUND_TYPE,
     _RUNNER_SESSION_INIT_TIMEOUT_S,
@@ -218,6 +226,7 @@ from omnigent.server.routes._sessions.common import (
     _SNAPSHOT_RUNNER_TIMEOUT_S,
     _STOP_SESSION_TYPE,
     _SUBAGENT_STATUS_TYPE,
+    _approval_held_sessions,
     _intentional_stop_sessions,
     _interrupt_fence_runners,
     _interrupt_fenced_sessions,
@@ -229,6 +238,7 @@ from omnigent.server.routes._sessions.common import (
     _session_active_response_cache,
     _session_last_applied_intake,
     _session_mcp_startup_cache,
+    _session_recovery_turn_ends,
     _session_sandbox_status_cache,
     _session_status_cache,
     get_server_runner_router,
@@ -301,6 +311,7 @@ from omnigent.server.routes._sessions.helpers import (
     _restore_refused_auto_after_model_change,
     _RunnerForwardResult,
     _save_card_standing_approval,
+    _save_card_verdict,
     _session_status_from_cache,
     _set_background_tasks,
     _set_background_work_running,
@@ -309,15 +320,18 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
-    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
     fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
     require_filesystem_attachment_runtime,
 )
 from omnigent.server.routes._sessions.orchestration import (
+    _NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
+    WAKE_LABEL_KEYS,
+    NativeDeliveryProgress,
     _await_exit_report,
     _best_effort_stop,
+    _build_native_terminal_message_event,
     _cancel_runner_relays,
     _child_session_summaries_from_conversations,
     _codex_side_chat_thread_id,
@@ -331,8 +345,11 @@ from omnigent.server.routes._sessions.orchestration import (
     _heal_subagent_runner_binding_via_parent,
     _host_launch_failure_message,
     _mark_dispatch_in_flight,
+    _may_relaunch_runner_of,
     _maybe_relaunch_managed_sandbox,
     _maybe_wake_stale_resumable_managed_sandbox,
+    _native_message_queues_pending,
+    _native_message_stable_id,
     _native_pane_harness,
     _NativeTerminalCheck,
     _opens_codex_side_chat,
@@ -344,7 +361,10 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_external_session_usage,
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
+    _persist_side_chat_info,
+    _record_native_pending_input,
     _recover_side_chat_runner_via_source,
+    _release_approval_hold,
     _resolve_elicitation,
     _runner_live_on_another_replica_from_conversations,
     _session_is_moving,
@@ -353,6 +373,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _wait_for_host_bound_runner_client,
     _wait_for_host_reconnect,
     ensure_runner_connected,
+    native_send_queue,
 )
 from omnigent.server.scheduled import session_triggers
 from omnigent.server.scheduled.telemetry import start_fire_stage
@@ -431,6 +452,13 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 
+if TYPE_CHECKING:
+    from omnigent.server.host_session_recovery import HostSessionRecoverer
+# The root labels a sub-agent's runner recovery reads: the closed marker, side-chat routing,
+# and the requested host and recorded repositories a sandbox wake uses. Its access check
+# reads no labels, and a host launch re-reads the row it launches.
+_ROOT_RELAUNCH_LABEL_KEYS = (CLOSED_LABEL_KEY, *ROUTING_LABEL_KEYS, *WAKE_LABEL_KEYS)
+
 # custom-lint: disable-next=workspace-scoped-cache -- lock; collision only serializes
 _retry_recovery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
     weakref.WeakValueDictionary()
@@ -473,10 +501,44 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
+# Stored with a taken native message whose delivery the server stopped before its forward.
+_NATIVE_SEND_INTERRUPTED_MESSAGE = (
+    "The server restarted before this message reached the agent. Send it again."
+)
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
-# Continuations a budget fallback started, kept referenced until they finish.
-# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
-_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
+# Orders a turn's recovery start against turn ends that land while its mirror is written.
+_RECOVERY_TURN_ORDER_LOCK = threading.Lock()
+
+
+def _record_recovery_turn_end(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str | None,
+    response_id: str | None,
+    *,
+    finished: bool,
+) -> None:
+    """Record a turn's status for host recovery, counting finished ones against mirrors."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if finished:
+            _session_recovery_turn_ends[session_id] = (
+                _session_recovery_turn_ends.get(session_id, 0) + 1
+            )
+        recoverer.record_turn(session_id, runner_id, response_id, finished=finished)
+
+
+def _record_recovery_turn_start(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str,
+    response_id: str,
+    turn_ends_seen: int,
+) -> None:
+    """Open a turn for host recovery unless a turn ended after its mirror arrived."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if _session_recovery_turn_ends.get(session_id, 0) != turn_ends_seen:
+            return
+        recoverer.record_turn(session_id, runner_id, response_id, finished=False)
 
 
 def _plain_budget_bubble(body: SessionEventInput, conv: Conversation | None) -> None:
@@ -626,6 +688,24 @@ async def _let_hook_verdicts_land(session_id: str, stopped_turn_id: str | None) 
         ):
             return
         await asyncio.sleep(_HOOK_VERDICT_POLL_S)
+
+
+def _held_prompt_ids(session_id: str) -> list[str]:
+    """Prompts a session held for its lost runner still waits on, which a stop must settle.
+
+    The runner that parked them is gone, so the server settles them itself. The hold is
+    released only once that has happened, so a stop that fails keeps the card answerable.
+
+    :param session_id: Session being stopped, e.g. ``"conv_abc123"``.
+    :returns: Outstanding prompt ids, empty when the session was not held.
+    """
+    if session_id not in _approval_held_sessions:
+        return []
+    return [
+        str(event["elicitation_id"])
+        for event in pending_elicitations.snapshot_for(session_id)
+        if event.get("elicitation_id")
+    ]
 
 
 async def _cancel_elicitations_for_interrupt(
@@ -1182,6 +1262,77 @@ async def _resume_codex_side_chat(
     return conv
 
 
+async def _reattach_subagent_runner(
+    conv: Conversation,
+    *,
+    app_state: Any,
+    conversation_store: ConversationStore,
+    runner_router: RunnerRouter | None,
+    user_id: str | None,
+    permission_store: PermissionStore | None,
+    raise_host_refusal: bool = False,
+    request: Any = None,
+) -> httpx.AsyncClient | None:
+    from omnigent.server.child_session_recovery import _restorable
+
+    tunnel_registry = getattr(app_state, "tunnel_registry", None)
+    root_id = conv.root_conversation_id
+    if (
+        conv.host_id is not None
+        or not root_id
+        or root_id == conv.id
+        or _side_chat_source_id(conv) is not None
+    ):
+        return await _heal_subagent_runner_binding_via_parent(
+            conv, runner_router, tunnel_registry, conversation_store
+        )
+    # The heal reads ancestors with the labels a relaunch needs, so the root is read once.
+    ancestry: dict[str, Conversation | None] = {}
+    client = await _heal_subagent_runner_binding_via_parent(
+        conv,
+        runner_router,
+        tunnel_registry,
+        conversation_store,
+        ancestry=ancestry,
+        label_keys=_ROOT_RELAUNCH_LABEL_KEYS,
+    )
+    if client is not None:
+        return client
+    if root_id in ancestry:
+        root = ancestry[root_id]
+    else:
+        root = await asyncio.to_thread(
+            conversation_store.get_conversation, root_id, label_keys=_ROOT_RELAUNCH_LABEL_KEYS
+        )
+    if (
+        root is None
+        or not _restorable(root)
+        or not await _may_relaunch_runner_of(
+            root_id,
+            conversation_store=conversation_store,
+            user_id=user_id,
+            permission_store=permission_store,
+            source=root,
+        )
+    ):
+        return None
+    root_client, root = await ensure_runner_connected(
+        session_id=root_id,
+        conv=root,
+        app_state=app_state,
+        conversation_store=conversation_store,
+        runner_router=runner_router,
+        raise_host_refusal=raise_host_refusal,
+        request=request,
+    )
+    if root_client is None:
+        return None
+    # The wake returns the root's current binding, which the heal reuses.
+    return await _heal_subagent_runner_binding_via_parent(
+        conv, runner_router, tunnel_registry, conversation_store, ancestry={root_id: root}
+    )
+
+
 async def _recover_retry_session(
     *,
     request: Request,
@@ -1213,6 +1364,29 @@ async def _recover_retry_session(
             runner_router=runner_router,
             raise_host_refusal=True,
         )
+        if (
+            runner_client is None
+            and conv.kind == "sub_agent"
+            and _side_chat_source_id(conv) is None
+        ):
+            runner_client = await _reattach_subagent_runner(
+                conv,
+                app_state=request.app.state,
+                conversation_store=conversation_store,
+                runner_router=runner_router,
+                user_id=user_id,
+                permission_store=permission_store,
+                raise_host_refusal=True,
+                request=request,
+            )
+            if runner_client is not None:
+                # The heal changes only the runner binding; the labels read above still hold.
+                refreshed = await asyncio.to_thread(
+                    conversation_store.get_conversation, session_id, label_keys=()
+                )
+                if refreshed is None:
+                    raise _session_not_found()
+                conv = replace(refreshed, labels=conv.labels)
         if runner_client is None:
             runner_client, conv = await _recover_side_chat_runner_via_source(
                 conv,
@@ -1301,11 +1475,13 @@ async def _retry_session_single_flight(
     """Share one in-flight recovery attempt across concurrent callers.
 
     A side chat's recovery depends on the caller's access to its source and
-    ownership of the source's runner, so it is shared only by one caller's
-    concurrent requests.
+    ownership of the source's runner, and a sub-agent's on the caller's access
+    to its root, so each is shared only by one caller's concurrent requests.
     """
-    is_side_chat = conversation is not None and _side_chat_source_id(conversation) is not None
-    flight: _RetryFlight = (session_id, user_id if is_side_chat else None)
+    per_caller = conversation is not None and (
+        conversation.kind == "sub_agent" or _side_chat_source_id(conversation) is not None
+    )
+    flight: _RetryFlight = (session_id, user_id if per_caller else None)
     lock = _retry_recovery_lock(session_id)
     async with lock:
         task = _retry_recovery_tasks.get(flight)
@@ -1425,6 +1601,40 @@ def _legacy_side_chat_attachment(
 _REPORT_REFUSAL_CODES = frozenset({ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND})
 
 
+async def _relay_line(
+    request: Request | _RunnerEventContext | StartupInputContext, session_id: str
+) -> str | None:
+    """The line a person's chat says at once for a message it passed another agent."""
+    source = (
+        getattr(request.state, "verified_peer_source", None)
+        if isinstance(request, Request)
+        else None
+    )
+    factory = getattr(request.app.state, "factory", None) if source is not None else None
+    if factory is None:
+        return None
+    from omnigent.omni_agents.scope import relay_line
+
+    def read() -> str | None:
+        target = factory.session_conversation(session_id)
+        if source is None or target is None:
+            return None
+        return relay_line(factory, source, target)
+
+    try:
+        return await asyncio.to_thread(read)
+    except Exception:  # the message is sent either way
+        _logger.warning("Couldn't name the agent a message went to", exc_info=True)
+        return None
+
+
+def _relayed(reply: str) -> dict[str, str]:
+    """The relay line and what to do with it, added to an accepted send's result."""
+    from omnigent.omni_agents.scope import RELAY_NEXT
+
+    return {"reply": reply, "next": RELAY_NEXT}
+
+
 def register_events_routes(
     router: APIRouter,
     *,
@@ -1451,6 +1661,7 @@ def register_events_routes(
     register_role_session_stop: Callable[[Callable[[Request, str, str], Awaitable[None]]], None]
     | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
+    register_session_delete: Callable[..., None] | None = None,
 ) -> None:
     """Register the events, stream, and delete routes on router.
 
@@ -1459,6 +1670,9 @@ def register_events_routes(
         claude-sdk ``/clear`` unsupported.
     :param register_role_session_stop: Receives the ordinary owner Stop lifecycle
         for in-process Factory role replacement.
+    :param register_session_delete: Receives the session teardown, without its access
+        check, called as ``remove(request, conversation, user_id=...)``, for deleting an
+        agent's sessions with it once the agent's owner is checked.
     """
 
     event_router = APIRouter(route_class=_SessionEventBodyLimitRoute)
@@ -2040,8 +2254,14 @@ def register_events_routes(
             body=body,
         ) as activity:
             try:
-                return await _submit_event(request, session_id, body, activity=activity, **options)
+                result = await _submit_event(
+                    request, session_id, body, activity=activity, **options
+                )
             except OmnigentError as exc:
+                if exc.code == ErrorCode.RUNNER_UNAVAILABLE and body.type == "session_message":
+                    # Saved for when the session reconnects, which the sender reports as queued.
+                    if reply := await _relay_line(request, session_id):
+                        exc.fields.update(_relayed(reply))
                 # A refusal is told to the chat that handed the sender its task. A routing,
                 # rate or conflict error isn't one: the sender's retry still delivers, and an
                 # offline host keeps the message until it's back.
@@ -2058,6 +2278,14 @@ def register_events_routes(
 
                     await asyncio.to_thread(post_undelivered_report, factory, source, session_id)
                 raise
+            if (
+                body.type == "session_message"
+                and not result.get("denied")
+                and not result.get("rejected")
+                and (reply := await _relay_line(request, session_id))
+            ):
+                result = {**result, **_relayed(reply)}
+            return result
 
     async def _submit_event(
         request: Request | _RunnerEventContext | StartupInputContext,
@@ -2073,7 +2301,7 @@ def register_events_routes(
         interrupt_target: Conversation | None = None,
         before_stop: Callable[[], Awaitable[None]] | None = None,
         activity: ActivityLog,
-    ) -> dict[str, bool | str]:
+    ) -> dict[str, Any]:
         """
         Submit a session event (input message, tool output,
         approval, or interrupt).
@@ -2264,6 +2492,8 @@ def register_events_routes(
         peer_source: Any = None
         factory_source_session_id: str | None = None
         forwarding_cap: int | None = None
+        # A Slack forward whose message is noted once it's saved, so a replay isn't saved again.
+        noted_forward: Any = None
         # Set only by the server, on a validated forward or the saved input it delivers.
         connection_delivery = (
             request.factory_connection_delivery
@@ -2334,11 +2564,21 @@ def register_events_routes(
             )
 
             destination = await asyncio.to_thread(
-                peer_message_context, request.app.state, source, session_id
+                peer_message_context,
+                request.app.state,
+                source,
+                session_id,
+                message=body.data.get("message"),
             )
+            if destination is not None and destination.duplicate:
+                from omnigent.factory.session_messaging import DUPLICATE_FORWARD_ANSWER
+
+                # The sender counts a success as delivered, so it stops resending the replay.
+                return dict(DUPLICATE_FORWARD_ANSWER)
             context = destination.context if destination is not None else None
             if destination is not None:
                 forwarding_source_id = source.id
+                noted_forward = destination if destination.replay is not None else None
                 if destination.delivery is not None:
                     connection_delivery = destination.delivery.saved()
             from omnigent.session_level_cap import FORWARDED_INPUT_CAP_LABEL, TURN_LEVEL_CAP_LABEL
@@ -2531,6 +2771,12 @@ def register_events_routes(
             origin = body.data.get("origin")
             # A saved input replays from the server itself, after this check let it be saved.
             replayed = isinstance(request, StartupInputContext)
+            if origin == SIDE_CHAT_INFO_ORIGIN and not replayed:
+                # Only the server stores a side chat's summary, which starts no turn.
+                raise OmnigentError(
+                    f"origin {SIDE_CHAT_INFO_ORIGIN!r} is reserved for the server",
+                    code=ErrorCode.FORBIDDEN,
+                )
             if origin == FAILURE_WATCH_ORIGIN and not runner_post and not replayed:
                 # Chats show it as the app's own status line, so nobody else may claim it.
                 raise OmnigentError(
@@ -2763,10 +3009,19 @@ def register_events_routes(
                     await startup.deliver_pending(request.app, session_id)
                     return {**result, "queued": True}
             return result
+        # A side chat's summary to its main chat is information only: it is stored, never
+        # queued behind startup, wakes the chat or starts a turn.
+        side_chat_info = (
+            peer_source is not None
+            and _side_chat_source_id(peer_source) == session_id
+            # A Codex side chat's message is relayed on its parent's thread, not stored here.
+            and _codex_side_chat_thread_id(peer_source) is None
+        )
         # Refuse input the session's saved provider can't serve before saving it.
-        if (
-            body.type == "message" and body.data.get("role", "user") == "user"
-        ) or body.type == _SLASH_COMMAND_TYPE:
+        if not side_chat_info and (
+            (body.type == "message" and body.data.get("role", "user") == "user")
+            or body.type == _SLASH_COMMAND_TYPE
+        ):
             from omnigent.server.routes.sandbox_inference import validate_saved_selection
 
             await validate_saved_selection(cast("Request", request), conv, conv.model_override)
@@ -2775,6 +3030,7 @@ def register_events_routes(
         may_wait_for_startup = (
             not isinstance(request, (StartupInputContext, _RunnerEventContext))
             and startup is not None
+            and not side_chat_info
             and (
                 (body.type == "message" and body.data.get("role") == "user")
                 or (body.type == _SLASH_COMMAND_TYPE and body.data.get("kind") == "skill")
@@ -2802,13 +3058,15 @@ def register_events_routes(
                 )
                 raise OmnigentError("Slack forwarding is not available", code=ErrorCode.FORBIDDEN)
 
-        async def unless_forward_unavailable[T](attempt: Awaitable[T]) -> T:
+        async def unless_forward_unavailable[T](
+            attempt: Awaitable[T], *, budget_s: float = _RUNNER_SESSION_INIT_TIMEOUT_S
+        ) -> T:
             """Ready the Lead for a forward, refusing the forward if that fails or stalls."""
             try:
                 if forwarding_source_id is None:
                     return await attempt
                 # Each step gets the setup request's own budget, which the tunnel doesn't enforce.
-                async with asyncio.timeout(_RUNNER_SESSION_INIT_TIMEOUT_S):
+                async with asyncio.timeout(budget_s):
                     return await attempt
             except WrongReplicaError:
                 raise  # The sender re-addresses the replica that holds the host.
@@ -3049,10 +3307,36 @@ def register_events_routes(
             # ``function_call`` as an unknown inbound event type).
             return {"verdict": "allow"}
 
+        if side_chat_info:
+            item_id = await _persist_side_chat_info(
+                session_id, body, conversation_store, created_by=created_by
+            )
+            activity.attributes["outcome"] = "accepted"
+            return {
+                "queued": False,
+                "delivered": True,
+                "detail": (
+                    "Shown in the main chat as information from a side chat. It starts no turn "
+                    "there, and nothing needs resending."
+                ),
+                "item_id": item_id,
+            }
+
         if body.question_wake is not None:
             from omnigent.server.child_questions import require_child_question_wake
 
             require_child_question_wake(session_id, body.question_wake)
+
+        # A turn reopens an archived chat, as Undo does, like a new message in an
+        # archived mail thread: the session's tool routes refuse archived chats, so a
+        # turn run while still archived would have no board tools. Done after every
+        # refusal above, so a refused post leaves the chat archived.
+        if starts_turn and conv.archived:
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            unarchive = getattr(app_state, "session_unarchive", None)
+            if unarchive is not None:
+                await unarchive(request, session_id)
+                conv = replace(conv, archived=False)
 
         async def _wake_bound_runner_for_control(
             wake_conv: Any,
@@ -3195,6 +3479,8 @@ def register_events_routes(
         codex_child = conv.kind == "sub_agent" and _is_codex_native_subagent(conv)
         runner_client = None
         resolved_early = False
+        # Pending ids this Stop cancelled, returned so the client clears only those bubbles.
+        cancelled_pending_ids: list[str] = []
         if body.type in (_INTERRUPT_TYPE, _STOP_SESSION_TYPE):
             if internal_interrupt and not codex_child:
                 # Use the loaded target now and read it fresh after cancelling inputs.
@@ -3223,7 +3509,7 @@ def register_events_routes(
                 await asyncio.to_thread(recoverer.stop_recovery, conv)
             startup = session_inputs(request.app)
             if startup is not None:
-                await startup.cancel(session_id)
+                cancelled_pending_ids = await startup.cancel(session_id)
         stop_codex_side_chat = (
             body.type == _STOP_SESSION_TYPE
             and _is_codex_native_subagent(conv)
@@ -3233,7 +3519,7 @@ def register_events_routes(
             conv.labels, conv.title, conversation_id=conv.id
         ):
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False}
+            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
         if body.type == _INTERRUPT_TYPE or stop_codex_side_chat:
             target_session_id = session_id
             interrupt_payload: dict[str, Any] = {"type": "interrupt"}
@@ -3266,7 +3552,7 @@ def register_events_routes(
                             {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                         )
                     activity.attributes["outcome"] = "accepted"
-                    return {"queued": False}
+                    return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
                 if (
                     not isinstance(response_id, str)
                     or not response_id.startswith("codex_")
@@ -3291,6 +3577,9 @@ def register_events_routes(
                 # marked only if the interrupt lands, else the turn may still run them.
                 queued_pending_ids = pending_inputs.pending_ids(session_id)
                 stopped_elicitation_ids = _turn_bound_elicitation_ids(session_id)
+                stopped_elicitation_ids = list(
+                    dict.fromkeys([*stopped_elicitation_ids, *_held_prompt_ids(session_id)])
+                )
                 # Captured before the forward: by the time the runner answers, a
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
@@ -3329,7 +3618,7 @@ def register_events_routes(
                     ):
                         # A newer turn started meanwhile; an Escape now would stop it.
                         activity.attributes["outcome"] = "accepted"
-                        return {"queued": False}
+                        return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
                     stopped_by_hook = stopped_turn_id is not None and current_turn_id is None
                 if internal_interrupt:
                     runner_client = await _get_runner_client(
@@ -3403,7 +3692,9 @@ def register_events_routes(
                 # Fence left as is: it was set for this Stop (the stopped turn's own end
                 # may have lifted it while its hook's verdict landed).
                 _publish_interrupted(session_id, response_id=stopped_turn_id)
-                pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+                cancelled_pending_ids.extend(
+                    pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+                )
             if not codex_child and not superseded and stopped_elicitation_ids:
                 await _cancel_elicitations_for_interrupt(
                     session_id,
@@ -3414,6 +3705,7 @@ def register_events_routes(
                     agent_store,
                     created_by,
                 )
+            _release_approval_hold(session_id, conversation_store)
             if stop_codex_side_chat:
                 await asyncio.to_thread(
                     conversation_store.set_labels,
@@ -3421,7 +3713,7 @@ def register_events_routes(
                     {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                 )
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False}
+            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
         if body.type == _STOP_SESSION_TYPE:
             control_runner = await _get_runner_client(
                 session_id, runner_router, conversation=conv, for_control=True
@@ -3456,6 +3748,18 @@ def register_events_routes(
             # non-2xx / unreachable runner (503) rather than swallowing
             # it, letting the web UI show the stop didn't land instead
             # of closing the dialog as if it succeeded.
+            held_prompt_ids = _held_prompt_ids(session_id)
+            if held_prompt_ids:
+                await _cancel_elicitations_for_interrupt(
+                    session_id,
+                    held_prompt_ids,
+                    conv,
+                    runner_router,
+                    conversation_store,
+                    agent_store,
+                    created_by,
+                )
+                _release_approval_hold(session_id, conversation_store)
             try:
                 if require_confirmed_stop:
                     stop_delivered = await _stop_session_via_runner(
@@ -3680,6 +3984,13 @@ def register_events_routes(
                 card,
                 body.data or {},
                 user_id=user_id,
+            )
+            await _save_card_verdict(
+                session_id,
+                card,
+                body.data or {},
+                user_id=user_id,
+                conversation_store=conversation_store,
             )
             await settle_pending_count_writes()
             # Apply any policy writes deferred by the relay tool-call ASK gate
@@ -3971,13 +4282,22 @@ def register_events_routes(
             _plain_budget_bubble(body, conv)
             recoverer = getattr(request.app.state, "host_session_recoverer", None)
 
+            # A turn end that lands while this mirror is written means its turn is over.
+            turn_ends_seen = _session_recovery_turn_ends.get(session_id, 0)
+
             async def _turn_input(response_id: str) -> None:
                 # Claude's running state comes from its status file, which names no turn,
                 # so its prompt's mirror is the turn start host recovery can resume.
-                if conv is None or not conv.runner_id:
+                if recoverer is None or conv is None or not conv.runner_id:
                     return
-                # A mirror that lands after its turn ended must not reopen it.
-                if _session_status_cache.get(session_id, conv.live_status) != "running":
+                # The mirror and the running edge come from separate forwarder loops, so
+                # the forwarder says whether the prompt's turn is still open. Without its
+                # word, a mirror that lands after its turn ended must not reopen it.
+                turn_open = body.data.get("turn_open")
+                if turn_open is False or (
+                    turn_open is not True
+                    and _session_status_cache.get(session_id, conv.live_status) != "running"
+                ):
                     return
                 harness = await asyncio.to_thread(
                     _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
@@ -3985,7 +4305,12 @@ def register_events_routes(
                 if harness != "claude-native":
                     return
                 await asyncio.to_thread(
-                    recoverer.record_turn, session_id, conv.runner_id, response_id, finished=False
+                    _record_recovery_turn_start,
+                    recoverer,
+                    session_id,
+                    conv.runner_id,
+                    response_id,
+                    turn_ends_seen,
                 )
 
             item_id = await _persist_external_conversation_item(
@@ -4198,6 +4523,9 @@ def register_events_routes(
             data = await _enrich_terminal_status_with_subagent_output(
                 body.data, status, session_id, conversation_store
             )
+            # Only the session's own runner may steer the host's launches.
+            if _has_bound_runner_authority(request, conv):
+                _skip_unserved_model(status, data, conv)
             # Surface the failure reason a native forwarder carries so a
             # top-level session sees it on its own status edge and persisted
             # last_task_error, not only the sub-agent parent-inbox path.
@@ -4255,12 +4583,16 @@ def register_events_routes(
                         classified_code = CODEX_COMPACTION_MODEL_FAILED
                 message = turn_error_display_message(classified_code, output.strip())
                 if classified_code == "budget_exhausted" and harness == "claude-native":
-                    failed_model = conv.model_override
+                    from omnigent.omni_agents.launch_defaults import attribute_budget_refusal
+
+                    # The refusal names a budget, maybe not the one this model bills to.
+                    failed_model, _ = attribute_budget_refusal(output, conv.model_override)
                     fallback_model = await fall_back_agent_from_exhausted_budget(
                         conv,
                         conversation_store,
                         getattr(request.app.state, "host_registry", None),
                         harness,
+                        output,
                     )
                     message = budget_exhausted_message(failed_model, fallback_model)
                 status_error = ErrorDetail(
@@ -4307,7 +4639,8 @@ def register_events_routes(
                 # under, so it ends whichever turn is open.
                 claude_turn_end = recovery_terminal and harness == "claude-native"
                 await asyncio.to_thread(
-                    recoverer.record_turn,
+                    _record_recovery_turn_end,
+                    recoverer,
                     session_id,
                     conv.runner_id,
                     None if claude_turn_end else response_id,
@@ -4347,13 +4680,6 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
-            if fallback_model is not None:
-                # After the failed status, so the continuation starts a fresh turn.
-                continuation = asyncio.create_task(
-                    continue_after_budget_fallback(request.app, conv, conversation_store)
-                )
-                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
-                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")
@@ -4894,15 +5220,17 @@ def register_events_routes(
         if runner_client is None and conv.kind == "sub_agent":
             # A sub-agent copies its parent's runner_id at creation and is
             # never repointed when the parent's runner is relaunched.  If the
-            # runner is dead but the parent has a live replacement, repair the
-            # stale binding via the ancestor chain and continue through the
-            # normal init+dispatch flow.
-            _tunnel_registry = getattr(request.app.state, "tunnel_registry", None)
-            healed_client = await _heal_subagent_runner_binding_via_parent(
+            # runner is dead, repair the stale binding via the ancestor chain,
+            # relaunching the root's runner when no ancestor runner is live,
+            # and continue through the normal init+dispatch flow.
+            healed_client = await _reattach_subagent_runner(
                 conv,
-                runner_router,
-                _tunnel_registry,
-                conversation_store,
+                app_state=request.app.state,
+                conversation_store=conversation_store,
+                runner_router=runner_router,
+                user_id=user_id,
+                permission_store=permission_store,
+                request=request,
             )
             if healed_client is not None:
                 runner_client = healed_client
@@ -5504,11 +5832,10 @@ def register_events_routes(
                         ),
                     )
                 )
-        native_terminal_ready = False
         initializer = getattr(request.app.state, "runner_session_initializer", None)
         # Codex child turns run on a thread in the parent's app-server, not their own session.
         codex_child_turn = body.type == "message" and _codex_side_chat_thread_id(conv) is not None
-        if not codex_child_turn and (
+        needs_session_init = not codex_child_turn and (
             _runner_needs_session_init
             or (
                 conv.runner_id is not None
@@ -5516,249 +5843,419 @@ def register_events_routes(
                 and initializer is not None
                 and not initializer.is_initialized(conv, runner_client)
             )
-        ):
-            # Idle reconnects defer initialization until the next interaction.
-            # The initializer coalesces completed handshakes for this generation.
-            # Input is already persisted; only this forward should start its turn.
-            native_terminal_ready = await unless_forward_unavailable(
-                _ensure_runner_session_initialized(
+        )
+        assert runner_client is not None
+        ready_runner_client = runner_client
+
+        async def deliver(
+            reserved_pending_id: str | None,
+            delivery_progress: NativeDeliveryProgress | None = None,
+        ) -> dict[str, Any]:
+            """Ready the runner and its native terminal, then hand it the event."""
+            runner_client = ready_runner_client
+            native_terminal_ready = False
+            if needs_session_init:
+                # Idle reconnects defer initialization until the next interaction.
+                # The initializer coalesces completed handshakes for this generation.
+                # Input is already persisted; only this forward should start its turn.
+                native_terminal_ready = await unless_forward_unavailable(
+                    _ensure_runner_session_initialized(
+                        session_id,
+                        conv,
+                        runner_client,
+                        conversation_store,
+                        initializer=initializer,
+                        suppress_recovery_turn=True,
+                        # A forward is refused for a retry, not saved as a failed turn.
+                        raise_on_failure=forwarding_source_id is not None,
+                        trigger="web_message",
+                    )
+                )
+            await unless_forward_unavailable(
+                _ensure_runner_relay_ready(
                     session_id,
-                    conv,
+                    conv.runner_id,
                     runner_client,
                     conversation_store,
-                    initializer=initializer,
-                    suppress_recovery_turn=True,
-                    # A forward is refused for a retry, not saved as a failed turn.
-                    raise_on_failure=forwarding_source_id is not None,
-                    trigger="web_message",
+                    conversation=conv,
                 )
             )
-        await unless_forward_unavailable(
-            _ensure_runner_relay_ready(
-                session_id,
-                conv.runner_id,
-                runner_client,
-                conversation_store,
-                conversation=conv,
-            )
-        )
-        if (
-            forwarding_source_id is not None
-            and not native_terminal_ready
-            and body.type == "message"
-            and await native_terminal(conv)
-        ):
-            # Ready the terminal once, without the reconnect wait: a forward is retried instead.
-            terminal = await unless_forward_unavailable(
-                _ensure_native_terminal_ready(runner_client, session_id, conv)
-            )
-            if terminal.error is not None:
-                await refuse_forwarding_unavailable()
-            if terminal.policy_notice is not None:
-                # The runner reports this once, so it's saved here, not left to dispatch.
-                await _persist_native_policy_notice(
-                    session_id, conversation_store, terminal.policy_notice
+            if (
+                forwarding_source_id is not None
+                and not native_terminal_ready
+                and body.type == "message"
+                and await native_terminal(conv)
+            ):
+                # Ready the terminal once, without the reconnect wait: a forward is retried instead.
+                # The runner checks the harness's settings before the terminal starts,
+                # which can outlast the setup budget on a loaded host.
+                terminal = await unless_forward_unavailable(
+                    _ensure_native_terminal_ready(runner_client, session_id, conv),
+                    budget_s=_NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
                 )
-            native_terminal_ready = True
-        if message_agent is not None and message_agent.id == conv.agent_id:
-            _agent = message_agent
-        else:
-            _agent = (
-                await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
-            )
-        # Determine whether the agent has MCP servers so the runner's
-        # proxy_stream handler knows to initialise ProxyMcpManager.
-        # agent_cache.load() is O(1) on a warm in-memory cache; the
-        # asyncio.to_thread wrapper covers the rare cold-cache path
-        # where the bundle is extracted from disk for the first time.
-        _has_mcp_servers = False
-        # Whether the spec selects Genie, so an unflagged session's turn names Full Access.
-        _runs_genie = False
-        _legacy_skill_names: dict[str, str] = {}
-        if _agent is not None and agent_cache is not None and _agent.bundle_location:
-            try:
-                _loaded_agent = await asyncio.to_thread(
-                    agent_cache.load,
-                    _agent.id,
-                    _agent.bundle_location,
-                    expand_env=_agent.operator_authored,
-                )
-                _has_mcp_servers = bool(
-                    selected_mcp_spec(_loaded_agent.spec, conv.labels).mcp_servers
-                )
-                # A declared sub-agent session resolves skills from its own child spec.
-                _skill_spec = _loaded_agent.spec
-                if conv.sub_agent_name:
-                    from omnigent.runtime.workflow import _find_spec_by_name
-
-                    _skill_spec = (
-                        _find_spec_by_name(_skill_spec, conv.sub_agent_name) or _skill_spec
+                if terminal.error is not None:
+                    await refuse_forwarding_unavailable()
+                if terminal.policy_notice is not None:
+                    # The runner reports this once, so it's saved here, not left to dispatch.
+                    await _persist_native_policy_notice(
+                        session_id, conversation_store, terminal.policy_notice
                     )
-                from omnigent.server.launch_resolver import _spec_harness
+                native_terminal_ready = True
+            if message_agent is not None and message_agent.id == conv.agent_id:
+                _agent = message_agent
+            else:
+                _agent = (
+                    await asyncio.to_thread(agent_store.get, conv.agent_id)
+                    if conv.agent_id
+                    else None
+                )
+            # Determine whether the agent has MCP servers so the runner's
+            # proxy_stream handler knows to initialise ProxyMcpManager.
+            # agent_cache.load() is O(1) on a warm in-memory cache; the
+            # asyncio.to_thread wrapper covers the rare cold-cache path
+            # where the bundle is extracted from disk for the first time.
+            _has_mcp_servers = False
+            # Whether the spec selects Genie, so an unflagged session's turn names Full Access.
+            _runs_genie = False
+            _legacy_skill_names: dict[str, str] = {}
+            if _agent is not None and agent_cache is not None and _agent.bundle_location:
+                try:
+                    _loaded_agent = await asyncio.to_thread(
+                        agent_cache.load,
+                        _agent.id,
+                        _agent.bundle_location,
+                        expand_env=_agent.operator_authored,
+                    )
+                    _has_mcp_servers = bool(
+                        selected_mcp_spec(_loaded_agent.spec, conv.labels).mcp_servers
+                    )
+                    # A declared sub-agent session resolves skills from its own child spec.
+                    _skill_spec = _loaded_agent.spec
+                    if conv.sub_agent_name:
+                        from omnigent.runtime.workflow import _find_spec_by_name
 
-                _runs_genie = _spec_harness(_skill_spec) == "genie"
-                _legacy_skill_names = {
-                    skill.name: skill.display_name
-                    for skill in _skill_spec.skills
-                    if skill.display_name is not None
-                }
-            except Exception:
-                _logger.warning(
-                    "Failed to load agent spec for MCP hint for session=%s",
+                        _skill_spec = (
+                            _find_spec_by_name(_skill_spec, conv.sub_agent_name) or _skill_spec
+                        )
+                    from omnigent.server.launch_resolver import _spec_harness
+
+                    _runs_genie = _spec_harness(_skill_spec) == "genie"
+                    _legacy_skill_names = {
+                        skill.name: skill.display_name
+                        for skill in _skill_spec.skills
+                        if skill.display_name is not None
+                    }
+                except Exception:
+                    _logger.warning(
+                        "Failed to load agent spec for MCP hint for session=%s",
+                        session_id,
+                        exc_info=True,
+                    )
+            if peer_message:
+                current_source = await asyncio.to_thread(
+                    require_orchestration_source,
+                    cast(Request, request),
+                    user_id,
+                    conversation_store,
+                    permission_store,
+                    target_id=session_id,
+                    manager_alias=manager_alias,
+                )
+                await asyncio.to_thread(
+                    peer_message_context, request.app.state, current_source, session_id
+                )
+            start_fire_stage("prompt_prepare", session_id=session_id)
+            pending_background_title = prepare_background_session_title(
+                coordinator=background_title_coordinator,
+                conversation=conv,
+                event=body,
+                enabled=background_session_titles_enabled(request.headers),
+            )
+            # Schedule display-name generation for child sessions (the
+            # title coordinator skips children because their title is
+            # the stable spawn-or-continue key).
+            if (
+                conv.parent_conversation_id is not None
+                and conv.task_summary is None
+                and background_title_coordinator is not None
+            ):
+                _prompt_for_display = background_title_prompt(body)
+                if _prompt_for_display:
+                    schedule_background_child_task_summary(
+                        coordinator=background_title_coordinator,
+                        session_id=session_id,
+                        prompt=_prompt_for_display,
+                        agent_id=conv.agent_id,
+                        sub_agent_name=conv.sub_agent_name,
+                    )
+            if body.type == _SLASH_COMMAND_TYPE:
+                if _agent is None:
+                    raise OmnigentError(
+                        f"Session {session_id!r} has no agent; cannot run slash command",
+                        code=ErrorCode.INVALID_INPUT,
+                    )
+                if runner_router is not None:
+                    await asyncio.to_thread(runner_router.require_runtime_support, conv)
+                item_id = await _dispatch_skill_slash_command_to_runner(
                     session_id,
-                    exc_info=True,
+                    conv,
+                    body,
+                    conversation_store,
+                    runner_client,
+                    agent=_agent,
+                    has_mcp_servers=_has_mcp_servers,
+                    runs_genie=_runs_genie,
+                    created_by=created_by,
+                    legacy_skill_names=_legacy_skill_names,
+                    startup_input=request if isinstance(request, StartupInputContext) else None,
                 )
-        if peer_message:
-            current_source = await asyncio.to_thread(
-                require_orchestration_source,
-                cast(Request, request),
-                user_id,
-                conversation_store,
-                permission_store,
-                target_id=session_id,
-                manager_alias=manager_alias,
+                if pending_background_title is not None:
+                    pending_background_title.schedule(expected_seed_title=conv.title)
+                activity.attributes["outcome"] = "accepted"
+                return {"queued": True, "item_id": item_id}
+            if forwarding_cap is not None:
+                if startup is None:
+                    raise OmnigentError(
+                        "The forwarded input's cap cannot be saved", code=ErrorCode.FORBIDDEN
+                    )
+                saved = await startup.enqueue(
+                    session_id,
+                    body,
+                    user_id=factory_message_actor
+                    if factory_message_actor is not None
+                    else user_id,
+                    headers=request.headers,
+                    first=False,
+                    user_authored=user_authored,
+                    factory_level_cap=forwarding_cap,
+                    factory_source_session_id=factory_source_session_id,
+                    factory_connection_delivery=connection_delivery,
+                )
+                if noted_forward is not None:
+                    from omnigent.factory.session_messaging import note_forward
+
+                    await asyncio.to_thread(note_forward, request.app.state.factory, noted_forward)
+                await startup.deliver_pending(request.app, session_id, conv)
+                return {
+                    "queued": True,
+                    "pending_id": pending_inputs.make_pending_id(session_id, saved.id),
+                }
+            runner_created_by = _has_runner_created_by_authority(request, conv)
+            factory = getattr(request.app.state, "factory", None)
+            factory_project = (
+                await asyncio.to_thread(factory.session_events_project, conv.project_id)
+                if not runner_created_by
+                and factory is not None
+                and conv.project_id is not None
+                and factory.may_be_enabled()
+                else None
             )
-            await asyncio.to_thread(
-                peer_message_context, request.app.state, current_source, session_id
-            )
-        start_fire_stage("prompt_prepare", session_id=session_id)
-        pending_background_title = prepare_background_session_title(
-            coordinator=background_title_coordinator,
-            conversation=conv,
-            event=body,
-            enabled=background_session_titles_enabled(request.headers),
-        )
-        # Schedule display-name generation for child sessions (the
-        # title coordinator skips children because their title is
-        # the stable spawn-or-continue key).
-        if (
-            conv.parent_conversation_id is not None
-            and conv.task_summary is None
-            and background_title_coordinator is not None
-        ):
-            _prompt_for_display = background_title_prompt(body)
-            if _prompt_for_display:
-                schedule_background_child_task_summary(
-                    coordinator=background_title_coordinator,
-                    session_id=session_id,
-                    prompt=_prompt_for_display,
-                    agent_id=conv.agent_id,
-                    sub_agent_name=conv.sub_agent_name,
+            factory_live = None if runner_created_by else factory_project is not None
+            if body.question_wake is not None:
+                from omnigent.server.child_questions import require_child_question_wake
+
+                require_child_question_wake(session_id, body.question_wake)
+            if user_authored:
+                # Before the dispatch, which can wait on a starting runner: the naming waits
+                # for one itself, and the header shouldn't wait on the message's delivery.
+                schedule_naming_at_send(
+                    factory=factory,
+                    runner_router=runner_router,
+                    conversation=conv,
+                    event=body,
+                    sender_user_id=user_id,
                 )
-        if body.type == _SLASH_COMMAND_TYPE:
-            if _agent is None:
-                raise OmnigentError(
-                    f"Session {session_id!r} has no agent; cannot run slash command",
-                    code=ErrorCode.INVALID_INPUT,
-                )
-            if runner_router is not None:
-                await asyncio.to_thread(runner_router.require_runtime_support, conv)
-            item_id = await _dispatch_skill_slash_command_to_runner(
+            dispatch = await _dispatch_session_event_to_runner(
                 session_id,
                 conv,
                 body,
                 conversation_store,
                 runner_client,
-                agent=_agent,
+                agent_name=_agent.name if _agent else None,
+                file_store=file_store,
+                artifact_store=artifact_store,
                 has_mcp_servers=_has_mcp_servers,
                 runs_genie=_runs_genie,
                 created_by=created_by,
-                legacy_skill_names=_legacy_skill_names,
+                native_shell_authorized=native_shell_authorized,
+                user_authored=user_authored,
+                runner_router=runner_router,
+                native_terminal_ready=native_terminal_ready,
+                agent_revision=mcp_selection_revision(_agent.bundle_location, conv.labels)
+                if _agent
+                else None,
+                background_titles_enabled=background_session_titles_enabled(request.headers),
+                # Read only for the gateway-backing check that decides which router
+                # serves this turn; absent, routing keeps its default posture.
+                host_store=getattr(request.app.state, "host_store", None),
+                # Read only to refuse a codex `/side` when the host is too old to fork
+                # one; absent, the dispatch forwards as before.
+                host_registry=getattr(request.app.state, "host_registry", None),
                 startup_input=request if isinstance(request, StartupInputContext) else None,
+                native_terminal=native_terminal,
+                factory=factory,
+                factory_live=factory_live,
+                factory_project=factory_project,
+                # Runner posts (sub-agent wake notices) are runtime status, not a person's message.
+                sender_context=bool(factory_live),
+                connection_delivery=connection_delivery,
+                **(
+                    {"reserved_pending_id": reserved_pending_id}
+                    if reserved_pending_id is not None
+                    else {}
+                ),
+                **(
+                    {"delivery_progress": delivery_progress}
+                    if delivery_progress is not None
+                    else {}
+                ),
             )
+            if noted_forward is not None:
+                from omnigent.factory.session_messaging import note_forward
+
+                await asyncio.to_thread(note_forward, request.app.state.factory, noted_forward)
             if pending_background_title is not None:
                 pending_background_title.schedule(expected_seed_title=conv.title)
-            activity.attributes["outcome"] = "accepted"
-            return {"queued": True, "item_id": item_id}
-        if forwarding_cap is not None:
-            if startup is None:
-                raise OmnigentError(
-                    "The forwarded input's cap cannot be saved", code=ErrorCode.FORBIDDEN
-                )
-            saved = await startup.enqueue(
+            response: dict[str, Any] = {"queued": True}
+            if dispatch.item_id is not None:
+                response["item_id"] = dispatch.item_id
+            # Native-terminal web message: hand back the pending-input id. It
+            # identifies the snapshot's replayed bubble on rebind and is the
+            # cleared_pending_id the consume event carries to drop it. Clients
+            # may adopt it onto their optimistic bubble for id-based dedupe;
+            # the first-party web client keeps its client temp id (React-key
+            # stability) and relies on stableKey + FIFO instead.
+            if dispatch.pending_id is not None:
+                response["pending_id"] = dispatch.pending_id
+            activity.attributes["outcome"] = (
+                "accepted" if dispatch.rejected is None else "rejected"
+            )
+            if dispatch.rejected is not None:
+                assert dispatch.item_id is not None  # the consumed message
+                return {**response, **_rejected_reply(dispatch.item_id, dispatch.rejected)}
+            return response
+
+        send_queue = native_send_queue(request.app)
+        if (
+            human_input
+            and body.type == "message"
+            and forwarding_source_id is None
+            and native_harness == "claude-native"
+            and (needs_session_init or send_queue.busy(session_id))
+            and await native_terminal(conv)
+            and _native_message_queues_pending(native_harness, body)
+        ):
+            # A cold runner launches Claude before it can take the message, which
+            # takes many seconds. Show the message now and deliver it after the
+            # launch, behind any earlier message still being delivered.
+            _build_native_terminal_message_event(conv, body)
+            stable_id = _native_message_stable_id(body)
+            repeated = (
+                pending_inputs.pending_id_for_stable_id(session_id, stable_id)
+                if stable_id is not None
+                else None
+            )
+            if repeated is not None:
+                # A retry of a send already taken; delivering it again would run it twice.
+                return {"queued": True, "pending_id": repeated}
+            reserved = _record_native_pending_input(
                 session_id,
                 body,
-                user_id=factory_message_actor if factory_message_actor is not None else user_id,
-                headers=request.headers,
-                first=False,
-                user_authored=user_authored,
-                factory_level_cap=forwarding_cap,
-                factory_source_session_id=factory_source_session_id,
-                factory_connection_delivery=connection_delivery,
+                created_by=created_by,
+                background_titles_enabled=background_session_titles_enabled(request.headers),
+                # Only a person's own send gets here, as the dispatch counts one.
+                user_authored=created_by is not None,
             )
-            await startup.deliver_pending(request.app, session_id, conv)
-            return {
-                "queued": True,
-                "pending_id": pending_inputs.make_pending_id(session_id, saved.id),
-            }
-        runner_created_by = _has_runner_created_by_authority(request, conv)
-        factory = getattr(request.app.state, "factory", None)
-        factory_project = (
-            await asyncio.to_thread(factory.session_events_project, conv.project_id)
-            if not runner_created_by
-            and factory is not None
-            and conv.project_id is not None
-            and factory.may_be_enabled()
-            else None
-        )
-        factory_live = None if runner_created_by else factory_project is not None
-        if body.question_wake is not None:
-            from omnigent.server.child_questions import require_child_question_wake
+            progress = NativeDeliveryProgress()
 
-            require_child_question_wake(session_id, body.question_wake)
-        dispatch = await _dispatch_session_event_to_runner(
-            session_id,
-            conv,
-            body,
-            conversation_store,
-            runner_client,
-            agent_name=_agent.name if _agent else None,
-            file_store=file_store,
-            artifact_store=artifact_store,
-            has_mcp_servers=_has_mcp_servers,
-            runs_genie=_runs_genie,
-            created_by=created_by,
-            native_shell_authorized=native_shell_authorized,
-            user_authored=user_authored,
-            runner_router=runner_router,
-            native_terminal_ready=native_terminal_ready,
-            agent_revision=mcp_selection_revision(_agent.bundle_location, conv.labels)
-            if _agent
-            else None,
-            background_titles_enabled=background_session_titles_enabled(request.headers),
-            # Read only for the gateway-backing check that decides which router
-            # serves this turn; absent, routing keeps its default posture.
-            host_store=getattr(request.app.state, "host_store", None),
-            # Read only to refuse a codex `/side` when the host is too old to fork
-            # one; absent, the dispatch forwards as before.
-            host_registry=getattr(request.app.state, "host_registry", None),
-            startup_input=request if isinstance(request, StartupInputContext) else None,
-            native_terminal=native_terminal,
-            factory=factory,
-            factory_live=factory_live,
-            factory_project=factory_project,
-            # Runner posts (sub-agent wake notices) are runtime status, not a person's message.
-            sender_context=bool(factory_live),
-            connection_delivery=connection_delivery,
-        )
-        if pending_background_title is not None:
-            pending_background_title.schedule(expected_seed_title=conv.title)
-        response: dict[str, Any] = {"queued": True}
-        if dispatch.item_id is not None:
-            response["item_id"] = dispatch.item_id
-        # Native-terminal web message: hand back the pending-input id. It
-        # identifies the snapshot's replayed bubble on rebind and is the
-        # cleared_pending_id the consume event carries to drop it. Clients
-        # may adopt it onto their optimistic bubble for id-based dedupe;
-        # the first-party web client keeps its client temp id (React-key
-        # stability) and relies on stableKey + FIFO instead.
-        if dispatch.pending_id is not None:
-            response["pending_id"] = dispatch.pending_id
-        activity.attributes["outcome"] = "accepted" if dispatch.rejected is None else "rejected"
-        if dispatch.rejected is not None:
-            assert dispatch.item_id is not None  # the consumed message
-            return {**response, **_rejected_reply(dispatch.item_id, dispatch.rejected)}
-        return response
+            async def record_failure(message: str) -> None:
+                # Delivery no longer answers the sender, so the failure is stored
+                # with the message, as a terminal that cannot start is.
+                pending_inputs.resolve(session_id, reserved)
+                persist = asyncio.ensure_future(
+                    _persist_native_terminal_failure(
+                        session_id,
+                        conv,
+                        body,
+                        conversation_store,
+                        ErrorData(
+                            source="execution",
+                            code=_NATIVE_TERMINAL_ENSURE_FAILED_CODE,
+                            message=message,
+                        ),
+                        runner_router,
+                        created_by=created_by,
+                        cleared_pending_id=reserved,
+                    )
+                )
+                try:
+                    await asyncio.shield(persist)
+                except asyncio.CancelledError:
+                    # The bubble is already gone, so a cancel must not cut the
+                    # message's stored copy short.
+                    await asyncio.wait({persist})
+                    if not persist.cancelled() and persist.exception() is not None:
+                        _logger.error(
+                            "Could not record the failed native message for session=%s",
+                            session_id,
+                            exc_info=persist.exception(),
+                            extra={"session_id": session_id},
+                        )
+                    raise
+                except Exception:
+                    _logger.exception(
+                        "Could not record the failed native message for session=%s",
+                        session_id,
+                        extra={"session_id": session_id},
+                    )
+
+            async def deliver_reserved(wait_turn: Callable[[], Awaitable[None]]) -> None:
+                try:
+                    await wait_turn()
+                    await deliver(reserved, progress)
+                except Exception as exc:
+                    if progress.forwarded:
+                        # The pane has the message; its mirror clears the bubble.
+                        _logger.warning(
+                            "A native message was delivered but its follow-up failed "
+                            "for session=%s",
+                            session_id,
+                            exc_info=True,
+                            extra={"session_id": session_id},
+                        )
+                        return
+                    _logger.warning(
+                        "Background delivery of a native message failed for session=%s",
+                        session_id,
+                        exc_info=True,
+                        extra={"session_id": session_id},
+                    )
+                    await record_failure(
+                        exc.message
+                        if isinstance(exc, OmnigentError)
+                        else "Your message could not be delivered. Send it again."
+                    )
+                except BaseException:
+                    if not progress.forwarded:
+                        await record_failure(_NATIVE_SEND_INTERRUPTED_MESSAGE)
+                    raise
+
+            try:
+                send_queue.enqueue(session_id, deliver_reserved)
+            except BaseException:
+                pending_inputs.resolve(session_id, reserved)
+                raise
+            activity.attributes["outcome"] = "accepted"
+            return {"queued": True, "pending_id": reserved}
+        if send_queue.busy(session_id):
+            # Later inputs wait behind the queued messages, so none starts a turn first.
+
+            async def deliver_in_turn(wait_turn: Callable[[], Awaitable[None]]) -> dict[str, Any]:
+                await wait_turn()
+                return await deliver(None)
+
+            return await send_queue.enqueue(session_id, deliver_in_turn)
+        return await deliver(None)
 
     if register_startup_dispatch is not None:
         register_startup_dispatch(_post_event_impl)
@@ -5828,6 +6325,95 @@ def register_events_routes(
 
     # ── GET /sessions/{session_id}/stream ────────────────────────
 
+    def _open_stream_access(
+        user_id: str | None, session_id: str
+    ) -> tuple[SessionAccess, Callable[[], Awaitable[bool]] | None]:
+        """The stream's open check, and the recheck that ends a lost viewer's stream.
+
+        Access follows the session's root. A recheck exists only while Factory may be on, for
+        a filed root the viewer may not own and a viewer who isn't an admin. It reads only
+        while the flag is on for the owner of the project the root was last read in, or the
+        viewer's own if no project was read, and ends the stream only while the root's current
+        project is a live Factory project.
+        """
+        from omnigent.server.permissions import check_session_access
+        from omnigent.server.session_sharing import (
+            factory_session_policy_enabled,
+            factory_session_policy_enabled_for,
+            project_policy_read_scope,
+        )
+
+        # Read once: with Factory off, opening checks access without collecting ancestry.
+        gated = factory_session_policy_enabled()
+        ancestry: dict[str, Conversation | None] | None = {} if gated else None
+        # This one check's project reads name the owner whose flag gates the recheck.
+        with project_policy_read_scope():
+            access = require_access_and_level_sync(
+                user_id,
+                session_id,
+                LEVEL_READ,
+                permission_store,
+                conversation_store,
+                ancestry=ancestry,
+            )
+            root = access.conversation
+            # An admin's open returns no row, and a top-level owner can't lose access.
+            if (
+                ancestry is None
+                or permission_store is None
+                or root is None
+                or (root.parent_conversation_id is None and access.level == LEVEL_OWNER)
+            ):
+                return access, None
+            while root is not None and root.parent_conversation_id is not None:
+                root = ancestry.get(root.parent_conversation_id)
+            if root is None or root.project_id is None:
+                return access, None
+            project = permission_store.session_policy_project(root.project_id)
+        flag_user_id = user_id if project is None else project.user_id
+        root_id = root.id
+
+        def readable() -> bool:
+            nonlocal flag_user_id
+            # Fresh reads each pass, so another request's opt-out or refiling shows on the next.
+            rows: dict[str, Conversation | None] = {}
+            with project_policy_read_scope(fresh=True):
+                allowed = check_session_access(
+                    user_id,
+                    root_id,
+                    LEVEL_READ,
+                    permission_store,
+                    conversation_store,
+                    label_keys=(),
+                    ancestry=rows,
+                )
+                current = rows.get(root_id)
+                # An admin passes before any row is read; a deleted root ends the stream.
+                if current is None:
+                    return allowed
+                # The project the root is filed in now decides, and its owner gates the next pass.
+                live = (
+                    {}
+                    if allowed or current.project_id is None
+                    else permission_store.factory_projects([current.project_id])
+                )
+                project = (
+                    None
+                    if current.project_id is None
+                    else permission_store.session_policy_project(current.project_id)
+                )
+            flag_user_id = user_id if project is None else project.user_id
+            # Outside a live Factory project, a lost viewer keeps streaming.
+            return allowed or not live
+
+        async def recheck() -> bool:
+            # Read the flag live each pass, so turning it off stops the reads.
+            return not factory_session_policy_enabled_for(flag_user_id) or await asyncio.to_thread(
+                readable
+            )
+
+        return access, recheck
+
     # Live-tail only. Clients reconnect via GET /v1/sessions/{id}
     # for snapshot, then open a new stream; events that fire
     # between are deduped client-side by item id (see API.md).
@@ -5887,9 +6473,7 @@ def register_events_routes(
         :raises OmnigentError: 404 if no session exists.
         """
         user_id = _get_user_id(request, auth_provider)
-        access = await _require_access_and_level(
-            user_id, session_id, LEVEL_READ, permission_store, conversation_store
-        )
+        access, still_readable = await asyncio.to_thread(_open_stream_access, user_id, session_id)
         conv = access.conversation
         if conv is None:
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
@@ -6027,6 +6611,7 @@ def register_events_routes(
                     auth_provider=auth_provider,
                     permission_store=permission_store,
                 ),
+                still_readable=still_readable,
                 item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",
@@ -6115,6 +6700,28 @@ def register_events_routes(
             await asyncio.to_thread(
                 request.app.state.agent_session_scope.require_subtree, request, session_id
             )
+        return await remove_session(
+            request,
+            conv,
+            user_id=user_id,
+            delete_branch=delete_branch,
+            capture_logs=capture_logs,
+        )
+
+    async def remove_session(
+        request: Request,
+        conv: Conversation,
+        *,
+        user_id: str | None,
+        delete_branch: bool = False,
+        capture_logs: bool = False,
+    ) -> ConversationDeleted:
+        """Tear down a session the caller already may delete, as ``delete_session`` does.
+
+        :param conv: The session, already read.
+        :param user_id: Who's deleting it, for telemetry.
+        """
+        session_id = conv.id
         # Capture relay IDs before subtree deletion removes parent links.
         descendant_ids = await _best_effort_stop(session_id, conversation_store, runner_router)
         # Runner-side resource cleanup is best-effort: if the bound
@@ -6259,3 +6866,28 @@ def register_events_routes(
         except Exception:
             pass
         return ConversationDeleted(id=session_id)
+
+    if register_session_delete is not None:
+        register_session_delete(remove_session)
+
+
+#: The failure source a claude-native forwarder reports for a turn whose model
+#: the workspace no longer serves.
+CLAUDE_UNSERVED_MODEL_FAILURE_SOURCE = "claude_unserved_model"
+
+
+def _skip_unserved_model(status: str, data: dict[str, Any], conv: Conversation) -> None:
+    """Pass over a model the workspace stopped serving when the host's next sessions launch."""
+    if status != "failed":
+        return
+    context = data.get("failure_context")
+    if not isinstance(context, dict):
+        return
+    if context.get("failure_source") != CLAUDE_UNSERVED_MODEL_FAILURE_SOURCE:
+        return
+    from omnigent.omni_agents.launch_defaults import note_model_unresponsive
+
+    native_model = context.get("native_model")
+    # Rows match on their model too, so the served id covers an alias of it.
+    model = native_model if isinstance(native_model, str) and native_model else None
+    note_model_unresponsive(conv.host_id, "claude-native", model or conv.model_override)

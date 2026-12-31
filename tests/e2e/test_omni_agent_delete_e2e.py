@@ -94,6 +94,10 @@ def _agent_ids(client: httpx.Client) -> set[str]:
     return {agent["id"] for agent in _ok(client.get("/v1/omni-agents"))["data"]}
 
 
+def _automation_ids(client: httpx.Client) -> set[str]:
+    return {task["id"] for task in _ok(client.get("/v1/scheduled-tasks"))["scheduled_tasks"]}
+
+
 def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     client = env.client
     agent = _ok(client.post("/v1/omni-agents", json={"name": "Release desk"}))
@@ -130,7 +134,7 @@ def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     assert [entry["name"] for entry in preview["agents"]] == ["Hotfixes"]
 
     deleted = _ok(client.delete(f"/v1/omni-agents/{agent['id']}"))
-    assert deleted["restore_until"] > deleted["deleted_at"]
+    assert deleted["deleted_at"] is not None
     assert not {agent["id"], made["id"]} & _agent_ids(client)
     assert client.get(f"/v1/omni-agents/{agent['id']}").status_code == 404
     assert [entry["id"] for entry in _ok(client.get("/v1/omni-agents/deleted"))["data"]] == [
@@ -138,6 +142,8 @@ def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     ]
     assert _ok(client.get(f"/v1/sessions/{chat}"))["archived"] is True
     assert _ok(client.get(f"/v1/scheduled-tasks/{task['id']}"))["state"] == "paused"
+    # It leaves the Automations list with its agent.
+    assert task["id"] not in _automation_ids(client)
     # A deleted agent's automation doesn't fire, even on Run now.
     assert client.post(f"/v1/scheduled-tasks/{task['id']}/run").status_code == 409
     memory = client.get(f"/v1/projects/{agent['id']}/memory/entry", params={"path": _MEMORY_PATH})
@@ -149,11 +155,23 @@ def test_delete_archives_an_agent_and_restore_brings_it_back(env: _Env) -> None:
     assert _ok(client.get("/v1/omni-agents/deleted"))["data"] == []
     assert _ok(client.get(f"/v1/sessions/{chat}"))["archived"] is False
     assert _ok(client.get(f"/v1/scheduled-tasks/{task['id']}"))["state"] == "active"
+    assert task["id"] in _automation_ids(client)
     entry = _ok(
         client.get(f"/v1/projects/{agent['id']}/memory/entry", params={"path": _MEMORY_PATH})
     )
     assert entry["text"] == "Ship on Tuesdays."
     assert _ok(client.get(f"/v1/omni-agents/{agent['id']}/thread"))["conversation_id"] == chat
+
+    # Deleting for good takes what archiving covers, with no way back, and frees the name.
+    purged = _ok(client.post(f"/v1/omni-agents/{agent['id']}/purge"))
+    assert purged["deleted"] is True
+    assert not {agent["id"], made["id"]} & _agent_ids(client)
+    assert _ok(client.get("/v1/omni-agents/deleted"))["data"] == []
+    assert client.post(f"/v1/omni-agents/{agent['id']}/restore").status_code == 404
+    assert client.get(f"/v1/sessions/{chat}").status_code == 404
+    assert client.get(f"/v1/scheduled-tasks/{task['id']}").status_code == 404
+    again = _ok(client.post("/v1/omni-agents", json={"name": agent["name"]}))
+    assert again["id"] != agent["id"]
 
 
 def test_omni_cant_be_deleted(env: _Env) -> None:

@@ -9,13 +9,16 @@ public API reference while Factory is in beta.
 # No ``from __future__ import annotations``: FastAPI must see the routes' dependency
 # annotations, which are local to the router factory, as real objects.
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from omnigent.db.db_models import SqlProject, current_workspace_id
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import (
@@ -23,6 +26,7 @@ from omnigent.factory.access import (
     FactoryCaller,
     available_factory,
     factory_for,
+    gated_project,
     not_found,
     require_project,
 )
@@ -36,6 +40,12 @@ from omnigent.factory.project_settings import (
     FactorySettingsSnapshot,
     factory_turned_on,
     home_space_id_or_none,
+)
+from omnigent.factory.repo_attribution import (
+    REPO_ATTRIBUTION_SETTING,
+    RepoAttribution,
+    repo_attribution_unreadable,
+    repo_policies,
 )
 from omnigent.factory.role_agents import mint_lead_agent
 from omnigent.factory.runtime import FactoryRuntime
@@ -58,6 +68,7 @@ from omnigent.factory.work_rules import (
     software_template,
     work_rules_fingerprint,
 )
+from omnigent.factory.worker_shipping import ships_prs
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING, agent_block, runs_as_owner
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, canonical_grantee_id
@@ -69,6 +80,9 @@ from omnigent.server.routes._session_create_validation import (
 from omnigent.server.routes.projects import shared_project_response
 from omnigent.server.session_sharing import is_reserved_grantee
 from omnigent.stores.project_store.access import MAX_LEVELS_BATCH
+from omnigent.stores.project_store.sqlalchemy_store import project_entity
+
+_logger = logging.getLogger(__name__)
 
 #: Default page of ``GET /v1/factory/shared-projects``.
 SHARED_PROJECTS_PAGE = 100
@@ -110,6 +124,10 @@ class FactorySettingsChange(BaseModel):
     work_rules: WorkRules | KindEdit | None = None
     # The settings store checks its range.
     max_concurrent_helpers: StrictInt | None = None
+    # The settings store checks each repo and the total size.
+    repo_attribution: RepoAttribution | None = None
+    # Owner-only: the project's ticket workers push and merge their own reviewed PR.
+    workers_ship_prs: StrictBool | None = None
 
     @field_validator("work_rules", mode="before")
     @classmethod
@@ -151,6 +169,7 @@ def settings_view(
         "ticket_filters": True,
         "ticket_action_filters": {"needs": ["you", "input"], "unknown_counts": True},
         "ticket_filter_groups": list(filter_groups()),
+        "workers_ship_prs": ships_prs(settings),
     }
     if caller.is_owner and isinstance(rules, WorkRules):
         view["approval_limits"] = {
@@ -168,6 +187,11 @@ def settings_view(
         view["work_rules_fingerprint"] = work_rules_fingerprint(settings)
     if caller.acts_as_owner:
         view["board_readers"] = list(settings.get("board_readers") or [])
+        view[REPO_ATTRIBUTION_SETTING] = {
+            "repos": [policy.model_dump(mode="json") for policy in repo_policies(settings)]
+        }
+        if repo_attribution_unreadable(settings):
+            view["repo_attribution_error"] = "Stored repo_attribution is invalid. Save it again."
         home_space_id = settings.get(HOME_SPACE_SETTING)
         view["home_space_id"] = home_space_id if isinstance(home_space_id, str) else None
         view[HOME_SPACE_SUGGESTION_SETTING] = home_space_id_or_none(
@@ -183,7 +207,7 @@ def settings_view(
 
 
 def _connection_rows(
-    factory: FactoryRuntime, project_id: str
+    factory: FactoryRuntime, project: Project
 ) -> dict[str, tuple[list[str], bool]]:
     """Each provider's connections as their desired states, and whether more went unread.
 
@@ -195,7 +219,7 @@ def _connection_rows(
     from omnigent.factory.beta.store import BetaStoreError
 
     try:
-        rules = ConnectionRuleStore(factory.beta).list_by_project(project_id, limit=RULE_CAP).items
+        rules = ConnectionRuleStore(factory.beta).list_by_project(project.id, limit=RULE_CAP).items
     except BetaStoreError:
         rules = None
     rows: dict[str, tuple[list[str], bool]] = {
@@ -205,7 +229,8 @@ def _connection_rows(
         )
         for provider in RULE_PROVIDERS
     }
-    links = list_links(factory, project_id, limit=CONNECTION_TASK_PAGE)
+    # Only each link's desired state is read, which doesn't depend on the team.
+    links = list_links(factory, project.id, team=None, limit=CONNECTION_TASK_PAGE)
     rows[SLACK.source] = (
         [link["desired_state"] for link in links.items],
         links.next_cursor is not None,
@@ -214,10 +239,13 @@ def _connection_rows(
 
 
 def _settings_response(
-    factory: FactoryRuntime, project: Project, caller: FactoryCaller
+    factory: FactoryRuntime, project: Project, caller: FactoryCaller, app_state: Any
 ) -> dict[str, Any]:
     """The settings response for *project*. Opening its seal may call the key service,
     so routes run this in a thread rather than on the event loop."""
+    from omnigent.factory.beta.slack_link import new_link_allowed
+    from omnigent.factory.team import factory_team
+
     view = settings_view(
         factory.settings.snapshot(project),
         caller,
@@ -225,6 +253,18 @@ def _settings_response(
         beta_available=factory.beta_ready(),
         owner_handoffs_available=factory.owner_handoffs_enabled(),
     )
+    # Whether a new Slack link on the project passes its team or sharing-pilot check.
+    view["slack_connection_available"] = False
+    if view["beta_available"]:
+        try:
+            team = factory_team(factory, project)
+        except Exception:
+            # Settings still load; a link attempt reports the failure itself.
+            _logger.warning("Couldn't read project %s's Factory team", project.id, exc_info=True)
+        else:
+            view["slack_connection_available"] = new_link_allowed(
+                app_state, project.user_id, team=team
+            )
     if caller.is_owner:
         view["approval_delegation"] = factory.uses_sql_sharing()
         view["approval_label_filters"] = True
@@ -284,7 +324,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
     ) -> dict[str, Any]:
         """The project's Factory settings with a work rules ETag for kind editors."""
         factory = factory_for(request, caller.project.user_id)
-        settings = await asyncio.to_thread(_settings_response, factory, caller.project, caller)
+        settings = await asyncio.to_thread(
+            _settings_response, factory, caller.project, caller, request.app.state
+        )
         if fingerprint := settings.get("work_rules_fingerprint"):
             response.headers["ETag"] = f'"{fingerprint}"'
             response.headers["Cache-Control"] = "no-store"
@@ -296,7 +338,7 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         """Sanitized connection counts for anyone who can read the project."""
         factory = factory_for(request, caller.project.user_id)
         rows = (
-            await asyncio.to_thread(_connection_rows, factory, caller.project.id)
+            await asyncio.to_thread(_connection_rows, factory, caller.project)
             if factory.beta_ready()
             else {}
         )
@@ -361,7 +403,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         if body.enabled and not had_lead:
             # The Lead is a role like the rest, so a fresh one gets its own agent.
             await asyncio.to_thread(mint_lead_agent, factory, project, caller.user_id)
-        return await asyncio.to_thread(_settings_response, factory, project, caller)
+        return await asyncio.to_thread(
+            _settings_response, factory, project, caller, request.app.state
+        )
 
     @router.patch("/projects/{project_id}/factory/settings")
     async def update_factory_settings(
@@ -375,15 +419,41 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             changes["work_rules"] = body.work_rules
         factory = factory_for(request, caller.project.user_id)
         if not changes and expected_home_space_id is None and not require_no_home_space:
-            return await asyncio.to_thread(_settings_response, factory, caller.project, caller)
+            return await asyncio.to_thread(
+                _settings_response, factory, caller.project, caller, request.app.state
+            )
 
-        def check_manager(project: Project, session: Session) -> None:
-            if factory.project_level(project, caller.user_id, session=session) != LEVEL_MANAGE:
+        def check_settings_access(project: Project, session: Session) -> None:
+            if (
+                "work_rules" in changes
+                and not caller.is_owner
+                and factory.project_level(project, caller.user_id, session=session) != LEVEL_MANAGE
+            ):
                 raise OmnigentError(
                     "Manager access required to edit kinds", code=ErrorCode.FORBIDDEN
                 )
+            proposed = body.board_readers
+            if proposed:
+                readers = list(
+                    session.scalars(
+                        select(SqlProject).where(
+                            SqlProject.workspace_id == current_workspace_id(),
+                            SqlProject.id.in_(proposed),
+                        )
+                    )
+                )
+                if len(readers) != len(proposed):
+                    raise not_found()
+                for row in readers:
+                    reader = project_entity(row)
+                    if reader.user_id != caller.user_id:
+                        gated_project(factory, reader.id, project=reader)
+                    if (
+                        factory.project_level(reader, caller.user_id, session=session) or 0
+                    ) < LEVEL_READ:
+                        raise not_found()
 
-        authorize = check_manager if "work_rules" in changes and not caller.is_owner else None
+        authorize = check_settings_access
         replaced: list[str] = []
         if "mandate" in changes:
             # Imported here so loading the server app doesn't load the beta package.
@@ -407,7 +477,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             await record_mandate_edit(
                 request.app, factory, project, replaced[-1], user_id=caller.user_id
             )
-        return await asyncio.to_thread(_settings_response, factory, project, caller)
+        return await asyncio.to_thread(
+            _settings_response, factory, project, caller, request.app.state
+        )
 
     @router.put("/projects/{project_id}/factory/stages")
     async def edit_stages(
@@ -539,6 +611,7 @@ def register(app: FastAPI, access: FactoryAccess) -> None:
     """Mount Factory's routes on *app*; each refuses with 404 while Factory is gated off."""
     # Route modules build on this one's gate, so they're imported once it's defined.
     from omnigent.factory.board_read_routes import create_board_read_router
+    from omnigent.factory.board_team_routes import create_board_team_router
     from omnigent.factory.file_routes import create_file_router
     from omnigent.factory.global_tasks import create_global_tasks_router
     from omnigent.factory.identity_placement import create_identity_placement_router
@@ -547,12 +620,19 @@ def register(app: FastAPI, access: FactoryAccess) -> None:
     from omnigent.factory.intake_routes import create_intake_router
     from omnigent.factory.project_agents import create_project_agent_router
     from omnigent.factory.session_defaults import create_session_defaults_router
+    from omnigent.factory.task_filed import install_task_filed
     from omnigent.factory.ticket_routes import create_ticket_router
     from omnigent.factory.ticket_updates import create_updates_router, install_settings_dispatch
+    from omnigent.omni_agents.orchestration_health import create_orchestration_health_router
 
     if app.state.factory is not None:
         # The process's one settings listener, registered once here rather than per socket.
         install_settings_dispatch(app.state)
+        install_task_filed(
+            app.state.factory,
+            announce=access.announce_tasks_changed,
+            forget_busy=access.forget_board_busy,
+        )
     if app.state.factory is not None and app.state.factory.may_be_enabled():
         app.include_router(create_updates_router(access), prefix="/v1", tags=["factory"])
     app.include_router(create_factory_router(access), prefix="/v1", tags=["factory"])
@@ -564,5 +644,7 @@ def register(app: FastAPI, access: FactoryAccess) -> None:
     app.include_router(create_identity_session_router(access), prefix="/v1", tags=["factory"])
     app.include_router(create_ticket_router(access), prefix="/v1", tags=["factory"])
     app.include_router(create_project_agent_router(access), prefix="/v1", tags=["factory"])
+    app.include_router(create_board_team_router(access), prefix="/v1", tags=["factory"])
     app.include_router(create_file_router(access), prefix="/v1", tags=["factory"])
     app.include_router(create_global_tasks_router(access), prefix="/v1", tags=["factory"])
+    app.include_router(create_orchestration_health_router(access), prefix="/v1", tags=["factory"])

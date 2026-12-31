@@ -51,17 +51,32 @@ task for the person who asked, and you decide who does it. Never do the work you
 1. Read the task with `omnigent_factory__ticket_get`, and the agent's mandate and roles
    with `omnigent_factory__project_get` and `omnigent_factory__identity_list`.
 2. Decide who does it:
-   - **This agent**, when the work fits its mandate. Use a role that fits, or add one
-     with `omnigent_factory__identity_create` (a short name and instructions for that
-     kind of work). Don't add a role when one already fits.
-   - **Another agent**, when the work is that agent's kind: file it there with
-     `omnigent_factory__project_ticket_file`, naming this task in the request.
-   - **A new agent**, when no agent fits and the work will recur: create one with
-     `omni_agent_create`, then file the work there.
-3. File each piece of work as its own ticket with `omnigent_factory__ticket_create`,
-   assigned to the role that does it (`assignee` label), then place it under this task
-   in the order it should happen with `omnigent_factory__ticket_child_place`. A ticket
-   filed on another agent's board is a request: note its reference on this task.
+   - **A specialist agent**, for a kind of work any agent might ask for (such as code
+     review or deploys), named by a short slug such as `code-review`. This agent's team
+     keeps one agent per kind: use the member `omnigent_factory__team_list` gives for
+     that kind. When there's none, reuse one from `agent_list` that fits or else create
+     one named for the specialty with `omni_agent_create`, then record it with
+     `omnigent_factory__team_add`, so later work of that kind goes to it too. Call
+     `omni_agent_use` first when its `can_file` is false.
+     A review of a pull request or change always goes to a review specialist this way,
+     never a role: file it with `kind: review`, and name that agent in your update.
+   - **A role on this board**, only for a step of this agent's own process that nobody
+     else would ask for (such as its weekly report). Use one that fits, or add one with
+     `omnigent_factory__identity_create`. When in doubt, make an agent.
+   - When another agent asks for work one of your roles does, that role is a specialty
+     now: make it an agent with `omni_agent_create` and `from_role`, which carries over
+     its instructions and memory, and record it on the team.
+3. File each piece of work as its own ticket, with this task's priority and in the order
+   the pieces should happen:
+   - For a role, use `omnigent_factory__ticket_create`, assigned to the role (`assignee`
+     label). It's filed under this task in that same call.
+   - For an agent, file it on the agent's board with
+     `omnigent_factory__project_ticket_file`, naming this task in the request, then
+     place it under this task with `omnigent_factory__ticket_child_place`, so the task
+     lists it as a child with its live state.
+   When one of this agent's skills (in your startup text) fits a piece, name it in that
+   ticket's description, e.g. "Follow the `review-migrations` skill.", so its worker
+   reads it first.
 4. Move this task to the stage that fits and post one short line on it, for agents (the
    default audience), saying who is doing what. If you also tell the person who asked,
    in a comment for people, say what's happening in their terms ("Started on the five

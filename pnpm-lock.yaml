@@ -538,6 +538,9 @@ importers:
       ai-elements:
         specifier: ^1.9.0
         version: 1.9.0
+      axe-core:
+        specifier: ^4.14.1
+        version: 4.14.1
       bippy:
         specifier: 0.7.3
         version: 0.7.3(@types/react@19.2.17)(react@18.3.1)
@@ -5249,6 +5252,10 @@ packages:
 
   aws4@1.13.2:
     resolution: {integrity: sha512-lHe62zvbTB5eEABUVi/AwVh0ZKY9rMMDhmm+eeyuuUQbQ3+J+fONVQOZyj+DdrvD4BY33uYniyRJ4UJIaSKAfw==}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   azure-devops-node-api@12.5.0:
     resolution: {integrity: sha512-R5eFskGvOm3U/GzeAuxRkUsAl0hrAwGgWn6zAd2KrZmrEhWZVqLew4OOupbQlXUuojUzpGtq62SmdhJ06N88og==}
@@ -15272,6 +15279,8 @@ snapshots:
   attr-accept@2.2.5: {}
 
   aws4@1.13.2: {}
+
+  axe-core@4.14.1: {}
 
   azure-devops-node-api@12.5.0:
     dependencies:

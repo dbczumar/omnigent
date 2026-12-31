@@ -716,6 +716,25 @@ describe("header actions", () => {
     expect(container.querySelector(".animate-message-highlight")).toBeNull();
   });
 
+  it("Run now on an event automation starts one check, shown in its runs", () => {
+    runNowMutate.mockImplementation((_id: string, opts?: { onSuccess?: (runId: string) => void }) =>
+      opts?.onSuccess?.("run_check"),
+    );
+    setTask(
+      task({
+        prompt: "This automation watches Jira and starts one Omnigent session",
+        rrule: "FREQ=MINUTELY;INTERVAL=10",
+        sessionMode: "continue",
+      }),
+    );
+    const { rerender } = renderPage();
+    fireEvent.click(screen.getByTestId("task-detail-run-now"));
+    expect(runNowMutate).toHaveBeenCalledWith("st_1", expect.anything());
+    setRuns([run({ id: "run_check", status: "running" })]);
+    rerender(pageTree());
+    expect(screen.getAllByTestId("task-detail-run")).toHaveLength(1);
+  });
+
   it("Run now shows error toast on a generic (non-409) failure", () => {
     runNowMutate.mockImplementation(
       (_id: string, opts?: { onSuccess?: () => void; onError?: (err: unknown) => void }) =>
@@ -1380,12 +1399,57 @@ describe("run history", () => {
     expect(
       grouped.getAllByTestId("task-detail-run").map((row) => row.getAttribute("data-run-status")),
     ).toEqual(["succeeded", "failed"]);
-    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Still working");
     // The session's runs, the failed one included, show no total of their own.
     expect(grouped.queryByTestId("run-cost")).toBeNull();
     expect(ownSession).toHaveAttribute("data-testid", "task-detail-run");
     expect(within(ownSession as HTMLElement).getByTestId("run-cost").textContent).toBe("$3.00");
     expect(screen.queryByText(/Runs sharing a session/)).toBeNull();
+  });
+
+  it("titles a trigger automation's run group with the automation's name, not the session's marker", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "[automation job] Nightly triage" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    const header = screen.getByTestId("run-session-group-open");
+    expect(header).toHaveTextContent("Nightly triage");
+    expect(header).not.toHaveTextContent("[automation job]");
+    expect(screen.getByRole("list", { name: "Runs in Nightly triage" })).toBeInTheDocument();
+  });
+
+  it("names a renamed trigger automation's run group with its current name", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "[automation job] Old name" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("Nightly triage");
+  });
+
+  it("keeps a run group's session title that someone gave it", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "My triage thread" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("My triage thread");
   });
 
   it("keeps a session's runs usable when its snapshot and cost are unavailable", () => {
@@ -1732,11 +1796,9 @@ describe("run history", () => {
     expect(icon).toHaveAttribute("data-run-icon", "session-running");
     expect(icon.getAttribute("class") ?? "").toContain("animate-spin");
     expect(within(row).queryByTestId("run-status-dot")).toBeNull();
-    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Still working");
     fireEvent.focus(icon);
-    await waitFor(() =>
-      expect(screen.getAllByText("Session still running").length).toBeGreaterThan(0),
-    );
+    await waitFor(() => expect(screen.getAllByText("Still working").length).toBeGreaterThan(0));
   });
 
   it("shows Completed once the succeeded run's session is idle", () => {
@@ -1931,6 +1993,35 @@ it("names an event trigger's events in place of its server-kept rule and next ru
   expect(schedule).not.toHaveTextContent("Weekly");
 });
 
+it("names what a watch reads in place of the generic trigger line", () => {
+  const prompt = encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields("pagerduty"),
+      source: "pagerduty",
+      event: "triggered",
+      scope: "Omnigent",
+      scopeOperator: "contains",
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+  setTask(task({ prompt, sessionMode: "continue" }));
+  render(
+    <CapabilitiesProvider
+      info={{ ...SERVER_INFO_OFFLINE_FALLBACK, features: { automations_v2: true } }}
+    >
+      {pageTree()}
+    </CapabilitiesProvider>,
+  );
+  expect(screen.getByTestId("task-detail-schedule")).toHaveTextContent(
+    "PagerDuty · Incident triggered · services containing “Omnigent”",
+  );
+  expect(screen.getByTestId("task-detail-schedule")).not.toHaveTextContent(
+    "Runs when new items match",
+  );
+});
+
 it.each(["continue", "new"] as const)(
   "keeps manual controls for new-session template prompts: %s",
   (sessionMode) => {
@@ -1957,7 +2048,8 @@ it.each(["continue", "new"] as const)(
       expect(schedule).toHaveTextContent("Runs when new items match");
       expect(schedule).not.toHaveTextContent("Every 10 minutes");
       expect(schedule).not.toHaveTextContent("Next run");
-      expect(screen.queryByTestId("task-detail-run-now")).not.toBeInTheDocument();
+      // Run now still does one check for new items.
+      expect(screen.getByTestId("task-detail-run-now")).toBeInTheDocument();
     } else {
       expect(schedule).toHaveTextContent("Every 10 minutes");
       expect(schedule).toHaveTextContent("Next run");
@@ -2830,6 +2922,23 @@ describe("aimed at an agent", () => {
         "/projects/proj_omni/T-7",
       );
     }
+  });
+
+  it("says a budget stop once, in its error line", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    setRuns([
+      run({
+        id: "run_budget",
+        status: "failed",
+        errorCode: "budget_exhausted",
+        errorDetail: "This model's budget is used up. Pick another model to keep going.",
+        agentOutcome: "Stopped: this model's budget is used up.",
+      }),
+    ]);
+    renderPage();
+
+    expect(screen.getByText(/Pick another model to keep going/)).toBeInTheDocument();
+    expect(screen.queryByTestId("run-agent-outcome")).toBeNull();
   });
 
   it("disables the controls that change it for a viewer who doesn't manage the agent", () => {

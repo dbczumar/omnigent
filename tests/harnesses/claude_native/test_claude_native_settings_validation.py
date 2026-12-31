@@ -69,6 +69,11 @@ def test_caller_settings_error_guidance_does_not_use_exception_text(
     message = error.client_message
     assert error.reason is reason
     assert str(error) == message
+    if reason is validation.CallerSettingsErrorReason.SANDBOX_REQUIRED:
+        assert message == (
+            "Cannot validate caller settings through this opaque wrapper. "
+            "Use a command that resolves to claude, or use the default launch."
+        )
     error.args = ("private-diagnostic /private/example/settings.json",)
     assert error.client_message == message
     assert "private-diagnostic" not in error.client_message
@@ -96,6 +101,7 @@ def test_caller_settings_error_refuses_arbitrary_messages() -> None:
         "changed-build",
         "unexpected-reference",
         "timeout",
+        "inner-timeout",
     ],
 )
 async def test_validator_requires_complete_controls_and_keeps_the_full_document(
@@ -165,6 +171,9 @@ async def test_validator_requires_complete_controls_and_keeps_the_full_document(
                     await asyncio.Event().wait()
                 finally:
                     deadline_cancelled.set()
+            elif fault == "inner-timeout":
+                # A timeout the budget didn't cause says nothing about a busy host.
+                raise TimeoutError
         return body, stderr
 
     monkeypatch.setattr(validation, "_run_doctor", doctor)
@@ -174,17 +183,19 @@ async def test_validator_requires_complete_controls_and_keeps_the_full_document(
         )
         assert documents == [{}, {"hooks": {"PreToolUse": [None]}}, settings]
     else:
-        expected = "Claude rejected" if fault == "rejected" else "Cannot validate"
+        expected = {
+            "rejected": "Claude rejected",
+            "timeout": "too busy to check",
+        }.get(fault, "Cannot validate")
         with pytest.raises(validation.CallerSettingsError, match=expected) as error:
             await asyncio.wait_for(
                 validation.validate_caller_settings(instance, settings, wrapper_prefix=[]),
                 timeout=1,
             )
-        assert error.value.reason is (
-            validation.CallerSettingsErrorReason.INVALID_SETTINGS
-            if fault == "rejected"
-            else validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE
-        )
+        assert error.value.reason is {
+            "rejected": validation.CallerSettingsErrorReason.INVALID_SETTINGS,
+            "timeout": validation.CallerSettingsErrorReason.VALIDATION_TIMED_OUT,
+        }.get(fault, validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE)
         assert secret not in str(error.value)
         assert error.value.__suppress_context__
         if fault == "timeout":
@@ -522,14 +533,6 @@ async def test_validator_refuses_unavailable_launch_context_without_starting_it(
         }
         else validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE
     )
-    if mode in {
-        "unknown-wrapper",
-        "wrapped-unknown-command",
-        "unselected-renamed",
-        "selected-opaque-wrapper",
-        "selected-shell",
-    }:
-        assert "requires an active sandbox" in error.value.client_message
     doctor.assert_not_awaited()
 
 
@@ -783,3 +786,16 @@ async def test_validator_closes_process_tree_on_completion_or_failure(
         if descendant is not None:
             with contextlib.suppress(psutil.NoSuchProcess):
                 descendant.kill()
+
+
+def test_caller_settings_timeout_is_retryable_busy_host_not_missing_harness() -> None:
+    from omnigent.errors import ErrorCode
+
+    busy = validation.CallerSettingsError(
+        validation.CallerSettingsErrorReason.VALIDATION_TIMED_OUT
+    )
+    unavailable = validation.CallerSettingsError(
+        validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE
+    )
+    assert busy.code is ErrorCode.HARNESS_CHECK_TIMED_OUT
+    assert unavailable.code is ErrorCode.HARNESS_NOT_CONFIGURED

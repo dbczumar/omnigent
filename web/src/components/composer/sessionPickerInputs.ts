@@ -220,6 +220,7 @@ export function useSessionPickerInputs(
   const sessionModelOptions = useSessionField(sessionId, (state) => state.codexModelOptions);
   const llmModel = useSessionField(sessionId, (state) => state.llmModel);
   const sessionModelOverride = useSessionField(sessionId, (state) => state.sessionModelOverride);
+  const seededHostId = useSessionField(sessionId, (state) => state.sessionHostId);
   const sessionCapabilities = useMemo(() => capabilitySourceForSession(session), [session]);
   const capabilitySource = options.capabilitySource ?? sessionCapabilities;
   const routingSession = options.routingSession !== undefined ? options.routingSession : session;
@@ -230,14 +231,16 @@ export function useSessionPickerInputs(
 
   // Pre-catalog fallback: a fresh native session's own catalog arrives only once
   // its CLI is up, so ride the host's cached probe rows until the runner's lands.
+  // A chat still being created has no snapshot yet; its seeded identity and host
+  // name the model the same way, so the chip doesn't go blank on the first send.
   const fallbackPickerKind = modelPickerKindForConv({
-    labels: session?.labels ?? {},
-    harness: session?.harness ?? null,
+    labels: session?.labels ?? capabilitySource.labels ?? {},
+    harness: session ? (session.harness ?? null) : (capabilitySource.harness ?? null),
   });
   const hostProbeHarness =
     fallbackPickerKind === null ? null : (HOST_PROBE_HARNESS[fallbackPickerKind] ?? null);
   const { data: hostProbeOptions } = useHostModelOptions(
-    session?.hostId ?? null,
+    session ? (session.hostId ?? null) : seededHostId,
     hostProbeHarness ?? "",
     !session?.inferenceConfigured && hostProbeHarness !== null && sessionModelOptions.length === 0,
   );

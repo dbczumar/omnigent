@@ -12,6 +12,7 @@ import {
 import { requestSandboxWake } from "@/hooks/useSandboxAutoWake";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
 import { PaneLoading } from "@/components/PageLoading";
+import { Button } from "@/components/ui/button";
 import { GridSessionsProvider, useGridSessions } from "@/grid/GridSessionsContext";
 import { GridWorkspace } from "@/grid/GridWorkspace";
 import { usePullRequestsV2 } from "@/lib/workspaceSurfaces";
@@ -87,6 +88,7 @@ import {
 import { useReportLocalTimezone } from "@/hooks/useReportLocalTimezone";
 import { readFilesPanelPreferences, writeFilesPanelPreferences } from "@/lib/filesPanelPreferences";
 import { useOptimisticTitle } from "@/lib/optimisticTitles";
+import { useLaunchedAgentId, useLaunchedHarness } from "@/lib/launchedHarness";
 import {
   canReadLevel,
   derivePermissionLevel,
@@ -127,7 +129,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
-import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
+import { agentOfChat, OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
@@ -192,6 +194,7 @@ import {
 import { useResizableInlinePanel } from "@/hooks/useResizableInlinePanel";
 import { useResizableSidebar } from "@/hooks/useResizableSidebar";
 import { ChatHeader } from "./ChatHeader";
+import { parseProjectFileTabPath, projectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import { FactoryLeadPortrait } from "@/projectHome/FactorySessionIdentity";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { useOmniAgent } from "./AgentChatTitle";
@@ -208,7 +211,11 @@ import {
 } from "@/projectHome/useFactorySessionRole";
 import { LEAD_IDENTITY_ID } from "@/lib/factoryApi";
 import { apiRoleId } from "@/projectHome/factoryTicketLabels";
-import { MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
+import {
+  AGENT_LANDING_TASKS_WIDTH_PX,
+  MobileHeaderControlsProvider,
+  useHeaderLandingAgent,
+} from "./MobileHeaderControlsSlot";
 import type {
   FilePosition,
   OpenFileOptions,
@@ -217,7 +224,7 @@ import type {
   ShowPullRequestsOptions,
 } from "./FileViewerContext";
 import { revealFolderInFilesPanel } from "./FilesPanel";
-import { selectPullRequestInPanel } from "./PullRequestPanel";
+import { selectPullRequestInPanel } from "./selectPullRequestInPanel";
 import type { ChangedSort } from "./FlatFileList";
 import { SubagentPanelOpenerContext } from "./subagentPanelOpener";
 import { isMobileViewport, Sidebar } from "./Sidebar";
@@ -433,6 +440,8 @@ function sessionActionGates({
 
 function useHeaderConversation(conversationId: string | undefined, conversationsLoading: boolean) {
   const serverInfo = useServerInfo();
+  // A new agent's chat names its agent from send, before its session or the chat list loads.
+  const launchedAgentId = useLaunchedAgentId(conversationId);
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const serverConversationId = isTempConvId(conversationId) ? undefined : conversationId;
   // By-id reads, so other sessions' row updates skip the shell.
@@ -536,6 +545,7 @@ function useHeaderConversation(conversationId: string | undefined, conversations
       workspace: activeSession.workspace ?? null,
       agent_id: activeSession.agentId,
       agent_name: activeSession.agentName,
+      project_id: activeSession.projectId ?? null,
       family: activeSession.family,
       git_branch: activeSession.gitBranch ?? null,
       // `useArchivePrompt` applies `isSessionWorking` to these.
@@ -593,19 +603,24 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     serverConversationId,
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
-    agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
+    agentSettingsTo: agentThreadSettingsPath(
+      activeSession?.labels ?? activeConv?.labels,
+      activeSession?.projectId ?? activeConv?.project_id,
+    ),
     agentThreadId:
-      activeSession?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
-      activeConv?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      agentOfChat(activeSession?.labels, activeSession?.projectId) ??
+      agentOfChat(activeConv?.labels, activeConv?.project_id) ??
+      launchedAgentId ??
       null,
   };
 }
 
-/** The Settings page of the agent whose thread this is, from the thread's label. */
+/** The Settings page of the agent this chat talks with, from its labels. */
 export function agentThreadSettingsPath(
   labels: Record<string, string> | undefined | null,
+  projectId?: string | null,
 ): string | undefined {
-  const agentId = labels?.[OMNI_AGENT_THREAD_LABEL];
+  const agentId = agentOfChat(labels, projectId);
   return agentId ? omniAgentSettingsPath(agentId) : undefined;
 }
 
@@ -683,6 +698,8 @@ function AppShellImpl() {
     gridId: string;
   }>();
   const headerConversationId = useWarmSwitchConversationId(conversationId);
+  // An agent's empty chat, which has no thread to set the header's right edge from.
+  const landingAgent = useHeaderLandingAgent();
   const location = useLocation();
   const navigateTo = useNavigate();
   const rebasePath = useRebasePath();
@@ -1108,6 +1125,8 @@ function AppShellImpl() {
   const headerThreadAgent = useOmniAgent(
     header.isChildSession || isTempConvId(headerConversationId) ? null : header.agentThreadId,
   );
+  // A new agent's chat badges its launch harness until its session snapshot loads.
+  const launchedHarness = useLaunchedHarness(headerConversationId);
   const activeConv = useLoadedConversation(serverConversationId) ?? null;
   // What ⌘K commands act on. The level is only authoritative once this route's snapshot loads.
   const commandSession = useCommandSession(serverConversationId, activeConv);
@@ -1182,8 +1201,11 @@ function AppShellImpl() {
     [activeConv?.labels, activeSession?.labels],
   );
   // A person's thread with an agent: its right panel shows the agent's board, not this session's work.
-  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
-  const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
+  const launchedAgentId = useLaunchedAgentId(conversationId);
+  const agentOfThisChat =
+    agentOfChat(sessionLabels, activeSession?.projectId ?? activeConv?.project_id) ??
+    launchedAgentId;
+  const agentBoardId = agentOfThisChat ? (activeSession?.projectId ?? agentOfThisChat) : null;
   const agentFilesOpen = openFiles.length > 0;
   // An agent chat's own plan shows in a Plan tab beside the agent's Tasks.
   const agentChatTasks = useSessionTasks(
@@ -1201,6 +1223,7 @@ function AppShellImpl() {
     setRightPanelOpenImmediately(true);
   }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
   // A Tasks page click on the agent's task, made before this thread existed, focuses it here.
+  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
   const threadCreatedAt = activeConv?.created_at;
   useEffect(() => {
     if (!serverConversationId || !agentThreadLabel || threadCreatedAt == null) return;
@@ -1228,6 +1251,8 @@ function AppShellImpl() {
     !chatIsRouteSession || approvalsReadOnly || !isEditorLevel(permissionLevel),
   );
   const terminalFirst = sessionLabels["omnigent.ui"] === "terminal";
+  // The terminal view takes the pane, so the chat's orb and the frost that hangs with it stay off.
+  const terminalViewOpen = terminalFirst && panelOpen;
   const {
     terminals,
     agentTerminal,
@@ -2175,6 +2200,11 @@ function AppShellImpl() {
   );
 
   useUiOpenFile(serverConversationId, showFilesPanel, openFileViewer);
+  // A project file opens in the panel as its path token; the panel hosts the token's viewer.
+  const openProjectFile = useCallback(
+    (projectId: string, fileId: string) => openFileViewer(projectFileTabPath(projectId, fileId)),
+    [openFileViewer],
+  );
 
   // Strip the file-viewer URL params (file/diff/comment). Memoized on
   // ``setSearchParams`` so it always closes over react-router's *current*
@@ -3440,7 +3470,13 @@ function AppShellImpl() {
   const workspaceRoot = environmentQuery.data?.root ?? null;
   const workspaceHome = environmentQuery.data?.home ?? null;
   const relativeFilePath = relativizeToWorkspace(selectedFilePath, workspaceRoot);
-  const shareableFilePath = isShareableWorkspacePath(relativeFilePath) ? relativeFilePath : null;
+  // A project file's tab path is not a workspace path, so it has nothing to share.
+  const shareableFilePath =
+    selectedFilePath !== null &&
+    parseProjectFileTabPath(selectedFilePath) === null &&
+    isShareableWorkspacePath(relativeFilePath)
+      ? relativeFilePath
+      : null;
   const shareFile = useMemo(
     () =>
       canShare && shareableFilePath
@@ -3456,6 +3492,7 @@ function AppShellImpl() {
   const fileViewerContextValue = useMemo(
     () => ({
       openFile: openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,
@@ -3472,6 +3509,7 @@ function AppShellImpl() {
     }),
     [
       openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,
@@ -3703,7 +3741,10 @@ function AppShellImpl() {
   // below md the rail is a drawer.
   let headerRightOffset = "0px";
   if (workspacePanelVisible && !mobileViewport) headerRightOffset = `${inlinePanelWidth}px`;
-  else if (projectHomeName !== null && projectToolsWidth !== null) {
+  // An agent's empty chat sets its Tasks beside the greeting, so its header stops short of them.
+  else if (!headerConversationId && landingAgent?.tasksOpen && !mobileViewport) {
+    headerRightOffset = `${AGENT_LANDING_TASKS_WIDTH_PX}px`;
+  } else if (projectHomeName !== null && projectToolsWidth !== null) {
     headerRightOffset = projectToolsWidth;
   }
   // ⇧⌘F and its ⌘K row: a hidden workspace opens straight into full screen.
@@ -3835,6 +3876,30 @@ function AppShellImpl() {
             data-ios-native={isIOSShell() ? "true" : undefined}
             data-android-native={isAndroidShell() ? "true" : undefined}
           >
+            {/* The first Tab stop, so a keyboard needn't pass every sidebar row to reach the page. */}
+            <div className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:top-2 focus-within:left-2 focus-within:z-[51]">
+              <Button asChild variant="outline" size="sm">
+                <a
+                  href="#main-content"
+                  data-testid="skip-to-content"
+                  onClick={(event) => {
+                    // Focus moves without a hash in the URL, which routes would read.
+                    event.preventDefault();
+                    const main = document.getElementById("main-content");
+                    if (!main) return;
+                    // Focusable only for this jump: a lasting tabindex would take the focus on any
+                    // click in the page's empty space, where code expects it on the body.
+                    main.tabIndex = -1;
+                    main.addEventListener("blur", () => main.removeAttribute("tabindex"), {
+                      once: true,
+                    });
+                    main.focus();
+                  }}
+                >
+                  Skip to content
+                </a>
+              </Button>
+            </div>
             {/* Frameless-window titlebar stand-in (macOS Electron only): the
           sidebar's electron top margin (see index.css) frees this strip of
           canvas for the traffic lights, and the strip is the window's one
@@ -3976,11 +4041,13 @@ function AppShellImpl() {
                     agentSettingsTo={header.agentSettingsTo}
                     agentThreadId={header.agentThreadId}
                     leadPortrait={
-                      headerThreadAgent ? (
+                      terminalViewOpen ? undefined : headerThreadAgent ? (
                         <FactoryLeadPortrait
                           name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}
-                          harness={header.activeSession?.harness}
+                          harness={
+                            header.activeSession ? header.activeSession.harness : launchedHarness
+                          }
                           round
                           avatar={
                             <AgentAvatar
@@ -3990,13 +4057,16 @@ function AppShellImpl() {
                               className="size-12"
                             />
                           }
+                          agent={headerThreadAgent}
                         />
                       ) : (
                         header.leadName && (
                           <FactoryLeadPortrait
                             name={header.leadName}
                             agentName={header.activeSession?.agentName}
-                            harness={header.activeSession?.harness}
+                            harness={
+                              header.activeSession ? header.activeSession.harness : launchedHarness
+                            }
                           />
                         )
                       )
@@ -4104,7 +4174,8 @@ function AppShellImpl() {
                   />
                 )}
                 <GridSessionMain
-                  className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+                  id="main-content"
+                  className="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none"
                   data-flyout-boundary=""
                   data-shell-header={extensionOwnsHeader ? "hidden" : "visible"}
                   data-session-id={columnConversationId}

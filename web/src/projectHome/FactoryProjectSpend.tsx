@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { SelectionBarSizers, SizerText } from "@/components/selectionBar/SelectionBarSizers";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { factoryKeys, formatMicroUsd, formatUtcDay, getFactorySpend } from "@/lib/factoryApi";
 import { formatUsd } from "@/lib/omniAgentsApi";
 import { ApiError } from "@/lib/sessionsApi";
 import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
+import { FIT_SPEND, FIT_SPEND_FULL, FIT_SPEND_LABEL, FIT_SPEND_SHORT } from "./useHeaderFit";
 
 const SPEND_DAYS = 7;
 const REFRESH_MS = 60_000;
@@ -18,7 +20,14 @@ export function utcMonthToDateDays(now: Date = new Date()): number {
  * Mounted only after the project's Factory and beta gates have passed. An agent's board counts
  * this month, as its budget does, so both show the same figure; a project's board counts a week.
  */
-export function FactoryProjectSpend({ projectId }: { projectId: string }) {
+export function FactoryProjectSpend({
+  projectId,
+  short = false,
+}: {
+  projectId: string;
+  /** Show only the total, as `useHeaderFit` chooses for a header without room for the label. */
+  short?: boolean;
+}) {
   const agent = useBoardAgent(projectId);
   const monthly = Boolean(agent);
   const days = monthly ? utcMonthToDateDays() : SPEND_DAYS;
@@ -35,7 +44,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
   });
   if (spend.isPending || agent === undefined)
     return (
-      <span className="min-w-0 truncate text-xs text-muted-foreground @max-sm/project-header:hidden">
+      <span className="min-w-0 truncate text-xs text-muted-foreground @max-lg/project-title:hidden">
         Loading spend…
       </span>
     );
@@ -44,7 +53,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
     if (spend.error instanceof ApiError && [401, 403, 404].includes(spend.error.status))
       return null;
     return (
-      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @max-sm/project-header:hidden">
+      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @max-lg/project-title:hidden">
         <span className="min-w-0 truncate" role="status">
           Spend unavailable
         </span>
@@ -58,6 +67,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
   const unreadable = data.approximation_reasons.includes("unreadable_totals");
   const total = monthly ? formatUsd(data.total_micros) : formatMicroUsd(data.total_micros);
   const label = `Total spend: ${total} · ${monthly ? "this month" : `${SPEND_DAYS} days`}`;
+  const shortLabel = `${data.approximate ? "≈" : ""}${total}`;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -66,13 +76,20 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
           size="xs"
           aria-label={label}
           title={label}
-          className="min-w-0 shrink tabular-nums text-muted-foreground max-md:h-11 @max-sm/project-header:hidden"
+          className="shrink-0 tabular-nums text-muted-foreground max-md:h-11 @max-lg/project-title:hidden"
+          {...{ [FIT_SPEND]: "" }}
         >
-          <span className="min-w-0 truncate @max-3xl/project-header:hidden">{label}</span>
-          <span className="hidden min-w-0 truncate @max-3xl/project-header:inline">
-            {data.approximate && "≈"}
-            {total}
+          <span className="min-w-0 truncate" {...{ [FIT_SPEND_LABEL]: "" }}>
+            {short ? shortLabel : label}
           </span>
+          <SelectionBarSizers>
+            <span {...{ [FIT_SPEND_FULL]: "" }}>
+              <SizerText text={label} />
+            </span>
+            <span {...{ [FIT_SPEND_SHORT]: "" }}>
+              <SizerText text={shortLabel} />
+            </span>
+          </SelectionBarSizers>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Project spend">

@@ -26,6 +26,7 @@ from omnigent.db.envelope import FACTORY_ENVELOPE_DOMAIN, set_envelope_cipher
 from omnigent.db.utils import get_or_create_engine
 from omnigent.factory import project_settings
 from omnigent.factory import runtime as runtime_module
+from omnigent.factory import tickets as tickets_module
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_CEILING
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
@@ -42,6 +43,7 @@ from omnigent.runner.identity import (
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
+from omnigent.server import github_pr_status
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.feature_flags import FeatureFlags
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -172,11 +174,11 @@ async def test_explicit_ticket_sign_off_routes(server: Any, db_uri: str) -> None
         == events[-1]["payload"]["sign_off"]["key"]
         == "risk-ok"
     )
-    assert (
-        await client.post(
-            action, json={"id": "owner-ok", "snapshot": submission["snapshot"]}, headers=AS_ALICE
-        )
-    ).status_code == 422
+    # A commit approval without a SHA needs the ticket's open pull request to read it from.
+    headless = await client.post(
+        action, json={"id": "owner-ok", "snapshot": submission["snapshot"]}, headers=AS_ALICE
+    )
+    assert headless.status_code == 409 and "no open pull request" in headless.text
     owner_view = await client.get(action, headers=AS_ALICE)
     withdrawn = await client.post(
         action,
@@ -980,7 +982,7 @@ async def test_factory_enable_requires_runtime_defaults_but_disable_recovers(
 async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     server: Any, db_uri: str
 ) -> None:
-    """Only newly added projects owned by the caller must have Factory enabled."""
+    """Reader saves need current access, while saved owned plain readers stay removable."""
     client, _, app = await server("factory")
     project = await _project(client, db_uri)
     reader = await _project(client, db_uri, opted_in=False)
@@ -995,7 +997,9 @@ async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     settings = app.state.factory.settings
     settings.update(reader, actor_user_id=ALICE, changes={"enabled": True})
     missing = uuid.uuid4().hex
-    saved = await client.patch(url, json={"board_readers": [reader, missing]}, headers=AS_ALICE)
+    refused = await client.patch(url, json={"board_readers": [missing]}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    saved = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
     assert saved.status_code == 200, saved.text
     settings.update(reader, actor_user_id=ALICE, changes={"enabled": False})
     retained = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
@@ -1006,10 +1010,28 @@ async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     assert markers[project] is True and markers[reader] is False
     other = await client.post("/v1/projects", json={"name": "Other reader"}, headers=AS_BOB)
     assert other.status_code == 200, other.text
-    readers = [reader, other.json()["id"]]
+    shared_reader = other.json()["id"]
+    settings.update(shared_reader, actor_user_id=BOB, changes={"enabled": True})
+    readers = [reader, shared_reader]
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    assert (await client.get(f"/v1/projects/{project}/factory", headers=AS_ALICE)).json()[
+        "board_readers"
+    ] == [reader]
+    share_url = f"/v1/projects/{shared_reader}/factory/shares/{ALICE}"
+    granted = await client.put(share_url, json={"level": "viewer"}, headers=AS_BOB)
+    assert granted.status_code == 200, granted.text
     accepted = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["board_readers"] == readers
+    revoked = await client.delete(share_url, headers=AS_BOB)
+    assert revoked.status_code == 204, revoked.text
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    cleared = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
+    assert cleared.status_code == 200, cleared.text
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
 
 
 @pytest.mark.asyncio
@@ -1033,7 +1055,7 @@ async def test_the_mandate_takes_a_manager_in_person_and_board_readers_the_owner
     assert view["mandate"] == ("Ship weekly." if status == 200 else "")
     assert view["permission_level"] == level and "board_readers" not in view
     assert "home_space_id" not in view
-    other = uuid.uuid4().hex
+    other = await _project(client, db_uri)
     # The default stages' review stage, until the owner names another.
     assert view["review_stage"] == "review"
     # The helper limit defaults to ten until someone with the level sets it.
@@ -2174,3 +2196,143 @@ async def test_stage_condition_routes_panel_asks_and_stage_removal(
     assert raised.status_code == 200, raised.text
     assert raised.json()["ask"]["reason"] == "owner-ok"
     assert raised.json()["ask"]["responders"] == [ALICE]
+
+
+@pytest.mark.asyncio
+async def test_owner_signs_off_a_pull_request_at_its_current_head(
+    server: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's in-app sign-off records the open pull request's head; nobody types a SHA."""
+    client, _, _ = await server("factory")
+    project = await _project(client, db_uri)
+    _share(db_uri, project, LEVEL_MANAGE)
+    root = f"/v1/projects/{project}"
+    opened = await _view(client, project)
+    rules = opened["software_template"]
+    rules["approvals"] = [rule for rule in rules["approvals"] if rule["id"] == "approved"]
+    saved = await client.patch(
+        root + "/factory/settings",
+        headers={**AS_ALICE, "If-Match": f'"{opened["work_rules_fingerprint"]}"'},
+        json={"work_rules": _rules_input(rules)},
+    )
+    assert saved.status_code == 200, saved.text
+    head = "b" * 40
+    open_prs = {"https://github.com/acme/app/pull/7", "https://github.com/acme/app/pull/8"}
+    reads: list[list[str]] = []
+
+    async def statuses(urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
+        # GitHub itself is outside the test; the route must ask for a live read.
+        assert kwargs["checks"] is False
+        reads.append(list(urls))
+        return [
+            {"url": url, "availability": "unavailable", "reason": "timeout"}
+            if url.endswith("/9")
+            else {
+                "url": url,
+                "state": "OPEN" if url in open_prs else "MERGED",
+                "head_sha": head if url.endswith("/7") else url[-1] * 40,
+            }
+            for url in urls
+        ]
+
+    monkeypatch.setattr(github_pr_status, "pull_request_statuses", statuses)
+    # Two links a page, so the open one sits past the first page.
+    monkeypatch.setattr(tickets_module, "PULL_REQUESTS_MAX", 2)
+
+    async def ticket_in_review(*urls: str) -> str:
+        created = await client.post(root + "/tickets", headers=AS_ALICE, json={"title": "Ship"})
+        assert created.status_code == 200, created.text
+        ticket = root + "/tickets/" + created.json()["id"]
+        for url in urls:
+            linked = await client.post(
+                ticket + "/comments",
+                headers=AS_ALICE,
+                json={"text": "Opened", "outputs": [{"type": "pull_request", "url": url}]},
+            )
+            assert linked.status_code == 200, linked.text
+        moved = await client.patch(ticket, headers=AS_ALICE, json={"stage_id": "review"})
+        assert moved.status_code == 200, moved.text
+        return ticket
+
+    async def sign(ticket: str, headers: dict[str, str] = AS_ALICE) -> httpx.Response:
+        view = await client.get(ticket + "/sign-offs", headers=headers)
+        assert view.status_code == 200, view.text
+        return await client.post(
+            ticket + "/sign-offs",
+            headers=headers,
+            json={"id": "approved", "snapshot": view.json()["snapshot"]},
+        )
+
+    ticket = await ticket_in_review(
+        "https://github.com/acme/app/pull/7",
+        "https://github.com/acme/app/pull/5",
+        "https://github.com/acme/app/pull/6",
+    )
+    owner_view = (await client.get(ticket + "/sign-offs", headers=AS_ALICE)).json()
+    row = next(row for row in owner_view["pending"] if row["id"] == "approved")
+    assert row["scope"] == "commit" and row["action"] == "approve"
+    manager_view = (await client.get(ticket + "/sign-offs", headers=AS_BOB)).json()
+    row = next(row for row in manager_view["pending"] if row["id"] == "approved")
+    assert row["action"] is None and "owner" in row["unavailable_reason"]
+    assert (await sign(ticket, AS_BOB)).status_code == 403
+
+    signed = await sign(ticket)
+    assert signed.status_code == 200, signed.text
+    assert all(row["id"] != "approved" for row in signed.json()["pending"])
+    labels = (await client.get(ticket, headers=AS_ALICE)).json()["labels"]
+    assert {"key": "approved", "value": head} in [
+        {"key": label["key"], "value": label["value"]} for label in labels
+    ]
+    assert sorted(reads[-1]) == [
+        "https://github.com/acme/app/pull/5",
+        "https://github.com/acme/app/pull/6",
+        "https://github.com/acme/app/pull/7",
+    ]
+
+    for urls, words in (
+        ((), "no open pull request"),
+        (("https://github.com/acme/app/pull/6",), "no open pull request"),
+        (tuple(sorted(open_prs)), "more than one open pull request"),
+        # A link GitHub didn't answer for might be a second open pull request.
+        (
+            ("https://github.com/acme/app/pull/7", "https://github.com/acme/app/pull/9"),
+            "Couldn't read",
+        ),
+    ):
+        refused = await sign(await ticket_in_review(*urls))
+        assert refused.status_code == 409 and words in refused.text, refused.text
+
+
+@pytest.mark.asyncio
+async def test_the_repo_attribution_policy_is_saved_and_shown_to_the_owner_only(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, _app = await server("factory")
+    project_id = await _project(client, db_uri)
+    _share(db_uri, project_id, LEVEL_MANAGE)
+    url = f"/v1/projects/{project_id}/factory/settings"
+    policy = {
+        "repo": "example-org/example-repo",
+        "public": True,
+        "signoff": "Jane Example <jane@example.com>",
+        "forbidden_text": ["Example Assistant"],
+    }
+    saved = await client.patch(
+        url, json={"repo_attribution": {"repos": [policy]}}, headers=AS_ALICE
+    )
+    assert saved.status_code == 200, saved.text
+    shown = saved.json()["repo_attribution"]["repos"]
+    assert [(entry["repo"], entry["signoff"]) for entry in shown] == [
+        (policy["repo"], policy["signoff"])
+    ]
+    assert "repo_attribution_error" not in saved.json()
+    managed = (await client.get(f"/v1/projects/{project_id}/factory", headers=AS_BOB)).json()
+    assert "repo_attribution" not in managed
+    refused = await client.patch(url, json={"repo_attribution": {"repos": []}}, headers=AS_BOB)
+    assert refused.status_code in (403, 404), refused.text
+    contradictory = {**policy, "signoff": "Example Assistant <jane@example.com>"}
+    refused = await client.patch(
+        url, json={"repo_attribution": {"repos": [contradictory]}}, headers=AS_ALICE
+    )
+    assert refused.status_code == 422, refused.text
+    assert "contains forbidden text" in refused.text

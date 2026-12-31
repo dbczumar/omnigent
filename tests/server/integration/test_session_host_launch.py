@@ -75,6 +75,7 @@ from omnigent.stores.conversation_store.sqlalchemy_store import (
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.polling import poll_until_async
 from tests.budgets import Deadline, budget
 from tests.debug_log_helpers import capture_debug_rows
 from tests.server.helpers import RecordingObserver, create_test_agent, observe_activity
@@ -3778,6 +3779,13 @@ async def test_relaunch_posts_session_init_before_forwarding_message(
                 },
             )
             assert second_response.status_code < 300, second_response.text
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(
+            lambda: (
+                sum(p.endswith("/events") for p in runner_paths) == (2 if connected_harness else 1)
+            ),
+            timeout_s=budget(5.0),
+        )
     finally:
         # Always close the recording client, even if the POST raised, so a
         # regression can't leak the AsyncClient / emit unclosed-client warnings.
@@ -4413,6 +4421,35 @@ async def test_message_relaunch_recreated_workspace_continues_with_notice(
     notice = error_items[0]
     assert notice.get("level") == "info", f"the notice must not render as a failure: {notice!r}"
     assert _WORKSPACE in notice["message"], notice["message"]
+    assert notice.get("title") == "Workspace was missing, so it started empty", notice
+
+
+async def test_first_launch_into_new_workspace_leaves_no_notice(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+) -> None:
+    """A session's first launch into a folder the host just made says nothing.
+
+    An agent's folder is created on first use, which the host reports the same
+    way as a deleted one it recreated. Nothing was lost, so the new thread must
+    not open on a "workspace was missing" notice.
+    """
+    comm = await _connect_host(app)
+    agent = await create_test_agent(client)
+    launch_responder = asyncio.create_task(
+        _serve_one_launch(comm, launch_status="launched", workspace_recreated=True)
+    )
+    create_resp = await client.post(
+        "/v1/sessions",
+        json={"agent_id": agent["id"], "host_id": _HOST_ID, "workspace": _WORKSPACE},
+    )
+    await launch_responder
+    assert create_resp.status_code == 201, create_resp.text
+
+    items = await client.get(f"/v1/sessions/{create_resp.json()['id']}/items")
+    assert items.status_code == 200, items.text
+    error_items = [item for item in items.json()["data"] if item.get("type") == "error"]
+    assert error_items == [], f"a first launch must leave no notice, got {error_items!r}"
 
 
 async def test_retry_session_relaunches_dead_runner_without_mutating_history(
@@ -5714,6 +5751,11 @@ async def test_side_chat_message_relaunches_exited_source_runner(
     try:
         response = await _post_hello(client, side_chat_id)
         await asyncio.wait_for(responder, timeout=budget(5.0))
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(
+            lambda: any(path.endswith(f"{side_chat_id}/events") for path, _ in runners.posts),
+            timeout_s=budget(5.0),
+        )
     finally:
         responder.cancel()
         await runners.client.aclose()

@@ -15,19 +15,24 @@ from omnigent.factory.helper_limit import (
     DEFAULT_MAX_CONCURRENT_HELPERS,
     MAX_CONCURRENT_HELPERS_SETTING,
 )
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import (
     FactoryInstructionsProvider,
     identity_block,
     mandate_block,
 )
+from omnigent.factory.repo_attribution import REPO_ATTRIBUTION_SETTING, RepoPolicy
 from omnigent.factory.role_guidance import (
+    _MESSAGE_HANDOFF,
+    _MESSAGE_HANDOFF_BULLET,
+    _MESSAGE_HANDOFF_INTRO,
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
     COORDINATOR_SECTION,
     HANDED_OFF_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
+    REPO_ATTRIBUTION_UNREADABLE_SECTION,
     ROUTER_GUIDANCE,
     ROUTING_SECTION,
     TICKET_WORK_INSTRUCTIONS,
@@ -35,8 +40,10 @@ from omnigent.factory.role_guidance import (
     for_session,
     helper_limit_section,
     home_space_section,
+    repo_attribution_section,
 )
 from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.stall import parse_wait
 from omnigent.spec.skill_sources import FRAMEWORK_SKILLS_DIR
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.project_store.access import DefaultProjectAccessProvider
@@ -69,6 +76,24 @@ def _flat(text: str) -> str:
 
 def _parts(text: str) -> list[str]:
     return [name for name, part in PARTS.items() if part in text]
+
+
+@ROLE_TEXTS
+def test_roles_reopen_finished_work_only_for_a_persons_request(text: str) -> None:
+    """Guard shared request authority, stage choice and completion instructions."""
+    flat = _flat(text)
+    for required in (
+        "If a person's comment, rather than another agent's, asks for more work or changes",
+        "ticket in an end stage, move it back before starting",
+        "Use the stage the person names, else the stage the work needs, "
+        "else the first active stage",
+        "as the ticket panel's Reopen button does",
+        "Say in your reply that you moved it",
+        "Reopen a cancelled ticket only when the person asks to resume the work",
+        "Thanks, questions and comments asking for nothing new don't reopen it",
+        "Post a final update again when it is finished",
+    ):
+        assert required in flat
 
 
 def test_lead_handles_explicit_requests_before_setup_only_for_a_new_project() -> None:
@@ -152,6 +177,52 @@ def test_setup_skill_continues_the_brief_and_gates_home_on_guidance_and_agreemen
         assert required in home
 
 
+def test_setup_asks_about_moving_work_and_plans_an_import_and_new_item_intake() -> None:
+    """Guard the move-from-another-queue question, its plan options and the Lead's part."""
+    skill = (FRAMEWORK_SKILLS_DIR / "setup-project" / "SKILL.md").read_text()
+    ask = _flat(skill.split("## 2. Ask the owner\n", 1)[1].split("## 3.", 1)[0])
+    assert (
+        ask.index("**Scope:**")
+        < ask.index("**Moving work:**")
+        < ask.index("**Review:**")
+        < ask.index("**Workflow:**")
+    )
+    assert "which items come over and which side is the source of truth" in ask
+    plan = _flat(skill.split("## 4. Suggest the team\n", 1)[1].split("## 5.", 1)[0])
+    for required in (
+        "**Open items, from any source:** a one-time import",
+        "a watcher the owner adds in the board's **Connections** menu",
+        "When Connections doesn't support the source or isn't available, offer an automation",
+        "files only new items, after searching the board for each item's source link",
+        "so it doesn't replace the import",
+        "moves or closes tickets as their source items change",
+        "ask the owner how often each automation runs",
+        "the old dispatcher stops",
+        "the sync runs one way",
+    ):
+        assert required in plan
+    setup = _flat(skill.split("## 5. Set up the stages and team\n", 1)[1].split("## 6.", 1)[0])
+    assert "with its source link in the ticket description" in setup
+    assert "only when the agreed stages differ from the current ones" in setup
+    assert "at the interval the owner chose" in setup
+    lead = _flat(LEAD_SKILL)
+    assert "run its import yourself and file each open item only once" in lead
+    assert "hand out that work yourself" in lead
+
+
+@ROLE_TEXTS
+def test_every_role_asks_one_question_per_decision(text: str) -> None:
+    """Guards that a worker doesn't re-ask a decision the chat or another worker already asked."""
+    flat = _flat(text)
+    assert (
+        "Before you add `needs-human`, read the ticket's open `ask` and its recent comments"
+        in flat
+    )
+    assert "If someone already asked about the same decision, don't ask it again" in flat
+    assert "wait for that answer, or use it if it's already given" in flat
+    assert "The server refuses it while another rule-conflict question is open" in flat
+
+
 @ROLE_TEXTS
 def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
     """Guards that a blocked agent raises needs-human at once instead of stopping quietly."""
@@ -163,11 +234,30 @@ def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
         "if the ask holds anything else, leave needs-human for the person",
         "Ask right away whenever you can't go on without a person acting",
         "a write a permission check refused",
-        "a sign-off or label only a person can set",
+        "a sign-off only a person can give",
         "a permission prompt nobody has answered",
         "a product, flag or schema decision",
-        'Name the exact action you need, such as "set `gate-ok` = <sha> on this ticket"',
+        'such as "review the pull request and sign it off", never a label to set or a commit SHA',
         "add the `needs-human` label with `omnigent_factory__ticket_update`",
+    ):
+        assert required in flat
+    # The app's sign-off buttons record the approval; a person never types a label or SHA.
+    assert "= <sha>" not in flat
+    assert "Never ask a person to set a label or give a commit SHA" in flat
+
+
+@ROLE_TEXTS
+def test_every_role_asks_for_the_approval_a_refusal_really_needs(text: str) -> None:
+    """Guards that a refused action's ask names where it's granted, never a ticket reply."""
+    flat = _flat(text)
+    for required in (
+        "A ticket comment never clears a refusal from Auto mode or a permission rule",
+        "nor answers a permission prompt or approval request in a session's own chat",
+        "give the exact command, which check refused it, and what would let it through",
+        "which is the owner's call: narrowing a deny rule, an allow rule for just that command",
+        "or doing that step themselves",
+        "Never present a yes on the ticket as what clears a refusal",
+        "never stop with only a comment",
     ):
         assert required in flat
 
@@ -427,8 +517,16 @@ def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_
         flat = _flat(worker)
         assert "its own git worktree, on a branch made for that ticket" in flat
         assert "you're in a shared folder: don't commit" in flat
+        assert "or say on the ticket that you can't" in flat
         assert "rebase onto the current base branch" in flat
         assert "re-run your tests" in flat
+        # A broken base tip in untouched files never stops a reviewed, tested merge.
+        assert "doesn't hold up your merge, and isn't a reason to ask the person" in flat
+        assert "every approval the ticket needs is in place" in flat
+        assert "merge it as pushed if you may merge" in flat
+        assert "Name the tip break in your ticket comment" in flat
+        assert "Never skip a hook or bypass a required check" in flat
+        assert "as a blocker, not a `needs-human` ask" in flat
         flat = _flat(lead)
         assert "Don't plan around which tickets touch which files" in flat
         assert 'don\'t add "waiting on" links' in flat
@@ -548,6 +646,50 @@ def test_every_role_coordinates_independent_tickets_through_child_workers(role: 
         "keep approvals and sign-offs in your main session",
     ):
         assert required in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker"])
+def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> None:
+    """Assignment starts a ticket's worker there, so no role starts one per ticket itself."""
+    identity = SimpleNamespace(id=role, is_lead=role == "lead")
+    text = _flat(for_session(identity, router_id="router", agent_board=True))
+    assert "one worker per ticket as a child session" not in text
+    assert "default `sys_session_create` placement" not in text
+    assert "assigning a ticket to a role starts a fresh session from that role for it" in text
+    assert "Don't start a worker for a ticket yourself: assign the ticket" in text
+    assert "assign the ticket and follow up on it" in text
+    assert "keep approvals and sign-offs in your main session" in text.lower()
+    # The helper limit itself still applies.
+    assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker", "back office", None])
+def test_on_an_agent_board_a_handoff_is_the_assignment_not_a_message(role: str | None) -> None:
+    """Assigning starts the worker there, so messaging the role's session too starts it twice."""
+    ids = {"back office": BACK_OFFICE_IDENTITY_UUID}
+    identity = (
+        None if role is None else SimpleNamespace(id=ids.get(role, role), is_lead=role == "lead")
+    )
+    raw_board = for_session(identity, router_id="router", agent_board=True, coordinator=True)
+    raw_elsewhere = for_session(identity, router_id="router")
+    for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET):
+        assert message not in raw_board
+    assert any(
+        message in raw_elsewhere
+        for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET)
+    )
+    board = _flat(raw_board)
+    elsewhere = _flat(raw_elsewhere)
+    assert "sys_session_message" not in board
+    assert "omnigent_factory__identity_session" not in board
+    assert "Handing work to a role" in board
+    assert "don't also message a role's session" in board.lower()
+    if role == "lead":
+        assert "assigning a ticket to a role starts its worker" in board
+        assert "omnigent_factory__ticket_sessions" in board
+    # Where a role is one long-lived session, the handoff is still a message.
+    assert "sys_session_message" in elsewhere
+    assert "don't also message a role's session" not in elsewhere.lower()
 
 
 def test_lead_reuses_roles_for_parallel_tickets() -> None:
@@ -682,8 +824,9 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert WORKER_CONFLICTS_SECTION not in text
     assert COORDINATOR_SECTION not in text
     flat = _flat(text)
-    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+    for step in ("identity_create", "project_ticket_file", "needs-human"):
         assert step in flat
+    assert "filed under this task in that same call" in flat
     assert "Never do the work yourself" in flat
     plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
     assert BACK_OFFICE_SECTION not in plain
@@ -697,6 +840,19 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert "reassign it to the Back office role to route again" in coordinator
     assert "comment one line on it saying why it doesn't fit here" in coordinator
     assert "don't leave it sitting" in coordinator
+
+
+def test_an_agent_boards_lead_gets_no_project_setup_steps() -> None:
+    """An agent's board is set up when the agent is made, so its Lead never onboards it."""
+    lead = SimpleNamespace(id=LEAD_IDENTITY_UUID, is_lead=True)
+    agent = for_session(lead, router_id=LEAD_IDENTITY_UUID, agent_board=True)
+    plain = for_session(lead, router_id=LEAD_IDENTITY_UUID)
+    for setup_text in ("### Project setup", "`setup-project`", "setup brief"):
+        assert setup_text in plain
+        assert setup_text not in agent
+    assert "You are this project's Lead. You route the work that comes in" in agent
+    for section in ("## Routing", "## Coordination", "### Sign-offs"):
+        assert section in agent
 
 
 def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: FactoryRuntime) -> None:
@@ -750,3 +906,113 @@ def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: Factory
     text, window = provider.current_launch(ticket_session)
     assert text is not None and COORDINATOR_SECTION not in text
     assert window == AUTO_COMPACT_WINDOW_DEFAULT
+
+
+@ROLE_TEXTS
+def test_roles_follow_human_ticket_priorities(text: str) -> None:
+    """Guard queue precedence and human authority in Lead, router and worker instructions."""
+    flat = _flat(text)
+    for required in (
+        "Urgent, High, Medium, Low, then none",
+        "keeping today's order within a level",
+        "unless the project mandate, the role's instructions or a person says otherwise",
+        '`ticket_list` with `order: "priority"` for a stage',
+        "Don't change a ticket's priority on your own; only when a person asks",
+        "Filing at a requester's stated priority counts as that request",
+    ):
+        assert required in flat
+
+
+ATTRIBUTION_HEADING = "## Commit and PR attribution"
+ATTRIBUTION_POLICY = {
+    "repos": [
+        {
+            "repo": "example-org/example-repo",
+            "public": True,
+            "signoff": "Jane Example <jane@example.com>",
+            "forbidden_text": ["Example Assistant"],
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_the_attribution_section_reaches_each_role_only_when_a_repo_is_configured(
+    identity: SimpleNamespace,
+) -> None:
+    configured = for_session(
+        identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING in configured
+    assert (
+        repo_attribution_section(
+            [
+                RepoPolicy.model_validate(ATTRIBUTION_POLICY["repos"][0]),
+            ]
+        )
+        in configured
+    )
+    for settings in ({}, {REPO_ATTRIBUTION_SETTING: {"repos": []}}):
+        assert ATTRIBUTION_HEADING not in for_session(identity, router_id=None, settings=settings)
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_an_unreadable_attribution_policy_holds_public_pushes(identity: SimpleNamespace) -> None:
+    text = for_session(identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: 3})
+    assert REPO_ATTRIBUTION_UNREADABLE_SECTION in text
+    assert text.count(ATTRIBUTION_HEADING) == 1
+
+
+def test_the_attribution_section_keeps_non_ascii_text_readable() -> None:
+    policy = RepoPolicy(
+        repo="example-org/example-repo",
+        public=True,
+        signoff="Zoë Müller <zoe@example.com>",
+        forbidden_text=["Assistant™"],
+    )
+    section = repo_attribution_section([policy])
+    assert "Zoë Müller" in section and "Assistant™" in section
+    assert "\\u" not in section
+
+
+def test_a_session_with_no_role_gets_no_attribution_section() -> None:
+    text = for_session(
+        None, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING not in text
+
+
+@ROLE_TEXTS
+def test_no_guidance_asks_a_person_to_set_a_label_or_paste_a_sha(text: str) -> None:
+    """Guards that a sign-off is one app decision, never a label or SHA the person types."""
+    flat = _flat(text)
+    for forbidden in (
+        "set `approved`",
+        "set `gate-ok`",
+        "`approved` = <sha>",
+        "= <sha>",
+        "naming that SHA",
+        "naming the exact commit",
+    ):
+        assert forbidden not in flat
+    # The only mention of setting a label or giving a SHA is a rule against doing so.
+    for sentence in flat.split(". "):
+        if "set the label" in sentence or "give a commit SHA" in sentence:
+            assert "Never" in sentence or "never" in sentence
+
+
+def test_lead_names_each_blocker_assigns_new_tickets_and_proposes_stages() -> None:
+    """Guard the timed wait example, prompt assignment and Lead-only stage proposals."""
+    lead = _flat(LEAD_SKILL)
+    check = lead.split("### Keep work moving", 1)[1].split("###", 1)[0]
+    assert "set a new time at least 30 minutes ahead, and further each time" in check
+    # The example the Lead copies must be a wait the stall scanner can time.
+    example = check.split("such as `", 1)[1].split("`", 1)[0]
+    assert parse_wait([{"key": "waiting", "value": example}]) is not None
+    router = _flat(ROUTER_GUIDANCE)
+    for text in (lead, router):
+        assert "If the only fitting role is busy, assign it anyway" in text
+    stages = lead.split("### Changing stages", 1)[1].split("###", 1)[0]
+    assert "propose a layout to the owner yourself" in stages
+    assert "Apply it only after the owner's own yes" in stages
+    assert "propose a layout" not in router

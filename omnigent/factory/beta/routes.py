@@ -35,7 +35,9 @@ from omnigent.factory.beta.agent_memory import (
     read_save,
 )
 from omnigent.factory.beta.memory import (
+    MemoryEdit,
     MemoryList,
+    MemoryNotFoundError,
     MemorySearch,
     MemorySizeError,
     MemoryWrite,
@@ -54,6 +56,7 @@ from omnigent.factory.beta.store import (
     cipher_unavailable,
 )
 from omnigent.factory.beta.usage import TelemetryOptions, telemetry
+from omnigent.factory.memory_layout import PROJECT_DECISIONS_PREFIX
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
@@ -245,6 +248,20 @@ def memory_routes(router: APIRouter, gate: BetaGate) -> None:
             # The router's message for a cap is about document counts, so report the size limit.
             raise OmnigentError(str(exc), code=ErrorCode.CONFLICT) from exc
 
+    @router.patch(f"{base}/entry")
+    async def memory_edit(
+        request: Request,
+        body: MemoryEdit,
+        caller: editor,
+    ) -> dict[str, str | int]:
+        memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
+        try:
+            return await asyncio.to_thread(memory.edit, body.path, body.edits, body.append_text)
+        except MemoryNotFoundError as exc:
+            raise OmnigentError(str(exc), code=ErrorCode.NOT_FOUND) from exc
+        except MemorySizeError as exc:
+            raise OmnigentError(str(exc), code=ErrorCode.CONFLICT) from exc
+
     @router.get(f"{base}/entry")
     async def memory_read(request: Request, path: str, caller: reader) -> dict[str, Any]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
@@ -260,6 +277,10 @@ def memory_routes(router: APIRouter, gate: BetaGate) -> None:
         caller: editor,
     ) -> dict[str, bool]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
+        if in_prefix(path, PROJECT_DECISIONS_PREFIX) and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person removes a project decision", code=ErrorCode.FORBIDDEN
+            )
         if agent_block(caller.project.config) is not None and in_prefix(path, "/project"):
             validate_path(path)
             deleted = await asyncio.to_thread(

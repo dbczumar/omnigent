@@ -1,9 +1,9 @@
-"""The work sources an Omni Agent checks for its owner: pull requests, chat and calendar.
+"""The work sources an Omni Agent checks for its owner: pull requests, chat, calendar and mail.
 
-Each source reads through what the server already has: the owner's GitHub connection,
-and the MCP services the operator listed that the owner has connected. Nothing here
-adds a credential. A source with no way in says so, with how to connect it, so the
-agent can name it instead of quietly skipping it.
+Each source reads through what the server already has: the owner's GitHub connection
+and the MCP services the operator listed that the owner has connected, GitHub's among
+them. Nothing here adds a credential. A source with no way in says so, with how to
+connect it, so the agent can name it instead of quietly skipping it.
 """
 
 from __future__ import annotations
@@ -43,7 +43,24 @@ _GITHUB_NAME = "GitHub"
 _GITHUB_LOOKS_FOR = "open pull requests waiting on your review"
 _MCP_SOURCES = (
     _ChatSource("slack", "Slack", "messages that ask something of you", ("slack",)),
-    _ChatSource("calendar", "Calendar", "meetings that need prep", ("calendar",)),
+    _ChatSource(
+        "calendar",
+        "Calendar",
+        "invites waiting on your reply and meetings that need prep",
+        ("calendar",),
+    ),
+    # Review requests on code hosts the GitHub connection can't read arrive as mail.
+    _ChatSource(
+        "gmail",
+        "Gmail",
+        "review requests from any code host and mail that asks something of you",
+        ("gmail", "google mail", "google-mail"),
+    ),
+)
+#: Said in the summary, as the GitHub connection reads only github.com.
+_GITHUB_HOST_NOTE = (
+    "This server's GitHub connection reads only github.com: review requests on other code "
+    "hosts arrive as mail, so look for them in Gmail."
 )
 #: Where the person connects each kind of account, as the Settings nav names it.
 _GITHUB_SETTINGS = "Settings › Sandbox Integrations"
@@ -72,7 +89,19 @@ def _source(
 async def _github(
     app_state: Any, owner: str, *, read_items: bool, transport: httpx.AsyncBaseTransport | None
 ) -> dict[str, Any]:
+    # A scheduled run reads a catalog service only when its automation lists the id, so
+    # the id goes in `via`.
+    try:
+        service = await asyncio.to_thread(_connected_service, app_state, owner, (_GITHUB_ID,))
+    except Exception:  # A broken MCP token store leaves the GitHub connection.
+        _logger.exception("Omni couldn't check the GitHub MCP service")
+        service = None
+    through = f"the {service.title} MCP service ({service.id})" if service else None
     if getattr(app_state, "github_store", None) is None:
+        if through is not None:
+            return _source(
+                _GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR, connected=True, via=through
+            )
         return _source(
             _GITHUB_ID,
             _GITHUB_NAME,
@@ -83,8 +112,19 @@ async def _github(
                 "Omni's host works instead (`gh auth login`)."
             ),
         )
-    scope, token = await viewer_credential(app_state, owner)
+    try:
+        scope, token = await viewer_credential(app_state, owner)
+    except Exception:
+        if through is None:
+            raise
+        # A broken GitHub connection still leaves the MCP service to read through.
+        _logger.exception("Omni couldn't check the GitHub connection")
+        return _source(_GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR, connected=True, via=through)
     if token is None:
+        if through is not None:
+            return _source(
+                _GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR, connected=True, via=through
+            )
         return _source(
             _GITHUB_ID,
             _GITHUB_NAME,
@@ -92,9 +132,8 @@ async def _github(
             connected=False,
             how_to_connect=f"Connect GitHub in {_GITHUB_SETTINGS}.",
         )
-    source = _source(
-        _GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR, connected=True, via="your GitHub connection"
-    )
+    via = "your GitHub connection" + (f" and {through}" if through else "")
+    source = _source(_GITHUB_ID, _GITHUB_NAME, _GITHUB_LOOKS_FOR, connected=True, via=via)
     if read_items:
         source["items"], source["error"] = await _review_requests(scope, token, transport)
     return source
@@ -140,24 +179,41 @@ async def _review_requests(
     return items, None
 
 
-def _mcp(app_state: Any, owner: str, source: _ChatSource) -> dict[str, Any]:
+def _matching_services(app_state: Any, owner: str, keywords: tuple[str, ...]) -> list[Any]:
+    """The catalog MCP services *owner* may use whose id or title names one of *keywords*."""
     registry = getattr(app_state, "mcp_registry", None)
     services = getattr(registry, "services", None) or {}
     matches = [
         entry
         for entry in services.values()
         if entry.permits(owner)
-        and any(word in f"{entry.id} {entry.title}".casefold() for word in source.keywords)
+        and any(word in f"{entry.id} {entry.title}".casefold() for word in keywords)
     ]
-    for entry in matches:
+    # A service whose id is the keyword itself, such as `github`, comes before one that only
+    # contains it, such as `github-actions`.
+    return sorted(matches, key=lambda entry: entry.id.casefold() not in keywords)
+
+
+def _connected_service(app_state: Any, owner: str, keywords: tuple[str, ...]) -> Any | None:
+    """The first matching catalog MCP service *owner* has connected, if any."""
+    registry = getattr(app_state, "mcp_registry", None)
+    for entry in _matching_services(app_state, owner, keywords):
         if registry is not None and registry.connected(entry, owner, app_state):
-            return _source(
-                source.id,
-                source.name,
-                source.looks_for,
-                connected=True,
-                via=f"the {entry.title} MCP service ({entry.id})",
-            )
+            return entry
+    return None
+
+
+def _mcp(app_state: Any, owner: str, source: _ChatSource) -> dict[str, Any]:
+    entry = _connected_service(app_state, owner, source.keywords)
+    if entry is not None:
+        return _source(
+            source.id,
+            source.name,
+            source.looks_for,
+            connected=True,
+            via=f"the {entry.title} MCP service ({entry.id})",
+        )
+    matches = _matching_services(app_state, owner, source.keywords)
     if matches:
         return _source(
             source.id,
@@ -188,7 +244,7 @@ async def owner_sources(
     """Each source and whether *owner* has it connected on this server.
 
     :param read_items: Also read what each connected source has waiting, for the
-        agent's summary. Only GitHub reads here; chat and calendar sources are read by
+        agent's summary. Only GitHub reads here; chat, calendar and mail sources are read by
         the agent through their MCP tools.
     :param transport: For tests, the transport GitHub reads go through.
     """
@@ -220,12 +276,20 @@ def _unreadable(source_id: str, name: str, looks_for: str) -> dict[str, Any]:
 
 
 def sources_summary(sources: list[dict[str, Any]]) -> str:
-    """One line naming the connected sources and those that aren't."""
+    """One line naming the connected sources, those that aren't, and what GitHub can't read.
+
+    Only the server's own connections are known here; the agent's own tools, such as an MCP
+    server on its host, may still read a source this server hasn't connected.
+    """
     connected = [source["name"] for source in sources if source["connected"]]
     missing = [source["name"] for source in sources if not source["connected"]]
     parts = []
     if connected:
         parts.append(f"Connected: {', '.join(connected)}.")
     if missing:
-        parts.append(f"Not connected: {', '.join(missing)}.")
+        parts.append(
+            f"Not connected on this server: {', '.join(missing)}; "
+            "read them with your own tools if they can."
+        )
+    parts.append(_GITHUB_HOST_NOTE)
     return " ".join(parts)

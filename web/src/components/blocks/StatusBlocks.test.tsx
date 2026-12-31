@@ -1,11 +1,25 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as FactoryApiModule from "@/lib/factoryApi";
+import { getTicketByNumber, listTicketAttachments } from "@/lib/factoryApi";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
+import { useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import { FileViewerContext } from "@/shell/FileViewerContext";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
@@ -22,6 +36,17 @@ import {
 } from "./StatusBlocks";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApiModule>()),
+  getTicketByNumber: vi.fn(),
+  listTicketAttachments: vi.fn(),
+}));
+// The viewer is stubbed: these tests check which file opens, not how the viewer loads it.
+vi.mock("@/projectHome/ProjectFileViewer", () => ({
+  ProjectFileViewer: ({ projectId, fileId }: { projectId: string; fileId: string }) => (
+    <span data-testid="project-file-viewer" data-project-id={projectId} data-file-id={fileId} />
+  ),
+}));
 vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionsApiModule>()),
   getSessionSignInLink: vi.fn(),
@@ -61,7 +86,7 @@ const RATE_LIMIT_ERROR = [
 describe("ErrorBanner", () => {
   beforeEach(() => vi.mocked(copyText).mockClear());
 
-  it("lets a phone read a dropped host's whole reason without expanding the pill", () => {
+  it("lets a person read a dropped host's whole reason without expanding the pill", () => {
     render(
       <ErrorBanner
         message="Runner disconnected unexpectedly."
@@ -73,12 +98,9 @@ describe("ErrorBanner", () => {
     expect(headline).toHaveTextContent(
       "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
     );
-    // Desktop keeps one truncated line; phones wrap it instead of cutting it to a word.
-    expect(headline).toHaveClass(
-      "truncate",
-      "max-md:whitespace-normal",
-      "max-md:[text-overflow:clip]",
-    );
+    // Wrapped on every width, so neither the cause nor the action is cut to an ellipsis.
+    expect(headline).toHaveClass("whitespace-normal", "break-words");
+    expect(headline).not.toHaveClass("truncate");
   });
 
   it("renders compact by default and expands labeled message content", () => {
@@ -89,13 +111,13 @@ describe("ErrorBanner", () => {
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     expect(messageToggle).toHaveAttribute("aria-expanded", "false");
     expect(messageToggle).not.toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByTestId("error-headline")).not.toHaveTextContent("execution");
     expect(screen.queryByText("Message")).toBeNull();
     fireEvent.click(messageToggle);
     expect(messageToggle).toHaveAttribute("aria-expanded", "true");
     expect(messageToggle).toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByText("Message")).toBeInTheDocument();
     const message = screen.getByTestId("error-message-content");
     expect(message).toHaveClass("whitespace-pre-wrap");
@@ -147,16 +169,38 @@ describe("ErrorBanner", () => {
     expect(screen.queryByText("Expand for details")).toBeNull();
   });
 
-  it("offers to resume a session whose terminal the host's process limit killed", () => {
+  it.each([
+    ["host_process_limit", "The host ran out of processes"],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version",
+    ],
+  ])("offers to resume a session whose terminal exited with %s", (code, message) => {
+    render(<ErrorBanner message={message} source="execution" code={code} onRetry={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
+      "h-6",
+      // 44px tall on a phone; desktop keeps h-6.
+      "mobile-touch-target",
+    );
+  });
+
+  it("shows a refused model switch as its one plain line, with no body to open", () => {
     render(
       <ErrorBanner
-        message="The host ran out of processes"
+        message="Answer the question first, then switch models."
         source="execution"
-        code="host_process_limit"
-        onRetry={vi.fn()}
+        code="model_change_not_applied"
+        level="info"
       />,
     );
-    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Answer the question first, then switch models.",
+    );
+    expect(screen.queryByText("Notice")).toBeNull();
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText("Message")).toBeNull();
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
   });
 
   it("offers Retry on a turn whose model ran out of budget", () => {
@@ -169,6 +213,87 @@ describe("ErrorBanner", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("offers this chat's model picker, not Retry, when a spent budget left no model to move to", () => {
+    const onRetry = vi.fn();
+    const onOpen = vi.fn();
+    renderHook(() => useModelPickerRequests("conv_budget", onOpen));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={onRetry}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose model" }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+    // After the pick, Retry continues the turn on the chosen model.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ code: "budget_exhausted" }));
+  });
+
+  it("keeps Retry on a spent budget when the chat's composer can't open a picker", () => {
+    // Another session's picker (e.g. the main chat beside a side chat) must not be offered.
+    renderHook(() => useModelPickerRequests("conv_other", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_side">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+  });
+
+  it("offers no action on a spent budget where recovery is off", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  // A second refusal of one turn can be stored before the first finishes moving the chat.
+  it("keeps Retry when the latest budget refusal moved the chat to another model", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          relatedErrors={[
+            {
+              itemId: "later-refusal",
+              message:
+                "Opus 5.6's budget is used up, so this chat switched to Opus 5.5. Retry to keep going on it.",
+              source: "execution",
+              code: "budget_exhausted",
+            },
+          ]}
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
   });
 
   it("resumes a lost runner grouped with a spent budget before retrying the turn", () => {
@@ -283,12 +408,13 @@ describe("ErrorBanner", () => {
     expect(pill.style.background).toContain("color-mix");
     expect(pill.style.border).toContain("color-mix");
     expect(pill.parentElement).toHaveClass("items-center", "px-[16px]", "mb-[24px]");
+    // A phone drops the side inset so the headline gets the column's full width.
+    expect(pill.parentElement).toHaveClass("max-md:px-0");
     const dashedRule = pill.parentElement!.querySelector('[aria-hidden="true"]');
     expect(dashedRule).toHaveClass("pointer-events-none", "top-[20px]", "h-px");
     expect((dashedRule as HTMLElement).style.background).toContain("repeating-linear-gradient");
     expect(screen.getByTestId("error-headline")).toHaveClass(
-      "truncate",
-      "whitespace-nowrap",
+      "whitespace-normal",
       "leading-6",
       "text-destructive",
     );
@@ -298,6 +424,9 @@ describe("ErrorBanner", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss error message" })).toHaveClass(
       "hover:text-foreground",
+      "size-6",
+      // 44px on a phone; desktop keeps size-6.
+      "mobile-touch-target",
     );
 
     fireEvent.click(toggle);
@@ -386,6 +515,10 @@ describe("ErrorBanner", () => {
     [
       "host_process_limit",
       "The agent stopped because the host ran out of processes, so this turn never ran.",
+    ],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
     ],
     [
       "transient_upstream_error",
@@ -1589,6 +1722,25 @@ describe("ErrorBanner — info level", () => {
     expect(screen.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
   });
 
+  it("shows the instructions-preview notice as information with no action button", () => {
+    render(
+      <ErrorBanner
+        message="Start a new chat to give Claude the whole new instructions from the start."
+        title="Claude may not see all of the updated instructions"
+        source="harness"
+        code="instructions_update_preview_only"
+        level="info"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "info");
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Claude may not see all of the updated instructions",
+    );
+    expect(screen.queryByRole("button", { name: "Resume session" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("keeps the destructive pill as the default level", () => {
     render(<ErrorBanner message="boom" source="execution" code="runner_error" />);
     expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "error");
@@ -1725,10 +1877,17 @@ describe("HarnessSwitchMarker", () => {
   it("renders the divider text between two rules", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
 
-    const divider = screen.getByTestId("harness-switch-divider");
-    expect(divider.textContent).toBe(
-      "Switched from Claude Code to Codex · thread, tasks and memory carried over",
-    );
+    screen.getByText("Switched from Claude Code to Codex · thread, tasks and memory carried over");
+  });
+
+  // Which wording shows depends on the thread's width: see test_harness_switch_divider.py.
+  it("has a short wording for a narrow thread, with the rest below the rule", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
+
+    const pill = screen.getByTestId("harness-switch-divider").querySelector(".rounded-full");
+    expect(pill).toContainElement(screen.getByText("Switched to Codex"));
+    const rest = screen.getByText("from Claude Code · thread, tasks and memory carried over");
+    expect(pill).not.toContainElement(rest);
   });
 
   it("shows the new harness's glyph in a pill on dashed rules", () => {
@@ -1760,9 +1919,8 @@ describe("HarnessSwitchMarker", () => {
   it("says so when the new harness starts without the thread", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Cursor" carried={false} />);
 
-    expect(screen.getByTestId("harness-switch-divider").textContent).toBe(
-      "Switched from Claude Code to Cursor · starts without the earlier thread",
-    );
+    screen.getByText("Switched from Claude Code to Cursor · starts without the earlier thread");
+    screen.getByText("from Claude Code · starts without the earlier thread");
   });
 });
 
@@ -1793,6 +1951,45 @@ describe("TaskNotice", () => {
     );
   });
 
+  it("expands a done line to the task's whole result, rendered as markdown", () => {
+    render(
+      <TaskNotice
+        text="The export task is done: What changed Each writer gets its own folder…"
+        detail={"## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry."}
+      />,
+    );
+
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Show result" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+
+    const detail = screen.getByTestId("task-notice-detail");
+    // Expanded, the line drops its preview: the result below says it in full.
+    expect(screen.getByRole("note")).toHaveTextContent(/^The export task is done Hide result/);
+    expect(detail.querySelector("h2")).toHaveTextContent("What changed");
+    expect(detail).toHaveTextContent("Each writer gets its own folder.");
+    expect(detail.querySelectorAll("li")).toHaveLength(2);
+    expect(detail).not.toHaveTextContent("**");
+    fireEvent.click(screen.getByRole("button", { name: "Hide result" }));
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The export task is done: What changed Each writer gets its own folder…",
+    );
+  });
+
+  it("keeps a stuck line whole while its result is expanded", () => {
+    const text = "The import task is stuck: the copy is done: the check still fails.";
+    render(<TaskNotice text={text} detail="The check fails on row 3." />);
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByRole("note")).toHaveTextContent(text);
+  });
+
+  it("offers no result toggle on a line without one", () => {
+    render(<TaskNotice text="The export task is done: shipped the fix." />);
+    expect(screen.queryByTestId("task-notice-detail-toggle")).toBeNull();
+  });
+
   it("links the chat's task even before the chat's link scope loads", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(["session", "chat-1"], {
@@ -1802,13 +1999,249 @@ describe("TaskNotice", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <ConversationScopeContext.Provider value="chat-1">
-          <TaskNotice text="T-3 is done: shipped the export fix." />
-        </ConversationScopeContext.Provider>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-3 is done: shipped the export fix." />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
     expect(screen.getByRole("button", { name: "T-3" })).toBeVisible();
     expect(screen.getByRole("note").textContent).toBe("T-3 is done: shipped the export fix.");
+  });
+});
+
+describe("TaskNotice result files", () => {
+  const PROJECT_ID = "b".repeat(32);
+  const FILE_ID = "a".repeat(32);
+
+  function attachment(filename: string, fileId: string) {
+    return {
+      event_id: `event-${fileId}`,
+      position: 0,
+      user_id: null,
+      session_id: null,
+      created_at: 0,
+      output: { file_id: fileId, filename },
+      file: { id: fileId, filename, type: "file", kind: "artifact" },
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(getTicketByNumber).mockClear();
+    vi.mocked(listTicketAttachments).mockClear();
+    vi.mocked(getTicketByNumber).mockResolvedValue({
+      id: "ticket-1",
+      project_id: PROJECT_ID,
+      number: 1,
+    });
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+  });
+
+  function panelViewer(openProjectFile: () => void) {
+    return { openFile: () => undefined, openProjectFile, openGithubTab: () => undefined } as never;
+  }
+
+  function renderDoneLine(
+    detail: string,
+    options: { openProjectFile?: () => void; agentChat?: boolean; ticketId?: string } = {},
+  ) {
+    const viewer = options.openProjectFile ? panelViewer(options.openProjectFile) : null;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["session", "chat-1"], {
+      id: "chat-1",
+      projectId: PROJECT_ID,
+      labels: options.agentChat === false ? {} : { omni_agent_thread: "agent-1" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <FileViewerContext.Provider value={viewer}>
+              <TaskNotice
+                text="T-1 is done: shipped the report."
+                detail={detail}
+                ticketId={options.ticketId}
+              />
+            </FileViewerContext.Provider>
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+  }
+
+  it("links a file the task attached, and opening it shows that file", async () => {
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).toHaveBeenCalledWith(PROJECT_ID, "T-1");
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
+
+    fireEvent.click(link);
+
+    const viewer = await screen.findByTestId("project-file-viewer");
+    expect(viewer).toHaveAttribute("data-project-id", PROJECT_ID);
+    expect(viewer).toHaveAttribute("data-file-id", FILE_ID);
+  });
+
+  it("opens an attached file in the workspace panel when one hosts it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.", {
+      openProjectFile,
+    });
+
+    fireEvent.click(await screen.findByRole("link", { name: "final-report.md" }));
+
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
+  });
+
+  it("keeps a name that matches no attached file as plain text", async () => {
+    renderDoneLine(
+      "The final report is attached as final-report.md; other-report.md is not attached.",
+    );
+
+    // Wait for the attachments so the plain name is judged against the task's real files.
+    await screen.findByRole("link", { name: "final-report.md" });
+    const detail = screen.getByTestId("task-notice-detail");
+    expect(detail).toHaveTextContent("other-report.md is not attached.");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
+  });
+
+  it("links each whole-word use of a name, from the start of the text, but not inside another name", async () => {
+    renderDoneLine(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
+
+    await screen.findAllByRole("link", { name: "final-report.md" });
+    expect(screen.getAllByRole("link", { name: "final-report.md" })).toHaveLength(2);
+    expect(screen.getByTestId("task-notice-detail")).toHaveTextContent(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
+  });
+
+  it("does not load the task's attachments before the result is shown", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-1 is done: shipped the report." detail="final-report.md" />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).not.toHaveBeenCalled();
+  });
+
+  it("links a result's file in a chat that has no agent label", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { agentChat: false });
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
+  });
+
+  it("uses the ticket the notice names instead of looking it up", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { ticketId: "ticket-9" });
+
+    await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).toHaveBeenCalledWith(PROJECT_ID, "ticket-9", null);
+  });
+
+  it("links names with regex characters and overlapping names to their own files", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [
+        attachment("final-report.md", "c".repeat(32)),
+        attachment("report (v2).md", "d".repeat(32)),
+        attachment("report.md", "e".repeat(32)),
+      ],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("Done: report.md, final-report.md and report (v2).md are all attached.");
+
+    expect(await screen.findByRole("link", { name: "report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"e".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "report (v2).md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"d".repeat(32)}/content`,
+    );
+  });
+
+  it("links a name that was attached again to its newest file", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", "c".repeat(32)), attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+  });
+
+  it("leaves names inside fenced code and existing links untouched", async () => {
+    renderDoneLine(
+      "```\nfinal-report.md\n```\n\nSee [final-report.md](https://example.com/report) for more.",
+    );
+
+    const detail = await screen.findByTestId("task-notice-detail");
+    const links = screen.getAllByRole("link", { name: "final-report.md" });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://example.com/report");
+    expect(detail.querySelector("pre")).toHaveTextContent("final-report.md");
+  });
+
+  it("links inline code that is exactly an attached file's name", async () => {
+    renderDoneLine("The file is `final-report.md`.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(link).toHaveAttribute("href", `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`);
+    expect(link.querySelector("code")).not.toBeNull();
+  });
+
+  it("opens an inline-code file name's link once, with no button nested in it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine("The file is `final-report.md`.", { openProjectFile });
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(within(link).queryByRole("button")).toBeNull();
+    fireEvent.click(link);
+    expect(openProjectFile).toHaveBeenCalledTimes(1);
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+  });
+
+  it("finds an attachment on a later page of the task's attachments", async () => {
+    vi.mocked(listTicketAttachments).mockImplementation(
+      async (_projectId, _ticketId, cursor) =>
+        (cursor
+          ? { data: [attachment("final-report.md", FILE_ID)], next_cursor: null }
+          : {
+              data: [attachment("other-output.md", "f".repeat(32))],
+              next_cursor: "page-2",
+            }) as unknown as Awaited<ReturnType<typeof listTicketAttachments>>,
+    );
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
   });
 });

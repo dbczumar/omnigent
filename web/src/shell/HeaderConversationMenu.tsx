@@ -55,6 +55,7 @@ import { isIndentedSibling, isSessionPinned } from "@/lib/sessionFamilies";
 import {
   useFactoryRoleSessionActionsHidden,
   useFactorySessionProjectFixed,
+  useFactorySessionProjectSharePath,
 } from "@/projectHome/useFactorySessionRole";
 import { PIN_WRITE_MUTATION_KEY } from "@/lib/sessionListCache";
 import { canFlagUnread } from "@/lib/sessionMute";
@@ -95,9 +96,13 @@ import { useArchivePrompt } from "./ArchivePrompt";
 import { cn } from "@/lib/utils";
 import { MOBILE_GLASS_SURFACE } from "./mobileGlass";
 import { conversationDisplayLabel } from "./sidebarNav";
+import { HeaderHarnessEntryItem } from "./HeaderHarnessMenu";
 import { MobileHeaderButton } from "./MobileHeaderButton";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
+import { RenameAgentDialog } from "./RenameAgentDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SessionMenuHeader } from "./SessionMenuHeader";
+import type { HeaderHarnessEntry } from "./MobileHeaderControlsSlot";
 
 interface HeaderConversationMenuProps {
   conversation: Conversation;
@@ -134,6 +139,10 @@ interface HeaderConversationMenuProps {
   agentName?: string | null;
   /** The agent's settings page, for a phone, whose bar has no room for its own link. */
   agentSettingsTo?: string | null;
+  /** The agent an agent chat's Rename renames; absent for Omni and a viewer who can't edit it. */
+  renameAgent?: OmniAgent | null;
+  /** The session's harness menu, for a phone bar with no room for its own button. */
+  harnessEntry?: HeaderHarnessEntry | null;
 }
 
 export function HeaderConversationMenu({
@@ -155,8 +164,11 @@ export function HeaderConversationMenu({
   agentChat = false,
   agentName = null,
   agentSettingsTo = null,
+  renameAgent = null,
+  harnessEntry = null,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
+  const projectSharePath = useFactorySessionProjectSharePath(conversation);
   const navigate = useNavigate();
   const info = useServerInfo();
   const queryClient = useQueryClient();
@@ -191,6 +203,9 @@ export function HeaderConversationMenu({
   const automationSourceOf = automationDeletedWith(info, conversation);
   const deleteSourceAutomations = useDeleteSourceAutomations();
   const previousConversationId = useRef(conversation.id);
+  // Set when the harness item is picked: the harness menu opens once this one has closed.
+  const harnessPicked = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const isPinned = isSessionPinned(conversation);
   const canPin = !isIndentedSibling(conversation);
   // A Factory role's current session pins on its team, and Stop pauses it instead of Archive.
@@ -355,7 +370,7 @@ export function HeaderConversationMenu({
       factoryRoleCurrent: roleActionsHidden,
       pinned: isPinned,
       pinSaving,
-      canShare,
+      canShare: canShare && !projectSharePath,
       shareDisabledReason: shareDisabled
         ? (shareDisabledReason ?? "Sharing is unavailable.")
         : undefined,
@@ -363,7 +378,8 @@ export function HeaderConversationMenu({
       forkDisabledReason,
       canMarkUnread: canFlagUnread(conversation),
       canCreateAutomation,
-      canRename: !agentChat,
+      canRename: !agentChat || renameAgent !== null,
+      renamesAgent: agentChat,
       archived: isArchived,
       desktopShortcuts,
     },
@@ -372,6 +388,18 @@ export function HeaderConversationMenu({
 
   const mainItems = (
     <>
+      {harnessEntry && (
+        <>
+          <HeaderHarnessEntryItem
+            entry={harnessEntry}
+            className={itemClass}
+            onPick={() => {
+              harnessPicked.current = true;
+            }}
+          />
+          <DropdownMenuSeparator />
+        </>
+      )}
       {canAddAgent && !agentChat && (
         <>
           <DropdownMenuItem
@@ -412,8 +440,14 @@ export function HeaderConversationMenu({
           )}
         </DropdownMenuItem>
       )}
+      {projectSharePath && (
+        <DropdownMenuItem className={itemClass} onSelect={() => navigate(projectSharePath)}>
+          <ShareIcon className="size-3.5" />
+          Share project
+        </DropdownMenuItem>
+      )}
       {/* Wider screens show the header's Share button beside this menu. */}
-      {canShare && isMobile && (
+      {canShare && isMobile && !projectSharePath && (
         <DropdownMenuItem
           data-testid="header-share-conversation"
           className={itemClass}
@@ -502,8 +536,8 @@ export function HeaderConversationMenu({
       {/* Rename is also reachable on desktop by clicking the breadcrumb title
           (HeaderTitle); on mobile the native shells hide the breadcrumb, so this
           menu is the sole entry point. An agent chat is named after its agent, so
-          there's no title of its own to rename. */}
-      {!agentChat && (
+          its Rename renames the agent, on desktop only. */}
+      {(!agentChat || renameAgent) && (
         <DropdownMenuItem
           data-testid="header-rename-conversation"
           className={itemClass}
@@ -619,11 +653,13 @@ export function HeaderConversationMenu({
         modal={!isMobile}
         onOpenChange={(open) => {
           setMenuOpen(open);
-          if (!open) setProjectPickerOpen(false);
+          if (open) harnessPicked.current = false;
+          else setProjectPickerOpen(false);
         }}
       >
         <DropdownMenuTrigger asChild>
           <MobileHeaderButton
+            ref={triggerRef}
             type="button"
             variant="ghost"
             size={isMobile ? "icon" : "icon-xs"}
@@ -635,6 +671,13 @@ export function HeaderConversationMenu({
           </MobileHeaderButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
+          onCloseAutoFocus={(event) => {
+            if (!harnessPicked.current) return;
+            harnessPicked.current = false;
+            // Focus going back to ⋯ would land outside the harness menu and close it.
+            event.preventDefault();
+            harnessEntry?.open(triggerRef.current);
+          }}
           align={isMobile ? "end" : "start"}
           collisionPadding={isMobile ? 16 : undefined}
           className={cn(
@@ -676,12 +719,23 @@ export function HeaderConversationMenu({
           onOpenChange={setAutomationOpen}
         />
       )}
-      <RenameSessionDialog
-        conversation={conversation}
-        open={renameOpen}
-        onOpenChange={setRenameOpen}
-        inputTestId="header-rename-conversation-input"
-      />
+      {agentChat ? (
+        renameAgent && (
+          <RenameAgentDialog
+            agent={renameAgent}
+            open={renameOpen}
+            onOpenChange={setRenameOpen}
+            inputTestId="header-rename-conversation-input"
+          />
+        )
+      ) : (
+        <RenameSessionDialog
+          conversation={conversation}
+          open={renameOpen}
+          onOpenChange={setRenameOpen}
+          inputTestId="header-rename-conversation-input"
+        />
+      )}
 
       <Dialog
         open={deleteOpen}

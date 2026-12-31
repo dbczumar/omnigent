@@ -31,7 +31,7 @@ from omnigent.entities.conversation import (
     SlashCommandData,
     StartupInputOptions,
 )
-from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError
 from omnigent.factory.notification_outcomes import no_host_retry
 from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL
 from omnigent.inner._subprocess_lifecycle import await_joined, to_thread_joined
@@ -93,6 +93,9 @@ _RECEIPT_TIMEOUT_S = 600.0
 # How long a submitted input still awaiting its echo holds back the saved inputs behind
 # it. After that they go out in order; its receipt watch still runs to _RECEIPT_TIMEOUT_S.
 _RECEIPT_HOLD_S = 30.0
+# How long a first message waits for its host to start a lost runner again before it fails.
+_LOST_RUNNER_WAIT_S = 120.0
+_MOVED_RUNNER_WAIT_S = 600.0
 # "<item id>:<unix time>" of the input last submitted to a native harness, so its hold
 # survives a server restart. Written only with saved-message delivery on.
 SENT_AT_LABEL = "omnigent.startup.sent"
@@ -198,7 +201,8 @@ def _settled_startup(conv: Conversation) -> str | None:
 
 
 # A new automatic kind is kept until it is added here.
-EXPIRABLE_AUTOMATIC_KINDS = frozenset({"ticket_update", "stuck_tool_call"})
+# Outcome notices can expire like other automatic inputs; project_get has the current mandate.
+EXPIRABLE_AUTOMATIC_KINDS = frozenset({"ticket_update", "stuck_tool_call", "mandate_outcome"})
 
 
 def automatic_kind(item: ConversationItem, session_id: str | None = None) -> str | None:
@@ -260,7 +264,9 @@ async def restore_pending_inputs(
                 stable_id=item.id,
                 created_by=item.created_by,
                 origin=item.data.origin if isinstance(item.data, MessageData) else None,
+                user_authored=isinstance(item.data, MessageData) and item.data.user_authored,
                 background_titles_enabled=bool(options and options.background_titles_enabled),
+                state_at_submit="startup",
             )
             # A receipt can settle this input after the list read and clear its
             # cache entry before record recreates it. Recheck after recording.
@@ -724,6 +730,11 @@ class ManagedStartupInputs:
         # Sessions whose capped input waited on a continuation's closure: when to try
         # again and the current back-off, doubling up to a minute.
         self._closed_retries: dict[tuple[int, str], tuple[float, float]] = {}
+        # Sessions whose input is kept for a runner that was lost before it went out, or is
+        # on another replica: which (``True`` for another replica) and when the first such
+        # try failed.
+        self._runner_lost_since: dict[tuple[int, str], tuple[bool, float]] = {}
+        self._runner_lost_deadlines: dict[tuple[int, str], asyncio.TimerHandle] = {}
         self._catch_up_refusals: dict[tuple[int, str], str | None] = {}
         self._factory_idle: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._factory_idle_loop: asyncio.AbstractEventLoop | None = None
@@ -1265,8 +1276,18 @@ class ManagedStartupInputs:
                 wake.set()
                 return
             worker.cancel()
-        if connection is None or not connection.registered_with_managed_token:
+        if connection is None:
             return
+        # A managed host's worker delivers its sessions' inputs itself. Any other host's
+        # sessions deliver through their own drains, which only a new message used to
+        # start, so a runner that died with its host (every host restart kills them)
+        # left its saved inputs undelivered. Rescanning starts those drains, and a drain
+        # relaunches the runner through the message path.
+        recover = (
+            self._recover_session
+            if connection.registered_with_managed_token
+            else self._start_host_session_drain
+        )
         wake = asyncio.Event()
 
         async def serve() -> None:
@@ -1287,7 +1308,7 @@ class ManagedStartupInputs:
                     for session_id in ids:
                         if self.hosts.get(host_id) is not connection:
                             return
-                        scan_busy |= await self._recover_session(
+                        scan_busy |= await recover(
                             app, session_id, connection, housekeeping_enabled=housekeeping_enabled
                         )
                     after = next_after
@@ -1324,6 +1345,30 @@ class ManagedStartupInputs:
                 self._workers.pop(key, None)
 
         task.add_done_callback(remove_worker)
+
+    async def _start_host_session_drain(
+        self,
+        app: Any,
+        session_id: str,
+        connection: HostConnection,
+        *,
+        housekeeping_enabled: bool | None = None,
+    ) -> bool:
+        """Start the drain of an external host's session that has saved inputs; never busy.
+
+        The drain sets its own retry cadence, so the host's scan stays on its idle backoff.
+        """
+        del housekeeping_enabled  # The drain does its own housekeeping.
+        if (current_workspace_id(), session_id) in self._drains:
+            return False
+        conv = await asyncio.to_thread(self.conversations.get_conversation, session_id)
+        if conv is None or conv.host_id != connection.host_id:
+            return False
+        # A drain with nothing to deliver settles the session's startup, which a
+        # launch still in flight owns.
+        if await self.has_undelivered(session_id):
+            await self.deliver_pending(app, session_id, conv)
+        return False
 
     def runner_changed(self, app: Any, runner_id: str) -> None:
         """Recover saved turns in one paged pass for this runner connection."""
@@ -1591,6 +1636,11 @@ class ManagedStartupInputs:
                         if not await self.has_undelivered(session_id) and not wake.is_set():
                             return
                         continue
+                    if key in self._runner_lost_since and not any(
+                        item.status == "in_progress" for item in items
+                    ):
+                        # Sent from another replica, or by a send of its own.
+                        self._end_lost_runner_wait(key, session_id)
                     deliver, hold_end = self._next_input(app, session_id, conv, items)
                     if deliver is not None and deliver.id != input_id:
                         input_id = deliver.id
@@ -1765,6 +1815,7 @@ class ManagedStartupInputs:
             return
         self._deliveries[key] = task
         context: StartupInputContext | None = None
+        conv: Conversation | None = None
         sent = False
         dispatch_id = uuid4().hex
         try:
@@ -1781,6 +1832,7 @@ class ManagedStartupInputs:
                 or current.response_id != PENDING_INPUT_RESPONSE_ID
                 or current.status != "in_progress"
             ):
+                self._end_lost_runner_wait(key, session_id)
                 return
             options = (
                 item.data.startup_options
@@ -1900,6 +1952,7 @@ class ManagedStartupInputs:
                                 session_id,
                                 exc_info=True,
                             )
+                self._end_lost_runner_wait(key, session_id)
                 # A Stop committed during delivery must remain cancelled.
                 await asyncio.to_thread(
                     self.conversations.replace_label_if,
@@ -1925,6 +1978,9 @@ class ManagedStartupInputs:
         except Exception as exc:
             if await self._waits_out_session_move(session_id, exc):
                 return
+            if self._waits_for_lost_runner(session_id, conv, exc, context):
+                return
+            self._end_lost_runner_wait(key, session_id)
             log_delivery(
                 "scheduled_run_stage_failed",
                 session_id=session_id,
@@ -2132,6 +2188,96 @@ class ManagedStartupInputs:
         _logger.info("Saved message for session %s waits for /clear to finish", session_id)
         return True
 
+    def _waits_for_lost_runner(
+        self,
+        session_id: str,
+        conv: Conversation | None,
+        exc: Exception,
+        context: StartupInputContext | None,
+    ) -> bool:
+        """Whether *exc* only lost the host's runner before the input went out.
+
+        A host that restarts, for an update say, takes its runners with it and is back
+        seconds later. The input stays queued, so the session's drain sends it again and
+        the message path launches a new runner; it fails only after
+        ``_LOST_RUNNER_WAIT_S`` of such tries. Once waiting, the relaunch's own
+        unavailable errors (a host still coming back) keep waiting too. A runner on
+        another replica isn't lost: that replica delivers the input once the host is
+        there, so it fails only after the longer ``_MOVED_RUNNER_WAIT_S``.
+        """
+        from omnigent.server.routes._sessions.orchestration import show_host_reconnecting
+
+        key = (current_workspace_id(), session_id)
+        moved = isinstance(exc, OmnigentError) and exc.code == ErrorCode.WRONG_REPLICA
+        if not (
+            isinstance(exc, OmnigentError)
+            and (
+                moved
+                or (
+                    exc.code == ErrorCode.RUNNER_UNAVAILABLE
+                    and (
+                        (exc.details or {}).get(RUNNER_LOST_DETAIL)
+                        or key in self._runner_lost_since
+                    )
+                )
+            )
+            and conv is not None
+            and conv.host_id is not None
+            and not (context and context.submitted)
+        ):
+            return False
+        now = time.monotonic()
+        waited = self._runner_lost_since.get(key)
+        if waited is None or waited[0] != moved:
+            # Each kind of wait gets its own time: a host back here after another
+            # replica held it still gets the whole wait for its new runner.
+            if (stale := self._runner_lost_deadlines.pop(key, None)) is not None:
+                stale.cancel()
+            waited = (moved, now)
+            self._runner_lost_since[key] = waited
+        since = waited[1]
+        if now - since >= (_MOVED_RUNNER_WAIT_S if moved else _LOST_RUNNER_WAIT_S):
+            return False
+        if since == now:
+            # Nothing else may run once the host stays away, so the wait ends on time.
+            self._runner_lost_deadlines[key] = asyncio.get_running_loop().call_later(
+                _LOST_RUNNER_WAIT_S, self._lost_runner_wait_over, key, session_id, conv.host_id
+            )
+        # Shown again on each try: another send's wait for the runner may have cleared it.
+        # A wait for another replica outlasts the line, which that replica can't clear.
+        if now - since < _LOST_RUNNER_WAIT_S:
+            show_host_reconnecting(session_id)
+        _logger.info(
+            "Saved message for session %s waits for host %s to start its runner again",
+            session_id,
+            conv.host_id,
+            extra={"session_id": session_id},
+        )
+        self._wake_host_drain(key[0], conv.host_id)
+        return True
+
+    def _wake_host_drain(self, workspace_id: int, host_id: str) -> None:
+        if (worker := self._workers.get((workspace_id, host_id))) is not None:
+            worker[2].set()
+
+    def _lost_runner_wait_over(self, key: tuple[int, str], session_id: str, host_id: str) -> None:
+        """Stop saying the chat waits; the next try, if any, fails the input."""
+        from omnigent.server.routes._sessions.orchestration import clear_host_reconnecting
+
+        self._runner_lost_deadlines.pop(key, None)
+        clear_host_reconnecting(session_id)
+        self._wake_host_drain(key[0], host_id)
+
+    def _end_lost_runner_wait(self, key: tuple[int, str], session_id: str) -> None:
+        """End a wait for a lost runner, whichever way the input went."""
+        from omnigent.server.routes._sessions.orchestration import clear_host_reconnecting
+
+        if self._runner_lost_since.pop(key, None) is None:
+            return
+        if (deadline := self._runner_lost_deadlines.pop(key, None)) is not None:
+            deadline.cancel()
+        clear_host_reconnecting(session_id)
+
     def _watch_receipt(self, session_id: str, item_id: str, pending_id: str | None = None) -> None:
         """Arm one receipt deadline for a fresh or recovered submission, without replaying it."""
         key = (current_workspace_id(), session_id, item_id)
@@ -2196,7 +2342,7 @@ class ManagedStartupInputs:
         """Fail a submitted input whose transcript echo never came, freeing the ones behind it."""
         await asyncio.sleep(_RECEIPT_TIMEOUT_S)
         while (
-            held_ago := pending_inputs.seconds_since_delivery_held(session_id, pending_id)
+            held_ago := pending_inputs.seconds_since_receipt_renewed(session_id, pending_id)
         ) is not None and held_ago < _RECEIPT_TIMEOUT_S:
             await asyncio.sleep(_RECEIPT_TIMEOUT_S - held_ago)
         conv = await asyncio.to_thread(self.conversations.get_conversation, session_id)
@@ -2247,7 +2393,8 @@ class ManagedStartupInputs:
                 )
         return PendingInputRetryResult(changed=changed, waiting=waiting or changed)
 
-    async def cancel(self, session_id: str) -> None:
+    async def cancel(self, session_id: str) -> list[str]:
+        """Cancel the session's queued inputs; return the pending ids cancelled."""
         items = await asyncio.to_thread(self.conversations.list_pending_inputs, session_id)
         # Skip an idle queue. Settlement rechecks the state under lock before
         # changing any inputs, even if a failure committed after this read.
@@ -2257,15 +2404,18 @@ class ManagedStartupInputs:
             )
             state = labels.get(STARTUP_LABEL)
             if state == "failed" or (not items and state != "pending"):
-                return
+                return []
         key = (current_workspace_id(), session_id)
-        interrupted = await to_thread_joined(
-            self.conversations.settle_pending_inputs, session_id, cancel=True
-        )
+        cancellation = await to_thread_joined(self.conversations.cancel_pending_inputs, session_id)
+        interrupted = cancellation.submitted
         task = self._deliveries.get(key)
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        cancelled_pending_ids = [
+            pending_inputs.make_pending_id(session_id, item_id)
+            for item_id in dict.fromkeys([*cancellation.deleted, *interrupted])
+        ]
         for item_id in interrupted:
             pending_inputs.mark_interrupted(
                 session_id, [pending_inputs.make_pending_id(session_id, item_id)]
@@ -2273,6 +2423,7 @@ class ManagedStartupInputs:
             self._watch_receipt(session_id, item_id)
         if (drain := self._drains.get(key)) is not None:
             drain[1].set()
+        return cancelled_pending_ids
 
     async def _report_failure(
         self,
@@ -2338,6 +2489,9 @@ class ManagedStartupInputs:
 
     async def shutdown(self) -> None:
         self._factory_idle_unsubscribe()
+        for deadline in self._runner_lost_deadlines.values():
+            deadline.cancel()
+        self._runner_lost_deadlines.clear()
         self._factory_idle_loop = None
         self._factory_idle.clear()
         tasks = [

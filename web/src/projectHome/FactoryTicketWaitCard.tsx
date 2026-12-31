@@ -3,14 +3,9 @@ import { Button } from "@/components/ui/button";
 import type { TicketLabel } from "@/lib/factoryApi";
 import { Link } from "@/lib/routing";
 import { factoryTicketPath, TICKET_REFERENCE } from "@/lib/factoryTicketReferences";
+import { deployWaitText, recordedTicketWait, recordedWaitLead } from "./factoryTicketLabels";
 
-const WAITING_LABEL = "waiting";
-
-/** The recorded wait label, when it contains visible text. */
-export function recordedTicketWait(labels: readonly TicketLabel[]): string | null {
-  const value = labels.find((label) => label.key === WAITING_LABEL)?.value;
-  return value?.trim() ? value : null;
-}
+export { deployWaitText, recordedTicketWait } from "./factoryTicketLabels";
 
 function RecordedWaitText({
   projectId,
@@ -56,6 +51,18 @@ export function FactoryTicketWaitCard({
   const contentId = useId();
   const wait = recordedTicketWait(labels)?.trim();
   if (!wait) return null;
+  const deploy = deployWaitText(wait);
+  if (deploy) {
+    return (
+      <section
+        aria-label="Recorded wait"
+        data-testid="factory-ticket-recorded-wait"
+        className="flex min-w-0 flex-col items-start gap-1 text-sm text-muted-foreground"
+      >
+        <p>{deploy}</p>
+      </section>
+    );
+  }
   const firstLine = wait.split(/\r?\n/)[0]!;
   const preview =
     firstLine.length <= 120
@@ -70,7 +77,7 @@ export function FactoryTicketWaitCard({
       className="flex min-w-0 flex-col items-start gap-1 text-sm text-muted-foreground"
     >
       <p id={contentId}>
-        Waiting:{" "}
+        {recordedWaitLead(wait)}
         <RecordedWaitText projectId={projectId} text={expanded ? wait : preview} whole={wait} />
         {more && !expanded && "…"}
       </p>

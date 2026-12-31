@@ -7,8 +7,13 @@ from typing import Any
 
 import pytest
 
-from omnigent.harnesses.claude_native.bridge import build_hook_settings, prepare_bridge_dir
+from omnigent.harnesses.claude_native.bridge import (
+    build_hook_settings,
+    prepare_bridge_dir,
+    write_instructions_update,
+)
 from omnigent.inner.hook_scripts.subagent_router import AGENT_TOOL_MATCHER
+from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
 
 #: Claude Code's default command-hook timeout for ``UserPromptSubmit``, which is
 #: shorter than the default for other events. Not importable — it is the CLI's,
@@ -108,13 +113,20 @@ def test_both_routing_hooks_coexist_with_the_policy_hooks(tmp_path: Path) -> Non
     )
 
     prompt_submit = _commands(settings, "UserPromptSubmit")
-    # Order preserves status, both contexts, routing, and policy.
-    assert len(prompt_submit) == 5
+    # Order preserves status, both contexts, the instruction pieces (binding first), routing,
+    # and policy.
+    pieces = [
+        f"--part {part} --chunk {index}"
+        for part in ("binding", "rest")
+        for index in range(HOOK_CONTEXT_CHUNKS)
+    ]
+    assert len(prompt_submit) == 4 + len(pieces)
     assert "omnigent.harnesses.claude_native.hook" in prompt_submit[0]
     assert "framework-context" in prompt_submit[1]
-    assert "instructions-update" in prompt_submit[2]
-    assert "route-turn" in prompt_submit[3]
-    assert "evaluate-policy" in prompt_submit[4]
+    for command, piece in zip(prompt_submit[2 : 2 + len(pieces)], pieces, strict=True):
+        assert "instructions-update" in command and piece in command
+    assert "route-turn" in prompt_submit[-2]
+    assert "evaluate-policy" in prompt_submit[-1]
     # Neither routing hook leaks onto the other's event.
     assert not any("route-subagent" in c or "claude_router_hook" in c for c in prompt_submit)
 
@@ -184,8 +196,12 @@ def test_an_older_hook_without_instructions_update_never_blocks_the_prompt(
     settings = build_hook_settings(
         bridge_dir, ap_server_url="http://127.0.0.1:8787", python_executable=str(older_python)
     )
-    [command] = [c for c in _commands(settings, "UserPromptSubmit") if "instructions-update" in c]
+    [command] = [
+        c
+        for c in _commands(settings, "UserPromptSubmit")
+        if "instructions-update" in c and "--part binding --chunk 0" in c
+    ]
     # A pending update, so the command runs the hook rather than skipping it.
-    (bridge_dir / "instructions_update.txt").write_text("An edited mandate.")
+    write_instructions_update(bridge_dir, "An edited mandate.")
     result = subprocess.run(["sh", "-c", command], input=b"{}", capture_output=True, check=False)
     assert result.returncode == 0, result.stderr

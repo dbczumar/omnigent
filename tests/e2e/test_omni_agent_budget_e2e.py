@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from omnigent.factory.priority import PRIORITY_URGENT
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
@@ -68,12 +69,8 @@ def _questions(rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         row
         for row in rows.values()
-        if row.get("ask")
-        and row["ask"].get("options")
-        == [
-            omni_budget.RAISE_OPTION,
-            omni_budget.WAIT_OPTION,
-        ]
+        # Near the limit it offers raising or waiting; at it, only raising.
+        if row.get("ask") and (row["ask"].get("options") or [None])[0] == omni_budget.RAISE_OPTION
     ]
 
 
@@ -115,6 +112,7 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
     rows = await _tasks_when(client, agent_id, lambda rows: len(_questions(rows)) == 1)
     (question,) = _questions(rows)
     assert question["needs_you"] is True
+    assert question["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
     # The board is shared more widely than spend, so the question names no amounts.
     assert "near its monthly spend limit" in question["ask"]["question"]
     assert "$" not in question["ask"]["question"]
@@ -127,13 +125,28 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
     # At the limit the running task pauses after its turn, and a new one waits too.
     await _report_cost(client, worker, 1.2)
     await _turn_ends(client, worker)
-    new = await file("Write the changelog", priority="urgent")
-    rows = await _tasks_when(
-        client,
-        agent_id,
-        lambda rows: rows[running]["paused"] == "budget" and rows[new]["paused"] == "budget",
-    )
-    assert len(_questions(rows)) == 1
+    new = await file("Write the changelog", priority=PRIORITY_URGENT)
+
+    def paused_and_reworded(rows: dict[str, Any]) -> bool:
+        # Pausing reads the spend at once; the reword lands when the turn's end is handled.
+        questions = _questions(rows)
+        return (
+            rows[running]["paused"] == "budget"
+            and rows[new]["paused"] == "budget"
+            and len(questions) == 1
+            and "has reached" in questions[0]["ask"]["question"]
+            and questions[0]["title"] == "Release helper has reached its monthly spend limit"
+        )
+
+    rows = await _tasks_when(client, agent_id, paused_and_reworded)
+    # The 80% heads-up is reworded in place, never a second item, and still names no dollars.
+    (reached,) = _questions(rows)
+    assert reached["id"] == question["id"]
+    assert reached["ask"]["options"] == [omni_budget.RAISE_OPTION]
+    assert reached["title"] == "Release helper has reached its monthly spend limit"
+    reworded = reached["ask"]["question"]
+    assert "has reached its monthly spend limit, so its new work is paused" in reworded
+    assert "$" not in reworded
 
     # No role session starts on the agent's board.
     identities = await client.get(f"/v1/projects/{agent_id}/identities", headers=HEADERS)
@@ -211,6 +224,7 @@ async def test_a_limit_lowered_below_spend_asks_at_once_and_raising_it_resumes(
     )
     (question,) = _questions(rows)
     assert question["needs_you"] is True
+    assert question["ask"]["options"] == [omni_budget.RAISE_OPTION]
     # Settings reads at the limit once the cost buffer is written.
     deadline = time.monotonic() + _FLUSH_DEADLINE_SECONDS
     while True:

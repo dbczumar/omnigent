@@ -32,6 +32,7 @@ from omnigent.runtime import user_session_stream
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
 from omnigent.server.auth import RESERVED_USER_LOCAL, UnifiedAuthProvider
+from omnigent.server.omni_agents import omni_project_id
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
 from omnigent.stores.conversation_store.sqlalchemy_store import (
@@ -241,6 +242,28 @@ async def test_create_trims_and_rejects_empty(project_client: httpx.AsyncClient)
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "name", ["2eb6e86cf1f15b2db5b2822b815b5e80", "2EB6E86C-F1F1-5B2D-B5B2-822B815B5E80"]
+)
+async def test_create_and_rename_refuse_an_id_as_the_name(
+    project_client: httpx.AsyncClient, name: str
+) -> None:
+    """An id where a name belongs would list as a hex-named folder in the sidebar."""
+    resp = await project_client.post("/v1/projects", json={"name": name})
+    assert resp.status_code == 422, resp.text
+    assert "not an id" in resp.text
+
+    created = (await project_client.post("/v1/projects", json={"name": "Named"})).json()
+    resp = await project_client.patch(f"/v1/projects/{created['id']}", json={"name": name})
+    assert resp.status_code == 422, resp.text
+    listed = (await project_client.get("/v1/projects")).json()["data"]
+    assert [p["name"] for p in listed] == ["Named"]
+
+    # Words that merely include hex stay valid names.
+    resp = await project_client.post("/v1/projects", json={"name": f"Notes {name[:8]}"})
+    assert resp.status_code == 200, resp.text
+
+
 async def test_create_duplicate_name_conflicts(project_client: httpx.AsyncClient) -> None:
     """Two projects with the same name for one owner returns 409."""
     await project_client.post("/v1/projects", json={"name": "dup"})
@@ -402,6 +425,38 @@ async def test_patch_empty_config_clears_it(project_client: httpx.AsyncClient) -
     ).json()
     resp = await project_client.patch(f"/v1/projects/{created['id']}", json={"config": {}})
     assert resp.json()["config"] == {}
+
+
+async def test_patch_config_keeps_an_agents_block(
+    project_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A config save that leaves out the agent block (an icon pick, clearing defaults)
+    keeps it, so the agent's project never lists as a plain folder."""
+    block = {"version": 1, "description": "d"}
+    SqlAlchemyProjectStore(db_uri).create(
+        "a" * 32, "Agent", None, config={"omni_agent": block, "host_id": "h"}
+    )
+    for config in ({"icon": "🔥"}, {}):
+        resp = await project_client.patch(f"/v1/projects/{'a' * 32}", json={"config": config})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["config"] == {**config, "omni_agent": block}
+    listed = (await project_client.get("/v1/sessions/projects")).json()
+    assert [p["omni_agent_id"] for p in listed] == ["a" * 32]
+
+
+async def test_session_projects_marks_omnis_project_without_its_block(
+    project_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """Omni's fixed project stays an agent's in the listing while its block is
+    missing, so it never shows among the viewer's own projects."""
+    omni_id = omni_project_id(None)
+    store = SqlAlchemyProjectStore(db_uri)
+    store.create(omni_id, "Omni", None, config={"icon": "🤖"})
+    plain = store.create("b" * 32, "Plain", None)
+
+    listed = {p["id"]: p for p in (await project_client.get("/v1/sessions/projects")).json()}
+    assert listed[omni_id]["omni_agent_id"] == omni_id
+    assert listed[plain.id]["omni_agent_id"] is None
 
 
 async def test_delete_project(project_client: httpx.AsyncClient) -> None:

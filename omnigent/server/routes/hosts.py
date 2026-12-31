@@ -83,6 +83,7 @@ from omnigent.server.feature_flags import (
     harness_install_enabled,
     resolve_feature_flags,
 )
+from omnigent.server.host_placement import HOST_LOAD_STALE_S
 from omnigent.server.host_registry import (
     HarnessLoginState,
     HostConnection,
@@ -95,6 +96,7 @@ from omnigent.server.project_session_cleanup import runner_binding_options
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes._host_launch import (
     LAUNCH_TIMEOUT_ENV_VAR,
+    fallback_host_ids,
     host_absent_error,
     resolve_host_launch,
     resolve_host_liveness_window_s,
@@ -432,6 +434,7 @@ async def _proxy_clone_repository(
     url: str,
     branch: str | None,
     path: str,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Send a ``host.clone_repository`` frame and await the result.
 
@@ -443,6 +446,7 @@ async def _proxy_clone_repository(
     :param url: Validated clone URL, without a ``#`` fragment.
     :param branch: Validated branch, or ``None`` for the remote default.
     :param path: Destination directory, expanded by the host.
+    :param refresh: Fetch the clone already at *path* instead; needs ``CAP_REFRESH_CLONE``.
     :returns: Dict with ``status``, ``path``, ``error`` and ``error_code``.
     :raises HTTPException: 502 when the tunnel drops, 504 on timeout.
     """
@@ -457,6 +461,7 @@ async def _proxy_clone_repository(
             url=url,
             path=path,
             branch=branch,
+            refresh=refresh,
         )
     )
     lost_contact = (
@@ -820,21 +825,25 @@ class DiskStatus(BaseModel):
     volumes: list[DiskVolumeStatus]
 
 
-def _build_fields(conn: HostConnection | None, server_commit: str | None) -> dict[str, Any]:
+def _build_fields(
+    host: Host, conn: HostConnection | None, server_commit: str | None
+) -> dict[str, Any]:
     """Return a host item's ``build_commit`` and ``on_server_build`` fields.
 
-    Both come from the connect handshake held on this replica, so a host whose
-    tunnel another replica holds reads as unknown (``None``), like an older host,
-    and replicas mid-rollout compare against their own commits. Clients use
-    ``on_server_build`` only to rank a default, so either case costs at most a
-    different first pick.
+    The replica holding the host's tunnel reads the commit from its live hello.
+    Any other replica reads the commit the host persisted at its latest connect,
+    so every replica reports the same build. A host that never reported one
+    reads as unknown (``None``), like an older host, and clients use
+    ``on_server_build`` only to rank a default, so an unknown value costs at
+    most a different first pick.
 
+    :param host: The host's persisted row, which carries the stored commit.
     :param conn: The host's live connection on this replica, if any.
     :param server_commit: The commit this server runs, or ``None`` when unknown.
     :returns: ``{"build_commit": ..., "on_server_build": ...}``, where
         ``on_server_build`` is ``None`` unless both commits are known.
     """
-    host_commit = conn.hello.build_commit if conn is not None else None
+    host_commit = conn.hello.build_commit if conn is not None else host.build_commit
     on_server_build = (
         host_commit == server_commit
         if host_commit is not None and server_commit is not None
@@ -852,6 +861,41 @@ class HostDiskStatusResponse(BaseModel):
 
 class HostListDiskStatusResponse(BaseModel):
     hosts: list[HostDiskStatusResponse] = Field(default_factory=list)
+
+
+def host_load_view(
+    host_registry: HostRegistry, host_id: str, stored: Host | None = None
+) -> dict[str, Any] | None:
+    """A host's latest load report, or ``None`` when it hasn't reported one recently.
+
+    The live connection answers when this replica holds the host's tunnel; otherwise the
+    sample the host stored on its heartbeat does, so any replica gives the same answer.
+    Read-only and advisory: the fields a host didn't send are ``None``, and a host that
+    predates load reporting never has a value at all.
+    """
+    now = time.time()
+
+    def fresh(load: Any, at: float | None) -> bool:
+        return load is not None and at is not None and now - at <= HOST_LOAD_STALE_S
+
+    conn = host_registry.get(host_id)
+    # A quiet tunnel here can lag the host's reports through another replica.
+    if conn is not None and fresh(conn.host_load, conn.host_load_at):
+        load, checked_at = conn.host_load, conn.host_load_at
+    elif stored is not None and fresh(stored.load_sample, stored.load_sample_at):
+        load, checked_at = stored.load_sample, stored.load_sample_at
+    else:
+        return None
+    if load is None:
+        return None
+    return {
+        "checked_at": checked_at,
+        "load1": load.load1,
+        "cpu_count": load.cpu_count,
+        "mem_total_bytes": load.mem_total_bytes,
+        "mem_available_bytes": load.mem_available_bytes,
+        "runner_count": load.runner_count,
+    }
 
 
 def _disk_status(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
@@ -1089,6 +1133,7 @@ def create_hosts_router(
         )
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
         server_commit = await asyncio.to_thread(running_build_commit)
+        fallback_ids = fallback_host_ids()
         result: list[dict[str, Any]] = []
         for host in hosts:
             # Status comes from the DB, not host_registry. The registry
@@ -1103,6 +1148,7 @@ def create_hosts_router(
             conn = host_registry.get(host.host_id)
             item: dict[str, Any] = {
                 "disk_status": _disk_status(host_registry, host.host_id),
+                "load": host_load_view(host_registry, host.host_id, host),
                 "host_id": host.host_id,
                 "name": host.name,
                 "owner": host.user_id,
@@ -1114,6 +1160,9 @@ def create_hosts_router(
                 # user-connectable machines.
                 "sandbox_provider": host.sandbox_provider,
                 "configured_harnesses": host.configured_harnesses,
+                # Set by the deployment (OMNIGENT_FALLBACK_HOST_IDS). Pickers
+                # default to such a host only when no other host is online.
+                "fallback_only": host.host_id in fallback_ids,
                 # Held in memory from the host's connect handshake, not the
                 # hosts row. ``None`` means this replica has no report yet —
                 # emitted as-is so a client can tell "unknown" from "not
@@ -1121,7 +1170,7 @@ def create_hosts_router(
                 "gateway_inference": host_registry.gateway_inference(host.host_id),
                 "interactive_shells": host_registry.interactive_shells(host.host_id),
                 "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
-                **_build_fields(conn, server_commit),
+                **_build_fields(host, conn, server_commit),
                 # False also when another replica holds the tunnel: unverified.
                 "long_session_messages_supported": bool(
                     conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
@@ -1181,6 +1230,7 @@ def create_hosts_router(
         server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
+            "load": host_load_view(host_registry, host.host_id, host),
             "host_id": host.host_id,
             "name": host.name,
             "owner": host.user_id,
@@ -1189,12 +1239,13 @@ def create_hosts_router(
             # server-managed sandbox host (e.g. "modal").
             "sandbox_provider": host.sandbox_provider,
             "configured_harnesses": host.configured_harnesses,
+            "fallback_only": host.host_id in fallback_host_ids(),
             # Same semantics as list_hosts: reported on connect and held in
             # memory, so ``None`` is "no report on this replica yet".
             "gateway_inference": host_registry.gateway_inference(host.host_id),
             "interactive_shells": host_registry.interactive_shells(host.host_id),
             "workspace_file_mentions": conn.hello.workspace_file_mentions if conn else None,
-            **_build_fields(conn, server_commit),
+            **_build_fields(host, conn, server_commit),
             "long_session_messages_supported": bool(
                 conn is not None and CAP_LONG_SESSION_MESSAGES in conn.hello.capabilities
             ),
@@ -1309,6 +1360,7 @@ def create_hosts_router(
             default_effort,
             default_model,
             read_project,
+            saved_launch_defaults,
         )
         from omnigent.server.omni_agents import shared_agent_projects
 
@@ -1347,9 +1399,16 @@ def create_hosts_router(
             models = result.get("models") if result.get("status") == "ok" else None
             return models if isinstance(models, list) else []
 
+        saved_model, saved_effort = saved_launch_defaults(project)
+        model = await default_model(
+            canonical, model_options, host_id=host.host_id, saved=saved_model
+        )
         return {
-            "model": await default_model(canonical, model_options, host_id=host.host_id),
-            "effort": default_effort(canonical),
+            "model": model,
+            "effort": default_effort(
+                canonical,
+                saved=saved_effort if saved_model is None or model == saved_model else None,
+            ),
         }
 
     @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")
@@ -1362,11 +1421,17 @@ def create_hosts_router(
 
         The strongest model the host offers for *harness*, at Medium when the harness
         takes it: the same ranking an agent's first chat uses. The new-session page
-        sends both pinned at create, so the chip shows what the first turn runs.
+        sends both pinned at create, so the chip shows what the first turn runs. When the
+        user configured the CLI's default, both are ``None``: the chat keeps that default,
+        as the CLI itself would.
 
         :raises HTTPException: as ``model-options``.
         """
-        from omnigent.omni_agents.launch_defaults import default_effort, default_model
+        from omnigent.omni_agents.launch_defaults import (
+            cli_states_configured_default,
+            default_effort,
+            default_model,
+        )
 
         user_id = require_user(request, auth_provider)
         host = await asyncio.to_thread(host_store.get_host, host_id)
@@ -1387,8 +1452,20 @@ def create_hosts_router(
             models = result.get("models") if result.get("status") == "ok" else None
             return models if isinstance(models, list) else []
 
+        try:
+            rows = await model_options(canonical)
+        except Exception:
+            # As before, an unreachable listing leaves the chat on its saved model.
+            _logger.debug("chat-defaults: model options unavailable", exc_info=True)
+            rows = []
+        if cli_states_configured_default(rows):
+            return {"model": None, "effort": None}
+
+        async def listed(_launch_harness: str) -> list[Any]:
+            return rows
+
         return {
-            "model": await default_model(canonical, model_options, host_id=host.host_id),
+            "model": await default_model(canonical, listed, host_id=host.host_id),
             "effort": default_effort(canonical),
         }
 

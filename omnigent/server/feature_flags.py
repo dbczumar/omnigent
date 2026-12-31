@@ -22,9 +22,11 @@ _REMOVED_HARNESS_INSTALL_ENV_VAR = "OMNIGENT_HARNESS_INSTALL_ENABLED"
 # Retired features; leftover names or ``-name`` kill switches are ignored with a warning.
 # ``gadgets`` was renamed to ``spaces``; the old name never enables anything. Panes always have
 # sharp corners, so ``floating_panes`` no longer does anything. Daytona v2 images never go
-# inactive, so ``daytona_snapshot_reactivation`` has nothing left to reactivate.
+# inactive, so ``daytona_snapshot_reactivation`` has nothing left to reactivate. New automations
+# start at the next whole hour, so ``automation_random_minute`` has no minute left to draw.
 _RETIRED_FEATURES = frozenset(
     {
+        "automation_random_minute",
         "custom_agents_settings_ui",
         "daytona_snapshot_reactivation",
         "floating_panes",
@@ -67,8 +69,9 @@ class Feature(StrEnum):
     AUTOMATION_OVERLAP_QUEUE = "automation_overlap_queue"
     AUTOMATION_POLICIES = "automation_policies"
     AUTOMATION_RUN_HISTORY_CHART = "automation_run_history_chart"
-    AUTOMATION_RANDOM_MINUTE = "automation_random_minute"
+    AUTOMATION_FAILURE_BACKOFF = "automation_failure_backoff"
     SESSION_TIMERS = "session_timers"
+    TIMER_WAKE_FAILURE_PAUSE = "timer_wake_failure_pause"
     TIMER_IDENTITY_RETRIES = "timer_identity_retries"
     TIMER_HOST_RETRIES = "timer_host_retries"
     SESSION_LOOPS = "session_loops"
@@ -122,6 +125,7 @@ class Feature(StrEnum):
     GITHUB_ETAG_READS = "github_etag_reads"
     HOST_SAVED_INPUT_SCAN = "host_saved_input_scan"
     SERVING_CAPACITY = "serving_capacity"
+    AUTOMATION_RESTART_GRACE = "automation_restart_grace"
     SAVED_MESSAGE_DELIVERY = "saved_message_delivery"
     TRANSIENT_ERROR_RETRIES = "transient_error_retries"
     SCHEDULED_RUN_SANDBOX_CLEANUP = "scheduled_run_sandbox_cleanup"
@@ -134,6 +138,8 @@ class Feature(StrEnum):
     COMMENT_SHARING = "comment_sharing"
     TERMINAL_REWIND_CONTINUATION = "terminal_rewind_continuation"
     MANAGED_RESUME_SINGLE_FLIGHT = "managed_resume_single_flight"
+    ROTATION_MOVES_SCHEDULED_TASKS = "rotation_moves_scheduled_tasks"
+    WORKER_TASK_CHAIN_REVIEW = "worker_task_chain_review"
 
 
 class FeatureIntent(StrEnum):
@@ -207,6 +213,17 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         review_by_release="0.32.0",
         frontend_visible=False,
         default_enabled=False,
+    ),
+    FeatureDefinition(
+        feature=Feature.AUTOMATION_RESTART_GRACE,
+        description=(
+            "Let an automation due just after a server start wait for its host "
+            "to reconnect, for what is left of the reconnect grace"
+        ),
+        owner="server",
+        review_by_release="0.32.0",
+        frontend_visible=False,
+        default_enabled=True,
     ),
     FeatureDefinition(
         feature=Feature.SAVED_MESSAGE_DELIVERY,
@@ -335,6 +352,18 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         follows=Feature.SERVING_CAPACITY,
     ),
     FeatureDefinition(
+        feature=Feature.AUTOMATION_FAILURE_BACKOFF,
+        description=(
+            "Put off an automation's next run, by up to 4 hours, once three scheduled runs in "
+            "a row fail to start, and pause it after five over at least an hour when only a "
+            "person can clear the cause, such as an archived session or a missing host. Off, "
+            "every run keeps its usual time"
+        ),
+        owner="server",
+        review_by_release="0.34.0",
+        frontend_visible=False,
+    ),
+    FeatureDefinition(
         feature=Feature.AUTOMATION_OVERLAP_MODE,
         description=(
             "Save an overlap_mode other than allow on automations, so a scheduled run is "
@@ -386,17 +415,6 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         review_by_release="0.27.0",
     ),
     FeatureDefinition(
-        feature=Feature.AUTOMATION_RANDOM_MINUTE,
-        description=(
-            "A new automation's default schedule runs at a random minute past 9:00, drawn "
-            "once per draft, so automations left at the default don't all start at once; "
-            "off, it runs at 9:00"
-        ),
-        owner="web",
-        review_by_release="0.34.0",
-        default_enabled=True,
-    ),
-    FeatureDefinition(
         feature=Feature.SESSION_LOOPS,
         description="Create repeating composer prompts after all schedulers support loop timers",
         owner="server",
@@ -413,6 +431,18 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         ),
         owner="server",
         review_by_release="0.26.0",
+        frontend_visible=False,
+    ),
+    FeatureDefinition(
+        feature=Feature.TIMER_WAKE_FAILURE_PAUSE,
+        description=(
+            "Pause a repeating timer once five of its wakes in a row, spanning at least an "
+            "hour, reach no runner, and record why on its run. Off, it keeps firing and "
+            "failing. Turn it on once every server sharing the database has it: an older one "
+            "doesn't clear the count after a delivered wake"
+        ),
+        owner="server",
+        review_by_release="0.34.0",
         frontend_visible=False,
     ),
     FeatureDefinition(
@@ -1024,6 +1054,29 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         frontend_visible=False,
         default_enabled=False,
     ),
+    FeatureDefinition(
+        feature=Feature.ROTATION_MOVES_SCHEDULED_TASKS,
+        description=(
+            "When a host reconnects under a new host id, move up to 10,000 scheduled tasks "
+            "pinned to its old id onto the new one, and refuse a pin that would put more "
+            "than 10,000 tasks on one host"
+        ),
+        owner="server",
+        review_by_release="0.34.0",
+        frontend_visible=False,
+        default_enabled=False,
+    ),
+    FeatureDefinition(
+        feature=Feature.WORKER_TASK_CHAIN_REVIEW,
+        description=(
+            "Give a scheduled-task create or update from a worker another agent started "
+            "the strictest review in its session chain, instead of always asking"
+        ),
+        owner="server",
+        review_by_release="0.34.0",
+        frontend_visible=False,
+        default_enabled=False,
+    ),
 )
 
 
@@ -1261,6 +1314,24 @@ def managed_resume_single_flight_enabled() -> bool:
     neither and resumes exactly as before.
     """
     return _serving_feature_enabled(Feature.MANAGED_RESUME_SINGLE_FLIGHT)
+
+
+def rotation_moves_scheduled_tasks_enabled() -> bool:
+    """
+    Whether a host-id rotation moves its pinned scheduled tasks, and pins are capped per host.
+
+    Read at each rotation and pin write before any scheduled-task query, so off adds none.
+    """
+    return _serving_feature_enabled(Feature.ROTATION_MOVES_SCHEDULED_TASKS)
+
+
+def worker_task_chain_review_enabled() -> bool:
+    """
+    Whether a worker's scheduled-task change is reviewed against its session chain.
+
+    Read at each such change before any chain query, so off asks as before and adds none.
+    """
+    return _serving_feature_enabled(Feature.WORKER_TASK_CHAIN_REVIEW)
 
 
 def factory_ticket_activity_forward_enabled() -> bool:

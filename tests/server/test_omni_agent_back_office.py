@@ -51,6 +51,40 @@ from tests.server.test_factory_tools import RUNNER_TUNNEL_TOKEN_HEADER, _call
 pytestmark = pytest.mark.asyncio
 
 
+def _answer_as_repos(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the host's worktree listings and creates as a host whose folders are repos."""
+    from omnigent.host.frames import (
+        HostCreateWorktreeFrame,
+        HostListWorktreesFrame,
+        decode_host_frame,
+    )
+
+    answer = app.state.host_registry.send_text
+
+    def answer_worktrees(connection: Any, payload: str) -> None:
+        frame = decode_host_frame(payload)
+        if isinstance(frame, HostListWorktreesFrame):
+            pending = connection.pending_list_worktrees.pop(frame.request_id)
+            pending.set_result({"status": "ok", "worktrees": []})
+            return None
+        if isinstance(frame, HostCreateWorktreeFrame):
+            path = f"{frame.repo_path}-worktrees/{frame.branch_name}"
+            pending = connection.pending_create_worktrees.pop(frame.request_id)
+            pending.set_result(
+                {
+                    "status": "ok",
+                    "error": None,
+                    "worktree_path": path,
+                    "workspace": path,
+                    "branch": frame.branch_name,
+                }
+            )
+            return None
+        return answer(connection, payload)
+
+    monkeypatch.setattr(app.state.host_registry, "send_text", answer_worktrees)
+
+
 def _agent_project(db_uri: str) -> str:
     project = SqlAlchemyProjectStore(db_uri).create(
         uuid.uuid4().hex,
@@ -313,26 +347,15 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
     db_uri: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from omnigent.host.frames import HostListWorktreesFrame, decode_host_frame
     from tests.server.routes.test_factory_identity_sessions import _online_host
 
     client = client_for("factory")
     app = client._transport.app
 
     def online_host() -> str:
-        """A host whose folders aren't git repositories, so workers start in them as is."""
+        """A host whose folders are git repositories, so each worker gets a worktree."""
         host_id = _online_host(app, monkeypatch)
-        answer = app.state.host_registry.send_text
-
-        def answer_listings(connection: Any, payload: str) -> None:
-            frame = decode_host_frame(payload)
-            if not isinstance(frame, HostListWorktreesFrame):
-                return answer(connection, payload)
-            pending = connection.pending_list_worktrees.pop(frame.request_id)
-            pending.set_result({"status": "failed", "error": "not a git repository"})
-            return None
-
-        monkeypatch.setattr(app.state.host_registry, "send_text", answer_listings)
+        _answer_as_repos(app, monkeypatch)
         return host_id
 
     project_id, workers, _turns, stops = await _activated(client, db_uri)
@@ -408,6 +431,46 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
         await _stop(stops)
 
 
+async def test_a_task_filed_with_no_chat_starts_on_the_owners_online_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task filed from the Tasks page has no chat to take a host from, and the agent saves
+    none: its sessions start on the owner's online host, and its kickoff is sent there."""
+    from tests.server.routes.test_factory_identity_sessions import _online_host
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, turns, stops = await _activated(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    try:
+        host = _online_host(app, monkeypatch)
+        filed = await client.post(
+            f"/v1/projects/{project_id}/tickets",
+            json={"title": "Plan the offsite", "description": "Ask me red or green first."},
+            headers=HEADERS,
+        )
+        assert filed.status_code in (200, 201), filed.text
+        ticket_id = filed.json()["id"]
+        await _settled(workers)
+        # It's the Lead's: the board's coordinator starts there and is briefed.
+        assert _assignee(db_uri, project_id, ticket_id) == f"identity:{LEAD_IDENTITY_UUID}"
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+        coordinator = conversations.get_conversation(lead.active_session_id)
+        assert coordinator is not None and coordinator.host_id == host
+        assert any(session_id == coordinator.id for session_id, _text in turns.sent)
+    finally:
+        await _stop(stops)
+
+
 async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_the_chats_host(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -425,8 +488,8 @@ async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_th
         host = _online_host(app, monkeypatch)
         front = _agent_in(db_uri, project_id, host_id=host)
         # As before the chat's host was used: the task's sessions start with no host.
-        recording_chat = ticket_workers._recording_chat
-        monkeypatch.setattr(ticket_workers, "_recording_chat", lambda *_: None)
+        task_placement = ticket_workers._task_placement
+        monkeypatch.setattr(ticket_workers, "_task_placement", lambda *_: None)
         failed, receipt = await _call(client, front, "omni_task_record", title="Rotate the keys")
         assert not failed, receipt
         await _settled(workers)
@@ -445,7 +508,7 @@ async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_th
         assert conversations.get_conversation(stranded_lead).host_id is None
 
         # Once they've had time to place themselves, the next pass starts both again there.
-        monkeypatch.setattr(ticket_workers, "_recording_chat", recording_chat)
+        monkeypatch.setattr(ticket_workers, "_task_placement", task_placement)
         monkeypatch.setattr(ticket_workers, "STRANDED_AFTER_SECONDS", 0)
         # The first start of its replacement fails: it stays archived, not revived.
         start = workers._start
@@ -472,5 +535,229 @@ async def test_a_worker_and_coordinator_that_never_got_a_host_are_replaced_on_th
         lead = SqlAlchemyProjectIdentityStore(db_uri).get_identity(project_id, lead.id)
         assert lead is not None and lead.active_session_id != stranded_lead
         assert conversations.get_conversation(lead.active_session_id).host_id == host
+    finally:
+        await _stop(stops)
+
+
+class _NoHostTurns:
+    """A turn intake that, while ``hostless``, reports no host can take a turn."""
+
+    def __init__(self) -> None:
+        self.hostless = True
+        self.sent: list[str] = []
+
+    async def deliver(self, session_id: str, request: Any) -> bool | None:
+        from omnigent.factory.notification_outcomes import no_host_retry
+
+        if self.hostless:
+            no_host_retry.set(True)
+            return None
+        self.sent.append(session_id)
+        return True
+
+
+async def test_a_kickoff_no_host_takes_is_sent_again_then_flags_the_task_stuck(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task's first turn isn't dropped when no host can take it: it's sent again, and
+    a task none takes reads Stuck with why until one does."""
+    import asyncio
+
+    from omnigent.factory import ticket_workers
+    from omnigent.factory.sub_tasks import STUCK_LABEL
+    from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    tickets_store = SqlAlchemyProjectTicketStore(db_uri)
+    turns = _NoHostTurns()
+    app.state.turn_delivery = turns
+    monkeypatch.setattr(ticket_workers, "KICKOFF_RETRY_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(ticket_workers, "STRANDED_AFTER_SECONDS", 0)
+
+    def stuck(ticket_id: str) -> str | None:
+        ticket = tickets_store.get_ticket(project_id, ticket_id)
+        assert ticket is not None
+        return next(
+            (label["value"] for label in ticket.labels if label["key"] == STUCK_LABEL), None
+        )
+
+    async def held() -> None:
+        # The held re-sends run on tasks of their own.
+        for _ in range(50):
+            await _settled(workers)
+            if not workers._tasks:
+                return
+            await asyncio.sleep(0)
+
+    try:
+        filed = await client.post(
+            f"/v1/projects/{project_id}/tickets",
+            json={"title": "Plan the offsite"},
+            headers=HEADERS,
+        )
+        assert filed.status_code in (200, 201), filed.text
+        ticket_id = filed.json()["id"]
+        await held()
+        assert stuck(ticket_id) == OWN_WORK_NO_HOST_REASON
+        assert turns.sent == []
+
+        # Once a host can take it, the next start sends it, and the flag clears.
+        turns.hostless = False
+        project = app.state.factory.project(project_id)
+        session_id = await workers.keep_coordinator(project, ticket_id=ticket_id)
+        if session_id is None:
+            lead = next(
+                role
+                for role in SqlAlchemyProjectIdentityStore(db_uri)
+                .list_identities(project_id, limit=50)
+                .items
+                if role.name == "Lead"
+            )
+            session_id = lead.active_session_id
+            await workers._deliver(project, session_id, "Go", "coordinator", ticket_id)
+        await held()
+        assert session_id in turns.sent
+        assert stuck(ticket_id) is None
+    finally:
+        await _stop(stops)
+
+
+async def test_a_held_kickoff_leaves_a_finished_task_alone(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task finished while its first turn waits for a host never reads Stuck."""
+    import asyncio
+
+    from omnigent.factory import ticket_workers
+    from omnigent.factory.sub_tasks import STUCK_LABEL
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    tickets_store = SqlAlchemyProjectTicketStore(db_uri)
+    turns = _NoHostTurns()
+    turns.hostless = False
+    app.state.turn_delivery = turns
+    monkeypatch.setattr(ticket_workers, "KICKOFF_RETRY_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(ticket_workers, "STRANDED_AFTER_SECONDS", 0)
+    try:
+        filed = await client.post(
+            f"/v1/projects/{project_id}/tickets",
+            json={"title": "Plan the offsite"},
+            headers=HEADERS,
+        )
+        assert filed.status_code in (200, 201), filed.text
+        ticket_id = filed.json()["id"]
+        await _settled(workers)
+        done = await client.patch(
+            f"/v1/projects/{project_id}/tickets/{ticket_id}",
+            json={"stage_id": "done"},
+            headers=HEADERS,
+        )
+        assert done.status_code == 200, done.text
+        await _settled(workers)
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+
+        turns.hostless = True
+        project = app.state.factory.project(project_id)
+        await workers._deliver(project, lead.active_session_id, "Go", "coordinator", ticket_id)
+        for _ in range(50):
+            await _settled(workers)
+            if not workers._tasks:
+                break
+            await asyncio.sleep(0)
+        ticket = tickets_store.get_ticket(project_id, ticket_id)
+        assert ticket is not None
+        assert not any(label["key"] == STUCK_LABEL for label in ticket.labels)
+    finally:
+        await _stop(stops)
+
+
+async def test_a_task_from_the_tasks_page_starts_its_sessions_on_the_agents_chat_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no chat recording the task, its Lead, back office and workers start on the host
+    the person's chat with the agent uses, not on a quieter host they never picked."""
+    from omnigent.host.frames import HostHelloFrame
+    from tests.server.routes.test_factory_identity_sessions import _online_host
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    try:
+        own = _online_host(app, monkeypatch)
+        # Its folders are git repositories, so each worker gets a worktree.
+        _answer_as_repos(app, monkeypatch)
+        # Connected later, under its own name, and running nothing: on load alone it wins.
+        quiet = uuid.uuid4().hex
+        app.state.host_store.upsert_on_connect(quiet, f"{ALICE}-spare", ALICE)
+        app.state.host_registry.register(
+            quiet,
+            type("FakeWS", (), {"send_text": lambda *_: None, "receive_text": lambda *_: ""})(),
+            HostHelloFrame(version="0.1.0", frame_protocol_version=1, name=quiet),
+            owner=ALICE,
+        )
+        _agent_in(db_uri, project_id, host_id=own)
+
+        async def filed(title: str, **fields: Any) -> str:
+            response = await client.post(
+                f"/v1/projects/{project_id}/tickets",
+                json={"title": title, **fields},
+                headers=HEADERS,
+            )
+            assert response.status_code in (200, 201), response.text
+            return response.json()["id"]
+
+        await filed("Plan the offsite")
+        await _settled(workers)
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+        coordinator = conversations.get_conversation(lead.active_session_id)
+        assert coordinator is not None and coordinator.host_id == own
+
+        office_task = await filed(
+            "Sort the backlog", labels=[{"key": "assignee", "value": BACK_OFFICE_NAME}]
+        )
+        await _settled(workers)
+        back_office = open_ticket_worker(
+            factory, factory.project(project_id), office_task, BACK_OFFICE_IDENTITY_UUID
+        )
+        assert back_office is not None and back_office.host_id == own
+
+        role = await client.post(
+            f"/v1/projects/{project_id}/identities",
+            json={"name": "Engineer", "instructions": "Change code."},
+            headers=HEADERS,
+        )
+        assert role.status_code in (200, 201), role.text
+        work = await filed("Add a flag", labels=[{"key": "assignee", "value": "Engineer"}])
+        await _settled(workers)
+        engineer = (_assignee(db_uri, project_id, work) or "").removeprefix("identity:")
+        worker = open_ticket_worker(factory, factory.project(project_id), work, engineer)
+        assert worker is not None and worker.host_id == own
+        assert quiet not in {coordinator.host_id, back_office.host_id, worker.host_id}
     finally:
         await _stop(stops)

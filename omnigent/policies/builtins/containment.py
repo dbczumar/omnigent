@@ -54,6 +54,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_create",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         # A timer is a scheduled task that wakes the session later, once or repeatedly.
         "sys_timer_set",

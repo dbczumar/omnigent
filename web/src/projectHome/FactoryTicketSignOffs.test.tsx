@@ -47,7 +47,15 @@ const commitApproval = {
   action: null,
 };
 
-function Panel({ position = 1, withAsk = false }: { position?: number; withAsk?: boolean }) {
+function Panel({
+  position = 1,
+  withAsk = false,
+  ticketId = "ticket",
+}: {
+  position?: number;
+  withAsk?: boolean;
+  ticketId?: string;
+}) {
   const client = useQueryClient();
   const answer = useMutation({ mutationFn: async (text: string) => text });
   const approve = useMutation({
@@ -61,7 +69,7 @@ function Panel({ position = 1, withAsk = false }: { position?: number; withAsk?:
   return (
     <FactoryTicketSignOffs
       projectId="project"
-      ticket={{ id: "ticket", last_position: position }}
+      ticket={{ id: ticketId, last_position: position }}
       viewerId="manager@example.test"
       active
       updating={false}
@@ -460,7 +468,7 @@ it("shows each approval once and withdraws the owner's decision with the current
   ]);
 });
 
-it("requires the full reviewed commit for a delegated technical approval", async () => {
+it("signs off a technical approval without asking for a commit", async () => {
   const writes: unknown[] = [];
   const row = {
     ...approval,
@@ -475,14 +483,13 @@ it("requires the full reviewed commit for a delegated technical approval", async
     return [200, { ...initial, approvals: [row], pending: [row] }];
   });
   const button = await screen.findByRole("button", { name: "Approve Technical review" });
-  expect(button).toBeDisabled();
-  const sha = "b".repeat(40);
-  fireEvent.change(screen.getByLabelText("Technical review commit SHA"), {
-    target: { value: sha },
-  });
+  expect(button).toBeEnabled();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Signs off the pull request's current head.")).toBeVisible();
   fireEvent.click(button);
   await screen.findByText("Approval recorded.");
-  expect(writes).toEqual([{ key: "approved", sha, snapshot: initial.snapshot }]);
+  // The server reads the pull request's head, so the app never sends one.
+  expect(writes).toEqual([{ key: "approved", snapshot: initial.snapshot }]);
 });
 
 it("drops a recorded decision on a membership update at the same ticket position", async () => {
@@ -519,4 +526,52 @@ it("drops a recorded decision on a membership update at the same ticket position
   expect(await screen.findByText(/Pending/)).toBeVisible();
   expect(screen.queryByText("Approved by sam")).toBeNull();
   expect(requests).toEqual(["GET", "GET", "GET"]);
+});
+
+it("keeps the approvals on screen while a moved ticket's are read again", async () => {
+  let reads = 0;
+  let finish = () => {};
+  const { client, rerender } = setup(async () => {
+    reads += 1;
+    if (reads === 1) return [200, initial];
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return [200, { ...initial, last_position: 2 }];
+  });
+  await screen.findByRole("button", { name: "Approve Risk approval" });
+  rerender(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Panel position={2} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  expect(screen.queryByText("Loading approvals…")).toBeNull();
+  // Not signable until the newer read is in.
+  expect(screen.getByRole("button", { name: "Approve Risk approval" })).toBeDisabled();
+  finish();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Approve Risk approval" })).toBeEnabled(),
+  );
+});
+
+it("doesn't show another ticket's approvals while this one's are read", async () => {
+  let reads = 0;
+  const { client, rerender } = setup(async () => {
+    reads += 1;
+    if (reads === 1) return [200, initial];
+    return new Promise<never>(() => {});
+  });
+  await screen.findByRole("button", { name: "Approve Risk approval" });
+  rerender(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Panel ticketId="other" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  expect(screen.queryByRole("button", { name: "Approve Risk approval" })).toBeNull();
 });

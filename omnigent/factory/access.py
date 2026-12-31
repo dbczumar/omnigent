@@ -17,6 +17,7 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.ticket_store import EventActor
+from omnigent.planes.roles import is_lead_identity
 from omnigent.server.auth import (
     LEVEL_EDIT,
     LEVEL_MANAGE,
@@ -36,6 +37,15 @@ LEVEL_NAMES = {
     LEVEL_EDIT: "Editor",
     LEVEL_MANAGE: "Manager",
 }
+
+
+def author_kind(source_session_id: str | None, source_identity_id: str | None) -> str:
+    """Who acts, for usage logs: a person, the Lead, another role, or an agent without a role."""
+    if source_session_id is None:
+        return "person"
+    if not source_identity_id:
+        return "agent"
+    return "lead" if is_lead_identity(source_identity_id) else "role"
 
 
 @dataclass(frozen=True)
@@ -58,6 +68,8 @@ class FactoryCaller:
     :param level_cap: The level cap of the session the call comes from, which *level*
         already honors, or ``None``. A capped session works for someone else, so it
         never counts as the owner.
+    :param source_identity_id: The role the source session is labeled with, for usage
+        logs only; never an authorization signal.
     """
 
     user_id: str | None
@@ -66,6 +78,7 @@ class FactoryCaller:
     source_session_id: str | None = None
     level_cap: int | None = None
     authority: FactoryAuthority | None = None
+    source_identity_id: str | None = None
 
     @property
     def principal_id(self) -> str | None:
@@ -94,6 +107,11 @@ class FactoryCaller:
             and self.level >= LEVEL_MANAGE
             and is_agent_config(self.project.config)
         )
+
+    @property
+    def author_kind(self) -> str:
+        """Who acts, as usage logs name it; see :func:`author_kind`."""
+        return author_kind(self.source_session_id, self.source_identity_id)
 
     @property
     def actor(self) -> EventActor:
@@ -168,7 +186,13 @@ def agent_caller(
     if level_cap is not None:
         level = min(level, level_cap)
     return FactoryCaller(
-        user_id, project, level, source_session_id, level_cap, FactoryAuthority(principal)
+        user_id,
+        project,
+        level,
+        source_session_id,
+        level_cap,
+        FactoryAuthority(principal),
+        source_identity_id=identity_id,
     )
 
 
@@ -180,6 +204,10 @@ class FactoryAccess:
     conversation_store: ConversationStore
     permission_store: PermissionStore | None
     announce_projects_changed: Callable[[str | None], None] | None = None
+    #: Tells one reader of a board that a task was filed or moved; see :mod:`task_filed`.
+    announce_tasks_changed: Callable[[str | None, str, str], None] | None = None
+    #: Forgets a board's cached busy answers; see :func:`working.forget_board_busy`.
+    forget_board_busy: Callable[[str], None] | None = None
 
 
 def _source_level_cap(request: Request, source_session_id: str) -> int | None:

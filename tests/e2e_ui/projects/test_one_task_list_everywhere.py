@@ -74,7 +74,12 @@ def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
 ) -> None:
     base_url = board_server
     suffix = uuid.uuid4().hex[:6]
-    board = _factory_project(base_url, f"agent-{suffix}", {})
+    # The agent-thread label is kept only on an agent's own board, so the board is an agent's.
+    board = str(
+        _send(base_url, "POST", "/v1/omni-agents", {"name": f"agent-{suffix}"})["project_id"]
+    )
+    # Reading the thread first sets the agent's board up, as opening its chat does.
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
     task = _send(
         base_url, "POST", f"/v1/projects/{board}/tickets", {"title": "Move to the new build"}
     )
@@ -95,13 +100,17 @@ def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
     )
 
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{board}/thread",
+        json={"conversation_id": session_id},
         timeout=20.0,
     ).raise_for_status()
 
@@ -191,3 +200,89 @@ def test_the_tasks_filter_counts_the_rows_it_shows_in_one_column(
     assert len(rights) == 1, rights
     if shots := os.environ.get("ONE_TASK_LIST_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-filter-counts.png"))
+
+
+_PHONE = pytest.mark.browser_context_args(
+    viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+)
+#: The app's phone tap-target floor.
+_TAP_PX = 44
+
+
+def _height(locator: Locator) -> float:
+    # Layout height, so a menu's open animation (a brief scale) doesn't shrink the reading.
+    return locator.evaluate("el => el.offsetHeight || el.getBoundingClientRect().height")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_the_tasks_page_fits_a_thumb_on_a_phone(page: Page, board_server: str) -> None:
+    base_url = board_server
+    suffix = uuid.uuid4().hex[:6]
+    name = f"Organize and keep moving the long migration for every service we run {suffix}"
+    long = _factory_project(base_url, name, {})
+    _send(base_url, "POST", f"/v1/projects/{long}/tickets", {"title": "Write the runbook"})
+    shelved = _factory_project(base_url, f"shelved-{suffix}", {})
+    done = _send(base_url, "POST", f"/v1/projects/{shelved}/tickets", {"title": "Old cleanup"})
+    _send(base_url, "PATCH", f"/v1/projects/{shelved}/tickets/{done['id']}", {"stage_id": "done"})
+    shots = os.environ.get("ONE_TASK_LIST_SCREENSHOT_DIR")
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id("global-tasks-list")).to_be_visible(timeout=60_000)
+    close = page.get_by_role("button", name="Close sidebar")
+    if close.is_visible():
+        close.click()
+    if shots:
+        page.screenshot(path=str(Path(shots) / "phone-tasks.png"))
+    # The subtitle runs full width under the title row: two lines at most.
+    subtitle = page.get_by_text("Work you've handed to agents, and what they need from you.")
+    line = subtitle.evaluate("el => parseFloat(getComputedStyle(el).lineHeight)")
+    assert _height(subtitle) <= 2 * line + 1, (_height(subtitle), line)
+    assert _height(page.get_by_test_id("global-tasks-search")) >= _TAP_PX
+
+    for menu, role in (("show", "menuitemradio"), ("display", "menuitemradio")):
+        page.get_by_test_id(f"global-tasks-{menu}").click()
+        rows = page.get_by_role(role)
+        expect(rows.first).to_be_visible()
+        for index in range(rows.count()):
+            assert _height(rows.nth(index)) >= _TAP_PX, (menu, index)
+        page.keyboard.press("Escape")
+        expect(rows.first).to_be_hidden()
+
+    page.get_by_test_id("global-tasks-filter").click()
+    for key in ("project", "agent", "state"):
+        assert _height(page.get_by_test_id(f"global-tasks-filter-{key}")) >= _TAP_PX
+    page.get_by_test_id("global-tasks-filter-project").click()
+    # Its choices replace the Filter menu rather than overlap it.
+    expect(page.get_by_test_id("global-tasks-filter-back")).to_be_visible()
+    expect(page.get_by_role("menu")).to_have_count(1)
+    row = page.get_by_role("menuitemcheckbox", name=name)
+    expect(row).to_be_visible()
+    page.wait_for_function("() => document.getAnimations().length === 0")
+    assert _height(row) >= _TAP_PX
+    lines = row.evaluate(
+        """(row) => {
+            const label = [...row.querySelectorAll('span')]
+                .find((el) => el.textContent.length > 40);
+            const icon = row.querySelector('svg.lucide-folder').getBoundingClientRect();
+            const box = label.getBoundingClientRect();
+            const line = parseFloat(getComputedStyle(label).lineHeight);
+            return [Math.round(box.height / line), Math.round(icon.top - box.top)];
+        }"""
+    )
+    assert lines[0] <= 2, lines
+    assert lines[1] <= 4, lines
+    # A project whose only task is done (folded away) would only empty the list.
+    expect(page.get_by_role("menuitemcheckbox", name=f"shelved-{suffix}")).to_have_count(0)
+    if shots:
+        page.screenshot(path=str(Path(shots) / "phone-filter-project.png"))
+    page.keyboard.press("Escape")
+
+    page.get_by_test_id("global-tasks-new").click()
+    dialog = page.get_by_test_id("new-task-dialog")
+    expect(dialog).to_be_visible()
+    assert _height(page.get_by_test_id("new-task-title")) >= _TAP_PX
+    assert _height(page.get_by_test_id("new-task-create")) >= _TAP_PX
+    assert _height(dialog.get_by_role("button", name="Cancel")) >= _TAP_PX
+    if shots:
+        page.screenshot(path=str(Path(shots) / "phone-new-task.png"))

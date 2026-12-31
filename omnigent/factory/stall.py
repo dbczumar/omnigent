@@ -7,6 +7,7 @@ same answer.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,8 +20,30 @@ WAITING_LABEL = "waiting"
 #: A task an agent's chat handed to another of the person's agents; that chat follows it up.
 HANDED_OFF_LABEL = "omni-via"
 NEEDS_HUMAN_LABEL = "needs-human"
-#: An untimed wait stays quiet until this long after its ticket's last genuine activity.
-UNTIMED_WAIT_QUIET_SECONDS = 24 * 3600
+#: The waits a ``waiting`` label may hold, named for the person who sets it.
+WAIT_FORMS = (
+    "an ISO time with a timezone, such as 2026-12-30T09:00:00+00:00, "
+    "optionally followed by a note",
+    "question, while the ticket has an open question",
+    "budget, while the spend budget holds it",
+    "go, until the person who asked says to start it",
+    "on T-12, while another ticket in this project is not done",
+    "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
+    "on a deployed check of owner/repo@1a2b3c4, optionally followed by its pull request as "
+    "(#12), until the app runs a build with that merge",
+)
+_WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
+_WAIT_ON_BRANCH = re.compile(
+    r"on ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@(\S+) past ([0-9a-fA-F]{7,40})"
+)
+_WAIT_ON_DEPLOY = re.compile(
+    r"on a deployed check of ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([0-9a-fA-F]{7,40})"
+    r"(?: \(#([0-9]+)\))?"
+)
+#: A task the person said not to start yet waits on this until they say go.
+WAIT_FOR_GO = "go"
+#: The text the task hand-off writes, naming the agent that does the work.
+_HAND_OFF_WAIT = re.compile(r"on .+, which does it")
 
 
 def system_event(event: Any) -> bool:
@@ -135,8 +158,10 @@ def stall_watched(
     :param linked: Whether the ticket has at least one linked session.
     :param prose_wait_ok: Allow a role's initial-stage wait with no parsed timestamp.
     """
-    if stage_id not in watched or any(
-        label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels
+    if (
+        stage_id not in watched
+        or held_for_go(labels)
+        or any(label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels)
     ):
         return False
     if any(label.get("key") == WAITING_LABEL for label in labels):
@@ -145,6 +170,124 @@ def stall_watched(
     if assignee_role(labels) in roles or handled:
         return True
     return needs_link(labels, stage_id, watched) and linked
+
+
+def held_for_go(labels: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the person who asked said not to start this ticket until they say go."""
+    return any(
+        label.get("key") == WAITING_LABEL and str(label.get("value", "")).strip() == WAIT_FOR_GO
+        for label in labels
+    )
+
+
+def without_wait(labels: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """*labels* for a ticket moving into an end stage: a closed ticket waits on nothing, and
+    the watches that end waits read only open tickets, so a wait kept here would never end."""
+    return [dict(label) for label in labels if label.get("key") != WAITING_LABEL]
+
+
+def wait_ticket_number(value: str) -> int | None:
+    """The ticket number a wait on another ticket names, or ``None`` for any other wait."""
+    match = _WAIT_ON_TICKET.fullmatch(value.strip())
+    return int(match.group(1)) if match else None
+
+
+@dataclass(frozen=True)
+class BranchWait:
+    """A wait for a GitHub branch's head to move past *sha*, a commit prefix in lower case."""
+
+    owner: str
+    repo: str
+    branch: str
+    sha: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.owner.lower(), self.repo.lower(), self.branch)
+
+    def is_head(self, head: str) -> bool:
+        """Whether *head*, a full commit id, is still the commit the wait was set on."""
+        return head.lower().startswith(self.sha)
+
+
+def wait_branch(value: str) -> BranchWait | None:
+    """The branch a wait on a branch's head names, or ``None`` for any other wait."""
+    match = _WAIT_ON_BRANCH.fullmatch(value.strip())
+    if match is None:
+        return None
+    owner, repo, branch, sha = match.groups()
+    if not owner.strip(".") or not repo.strip("."):
+        # "." and ".." would walk the API path off the repo.
+        return None
+    return BranchWait(owner, repo, branch, sha.lower())
+
+
+@dataclass(frozen=True)
+class DeployWait:
+    """A wait for the app to run a build that includes *sha*, a merge in *owner*/*repo*.
+
+    *pull_request* is the number of the pull request that merged it, when known; people
+    read the wait by that number, which the ticket lists, rather than by the commit.
+    """
+
+    owner: str
+    repo: str
+    sha: str
+    pull_request: int | None = None
+
+    @property
+    def value(self) -> str:
+        """The ``waiting`` label's text: the merge the board scan checks, then its PR."""
+        merge = f"on a deployed check of {self.owner}/{self.repo}@{self.sha}"
+        return merge if self.pull_request is None else f"{merge} (#{self.pull_request})"
+
+    @property
+    def merge(self) -> str:
+        """The merge as an agent reads it, ``owner/repo@sha``."""
+        return f"{self.owner}/{self.repo}@{self.sha}"
+
+    @property
+    def shown(self) -> str:
+        """The merge as a person reads it: its pull request, else its short commit."""
+        return f"#{self.pull_request}" if self.pull_request is not None else self.sha
+
+
+def wait_deploy(value: str) -> DeployWait | None:
+    """The merge a wait on the app's deploy names, or ``None`` for any other wait."""
+    match = _WAIT_ON_DEPLOY.fullmatch(value.strip())
+    if match is None:
+        return None
+    owner, repo, sha, number = match.groups()
+    if not owner.strip(".") or not repo.strip("."):
+        return None
+    return DeployWait(owner, repo, sha.lower(), int(number) if number else None)
+
+
+def check_wait_value(value: str) -> str:
+    """*value* as a ``waiting`` label stores it, or ``ValueError`` naming the accepted forms.
+
+    A wait that no watch can end, such as free text, is refused rather than stored.
+    """
+    text = value.strip()
+    if (
+        text in ("question", "budget", WAIT_FOR_GO)
+        or wait_ticket_number(text) is not None
+        or wait_branch(text) is not None
+        or wait_deploy(text) is not None
+    ):
+        return text
+    if _HAND_OFF_WAIT.fullmatch(text):
+        return text
+    when, _, _note = text.partition(" ")
+    try:
+        parsed = datetime.fromisoformat(when)
+    except ValueError:
+        parsed = None
+    if parsed is not None and parsed.tzinfo is not None:
+        return text
+    raise ValueError(
+        "A waiting label must say what it waits on. Use one of: " + "; ".join(WAIT_FORMS) + "."
+    )
 
 
 def parse_wait(labels: Sequence[Mapping[str, Any]]) -> tuple[str, float, str] | None:
@@ -173,8 +316,8 @@ def untimed_wait_watched(
 ) -> bool:
     """A role's wait past the first stage that no ISO time can time.
 
-    Such a wait stays quiet for UNTIMED_WAIT_QUIET_SECONDS after the ticket's last genuine
-    activity, then the stall path reminds the role.
+    Such a wait is judged from the ticket's last genuine activity, like an idle card: its
+    first reminder comes once the stage's stall time has passed.
     """
     return (
         stage_id != first_stage_id
@@ -182,6 +325,7 @@ def untimed_wait_watched(
         and assignee_role(labels) in roles
         and any(label.get("key") == WAITING_LABEL for label in labels)
         and parse_wait(labels) is None
+        and not held_for_go(labels)
         and not any(label.get("key") == NEEDS_HUMAN_LABEL for label in labels)
     )
 

@@ -22,15 +22,16 @@ import {
   useIsMutating,
   useMutation,
   useMutationState,
+  useQueries,
   useQuery,
   useQueryClient,
   type MutationKey,
 } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 import { useChangeStatusByItem } from "@/components/pendingChange/changeStatus";
-import { TicketPriorityField } from "@/components/TicketPriority";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PopoverAnchor } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
@@ -44,6 +45,7 @@ import {
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useWorkspaceDraftOwner } from "@/lib/workspaceDraftOwner";
+import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { canReturnFocusTo } from "@/lib/focusReturn";
 import {
   isComposerAltNewlineKey,
@@ -55,6 +57,10 @@ import { isImeCompositionKeyEvent } from "@/lib/ime";
 import {
   commentOnTicket,
   approveTicketSignOff,
+  canEditBoard,
+  getFactorySettings,
+  listTicketEvents,
+  type TicketAsk,
   reassignTicketOwner,
   canManageShares,
   type TicketOwnerChange,
@@ -75,12 +81,21 @@ import { isLastingRefusal } from "@/lib/queryRetry";
 import { ApiError } from "@/lib/sessionsApi";
 import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 import { Link, useNavigate, useSearchParams } from "@/lib/routing";
-import { projectTicketPanelSearch } from "./projectHomeNavigation";
+import { getProject, projectByIdKey } from "@/lib/projectsApi";
+import { projectHomePath, projectTicketPanelSearch } from "./projectHomeNavigation";
+import { useTicketDetailLive } from "./useTicketDetailLive";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
 import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
-import { cancelTicketMutationKey, FactoryTicketCancel } from "./FactoryTicketCancel";
+import { FactoryTicketCancel, FactoryTicketCancelButton } from "./FactoryTicketCancel";
+import {
+  TaskStateMoveLabel,
+  ticketStateMoves,
+  ticketStateMutationKey,
+  useTicketStateMove,
+} from "./ticketStateMoves";
+import { TaskStateIcon, type RowState } from "@/pages/globalTasks/TaskStateIcon";
 import { CopyTicketLinkButton, FactoryRelatedTickets } from "./FactoryRelatedTickets";
 import { RoleMentionTextarea } from "./FactoryRoleMentions";
 import { StageIcon } from "./FactoryStageAppearance";
@@ -90,18 +105,36 @@ import {
   FactoryTicketActivity,
   parseEventPosition,
 } from "./FactoryTicketActivity";
+import { isTicketPriority, TicketPriorityPicker } from "./FactoryTicketPriority";
 import { useInitialUnreadPosition } from "./FactoryTicketUnreadDivider";
-import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
-import { FactoryTaskCost } from "./FactoryTaskCost";
+import {
+  FactoryTicketAttachments,
+  factoryTicketAttachmentsOptions,
+} from "./FactoryTicketAttachments";
+import { BudgetAskSpend, FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
-import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
+import { FactoryTicketDecision, storedQuestionMayBeCut } from "./FactoryTicketDecisionPanel";
+import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
-import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
+import {
+  factoryTicketActivityOptions,
+  getTrustedTicketActivityEvents,
+  useLoadedTicketEvents,
+} from "./useFactoryTicketActivity";
+import type { ActivityData } from "./ticketActivityPages";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import { sourceFromLabels, TaskSourceDetail } from "@/pages/globalTasks/TaskSourceMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import { globalTaskKeys, type Milestone, type TaskHandOff } from "@/lib/globalTasksApi";
+import {
+  getTaskSubtasks,
+  globalTaskKeys,
+  isBoardBookkeeping,
+  type Subtask,
+  type TaskHandOff,
+  taskSubtaskKeys,
+} from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -116,14 +149,16 @@ import {
   ASSIGNEE_LABEL,
   ESCALATES_TO_LABEL,
   HANDED_TO_LABEL,
-  STUCK_LABEL,
   TARGET_DATE_LABEL,
+  TASK_PROJECT_LABEL,
   WAITING_LABEL,
   assigneeIsRole,
   briefForViewer,
   labelWithKindName,
+  latestUpdateMayBeCut,
   personLabel,
   personName,
+  plainBrief,
   slackSource,
   ticketAssignee,
 } from "./factoryTicketLabels";
@@ -136,6 +171,7 @@ import {
 } from "./FactoryTicketInlineEditor";
 import {
   FactoryTicketPullRequests,
+  factoryTicketPullRequestsOptions,
   refreshTicketPullRequests,
   useLoadedTicketPullRequests,
 } from "./FactoryTicketPullRequests";
@@ -175,6 +211,14 @@ interface TicketPanelLayoutProps {
   onClose: () => void;
   /** Set in an agent's chat, which has no board around the panel; see FactoryTicketLayout. */
   backLabel?: string;
+}
+
+/** The Tasks list's icon for a task's detail state, so the detail reads as the row did. */
+function rowStateOfTask(state: TaskState): RowState {
+  if (state === "Waiting on you") return "needs-you";
+  if (state === "Done") return "done";
+  if (state === "Canceled") return "canceled";
+  return state === "To do" ? "to-do" : "in-progress";
 }
 
 export function FactoryTicketPanel(props: ComponentProps<typeof FactoryTicketPanelBody>) {
@@ -267,7 +311,7 @@ function FactoryTicketPanelBody({
       },
     [agent],
   );
-  const openSubtask = (subtask: Milestone) => {
+  const openSubtask = (subtask: AskingTicket) => {
     if (onOpenTicket)
       onOpenTicket({
         projectId: subtask.project_id,
@@ -278,9 +322,11 @@ function FactoryTicketPanelBody({
     else if (subtask.project_id === projectId)
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
+    else
+      navigate(
+        `/projects/${encodeURIComponent(subtask.project_id)}${projectTicketPanelSearch(subtask.ticket_id)}`,
+      );
   };
-  const canOpenSubtask = (subtask: Milestone) =>
-    Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
   const wasPaused = useRef(activityPaused);
@@ -320,21 +366,18 @@ function FactoryTicketPanelBody({
   const labelWrite = useTicketWrite(projectId, ticketId, (changes: TicketEdit) =>
     updateTicket(projectId, ticketId, changes),
   );
+  const priorityWrite = useTicketWrite(projectId, ticketId, (changes: TicketEdit) =>
+    updateTicket(projectId, ticketId, changes),
+  );
   const assigneeWrite = useTicketWrite(projectId, ticketId, (changes: TicketEdit) =>
     updateTicket(projectId, ticketId, changes),
   );
-  // Canceling from a task's State is the requester's cancel, so its comment tells the
-  // workers to stop, and the panel's other stage moves wait for it as for the header's.
-  const cancelFromState = useTicketWrite(
-    projectId,
-    ticketId,
-    (stageId: string) =>
-      updateTicket(projectId, ticketId, {
-        stage_id: stageId,
-        comment: "Canceled by its requester.",
-      }),
-    { mutationKey: cancelTicketMutationKey(projectId, ticketId) },
-  );
+  // A task's State and its header's Cancel write through one move, so the panel's other stage
+  // moves wait for it, and a cancel from either place is worded the same.
+  const stateMove = useTicketStateMove(projectId, ticketId);
+  const [stateCancelOpen, setStateCancelOpen] = useState(false);
+  // Choosing Canceled hands focus to its confirm, rather than back to the picker's trigger.
+  const stateCancelHandOff = useRef(false);
   const answer = useTicketWrite(projectId, ticketId, (text: string) =>
     commentOnTicket(projectId, ticketId, text),
   );
@@ -371,12 +414,14 @@ function FactoryTicketPanelBody({
   const leadId = identities.data?.data.find((role) => role.is_lead)?.active_session_id ?? null;
   const leadSessionId = useSessionReadable(leadId) ? leadId : null;
   const { setEditing, setTitle, setDescription, changeStage } = editor;
-  // A cancel in flight is a stage move too, so the other ways to move the ticket wait for it.
-  const canceling =
-    useIsMutating({ mutationKey: cancelTicketMutationKey(projectId, ticketId) }) > 0;
-  const writePending = editor.writePending || canceling;
+  // A state move in flight is a stage move too, so the other ways to move the ticket wait for it.
+  const stateMoving =
+    useIsMutating({ mutationKey: ticketStateMutationKey(projectId, ticketId) }) > 0;
+  const writePending = editor.writePending || stateMoving;
   const removalRevision = useRef(0);
   const ticketKey = `${projectId}:${ticketId}`;
+  const [opening, setOpening] = useState(() => ({ key: ticketKey, at: Date.now() }));
+  if (opening.key !== ticketKey) setOpening({ key: ticketKey, at: Date.now() });
   const [removedKey, setRemovedKey] = useState<string | null>(null);
   const unavailable = removedKey === ticketKey;
   useEffect(() => {
@@ -402,6 +447,39 @@ function FactoryTicketPanelBody({
     ...factoryTicketQuery(client, projectId, ticketId),
     enabled: !unavailable,
   });
+  useEffect(() => {
+    if (!ticketId || !ticketQuery.isPending || unavailable) return;
+    // Sections that join a prefetch inherit its retry, so the options carry it: only
+    // transient errors retry, and a denied ticket costs one attempt per read.
+    void client.prefetchInfiniteQuery(factoryTicketAttachmentsOptions(projectId, ticketId));
+    void client.prefetchInfiniteQuery(factoryTicketPullRequestsOptions(projectId, ticketId));
+  }, [client, projectId, ticketId, ticketQuery.isPending, unavailable]);
+  const info = useServerInfo();
+  const activityTarget = parseEventPosition(search.get("event"));
+  const loadsOlder = info !== "loading" && info.factory_ticket_events_newest_first === true;
+  const incremental = info !== "loading" && info.ticket_activity_push === true;
+  const activityReady = info !== "loading" && !activityPaused && activityTarget === null;
+  useTicketDetailLive(
+    projectId,
+    ticketId,
+    ticketQuery.data?.last_position,
+    incremental && !unavailable,
+  );
+  useEffect(() => {
+    if (!ticketId || !ticketQuery.isPending || unavailable || !activityReady) return;
+    void client.prefetchInfiniteQuery(
+      factoryTicketActivityOptions(client, projectId, ticketId, loadsOlder, incremental),
+    );
+  }, [
+    client,
+    projectId,
+    ticketId,
+    ticketQuery.isPending,
+    unavailable,
+    activityReady,
+    loadsOlder,
+    incremental,
+  ]);
   const updateDescriptionMedia = (update: (current: string) => string) =>
     ticketQuery.data && editor.change(ticketQuery.data, "description", update);
   const descriptionMedia = useFactoryTicketMedia(
@@ -460,48 +538,38 @@ function FactoryTicketPanelBody({
   const stage = stages.find((candidate) => candidate.id === ticket.stage_id);
   // Reopen moves a finished ticket to the first active stage, where tickets start.
   const reopenTo = activeStages(stages)[0];
-  // A task's requester can end a task they filed; the board's cancelled stage is where it goes.
-  const cancelStage =
-    canEdit && viewerId !== null && ticket.requested_by === viewerId && !isEndStage(stages, stage)
-      ? endStages(stages).find((candidate) => candidate.outcome === "cancelled")
-      : undefined;
   const outcome = stageOutcome(stages, stage);
   // A server without outcomes ends tickets in its last stage, which reads as finished too.
+  // Without the Tasks list's row, the board's first stage is where an unpicked task waits, so
+  // it reads To do there rather than the stage-only default of In progress.
   const ticketState = taskState(
     ticket,
     outcome === "done" && stage ? { ...stage, is_complete: true } : stage,
     viewerId,
     undefined,
-    undefined,
-    ticket.labels.some((label) => label.key === STUCK_LABEL),
+    stage !== undefined && stage.id === reopenTo?.id ? false : undefined,
   );
   // The Tasks list knows more (whether it started, whether it's asked), but the ticket's own
   // stage wins once it's finished or reopened and the list hasn't caught up.
   const listedFinished = listedState === "Done" || listedState === "Canceled";
   const shownState =
     listedState === undefined || outcome !== null || listedFinished ? ticketState : listedState;
-  const finishOptions = [
-    {
-      label: "Done",
-      stage:
-        outcome === "done"
-          ? undefined
-          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "done"),
-    },
-    {
-      label: "Canceled",
-      // Only the requester cancels a task, as from its header.
-      stage:
-        outcome === "cancelled" || viewerId === null || ticket.requested_by !== viewerId
-          ? undefined
-          : endStages(stages).find((candidate) => stageOutcome(stages, candidate) === "cancelled"),
-    },
-  ].flatMap((option) => (option.stage ? [{ label: option.label, stageId: option.stage.id }] : []));
-  const stateReopenTo = outcome !== null ? reopenTo : undefined;
+  // The same moves the Tasks row's menu lists, so the State picker and the row always agree.
+  const stateMoves = ticketStateMoves(
+    { stageId: ticket.stage_id, requestedBy: ticket.requested_by },
+    stages,
+    viewerId,
+    canEdit,
+  );
+  const cancelMove = stateMoves.find((move) => move.kind === "cancel");
+  const cancelStage = stages.find((candidate) => candidate.id === cancelMove?.stageId);
+  const reopenMove = stateMoves.find((move) => move.kind === "reopen");
   function moveFromState(stageId: string) {
-    if (finishOptions.some((option) => option.label === "Canceled" && option.stageId === stageId))
-      cancelFromState.mutate(stageId);
-    else changeStage.mutate(stageId);
+    const move = stateMoves.find((candidate) => candidate.stageId === stageId);
+    if (move?.kind === "cancel") {
+      stateCancelHandOff.current = true;
+      setStateCancelOpen(true);
+    } else stateMove.mutate({ stageId });
   }
   const { title, description } = editor.fields(ticket);
   const titleError = editor.error("title");
@@ -521,6 +589,8 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
+  // The server's source object when it sends one; a ticket's labels record it otherwise.
+  const source = ticket.source ?? sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -536,22 +606,31 @@ function FactoryTicketPanelBody({
         label.key === WAITING_LABEL && label.value.trim() === `on ${handedTo}, which does it`,
     ),
   );
-  // These show as their own rows, and an agent's bookkeeping isn't the person's to read; the
-  // label editor still edits them.
+  // A task realized through a project names it by its id; the Project row shows its name.
+  const taskProjectId = ticket.labels
+    .find((label) => label.key === TASK_PROJECT_LABEL)
+    ?.value?.trim()
+    .toLowerCase();
+  const taskProjectRef =
+    taskProjectId && /^[0-9a-f]{32}$/.test(taskProjectId) ? taskProjectId : null;
+  // These show as their own rows, and an agent's bookkeeping isn't the person's to read, as on
+  // the cards; the recorded-wait line says what a wait is for. The label editor still edits them.
   const rowLabels = ticket.labels
     .filter(
       (label) =>
         label.key !== ASSIGNEE_LABEL &&
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
         !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
-        !((agent || handedTo) && AGENT_BOOKKEEPING_LABELS.has(label.key)) &&
-        !(handOffWait && label.key === WAITING_LABEL),
+        !AGENT_BOOKKEEPING_LABELS.has(label.key) &&
+        label.key !== WAITING_LABEL &&
+        !(taskProjectRef && label.key === TASK_PROJECT_LABEL),
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
     <FactoryTicketAttachments
       projectId={projectId}
       ticketId={ticketId}
+      openedAt={opening.at}
       canEdit={canEdit}
       level={permissionLevel}
       {...(agent && { title: "Files it made", emptyText: "No files yet." })}
@@ -566,39 +645,73 @@ function FactoryTicketPanelBody({
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">State</dt>
               <dd data-testid="factory-ticket-task-state" className="flex min-w-0 items-center">
-                {canEdit && (finishOptions.length > 0 || stateReopenTo !== undefined) ? (
-                  // The person's only moves are to finish it or reopen it; the board's stages
-                  // are the agent's own workflow, so they never list here.
-                  <Select
-                    value={ticket.stage_id}
-                    disabled={writePending}
-                    onValueChange={moveFromState}
+                {canEdit && stateMoves.length > 0 ? (
+                  // The person's only moves are to finish it, cancel it or reopen it; the board's
+                  // stages are the agent's own workflow, so they never list here.
+                  <FactoryTicketCancel
+                    projectId={projectId}
+                    ticketId={ticketId}
+                    cancelStageId={cancelStage?.id ?? null}
+                    open={stateCancelOpen}
+                    onOpenChange={setStateCancelOpen}
                   >
-                    <SelectTrigger aria-label="State" size="sm" className="min-w-0 flex-1">
-                      <SelectValue>
-                        <span className="truncate">{shownState}</span>
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent position="popper" side="bottom" align="start">
-                      {finishOptions.length > 0 && (
-                        <SelectGroup>
-                          <SelectLabel>Finish as</SelectLabel>
-                          {finishOptions.map((option) => (
-                            <SelectItem key={option.stageId} value={option.stageId}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      )}
-                      {stateReopenTo !== undefined && (
-                        <SelectGroup>
-                          <SelectItem value={stateReopenTo.id}>Reopen</SelectItem>
-                        </SelectGroup>
-                      )}
-                    </SelectContent>
-                  </Select>
+                    <PopoverAnchor asChild>
+                      <span className="flex min-w-0 flex-1">
+                        <Select
+                          value={ticket.stage_id}
+                          disabled={writePending}
+                          onValueChange={moveFromState}
+                        >
+                          <SelectTrigger aria-label="State" size="sm" className="min-w-0 flex-1">
+                            <SelectValue>
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <TaskStateIcon state={rowStateOfTask(shownState)} />
+                                <span className="truncate">{shownState}</span>
+                              </span>
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectContent
+                            position="popper"
+                            side="bottom"
+                            align="start"
+                            onCloseAutoFocus={(event) => {
+                              if (!stateCancelHandOff.current) return;
+                              stateCancelHandOff.current = false;
+                              event.preventDefault();
+                            }}
+                          >
+                            {stateMoves.some((move) => move.kind !== "reopen") && (
+                              <SelectGroup>
+                                <SelectLabel>Finish as</SelectLabel>
+                                {stateMoves
+                                  .filter((move) => move.kind !== "reopen")
+                                  .map((move) => (
+                                    <SelectItem key={move.kind} value={move.stageId}>
+                                      <TaskStateMoveLabel
+                                        kind={move.kind}
+                                        name={move.kind === "done" ? "Done" : "Canceled"}
+                                      />
+                                    </SelectItem>
+                                  ))}
+                              </SelectGroup>
+                            )}
+                            {reopenMove !== undefined && (
+                              <SelectGroup>
+                                <SelectItem value={reopenMove.stageId}>
+                                  <TaskStateMoveLabel kind="reopen" name="Reopen" />
+                                </SelectItem>
+                              </SelectGroup>
+                            )}
+                          </SelectContent>
+                        </Select>
+                      </span>
+                    </PopoverAnchor>
+                  </FactoryTicketCancel>
                 ) : (
-                  shownState
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <TaskStateIcon state={rowStateOfTask(shownState)} />
+                    <span className="truncate">{shownState}</span>
+                  </span>
                 )}
               </dd>
             </div>
@@ -667,16 +780,24 @@ function FactoryTicketPanelBody({
               </dd>
             </div>
           )}
-          <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
-            <dt className="text-muted-foreground">Priority</dt>
-            <dd data-testid="factory-ticket-priority" className="min-w-0">
-              <TicketPriorityField
-                projectId={projectId}
-                ticket={ticket}
-                level={permissionLevel ?? (canEdit ? LEVEL_EDIT : LEVEL_READ)}
-              />
-            </dd>
-          </div>
+          {isTicketPriority(ticket.priority) && (
+            <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+              <dt className="sr-only group-data-[columns=2]/ticket:not-sr-only group-data-[columns=2]/ticket:text-muted-foreground">
+                Priority
+              </dt>
+              <dd className="min-w-0">
+                <TicketPriorityPicker
+                  key={ticketKey}
+                  ticketId={ticketId}
+                  priority={ticket.priority}
+                  canEdit={canEdit}
+                  manager={canManageShares(permissionLevel ?? (canEdit ? LEVEL_EDIT : LEVEL_READ))}
+                  active={!activityPaused}
+                  write={priorityWrite}
+                />
+              </dd>
+            </div>
+          )}
           {typeof ticket.completed_at === "number" && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
               <dt className="text-muted-foreground">Finished</dt>
@@ -727,6 +848,9 @@ function FactoryTicketPanelBody({
                 )}
               </dd>
             </div>
+          )}
+          {taskProjectRef && (
+            <TaskProjectRow projectId={taskProjectRef} boardId={projectId} ticketId={ticketId} />
           )}
           {ticket.escalation && escalationPerson && !isViewerOnTask(escalationPerson) && (
             <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
@@ -814,6 +938,7 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
+          {source && <TaskSourceDetail source={source} viewerId={viewerId} />}
           {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
           {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
@@ -859,13 +984,13 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           canEdit={canEdit}
           onOpen={openSubtask}
-          canOpen={canOpenSubtask}
         />
       </div>
       <div className="w-full empty:hidden">
         <FactoryTicketPullRequests
           projectId={projectId}
           ticketId={ticketId}
+          openedAt={opening.at}
           attachment={
             canEdit
               ? {
@@ -891,6 +1016,7 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           relatedIds={ticket.related_ids ?? NO_RELATED}
           stages={stages}
+          onOpen={openSubtask}
         />
       </div>
     </>
@@ -909,6 +1035,7 @@ function FactoryTicketPanelBody({
           commentBox.current?.focus({ preventScroll: true });
         }}
         askText={fullAskText}
+        afterQuestion={<BudgetAskSpend projectId={projectId} labels={ticket.labels} />}
         onShowAsk={(position) => {
           // The timeline seeks to, scrolls to and highlights the linked entry, and
           // scrolls again on each request, even when that entry was already linked.
@@ -927,6 +1054,18 @@ function FactoryTicketPanelBody({
         {pendingSignOffs}
       </FactoryTicketDecision>
     ) : null;
+  // The board's own bookkeeping, such as "Updated the ticket", says nothing about the work. An
+  // agent's chat never shows stages, so any move is bookkeeping there, even before stages load.
+  const latestUpdate =
+    ticket.latest_update &&
+    !isBoardBookkeeping(ticket.latest_update, stage?.name) &&
+    !(agent && ticket.latest_update.trim().startsWith("Moved to ")) &&
+    plainBrief(
+      briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+        address: ticket.ask != null,
+      }),
+      { cut: latestUpdateMayBeCut(ticket.latest_update) },
+    );
   return (
     <FactoryTicketLayout
       title={ticket.title}
@@ -965,15 +1104,25 @@ function FactoryTicketPanelBody({
             onStart={(field) => editor.start(ticket, field)}
             onCancel={() => editor.cancel("title")}
           />
-          {agent && ticket.latest_update && (
-            <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
-                address: ticket.ask != null,
-              })}
+          {agent && latestUpdate && (
+            <p
+              data-testid="factory-ticket-latest-update"
+              className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground"
+              title={latestUpdate}
+            >
+              {latestUpdate}
             </p>
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">
             {ticket.ask?.reason === "question" && renderAsk()}
+            {!ticket.ask && (
+              <SubtaskAskDecision
+                projectId={projectId}
+                ticketId={ticketId}
+                viewerId={viewerId}
+                onOpen={openSubtask}
+              />
+            )}
             <FactoryTicketSignOffs
               key={`${projectId}:${ticketId}:${viewerId}`}
               projectId={projectId}
@@ -995,10 +1144,10 @@ function FactoryTicketPanelBody({
       actions={
         <>
           {cancelStage && (
-            <FactoryTicketCancel
+            <FactoryTicketCancelButton
               projectId={projectId}
               ticketId={ticketId}
-              cancelStage={cancelStage}
+              cancelStageId={cancelStage.id}
               disabled={writePending}
             />
           )}
@@ -1069,8 +1218,11 @@ function FactoryTicketPanelBody({
               }
             }}
           />
-          {/* A hand-off's wait is on the agent its Handed to row names. */}
-          {!handOffWait && <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />}
+          {/* A hand-off's wait is on the agent its Handed to row names, and a task's State
+              that already says Waiting on you needn't say it waits a second time. */}
+          {!handOffWait && !(agent && shownState === "Waiting on you") && (
+            <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />
+          )}
           {isEndStage(stages, stage) && (
             <FactoryTicketFinalResult
               projectId={projectId}
@@ -1084,8 +1236,8 @@ function FactoryTicketPanelBody({
           {changeStage.isError && !isSupersededWrite(changeStage.error) && (
             <WriteError error={changeStage.error} />
           )}
-          {cancelFromState.isError && !isSupersededWrite(cancelFromState.error) && (
-            <WriteError error={cancelFromState.error} />
+          {stateMove.isError && !isSupersededWrite(stateMove.error) && (
+            <WriteError error={stateMove.error} />
           )}
           {!twoColumns && !agent && (
             <div ref={placeAttachments} className="w-full has-[>div:empty]:hidden" />
@@ -1094,6 +1246,7 @@ function FactoryTicketPanelBody({
             <TicketActivity
               projectId={projectId}
               ticketId={ticketId}
+              openedAt={opening.at}
               lastPosition={ticket.last_position}
               paused={activityPaused}
               viewerId={viewerId}
@@ -1143,6 +1296,141 @@ function AgentTaskSessionsLink({
     >
       Sessions <span className="text-xs">(Managers)</span>
     </Link>
+  );
+}
+
+/** A ticket whose question a task's panel shows: a sub-task, or the one down its hand-off. */
+type AskingTicket = Pick<Subtask, "project_id" | "ticket_id" | "number" | "title">;
+
+/**
+ * A sub-task's open question for the viewer, shown in its parent's panel while the parent
+ * asks nothing itself, so it isn't left in a cut-off row preview where a Reply would answer
+ * the parent. With several, the first in the task's order shows, as in the Tasks list. A
+ * question asked down the task's hand-off, on another agent's board, comes after them.
+ */
+function SubtaskAskDecision({
+  projectId,
+  ticketId,
+  viewerId,
+  ...rest
+}: {
+  projectId: string;
+  ticketId: string;
+  viewerId: string | null;
+  onOpen: (subtask: AskingTicket) => void;
+}) {
+  const client = useQueryClient();
+  // The Sub-tasks section reads the same list, so this adds no request.
+  const subtasks = useQuery({
+    queryKey: taskSubtaskKeys.task(projectId, ticketId),
+    queryFn: ({ signal }) => getTaskSubtasks(projectId, ticketId, signal),
+  });
+  // `needs_you` also covers sign-offs and asks the viewer may act on for others, so each
+  // candidate's own ask decides, in order.
+  const handOff = subtasks.data?.hand_off_ask;
+  const candidates: { asking: AskingTicket; askedOn: string }[] = [
+    ...(subtasks.data?.data ?? [])
+      .filter((subtask) => subtask.needs_you && !subtask.hidden)
+      .map((subtask) => ({
+        asking: subtask,
+        askedOn: `On sub-task ${subtask.number ? `T-${subtask.number} ` : ""}${subtask.title ?? ""}`,
+      })),
+    ...(handOff
+      ? [
+          {
+            asking: handOff,
+            askedOn: `On ${handOff.number ? `T-${handOff.number} in ` : ""}${handOff.project_name}: ${handOff.title}`,
+          },
+        ]
+      : []),
+  ];
+  const tickets = useQueries({
+    queries: candidates.map(({ asking }) =>
+      factoryTicketQuery(client, asking.project_id, asking.ticket_id),
+    ),
+  });
+  const index = tickets.findIndex(({ data }) => {
+    const ask = data?.ask;
+    return ask?.reason === "question" && askNeedsViewer(ask, viewerId);
+  });
+  const candidate = candidates[index];
+  const ask = tickets[index]?.data?.ask;
+  if (!candidate || !ask) return null;
+  return (
+    <SubtaskAsk
+      key={`${candidate.asking.project_id}:${candidate.asking.ticket_id}`}
+      subtask={candidate.asking}
+      askedOn={candidate.askedOn}
+      ask={ask}
+      viewerId={viewerId}
+      {...rest}
+    />
+  );
+}
+
+function SubtaskAsk({
+  subtask,
+  askedOn,
+  ask,
+  viewerId,
+  onOpen,
+}: {
+  subtask: AskingTicket;
+  askedOn: string;
+  ask: TicketAsk;
+  viewerId: string | null;
+  onOpen: (subtask: AskingTicket) => void;
+}) {
+  const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
+  // Answering is a comment on the sub-task's board, which needs Editor there.
+  const settings = useQuery({
+    queryKey: factoryKeys.settings(subProjectId),
+    queryFn: () => getFactorySettings(subProjectId),
+  });
+  const identities = useFactoryIdentities(subProjectId);
+  const loadedEvents = useLoadedTicketEvents(subProjectId, subTicketId);
+  const position = typeof ask.position === "number" ? ask.position : null;
+  const loadedText = position !== null ? askCommentText(loadedEvents, position) : null;
+  // An older ask at the old stored limit may be cut; its raising comment, just before the ask,
+  // has the rest, and the sub-task's timeline isn't loaded here.
+  const cut = storedQuestionMayBeCut(ask.question);
+  const askComment = useQuery({
+    queryKey: [...factoryKeys.ticket(subProjectId, subTicketId), "ask-comment", position],
+    queryFn: () =>
+      listTicketEvents(
+        subProjectId,
+        subTicketId,
+        null,
+        false,
+        Math.max(0, (position ?? 0) - 2),
+        (position ?? 0) + 1,
+      ),
+    enabled: cut && position !== null && loadedText === null,
+  });
+  const answer = useTicketWrite(subProjectId, subTicketId, (text: string) =>
+    commentOnTicket(subProjectId, subTicketId, text),
+  );
+  // Until the access is known, its answer controls would flash the wrong way.
+  if (!settings.data) return null;
+  const open = () => onOpen(subtask);
+  return (
+    <FactoryTicketDecision
+      ask={ask}
+      viewerId={viewerId}
+      identities={identities.data}
+      canAnswer={canEditBoard(settings.data.permission_level ?? 0)}
+      answer={answer}
+      // A reply in the viewer's own words belongs on the sub-task, in its comment box.
+      onReply={open}
+      askText={
+        loadedText ??
+        (position !== null && askComment.data
+          ? askCommentText(askComment.data.data, position)
+          : null)
+      }
+      onShowAsk={open && (() => open())}
+      askedOn={askedOn}
+    />
   );
 }
 
@@ -1478,6 +1766,7 @@ function useTicketEditor(projectId: string, ticketId: string, active: boolean) {
 function TicketActivity({
   projectId,
   ticketId,
+  openedAt,
   lastPosition,
   paused,
   viewerId,
@@ -1486,6 +1775,7 @@ function TicketActivity({
 }: {
   projectId: string;
   ticketId: string;
+  openedAt: number;
   lastPosition: number;
   paused: boolean;
   viewerId: string | null;
@@ -1497,6 +1787,7 @@ function TicketActivity({
     <FactoryTicketActivity
       projectId={projectId}
       ticketId={ticketId}
+      openedAt={openedAt}
       lastPosition={lastPosition}
       firstUnreadPosition={firstUnreadPosition}
       viewerId={viewerId}
@@ -1534,20 +1825,38 @@ function TicketComment({
   // made twice.
   const mutationKey = [...factoryKeys.ticket(projectId, ticketId), "comment"];
   const posting = useIsMutating({ mutationKey }) > 0;
-  const comment = useTicketWrite(
-    projectId,
-    ticketId,
-    ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
+  const comment = useMutation({
+    mutationKey,
+    mutationFn: ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
       commentOnTicket(projectId, ticketId, sent.trim()),
-    {
-      mutationKey,
-      onDone: ({ sent, sender }) => {
-        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
-        // Still in the box, someone may write another, so it rests only once they've left.
-        if (!form.current?.contains(document.activeElement)) setOpened(false);
-      },
+    onSuccess: async ({ ticket }, { sent, sender }) => {
+      const queryKey = factoryKeys.ticket(projectId, ticketId);
+      // The response has the detail GET's fields; an older in-flight read must not replace it.
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      const applied = queryClient.setQueryData<Ticket>(queryKey, (current) =>
+        !current || current.last_position > ticket.last_position ? current : ticket,
+      );
+      // Activity may still be ahead even after a catch-up read exhausted its retries.
+      const activityAhead =
+        applied !== undefined &&
+        queryClient
+          .getQueriesData<ActivityData>({ queryKey: [...queryKey, "events"] })
+          .some(([, data]) =>
+            getTrustedTicketActivityEvents(data).some(
+              (event) => event.position > applied.last_position,
+            ),
+          );
+      if (applied === undefined || activityAhead)
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      // A comment can also settle labels, so read all new events to preserve contiguous history.
+      void queryClient.invalidateQueries({ queryKey: [...queryKey, "events"] });
+      // Board pages add viewer-specific status and filter membership absent from the response.
+      void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) });
+      clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
+      // Still in the box, someone may write another, so it rests only once they've left.
+      if (!form.current?.contains(document.activeElement)) setOpened(false);
     },
-  );
+  });
   function post(event: FormEvent) {
     event.preventDefault();
     // Keyboard submits can arrive while the button is disabled.
@@ -1632,11 +1941,49 @@ function TicketComment({
   );
 }
 
+/** A task's label names its project by id; the row shows the project's name, linking to it. */
+function TaskProjectRow({
+  projectId,
+  boardId,
+  ticketId,
+}: {
+  projectId: string;
+  boardId: string;
+  ticketId: string;
+}) {
+  const project = useQuery({
+    queryKey: projectByIdKey(projectId),
+    queryFn: ({ signal }) => getProject(projectId, signal),
+    // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
+    retry: false,
+  });
+  // A project the viewer can't open has no name to show, and its id says nothing. As on the
+  // Tasks list, the project must name this task back, so a label pointed elsewhere links nowhere.
+  const linked = (project.data?.config as Record<string, unknown> | undefined)?.omni_task as
+    { board?: unknown; ticket_id?: unknown } | undefined;
+  if (!project.data || linked?.board !== boardId || linked?.ticket_id !== ticketId) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-2 group-data-[columns=2]/ticket:contents">
+      <dt className="text-muted-foreground">Project</dt>
+      <dd className="min-w-0 break-words">
+        <Link
+          data-testid="factory-ticket-task-project"
+          to={projectHomePath(project.data.name, project.data.id)}
+          className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+        >
+          {project.data.name}
+        </Link>
+      </dd>
+    </div>
+  );
+}
+
 /** How far the agent a task was handed to has got with it, as the detail's Handed to row says. */
 function handOffProgress(handOff: TaskHandOff | null | undefined): string | null {
   if (!handOff) return null;
   if (handOff.their_task) return `filed as its ${handOff.their_task}`;
-  if (handOff.acknowledged) return "acknowledged";
+  // An answer naming no task of its own says nothing a person can follow up on.
+  if (handOff.acknowledged) return null;
   if (handOff.started === true) return "started";
   if (handOff.started === false) return "not started yet";
   return null;
