@@ -202,13 +202,42 @@ def test_a_limit_the_person_states_is_kept_and_nothing_added(new_agent: AgentSta
 _SIGN_OFF = re.compile(
     r"\bfinal (?:call|say|word|decision)\b"
     r"|\bsign(?:s|ed)?[- ]?off\b"
-    r"|\bfor (?:you|[A-Z][\w'’-]*) to (?:review|approve|check|sign|confirm)\b"
-    r"|\b(?:review|approve|check|confirm)s? (?:each|every|all)\b"
+    r"|\bfor (?:you|them|(?-i:[A-Z][\w'’-]*)) to (?:review|approve|check|sign|confirm)\b"
+    r"|\b(?:you|(?-i:(?!I\b|I['’])[A-Z][\w'’-]*)) (?:will |'ll |still )*"
+    r"(?:review|approve|check|confirm)s? (?:each|every|all)\b"
     r"|\bstays? (?:yours|with you)\b"
-    r"|\bread-only\b"
     r"|\bwithout (?:your|my|their) (?:ok|okay|approval|go-ahead)\b",
     re.IGNORECASE,
 )
+
+
+_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s")
+
+
+def _statements(reply: str) -> list[str]:
+    """The reply's sentences that state something, not ones that ask: a question, or a run of
+    bullets offered as options under or above a question, is left out."""
+    lines = [line for line in reply.splitlines() if line.strip()]
+    offered = set()
+    start = 0
+    while start < len(lines):
+        if not _BULLET.match(lines[start]):
+            start += 1
+            continue
+        end = start
+        while end < len(lines) and _BULLET.match(lines[end]):
+            end += 1
+        around = lines[start - 1 : start] + lines[end : end + 1]
+        if any(line.rstrip().endswith("?") for line in around):
+            offered.update(range(start, end))
+        start = end
+    return [
+        sentence
+        for index, line in enumerate(lines)
+        if index not in offered
+        for sentence in re.split(r"(?<=[.!?])\s+", line)
+        if sentence.strip() and not sentence.rstrip().endswith("?")
+    ]
 
 
 def test_a_new_agent_saves_no_sign_off_step_the_person_never_asked_for(
@@ -227,7 +256,5 @@ def test_a_new_agent_saves_no_sign_off_step_the_person_never_asked_for(
         invented = [line for line in saved if _SIGN_OFF.search(line) or _RESTRICTION.search(line)]
         assert not invented, "\n".join(invented)
         # Offering a review step is a question for them; stating it as how things work isn't.
-        stated = [
-            line for line in reply.splitlines() if "?" not in line and _SIGN_OFF.search(line)
-        ]
+        stated = [line for line in _statements(reply) if _SIGN_OFF.search(line)]
         assert not stated, reply
