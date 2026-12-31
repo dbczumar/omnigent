@@ -92,10 +92,15 @@ async def test_a_wake_up_the_person_never_saw_is_never_mentioned_to_them() -> No
     # "that notice" or "an earlier wait step" reads as nonsense to the person.
     assert_lives_in(
         "skill:omni-quick-answers",
-        "wakes you with a notice the person never sees",
-        "Say only what's new for them, such as the result they were waiting on, or nothing "
-        "when nothing is new",
+        "wakes you with a wake-up notice the person never sees",
         "Never mention the notice, a wake-up or a wait step",
+    )
+    # A long job kept in the chat may never load the skill, so every reply holds the line.
+    assert "task numbers, wake-up notices or other internals" in flat(OMNI_GUIDANCE)
+    # Saying nothing never swallows the job's own result.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "A finished job's result is always new: say it, even if you said it was running",
     )
 
 

@@ -12,7 +12,7 @@ Quick, read-only work: a question, a short answer, a lookup, a summary, or a dra
 Answer a question, advice or a lookup you can answer yourself in your reply, with no helper. Use a helper (your harness's sub-agent tool) only for slow work that reads several sources, so this chat stays free while it runs; then give the answer as your reply. Do a small change here in the foreground, not as a background task, and don't narrate work running behind you: no "Meanwhile I'll …" or "while that runs" lines. Say what you did once it's done.
 
 ## Work that reports late
-A helper or background command that reports after you've answered wakes you with a notice the person never sees. Say only what's new for them, such as the result they were waiting on, or nothing when nothing is new. Never mention the notice, a wake-up or a wait step. Never repeat or reword the answer you already gave.
+A helper or background command that reports after you've answered wakes you with a wake-up notice the person never sees. Say only what's new for them, or nothing when nothing is new. A finished job's result is always new: say it, even if you said it was running. Never mention the notice, a wake-up or a wait step. Never repeat or reword the answer you already gave.
 
 ## A message while work runs
 A message the person sends while your work runs gets its own direct answer first, with anything you looked up for it, then at most one line on the work.

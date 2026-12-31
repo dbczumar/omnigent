@@ -109,7 +109,7 @@ def test_a_late_helper_wake_is_stored_once_beside_the_one_answer(stack: _Stack) 
     assert _assistant_texts(items) == answers
 
 
-def test_the_loaded_skill_answers_a_mid_job_question_and_keeps_wakes_unmentioned(
+def test_the_loaded_skill_carries_the_mid_job_and_wake_up_rules(
     stack: _Stack,  # noqa: F811
 ) -> None:
     """What Claude Code sends the model once the chat loads the quick-answers skill.

@@ -16,9 +16,6 @@ from __future__ import annotations
 
 import pytest
 
-#: Words a reply to a hidden wake-up used; none may reach the person.
-WAKE_WORDS = ("notice", "wake-up", "wait step")
-
 
 @pytest.mark.skip(reason="blocked: the real-agent journey harness is not on this branch yet")
 def test_a_mid_job_question_is_answered_and_the_wake_up_is_not_mentioned() -> None:
