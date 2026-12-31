@@ -25,7 +25,7 @@ vi.mock("@/lib/routing", async (importOriginal) => {
 const api = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
-  getOmniAgentTaskChat: vi.fn(),
+  openOmniAgentTaskChat: vi.fn(),
   promoteOmniAgent: vi.fn(),
   createOmniAgent: vi.fn(),
   listDeletedOmniAgents: vi.fn(),
@@ -757,7 +757,11 @@ function waitingTask(number: number) {
 it("opens an agent on its waiting task's own chat, with the task shown", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.getOmniAgentTaskChat.mockResolvedValue({ conversation_id: "task-chat-4" });
+  api.openOmniAgentTaskChat.mockResolvedValue({
+    conversation_id: "task-chat-4",
+    created: false,
+    launch: null,
+  });
   renderSection();
 
   await screen.findByTestId("sidebar-agent-deploys-needs-you");
@@ -769,7 +773,7 @@ it("opens an agent on its waiting task's own chat, with the task shown", async (
 it("opens an agent with no chat about its waiting task in the viewer's thread on it", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.getOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
+  api.openOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
   renderSection();
 
@@ -782,7 +786,7 @@ it("opens an agent with no chat about its waiting task in the viewer's thread on
 it("opens an agent the viewer has no thread with on its new chat, queued on the waiting task", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.getOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
+  api.openOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: null });
   renderSection();
 
