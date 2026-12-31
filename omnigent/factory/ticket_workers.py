@@ -335,21 +335,16 @@ def _recording_chat(
     return None
 
 
-def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str | None:
-    """The mode of the session that recorded *ticket*, which its worker runs no looser than.
-
-    ``None`` when no session recorded it, as for a task filed from the Tasks page. A session
-    whose mode can't be read, and a standing job's run, count as ones that ask.
-    """
+def _standing_job_or_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> tuple[bool, Conversation | None]:
+    """Whether a standing job's run filed *ticket*, else the session that recorded it."""
     from omnigent.omni_agents.automations import SOURCE_TICKET_LABEL_KEY
-    from omnigent.server.scheduled.harness_settings import source_permission_mode
     from omnigent.stores.conversation_store import (
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
         SCHEDULED_TASK_RUN_LABEL_KEY,
     )
 
-    # A standing job runs with no one watching, so what it files asks before it changes
-    # anything: "check my PRs" never pushes, comments or merges on its own.
     source = next(
         (
             label.get("value")
@@ -359,15 +354,37 @@ def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> s
         None,
     )
     if isinstance(source, str) and source.startswith("via "):
-        return "default"
+        return True, None
     chat = _recording_chat(factory, project, ticket, placed=False)
-    if chat is None:
-        return None
-    if (
+    if chat is not None and (
         SCHEDULED_TASK_RUN_LABEL_KEY in chat.labels
         or SCHEDULED_TASK_ORIGIN_LABEL_KEY in chat.labels
     ):
+        return True, None
+    return False, chat
+
+
+def filed_by_standing_job(factory: FactoryRuntime, project: Project, ticket: Ticket) -> bool:
+    """Whether a standing job's run, which no one watches, filed *ticket*."""
+    return _standing_job_or_chat(factory, project, ticket)[0]
+
+
+def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str | None:
+    """The mode of the session that recorded *ticket*, which its worker runs no looser than.
+
+    ``None`` when no session recorded it, as for a task filed from the Tasks page. A session
+    whose mode can't be read, and a standing job's run, count as ones that ask.
+    """
+    from omnigent.server.scheduled.harness_settings import source_permission_mode
+
+    standing_job, chat = _standing_job_or_chat(factory, project, ticket)
+    # A standing job runs with no one watching, so what it files asks before it changes
+    # anything: "check my PRs" never pushes, comments or merges on its own. Its reads
+    # don't ask: see omnigent.factory.worker_reads.
+    if standing_job:
         return "default"
+    if chat is None:
+        return None
     mode = source_permission_mode(chat)
     return "default" if mode in (None, "custom") else mode
 

@@ -431,6 +431,60 @@ it("picks a model in one click and an effort from the model's flyout", async () 
   expect(setModel).toHaveBeenCalledTimes(1);
 });
 
+it("keeps naming the running model when the terminal refuses a switch", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionModelOverride: "opus",
+    sessionReasoningEffort: "high",
+  });
+  // The server is the edge: it refuses the switch and keeps the model the pane runs.
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "PATCH" && url.includes("/v1/sessions/active")) {
+      return Response.json(
+        {
+          error: {
+            code: "runner_unavailable",
+            message:
+              "The terminal did not apply the model change. Please check the current selection and try again.",
+          },
+        },
+        { status: 503 },
+      );
+    }
+    if (url.includes("/v1/sessions/active")) {
+      return Response.json({ id: "active", model_override: "opus", llm_model: "opus" });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    renderDesktopPicker();
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByTestId("composer-agent-model-sonnet"));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/v1/sessions/active"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    await waitFor(() => expect(useChatStore.getState().pendingModelChange).toBeNull());
+    expect(useChatStore.getState().sessionModelOverride).toBe("opus");
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus");
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Sonnet");
+    expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("composer-agent-model-sonnet")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("an effort under the current model reported by its catalog id changes only the effort", async () => {
   // Claude Code reports a workspace catalog id for the bare row the session picked.
   useChatStore.setState({

@@ -46,6 +46,7 @@ MECHANICS: list[tuple[str, str]] = [
     ("omni_sources_check", "with its `how_to_connect`"),
     ("omni_agent_budget", "`summary`, the one line to tell the person"),
     ("omni_agent_create", "`announcement`: the one line to tell the person"),
+    ("omni_agent_create", "list them in `instructions` so its"),
     ("agent_list", "in any case"),
     ("sys_session_message", "check once with sys_session_get_history"),
     ("sys_scheduled_task_create", "a connector missing from your own tools doesn't block it"),
