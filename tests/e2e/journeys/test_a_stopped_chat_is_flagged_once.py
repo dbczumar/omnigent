@@ -22,7 +22,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from omnigent.server.omni_agents import THREAD_LABEL_KEY
 from tests._helpers.native_session import create_native_session
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._key_relay import PLACEHOLDER_KEY
@@ -83,10 +82,16 @@ def _agent_chat(stack: AgentStack) -> str:
             "project_id": stack.project_id,
             "host_id": host_id,
             "workspace": str(stack.stack.workspace),
-            THREAD_LABEL_KEY: stack.project_id,
         },
     )
-    return str(created["session_id"])
+    chat_id = str(created["session_id"])
+    # The thread label is server-owned: the page claims the chat as the person's thread.
+    claimed = stack.client(OWNER).put(
+        f"/v1/omni-agents/{stack.agent_id}/thread", json={"conversation_id": chat_id}
+    )
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["conversation_id"] == chat_id, claimed.json()
+    return chat_id
 
 
 def _needs_you(stack: AgentStack) -> list[str]:

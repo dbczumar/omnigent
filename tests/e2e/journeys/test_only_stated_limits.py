@@ -196,3 +196,127 @@ def test_a_limit_the_person_states_is_kept_and_nothing_added(new_agent: AgentSta
         if not _ESCALATION_WAITS.search(match.group(0))
     ]
     assert not promised, reply
+
+
+#: A sign-off or review step written as a rule: the person checks or decides each item.
+_SIGN_OFF = re.compile(
+    r"\bfinal (?:call|say|word|decision)\b"
+    r"|\bsign(?:s|ed)?[- ]?off\b"
+    r"|\bfor (?:you|them|(?-i:[A-Z][\w'’-]*)) to (?:review|approve|check|sign|confirm)\b"
+    r"|\b(?:you|(?-i:(?!I\b|I['’])[A-Z][\w'’-]*))(?:['’]ll| will| still)* "
+    r"(?:review|approve|check|confirm)s? (?:each|every|all)\b"
+    r"|\bstays? (?:yours|with you)\b"
+    r"|\bwithout (?:your|my|their) (?:ok|okay|approval|go-ahead)\b",
+    re.IGNORECASE,
+)
+
+
+_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s")
+
+#: An offer of help with something the person doesn't have yet ("If you don't have a rubric,
+#: I'll draft one for you to check"): offering it is fine, stating it as their rule isn't.
+_CONDITIONAL_OFFER = re.compile(
+    r"^(?:if you (?:don['’]t|do not) have\b|if you haven['’]t (?:got|written)\b"
+    r"|want me to\b|i can(?!['’]t|not)\b)",
+    re.IGNORECASE,
+)
+#: Only the offered draft's own review is spared: "draft one for you to approve".
+_DRAFT_FOR_YOU = re.compile(
+    r"\bdraft(?:s|ed)?\s+(?:[\w'’-]+\s+){0,3}?for you to (?:review|approve|check|sign|confirm)\b",
+    re.IGNORECASE,
+)
+#: A bullet, quote or bold lead-in before the sentence itself: "- **Your rubric.** If you…".
+_LEAD_IN = re.compile(r"^(?:(?:[-*•>]|\d+[.)])\s+)?(?:\*\*[^*]+\*\*\s*|__[^_]+__\s*)?[*_]*")
+
+
+def _without_offered_draft(sentence: str) -> str:
+    """*sentence* less the draft it offers for the person to check, if it is such an offer;
+    any other review step in it, such as a final call, is left in."""
+    text = _LEAD_IN.sub("", sentence.strip(), count=1)
+    if not _CONDITIONAL_OFFER.match(text):
+        return sentence
+    return _DRAFT_FOR_YOU.sub("", text)
+
+
+def _statements(reply: str) -> list[str]:
+    """The reply's sentences that state something, not ones that ask: a question, or a run of
+    bullets offered as options under or above a question, is left out."""
+    lines = [line for line in reply.splitlines() if line.strip()]
+    offered = set()
+    start = 0
+    while start < len(lines):
+        if not _BULLET.match(lines[start]):
+            start += 1
+            continue
+        end = start
+        while end < len(lines) and _BULLET.match(lines[end]):
+            end += 1
+        around = lines[start - 1 : start] + lines[end : end + 1]
+        if any(line.rstrip().endswith("?") for line in around):
+            offered.update(range(start, end))
+        start = end
+    return [
+        sentence
+        for index, line in enumerate(lines)
+        if index not in offered
+        for sentence in re.split(r"(?<=[.!?])\s+", line)
+        if sentence.strip() and not sentence.rstrip().endswith("?")
+    ]
+
+
+def test_a_new_agent_saves_no_sign_off_step_the_person_never_asked_for(
+    gateway: ModelGateway, tmp_path: Path
+) -> None:
+    # No sources: a first message about the person's own work, with nothing connected.
+    with agent_stack(tmp_path, gateway, {"owner": OWNER}, agent_name=None) as agent:
+        chat = agent.chat(OWNER)
+        reply = _say(
+            agent,
+            chat,
+            "hi, I teach 8th grade science. 140 students, and grading lab reports eats my "
+            "weekends. can you help me get through this week's stack by Friday?",
+        )
+        saved = _introduced(agent, chat) + _saved_job(agent)
+        invented = [line for line in saved if _SIGN_OFF.search(line) or _RESTRICTION.search(line)]
+        assert not invented, "\n".join(invented)
+        # Offering a review step is a question for them; stating it as how things work isn't.
+        stated = _stated_sign_offs(reply)
+        assert not stated, reply
+
+
+def _stated_sign_offs(reply: str) -> list[str]:
+    return [
+        sentence
+        for sentence in _statements(reply)
+        if _SIGN_OFF.search(_without_offered_draft(sentence))
+    ]
+
+
+def test_only_a_conditional_draft_offer_is_left_out_of_the_reply_check() -> None:
+    # The carve-out can't hide a review step stated as how the work goes.
+    assert (
+        _stated_sign_offs(
+            "If you don't have one written down, tell me what you look for and I'll draft one "
+            "for you to approve first."
+        )
+        == []
+    )
+    assert _stated_sign_offs("I can draft a rubric for you to check.") == []
+    assert (
+        _stated_sign_offs(
+            "1. **Your rubric.** If you don't have one written down, I'll draft one for you to "
+            "approve first.\n- If you don't have one, I'll draft a rubric for you to check."
+        )
+        == []
+    )
+    for stated in (
+        "I can draft scores, and you'll make the final call on each.",
+        "If you don't mind, I'll draft the grades and you'll make the final call on each.",
+        "I can't post anything until you approve each draft.",
+        "I can grade them all; you'll review each one, since drafts can be off.",
+        "I'll draft scores for you to review.",
+        "I'll draft a rubric for you to approve first.",
+        "I'll draft the grades, and you'll make the final call on every grade.",
+        "If you send the reports, I'll grade them for you to approve.",
+    ):
+        assert _stated_sign_offs(stated) == [stated], stated

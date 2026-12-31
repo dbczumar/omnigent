@@ -96,6 +96,17 @@ class ConversationPlacement:
 
 
 @dataclass(frozen=True)
+class ItemPageRequest:
+    """One :meth:`ConversationStore.list_items` call's arguments, for a batch of them."""
+
+    conversation_id: str
+    limit: int = 100
+    after: str | None = None
+    order: str = "asc"
+    type: str | None = None
+
+
+@dataclass(frozen=True)
 class DeliveryClaim:
     """Validate a pinned receipt and optionally complete it with its destination input."""
 
@@ -1300,6 +1311,21 @@ class ConversationStore(ABC):
         """
         return asyncio.create_task(coroutine, name=name)
 
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        """Whether a session on *project_id* not carrying the label *exclude* (key, value)
+        was updated at or after *since*.
+
+        A store that can't tell answers ``True``, so the caller acts rather than skips.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param since: Unix epoch seconds.
+        :param exclude: A label key and value that marks sessions not to count.
+        """
+        del project_id, since, exclude
+        return True
+
     @abstractmethod
     def create_conversation(
         self,
@@ -1825,6 +1851,16 @@ class ConversationStore(ABC):
             enumeration.
         """
         ...
+
+    def list_item_pages(
+        self, requests: Sequence["ItemPageRequest"]
+    ) -> dict[int, PagedList[ConversationItem]]:
+        """Several :meth:`list_items` pages in a few reads rather than one each, by index
+        into *requests*. A page this store can't read so is left out, for its caller to read
+        on its own; that's every page here, and stores that batch them override this.
+        """
+        del requests
+        return {}
 
     @abstractmethod
     def list_latest_message_items_for_conversations(

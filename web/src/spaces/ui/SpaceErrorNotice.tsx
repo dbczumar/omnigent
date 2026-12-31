@@ -32,7 +32,7 @@ export function SpaceErrorNotice({
         )}
       </div>
       {onRetry && (
-        <Button variant="outline" size="sm" onClick={onRetry}>
+        <Button variant="outline" size="sm" className="mobile-touch-target" onClick={onRetry}>
           Retry
         </Button>
       )}

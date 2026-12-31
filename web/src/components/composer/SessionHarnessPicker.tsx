@@ -569,7 +569,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           descriptor: composerFusion,
           modelUid: pickerSelectedModel ?? composerFusion.default,
           testIdPrefix: "composer-agent",
-          onChange: selectModel,
+          onChange: (modelUid) => selectModel(modelUid, modelUid === pickerSelectedModel),
           disabled: busy || pendingModelChange !== null,
         })
       : undefined;

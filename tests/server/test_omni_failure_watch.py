@@ -96,6 +96,7 @@ from omnigent.omni_agents.task_outcomes import (
     outcome_line,
     post_outcome,
 )
+from omnigent.omni_agents.watch_flags import WATCH_FLAG_LABEL
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runner.session_message import execute_message_tool
@@ -4985,6 +4986,15 @@ async def test_a_board_whose_only_open_task_is_handed_off_starts_no_back_office(
             {"key": HANDED_OFF_LABEL, "value": "Builder"},
             {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
         ],
+    )
+    # The watch's own notice about the agent's chat is no work for the back office either.
+    board.tickets.create_ticket(
+        board.project_id,
+        title="The chat stopped answering",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=flagged.stage_id,
+        labels=[{"key": WATCH_FLAG_LABEL, "value": "chat"}],
     )
     tried = list(starts.calls)
     await watch.check_once()

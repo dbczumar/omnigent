@@ -60,6 +60,12 @@ const PULL_REQUESTS = [
 
 interface FakeServer {
   ticket: Ticket;
+  /** The conversation of the viewer's chat about the task, once it exists. */
+  taskChat: string | null;
+  /** How many times the task's chat was opened, starting it or not. */
+  taskChatOpens: number;
+  /** A failing status for reads of the task's chat, as for a task out of the viewer's reach. */
+  taskChatReadStatus?: number;
   /** The board's own task list never answers, as a big board's can take seconds. */
   boardListHangs?: boolean;
   /** The board's own task list answers without this task. */
@@ -184,6 +190,8 @@ beforeEach(() => {
   resetTaskFocusForTesting();
   server = {
     ticket: ticket(),
+    taskChat: null,
+    taskChatOpens: 0,
     events: [event(1, "Opened both pull requests.")],
     permissionLevel: LEVEL_MANAGE,
     comments: [],
@@ -336,6 +344,22 @@ beforeEach(() => {
         tasks: { status: "ready", days: 29, by_task: {}, via: {} },
       });
     }
+    if (path === `/v1/omni-agents/${OMNI.id}/tasks/${TICKET_ID}/chat`) {
+      if (method === "GET" && server.taskChatReadStatus)
+        return json({ detail: "Not found" }, server.taskChatReadStatus);
+      const conversationId = server.taskChat;
+      if (method === "POST") {
+        server.taskChatOpens += 1;
+        server.taskChat = "conv_task";
+      }
+      return json({
+        agent_id: OMNI.id,
+        ticket_id: TICKET_ID,
+        conversation_id: method === "POST" ? "conv_task" : conversationId,
+        created: method === "POST" && conversationId === null,
+        launch: null,
+      });
+    }
     if (path === `${TICKET}/attachments`)
       return json({
         data: server.madeFiles.map((file, index) => ({
@@ -471,7 +495,7 @@ it("names each person once, leaving out rows that would only say you again", asy
   expect(within(again).getByText("Escalates to")).toBeVisible();
 });
 
-it("says the task in its activity, and shows the agent's notes without a fold", async () => {
+it("says the task in its activity, and leaves out the agent's notes to its team but not a result sent back", async () => {
   server.events = [
     {
       id: "event-created",
@@ -483,17 +507,35 @@ it("says the task in its activity, and shows the agent's notes without a fold", 
       created_at: FILED_AT,
     },
     {
-      ...event(2, "Checked the retry queue."),
-      payload: { text: "Checked the retry queue.", audience: "agents" },
+      ...event(2, "Routed: created the KPI fixer role and filed T-2 under this task."),
+      payload: {
+        text: "Routed: created the KPI fixer role and filed T-2 under this task.",
+        audience: "agents",
+      },
+    },
+    event(3, "Started on it: I'm opening your dashboard."),
+    {
+      ...event(4, "Reports finished the request filed for this task."),
+      session_id: null,
+      payload: {
+        text: "Reports finished the request filed for this task.",
+        audience: "agents",
+        system_actor: "filed-request",
+      },
     },
   ];
-  server.ticket = { ...server.ticket, last_position: 2 };
+  server.ticket = { ...server.ticket, last_position: 4 };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
-  expect(await within(panel).findByText("Checked the retry queue.")).toBeVisible();
+  expect(
+    await within(panel).findByText("Started on it: I'm opening your dashboard."),
+  ).toBeVisible();
   expect(within(panel).getByText(/created the task/)).toBeVisible();
-  expect(panel).not.toHaveTextContent("filed the ticket");
+  expect(within(panel).getByText(/Reports finished the request filed/)).toBeVisible();
+  expect(panel).not.toHaveTextContent("Routed");
+  expect(panel).not.toHaveTextContent("KPI fixer role");
   expect(panel).not.toHaveTextContent(/agent note/);
+  expect(panel).not.toHaveTextContent("filed the ticket");
 });
 
 it("puts each section's actions at the right of its header, as the panel's other sections do", async () => {
@@ -2087,4 +2129,47 @@ it("keeps the cancel question open with the server's reason when canceling fails
     { stage_id: "dropped", comment: "Canceled by its requester." },
   ]);
   expect(screen.getByTestId("factory-ticket-task-state")).not.toHaveTextContent("Canceled");
+});
+
+function Path() {
+  return <output aria-label="Path">{useLocation().pathname}</output>;
+}
+
+it("starts the task's chat from its detail, and the button then opens that same chat", async () => {
+  mount(
+    <>
+      <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />
+      <Path />
+    </>,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Chat about this task" }));
+  await waitFor(() => expect(screen.getByLabelText("Path")).toHaveTextContent("/c/conv_task"));
+  expect(server.taskChatOpens).toBe(1);
+  // The chat exists now, so the same control opens it, not a new one.
+  await userEvent.click(await screen.findByRole("button", { name: "Open task chat" }));
+  await waitFor(() => expect(server.taskChatOpens).toBe(2));
+  expect(screen.getByLabelText("Path")).toHaveTextContent("/c/conv_task");
+});
+
+it("offers no task chat when the task's chat can't be read, instead of failing on each press", async () => {
+  server.taskChatReadStatus = 404;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("factory-ticket-panel")).toBeInTheDocument();
+  await waitFor(() => expect(server.taskChatOpens).toBe(0));
+  expect(screen.queryByTestId("task-detail-chat")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Chat about this task" })).toBeNull();
+});
+
+it("opens the task's chat from inside it without going anywhere new", async () => {
+  server.taskChat = "conv_task";
+  mount(
+    <>
+      <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />
+      <Path />
+    </>,
+    "/c/conv_task",
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Open task chat" }));
+  await waitFor(() => expect(server.taskChatOpens).toBe(1));
+  expect(screen.getByLabelText("Path")).toHaveTextContent("/c/conv_task");
 });

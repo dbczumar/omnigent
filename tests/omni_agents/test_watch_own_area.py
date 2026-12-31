@@ -20,7 +20,7 @@ def test_a_new_agent_with_an_ongoing_purpose_sets_up_its_watches_in_the_same_tur
         "with `trigger_template`",
         "Find work from connected sources",
         "`FREQ=MINUTELY;INTERVAL=15`",
-        "Reply in one line naming them",
+        "Reply in one line naming the watches",
         "The chat shows each automation as a chip",
     )
 

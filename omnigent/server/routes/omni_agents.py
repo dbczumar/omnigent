@@ -44,6 +44,7 @@ from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
+from omnigent.omni_agents.auditor import ensure_auditor
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
@@ -368,6 +369,7 @@ def create_omni_agents_router(
 
         Polled every few seconds for the spinners and needs-you pills on agent rows.
         """
+        from omnigent.db.statement_count import counting_statements
         from omnigent.factory.global_tasks import ListPhases
         from omnigent.omni_agents.working import working
 
@@ -375,22 +377,23 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> tuple[dict[str, Any], str]:
-            phases = ListPhases()
-            shared = [
-                agent
-                for project, level in shared_agent_projects(factory, user_id)
-                if (agent := shared_agent(project, level)) is not None
-            ]
-            phases.mark("agents")
-            found = working(
-                store=conversation_store,
-                factory=factory,
-                agents=[*service.active(user_id), *shared],
-                user_id=user_id,
-                now=int(time.time()),
-                phases=phases,
-            )
-            return found, phases.header()
+            with counting_statements() as statements:
+                phases = ListPhases(statements)
+                shared = [
+                    agent
+                    for project, level in shared_agent_projects(factory, user_id)
+                    if (agent := shared_agent(project, level)) is not None
+                ]
+                phases.mark("agents")
+                found = working(
+                    store=conversation_store,
+                    factory=factory,
+                    agents=[*service.active(user_id), *shared],
+                    user_id=user_id,
+                    now=int(time.time()),
+                    phases=phases,
+                )
+                return found, phases.header()
 
         found, timing = await single_flight(("working", user_id), WORKING_POLLS, read)
         # A poll that joined another's read reports that read's steps.
@@ -1426,6 +1429,7 @@ def create_omni_agents_router(
                 labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
             labels.extend(person_source(user_id, when=int(time.time())).labels())
             assigned = ensure_back_office(factory, agent.project)
+            ensure_auditor(factory, agent.project)
             if assigned:
                 labels.append(
                     {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}

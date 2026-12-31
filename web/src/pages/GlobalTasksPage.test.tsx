@@ -203,7 +203,7 @@ function renderPage({
       <MemoryRouter initialEntries={["/inbox"]}>
         <GlobalTasksPage />
         <Location />
-        <DetailShown conversationId="c-omni-task" />
+        <DetailShown conversationId="c-omni" />
         <Toaster />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -948,7 +948,7 @@ describe("GlobalTasksPage", () => {
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your own chat about it, focused on the task", async () => {
+  it("opens an agent's task in the agent's thread, with its detail shown and no task chat", async () => {
     renderPage();
     const row = await screen.findByTestId("global-task-t-omni");
     // The list reads its boards' stages for the row menus; opening the task reads nothing more.
@@ -959,17 +959,17 @@ describe("GlobalTasksPage", () => {
       fetchMock.mock.calls.filter(([path]) => String(path).includes("/projects/p-omni")).length;
     const readsBeforeOpen = boardReads();
     fireEvent.click(row);
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
-    // The thread with the agent isn't focused on it.
-    expect(getFocusedTask("c-omni")).toBeNull();
-    expect(getFocusedTask("c-omni-task")).toEqual({
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
+    // The task is focused in the thread with the agent; its own chat is only started from the detail.
+    expect(getFocusedTask("c-omni")).toEqual({
       projectId: "p-omni",
       ticketId: "t-omni",
       number: 5,
       title: "Answer the release question",
     });
+    expect(getFocusedTask("c-omni-task")).toBeNull();
     expect(screen.getByTestId("detail-shown").textContent).toBe("true");
-    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni-task");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni");
     expect(boardReads()).toBe(readsBeforeOpen);
   });
 
@@ -1577,7 +1577,7 @@ describe("GlobalTasksPage", () => {
     const group = screen.getByTestId("global-tasks-group-in-progress");
     expect(within(group).getAllByTestId(/^global-task-/)[0]).toBe(row);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
   });
 
   it("files nothing when turning the board on fails, and says why in the dialog", async () => {

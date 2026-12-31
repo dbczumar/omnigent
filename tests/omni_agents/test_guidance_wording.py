@@ -658,3 +658,36 @@ def test_named_work_asked_as_where_to_start_is_recorded_and_reminded() -> None:
         "pieces of work they say they need that you can make or set up, even when they ask where "
         "to start",
     )
+
+
+def test_a_sweep_is_announced_with_its_real_sources_and_how_to_stop_it() -> None:
+    # A step line guessed "email and calendar" before the check, and the sweep also read
+    # Slack; the reply never said how to turn it off, or split that over several lines.
+    for skill in ("skill:omni-standing-jobs", "skill:omni-new-agent"):
+        assert_lives_in(skill, "no source beyond the ones the person named")
+        assert_lives_in(skill, "end with the sweep's `announcement` from its create result, as is")
+
+
+def test_a_sweeps_announcement_names_what_it_reads_how_often_and_how_to_stop_it() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.automations import sweep_announcement
+
+    registry = SimpleNamespace(
+        services={
+            "gmail": SimpleNamespace(id="gmail", title="Gmail"),
+            "slack": SimpleNamespace(id="slack", title="Slack"),
+        }
+    )
+    state = SimpleNamespace(mcp_registry=registry)
+    task = SimpleNamespace(
+        mcp_services=("gmail", "calendar", "slack"), rrule="FREQ=MINUTELY;INTERVAL=15"
+    )
+    assert sweep_announcement(task, state) == (  # type: ignore[arg-type]
+        "Every 15 minutes I'll check your Gmail, calendar and Slack for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
+    hourly = SimpleNamespace(mcp_services=(), rrule="FREQ=HOURLY")
+    assert sweep_announcement(hourly, SimpleNamespace()).startswith(  # type: ignore[arg-type]
+        "Every hour I'll check your connected sources for new work."
+    )

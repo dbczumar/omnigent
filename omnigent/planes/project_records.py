@@ -23,6 +23,7 @@ from omnigent.factory.identity_store import (
     retired_identities,
 )
 from omnigent.factory.project_settings import (
+    AUDIT_LAST_PASS_SETTING,
     PROJECT_MANDATE_MAX_BYTES,
     factory_enabled,
     factory_settings,
@@ -42,6 +43,7 @@ from omnigent.factory.ticket_store import (
     TicketFamily,
     TicketRef,
     parent_on_another_project,
+    parse_id,
 )
 
 if TYPE_CHECKING:
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AUDITOR_IDENTITY_UUID",
     "AUDITOR_NAME",
+    "AUDIT_LAST_PASS_SETTING",
     "BACK_OFFICE_IDENTITY_UUID",
     "BACK_OFFICE_NAME",
     "FAMILY_DEPTH_MAX",
@@ -73,6 +76,7 @@ __all__ = [
     "factory_settings",
     "identity_key",
     "parent_on_another_project",
+    "parse_id",
     "retired_identities",
     "stored_file_view",
     "validate_mandate",

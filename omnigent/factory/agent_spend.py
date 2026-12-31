@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime
 import threading
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -48,19 +49,37 @@ def month_window(now: float) -> tuple[str, int, int]:
 
 def month_spend(factory: FactoryRuntime, project_id: str, *, now: float) -> dict[str, Any]:
     """The project's spend from the first UTC day of this month through today."""
+    return month_spends(factory, [project_id], now=now)[project_id]
+
+
+def month_spends(
+    factory: FactoryRuntime, project_ids: Sequence[str], *, now: float
+) -> dict[str, dict[str, Any]]:
+    """:func:`month_spend` for each of *project_ids*, their totals read together."""
     from omnigent.factory.beta import cost
 
     month, first_day, today = month_window(now)
     window = {"month": month, "first_day": first_day, "last_day": today}
-    if not factory.beta_open(project_id):
-        # Factory records spend only for projects it's on for.
-        return {**window, "tracked": False, "spent_micros": 0, "approximation_reasons": []}
-    total = cost.spend(factory.beta, project_id, days=today - first_day + 1, now=now)
+    if len(project_ids) > 1:
+        # Each project's gate check is then answered from what this read for all of them.
+        factory.refresh_project_gates(project_ids)
+    # Factory records spend only for projects it's on for.
+    tracked = [project_id for project_id in project_ids if factory.beta_open(project_id)]
+    totals = (
+        cost.spend_many(factory.beta, tracked, days=today - first_day + 1, now=now)
+        if tracked
+        else {}
+    )
     return {
-        **window,
-        "tracked": True,
-        "spent_micros": total["total_micros"],
-        "approximation_reasons": total["approximation_reasons"],
+        project_id: {
+            **window,
+            "tracked": True,
+            "spent_micros": totals[project_id]["total_micros"],
+            "approximation_reasons": totals[project_id]["approximation_reasons"],
+        }
+        if project_id in totals
+        else {**window, "tracked": False, "spent_micros": 0, "approximation_reasons": []}
+        for project_id in project_ids
     }
 
 

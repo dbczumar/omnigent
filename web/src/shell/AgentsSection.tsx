@@ -205,8 +205,8 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
 
   const open = async (agent: OmniAgent) => {
     const tap = ++latestTap.current;
-    // Its oldest task waiting on the viewer opens as a Tasks page row does: in the task's own
-    // chat, else their thread, else the new chat that starts one. Once per click, so closing
+    // Its oldest task waiting on the viewer opens as a Tasks page row does: in their thread
+    // with it, its detail shown, else the new chat that starts one. Once per click, so closing
     // the panel afterwards stays closed.
     const waitingTasks = await agentNeedsYouForTap(agent.id);
     if (tap !== latestTap.current) return;

@@ -1,5 +1,6 @@
 // A link into a person's thread with an agent can name one of the agent's tasks,
-// `/c/<thread>?task=T-4`, so a hand-over from another agent opens the chat on that task.
+// `/c/<thread>?task=<project id>:<ticket id>`, so a hand-over from another agent shows that
+// task's detail beside the chat, and its own chat is only started from the detail.
 import { useEffect, useRef } from "react";
 import { getTicket, getTicketByNumber } from "@/lib/factoryApi";
 import { useReplaceSearchParams, useSearchParams } from "@/lib/routing";

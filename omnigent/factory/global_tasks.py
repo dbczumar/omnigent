@@ -23,8 +23,9 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request, Response
 
+from omnigent.db.statement_count import StatementCount, counting_statements
 from omnigent.db.utils import now_epoch
-from omnigent.entities import Project
+from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.access import FactoryAccess, FactoryCaller, available_factory
 from omnigent.factory.asks import answers, needs_human, open_ask
@@ -72,6 +73,7 @@ from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, 
 from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, ItemPageRequest
 from omnigent.util.uuid import parse_uuid as parse_id
 
 _logger = logging.getLogger(__name__)
@@ -259,6 +261,32 @@ class _ListedConversations(_RepeatedReads):
             # Found under its stored spelling, which a label's spelling may differ from.
             self.seed("get_conversation", (conversation_id,), found.get(parse_id(conversation_id)))
 
+    def read_item_pages(self, calls: Iterable[tuple[str, Mapping[str, Any]]]) -> None:
+        """Read the ``list_items`` pages of *calls*, each a session and its read's arguments,
+        not read yet together, which their own reads then answer; a page the batch leaves out
+        is read on its own as before."""
+        wanted = list(
+            dict.fromkeys(
+                (conversation_id, key)
+                for conversation_id, kwargs in calls
+                if not self.has(
+                    "list_items", (conversation_id,), key := tuple(sorted(kwargs.items()))
+                )
+            )
+        )
+        if not wanted:
+            return
+        pages = self._store.list_item_pages(
+            [ItemPageRequest(conversation_id, **dict(key)) for conversation_id, key in wanted]
+        )
+        for index, page in pages.items():
+            conversation_id, key = wanted[index]
+            self.seed("list_items", (conversation_id,), page, key)
+
+    def has_items(self, conversation_id: str, kwargs: Mapping[str, Any]) -> bool:
+        """Whether the ``list_items`` read of *conversation_id* with *kwargs* is answered."""
+        return self.has("list_items", (conversation_id,), tuple(sorted(kwargs.items())))
+
 
 _CONVERSATION_READS = frozenset(
     {"list_items", "get_item", "get_conversation", "factory_delivery_echo"}
@@ -285,6 +313,33 @@ class _ListReads:
         self.conversation_store = (
             _ListedConversations(store, _CONVERSATION_READS) if store is not None else None
         )
+        #: Whether each board is active, and each session as a board's delivery check reads it,
+        #: so several boards' lists read each once.
+        self._active: dict[str, bool] = {}
+        self._delivery_sessions: dict[tuple[tuple[str, ...], str], Conversation | None] = {}
+
+    def projects_active(self, projects: Sequence[Project]) -> set[str]:
+        missing = list(
+            {
+                project.id: project for project in projects if project.id not in self._active
+            }.values()
+        )
+        if missing:
+            active = self._factory.projects_active(missing)
+            self._active.update((project.id, project.id in active) for project in missing)
+        return {project.id for project in projects if self._active[project.id]}
+
+    def read_project_sessions(
+        self, session_ids: Sequence[str], *, label_keys: tuple[str, ...]
+    ) -> dict[str, Conversation | None]:
+        keys = tuple(sorted(set(label_keys)))
+        missing = [
+            sid for sid in dict.fromkeys(session_ids) if (keys, sid) not in self._delivery_sessions
+        ]
+        if missing:
+            found = self._factory.read_project_sessions(missing, label_keys=keys)
+            self._delivery_sessions.update(((keys, sid), found[sid]) for sid in missing)
+        return {sid: self._delivery_sessions[(keys, sid)] for sid in session_ids}
 
     def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
         return self._projects.project(project_id, refresh_gate=refresh_gate)
@@ -727,11 +782,13 @@ def prefetch_boards(
     user_id: str | None,
     projects: Sequence[Project],
     visible: Sequence[tuple[Project, int]] | None = None,
+    roles: Mapping[str, Roles] | None = None,
 ) -> BoardsPrefetch:
     """The shared reads for listing each of *projects* on its own, in a fixed number of reads.
 
     *visible* is what the lists are passed as the caller's boards; with it the boards' prompts
-    are read together too.
+    are read together too. With the boards' *roles*, their routers' sessions are read together
+    for the boards' recovery questions.
 
     Each part is read on its own, and one that fails is left out, so its lists read it again.
     """
@@ -811,6 +868,10 @@ def prefetch_boards(
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         _logger.warning("Could not read the boards' linked tickets (%s)", type(exc).__name__)
     prefetch.reads = reads
+    try:
+        _warm_board_reads(reads, projects, roles or {})
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read the boards' checks (%s)", type(exc).__name__)
     if visible is not None:
         try:
             _prefetch_approvals(reads, prefetch, user_id, visible, stages)
@@ -819,6 +880,27 @@ def prefetch_boards(
             prefetch.approvals = None
             _logger.warning("Could not read the boards' prompts (%s)", type(exc).__name__)
     return prefetch
+
+
+def _warm_board_reads(
+    reads: _ListReads, projects: Sequence[Project], roles: Mapping[str, Roles]
+) -> None:
+    """Read what each agent board's list checks on its own, its Lead, its router's session
+    and its budget, for every board at once rather than in each board's own list."""
+    from omnigent.omni_agents.budget import limit_of, read_budgets
+
+    agents = [project for project in projects if agent_block(project.config) is not None]
+    # Cached a few seconds, which each board's own read then finds.
+    read_budgets(reads, [project for project in agents if limit_of(project) is not None])
+    reads.projects_active(agents)
+    sessions = [
+        session_id
+        for project in agents
+        if (board := roles.get(project.id)) is not None
+        and board.router is not None
+        and (session_id := board.sessions.get(board.router)) is not None
+    ]
+    reads.read_project_sessions(sessions, label_keys=(PROJECT_IDENTITY_LABEL_KEY,))
 
 
 def _warm_boards(reads: _ListReads, prefetch: BoardsPrefetch, stages: dict[str, Stages]) -> None:
@@ -1157,26 +1239,47 @@ def _visible_entry(visible: list[tuple[Project, int]], ticket: Ticket) -> tuple[
 
 
 class ListPhases:
-    """Seconds each step of one Tasks list took, for its response's Server-Timing header.
+    """Seconds each step of one Tasks list took, and the statements it ran when *statements*
+    counts them, for its response's Server-Timing header.
 
     The list's cost depends on the boards' data and the database's distance, so only the
-    deployed app shows which step is slow.
+    deployed app shows which step is slow, and whether for many statements or slow ones.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, statements: StatementCount | None = None) -> None:
         self.seconds: dict[str, float] = {}
-        self._since = time.perf_counter()
+        #: Statements each step ran, when counted.
+        self.statements: dict[str, int] = {}
+        self._count = statements
+        self._started = self._since = time.perf_counter()
+        self._first = self._counted = statements.value if statements is not None else 0
 
     def mark(self, name: str) -> None:
-        """Add the time since the previous mark to *name*'s total."""
+        """Add the time and statements since the previous mark to *name*'s totals."""
         now = time.perf_counter()
         self.seconds[name] = self.seconds.get(name, 0.0) + now - self._since
         self._since = now
+        if self._count is not None:
+            counted = self._count.value
+            self.statements[name] = self.statements.get(name, 0) + counted - self._counted
+            self._counted = counted
 
     def header(self) -> str:
-        return ", ".join(
-            f"{name};dur={seconds * 1000:.0f}" for name, seconds in self.seconds.items()
+        """Each step's entry, e.g. ``receivers;dur=1503;desc="n=12"``; with counts, then the
+        whole read's as ``total``."""
+        if self._count is None:
+            return ", ".join(
+                f"{name};dur={seconds * 1000:.0f}" for name, seconds in self.seconds.items()
+            )
+        entries = [
+            f'{name};dur={seconds * 1000:.0f};desc="n={self.statements.get(name, 0)}"'
+            for name, seconds in self.seconds.items()
+        ]
+        elapsed = time.perf_counter() - self._started
+        entries.append(
+            f'total;dur={elapsed * 1000:.0f};desc="n={self._count.value - self._first}"'
         )
+        return ", ".join(entries)
 
 
 def _read_linked_items(
@@ -1210,6 +1313,31 @@ def _seed_items(store: Any, refs: list[tuple[str, str]]) -> None:
     for ref in refs:
         # Found under the conversation's stored spelling, which a label's may differ from.
         store.seed("get_item", ref, found.get((parse_id(ref[0]), ref[1])))
+
+
+def _warm_hand_off_reads(store: Any, tickets: Sequence[Ticket]) -> None:
+    """Read the agents' threads and the handing chats that open *tickets*' hand-off views
+    read, every ticket's together, then the threads an acknowledged one reads next.
+
+    Only warms the list's memo, as :func:`_warm_reads` does.
+    """
+    from omnigent.omni_agents.hand_offs import hand_off_batch_reads, hand_off_page_reads
+
+    if not isinstance(store, _ListedConversations) or not tickets:
+        return
+    try:
+        first = [(ticket, hand_off_page_reads(ticket)) for ticket in tickets]
+        store.read_item_pages(read for _ticket, reads in first for read in reads)
+        # Only a chat the batch read is looked through here, so one that fails is read, and
+        # reported, by its row alone.
+        acknowledged = [
+            ticket for ticket, reads in first if len(reads) == 2 and store.has_items(*reads[1])
+        ]
+        store.read_item_pages(
+            read for ticket in acknowledged for read in hand_off_batch_reads(store, ticket)
+        )
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read the hand-offs' threads (%s)", type(exc).__name__)
 
 
 def _warm_reads(
@@ -1463,15 +1591,18 @@ def list_tasks(
         if agent_block(project.config) is not None:
             agents_by_name.setdefault(agent_name(project.name, project.config), []).append(project)
     built: dict[tuple[str, str], dict[str, Any]] = {}
-    from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
+    from omnigent.omni_agents.budget import limit_of, paused_reason, read_budgets
 
-    # Agents at their monthly limit hold their open tasks; one spend read per agent.
+    # Agents at their monthly limit hold their open tasks; their spend is read together.
     listed_boards = {ticket.project_id for ticket in tickets}
-    budgets = {
-        key: read_budget(factory, project)
-        for key, (project, _) in projects.items()
-        if key in listed_boards and limit_of(project) is not None
-    }
+    budgets = read_budgets(
+        factory,
+        [
+            project
+            for key, (project, _) in projects.items()
+            if key in listed_boards and limit_of(project) is not None
+        ],
+    )
     done_since = now - max(done_days, 0) * DAY_SECONDS
     from omnigent.omni_agents.hand_off_link import asking_of, hand_off_waiting, linked_receiver
     from omnigent.omni_agents.hand_offs import (
@@ -1523,6 +1654,7 @@ def list_tasks(
     # The viewer-answerable question down each hand-off, as its waiting entry shows it.
     hand_off_waits: dict[tuple[str, str], dict[str, Any]] = {}
     asked_down_hand_off: set[tuple[str, str]] = set()
+    prepared: list[tuple[Ticket, dict[str, Any], Ticket | None, Any]] = []
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -1543,6 +1675,20 @@ def list_tasks(
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         asking = asking_of(factory, receiver) if receiver is not None else None
         phases.mark("receivers")
+        prepared.append((ticket, row, receiver, asking))
+    if sessions is not None:
+        _warm_hand_off_reads(
+            sessions,
+            [
+                ticket
+                for ticket, row, receiver, _asking in prepared
+                if row["state"] != "done"
+                and (receiver is None or not receiver.number)
+                and _label(ticket, HANDED_OFF_LABEL) is not None
+            ],
+        )
+        phases.mark("hand_offs")
+    for ticket, row, receiver, asking in prepared:
         # A finished task's hand-off is history: no progress or stall to read, only who did it,
         # so its row keeps naming that agent.
         hand_off = (
@@ -1649,7 +1795,15 @@ def list_tasks(
         assert parent is not None
         parents[key] = (parent.project_id, parent.ticket_id)
     phases.mark("rows")
-    recovery_asks = not_started_asks(factory, projects, built, children, user_id, parents=parents)
+    recovery_asks = not_started_asks(
+        factory,
+        projects,
+        built,
+        children,
+        user_id,
+        parents=parents,
+        known_roles={**known, **roles},
+    )
     phases.mark("recovery_asks")
 
     def from_my_projects(ticket: Ticket) -> bool:
@@ -1880,20 +2034,25 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
-        phases = ListPhases()
-        listed = await LIST_READS.run(
-            list_tasks,
-            factory,
-            user_id,
-            show=show,
-            done_days=done_days,
-            project_id=project,
-            agent_filter=task_filter,
-            category=category,
-            source=source,
-            phases=phases,
-        )
-        response.headers["Server-Timing"] = phases.header()
+
+        def read() -> tuple[dict[str, Any], str]:
+            with counting_statements() as statements:
+                phases = ListPhases(statements)
+                listed = list_tasks(
+                    factory,
+                    user_id,
+                    show=show,
+                    done_days=done_days,
+                    project_id=project,
+                    agent_filter=task_filter,
+                    category=category,
+                    source=source,
+                    phases=phases,
+                )
+                return listed, phases.header()
+
+        listed, timing = await LIST_READS.run(read)
+        response.headers["Server-Timing"] = timing
         return listed
 
     return router

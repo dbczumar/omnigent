@@ -3022,7 +3022,7 @@ class FailureWatch:
             for role in roles.names
             if role not in roles.retired and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
         ]
-        if all(label_value(t, HANDED_OFF_LABEL) is not None for t in page.items):
+        if all(label_value(t, HANDED_OFF_LABEL) is not None for t in open_work):
             # Nothing to do is as good as running: a flag it raised before the hand-off lifts.
             for role in back_office:
                 self._gave_up.discard((project.id, role))

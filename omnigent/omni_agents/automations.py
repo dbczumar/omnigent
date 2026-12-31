@@ -196,8 +196,14 @@ _NO_SUCCEEDED_RUN_NOTE = (
     "None of this automation's earlier runs finished its check, so treat everything you "
     "find as not yet reported.\n"
 )
-# Runs whose session never started are skipped, so this bounds the read, not the answer.
-_PREVIOUS_RUN_SCAN = 20
+# Runs are read a page at a time back to the last success, as an outage's failed runs and
+# their retries can outnumber any one page; the read stops after this many runs or days.
+_PREVIOUS_RUN_SCAN = 100
+_PREVIOUS_RUN_READ_MAX = 1000
+_PREVIOUS_RUN_READ_S = 30 * 24 * 60 * 60
+# After an outage, a run checks back to its last success but no further than this. A
+# success with no failed run after it is the baseline however old, as for a weekly task.
+_PREVIOUS_RUN_LOOKBACK_S = 24 * 60 * 60
 _PREVIOUS_REPLY_MAX_CHARS = 2500
 # Items finished by earlier runs are skipped for this many runs back. A fresh run's note names
 # at most _HANDLED_ITEMS_MAX of them, newest first, to keep the brief small.
@@ -228,29 +234,54 @@ def previous_run_note(
     if AGENT_RUN_MATCH.get() is not None:
         return None
     try:
-        runs, _ = task_store.list_runs(task.id, limit=_PREVIOUS_RUN_SCAN)
-        previous = next(
-            (
-                run
-                for run in runs
+        runs: list[ScheduledTaskRun] = []
+        previous: ScheduledTaskRun | None = None
+        newest: int | None = None
+        cursor: str | None = None
+        while previous is None and len(runs) < _PREVIOUS_RUN_READ_MAX:
+            page, cursor = task_store.list_runs(task.id, limit=_PREVIOUS_RUN_SCAN, after_id=cursor)
+            for run in page:
+                if newest is None:
+                    # The newest run, normally this one, so the bounds don't move with the clock.
+                    newest = run.scheduled_at
+                if run.scheduled_at < newest - _PREVIOUS_RUN_READ_S:
+                    cursor = None
+                    break
+                runs.append(run)
                 # A run that failed may not have checked, so what it saw isn't a baseline.
                 # An item run handled one thing its check listed; the check's list is the
                 # baseline.
-                if run.id != current_run_id
-                and match_source(run.trigger_key) is None
-                and run.status == "succeeded"
-                and run.conversation_id is not None
-                and run.finished_at is not None
-            ),
-            None,
-        )
+                if (
+                    run.id != current_run_id
+                    and match_source(run.trigger_key) is None
+                    and run.status == "succeeded"
+                    and run.conversation_id is not None
+                    and run.finished_at is not None
+                ):
+                    previous = run
+                    break
+            if cursor is None:
+                break
         if previous is None:
             return (
                 "This is this automation's first run: no earlier run of it has finished.\n"
                 if not any(run.id != current_run_id for run in runs)
                 else _NO_SUCCEEDED_RUN_NOTE
             )
-        reply = _final_reply(conversation_store, previous.conversation_id) or ""
+        cutoff = (newest or previous.scheduled_at) - _PREVIOUS_RUN_LOOKBACK_S
+        if previous.scheduled_at < cutoff and any(
+            run.status == "failed" and match_source(run.trigger_key) is None for run in runs
+        ):
+            return (
+                "None of this automation's runs in the last 24 hours finished its check, "
+                f"so check back to {_utc_text(cutoff)} and no further, and treat everything "
+                "you find as not yet reported.\n"
+            )
+        reply = (
+            _final_reply(conversation_store, previous.conversation_id)
+            if previous.conversation_id
+            else None
+        ) or ""
         handled = earlier_handled_items(task_store, conversation_store, task, current_run_id)
         unhandled = (
             _unhandled_items(conversation_store, previous, runs, parse_matches(reply), handled)
@@ -573,6 +604,38 @@ SWEEP_LINE = (
 def is_sweep(task: ScheduledTask) -> bool:
     """Whether *task* is an agent's sweep of every source its owner connected."""
     return task.name.strip().casefold() == SWEEP_AUTOMATION_NAME.casefold()
+
+
+def _spoken_list(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def sweep_announcement(task: ScheduledTask, app_state: Any) -> str:
+    """The one line a new sweep is announced with: what it reads, how often, how to stop it.
+
+    The model wrote this line itself and split it, or named a guess at the sources, so the
+    line comes from the saved automation instead.
+    """
+    registry = getattr(app_state, "mcp_registry", None)
+    services = getattr(registry, "services", None) or {}
+    titles = {str(entry.id): str(entry.title or entry.id) for entry in services.values()}
+    names = list(dict.fromkeys(titles.get(service, service) for service in task.mcp_services))
+    sources = f"your {_spoken_list(names)}" if names else "your connected sources"
+    rule = (task.rrule or "").upper()
+    interval = re.search(r"INTERVAL=(\d+)", rule)
+    count = int(interval.group(1)) if interval else 1
+    unit = "minute" if "FREQ=MINUTELY" in rule else "hour" if "FREQ=HOURLY" in rule else None
+    when = (
+        f"Every {count} {unit}s"
+        if unit and count > 1
+        else f"Every {unit}"
+        if unit
+        else "On its schedule"
+    )
+    return (
+        f"{when} I'll check {sources} for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
 
 
 def lists_items(task: ScheduledTask) -> bool:

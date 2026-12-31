@@ -981,3 +981,248 @@ async def test_host_reconnect_and_missed_run_history(
             peer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await peer
+
+
+# ── A pinned host that reinstalls around a scheduled run ─────────────────────
+
+
+class _Reinstall:
+    """One automation, the persistent scheduler and the real fire path, on a host that drops.
+
+    The host's peer answers its workspace check and records each runner launch, which is
+    where a run's prompt would go next.
+    """
+
+    def __init__(self, db_uri, tmp_path, rrule: str) -> None:
+        import uuid
+        from types import SimpleNamespace
+
+        from omnigent.db.utils import builtin_agent_id
+        from omnigent.native.native_coding_agents import CODEX_NATIVE_AGENT_NAME
+        from omnigent.runtime.agent_cache import AgentCache
+        from omnigent.server.app import _ensure_default_native_agents
+        from omnigent.server.feature_flags import resolve_feature_flags
+        from omnigent.server.host_registry import HostRegistry
+        from omnigent.server.scheduled import fire as fire_module
+        from omnigent.server.scheduled.dispatch_scheduler import PersistentTaskScheduler
+        from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
+        from omnigent.stores.artifact_store.local import LocalArtifactStore
+        from omnigent.stores.conversation_store.sqlalchemy_store import (
+            SqlAlchemyConversationStore,
+        )
+        from omnigent.stores.host_store import HostStore
+        from omnigent.stores.scheduled_task_store.sqlalchemy_store import (
+            SqlAlchemyScheduledTaskStore,
+        )
+
+        self.store = SqlAlchemyScheduledTaskStore(db_uri)
+        self.store.configure_dispatch(True)
+        self.hosts = HostStore(db_uri)
+        self.registry = HostRegistry()
+        agents = SqlAlchemyAgentStore(db_uri)
+        artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
+        cache = AgentCache(artifact_store=artifacts, cache_dir=tmp_path / "cache")
+        _ensure_default_native_agents(agents, artifacts, cache)
+        self.host_id = uuid.uuid4().hex
+        self.hosts.upsert_on_connect(self.host_id, "scheduled-host", "local")
+        self.task = self.store.create(
+            uuid.uuid4().hex,
+            "sweep",
+            "Sweep the queue",
+            rrule,
+            None,
+            builtin_agent_id(CODEX_NATIVE_AGENT_NAME),
+            "UTC",
+            host_id=self.host_id,
+            workspace="/repo",
+        )
+        assert self.task.next_run_at is not None
+        self.due = self.task.next_run_at
+        self.clock = FakeClock(self.due - 30)
+        deps = fire_module.FireDeps(
+            scheduled_task_store=self.store,
+            agent_store=agents,
+            conversation_store=SqlAlchemyConversationStore(db_uri),
+            permission_store=None,
+            host_store=self.hosts,
+            host_registry=self.registry,
+            artifact_store=artifacts,
+            agent_cache=cache,
+            app_state=SimpleNamespace(feature_flags=resolve_feature_flags({})),
+        )
+        executor = fire_module.ClaimedRunExecutor(deps, now=self.clock.now)
+        # A launched startup waits for a runner that never comes; renewals keep its lease
+        # in real time, so the lease outlasts the fake clock's jumps instead.
+        self.scheduler = PersistentTaskScheduler(
+            self.store, executor.fire, executor.recover, now=self.clock.now, lease_seconds=7200
+        )
+        # When each runner launch reached the host, as fake-clock times.
+        self.launched_at: list[float] = []
+        self._conn = None
+        self._peer: asyncio.Task[None] | None = None
+        self.connect()
+
+    def connect(self) -> None:
+        from tests.server.test_host_registry import FakeWebSocket, _make_hello
+
+        self.hosts.upsert_on_connect(self.host_id, "scheduled-host", "local")
+        self._conn = self.registry.register(
+            self.host_id, FakeWebSocket(), _make_hello(), owner="local"
+        )
+        self._peer = asyncio.create_task(self._answer(self._conn))
+
+    async def disconnect(self) -> None:
+        import contextlib
+
+        self.registry.deregister(self.host_id, conn=self._conn)
+        self.hosts.set_offline(self.host_id)
+        self._conn = None
+        if self._peer is not None:
+            self._peer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._peer
+            self._peer = None
+
+    async def _answer(self, conn) -> None:
+        import json
+
+        while True:
+            outbound = await conn.outbound_queue.get()
+            if outbound is None:
+                return
+            frame = json.loads(outbound.data)
+            if frame["kind"] == "host.stat":
+                conn.pending_stats[frame["request_id"]].set_result(
+                    {
+                        "status": "ok",
+                        "exists": True,
+                        "type": "directory",
+                        "canonical_path": "/repo",
+                    }
+                )
+            elif frame["kind"] == "host.launch_runner":
+                self.launched_at.append(self.clock.now())
+
+    async def poll_until(self, until: float, *, reconnect_at: float | None = None) -> None:
+        """Poll every 15 seconds, as the scheduler does, reconnecting at *reconnect_at*."""
+        from tests._helpers.polling import poll_until_async
+
+        while self.clock.now() < until:
+            self.clock.advance(min(15, until - self.clock.now()))
+            if (
+                reconnect_at is not None
+                and self._conn is None
+                and self.clock.now() >= reconnect_at
+            ):
+                self.connect()
+            launches = len(self.launched_at)
+            waiting = set(self.scheduler._startups.values())
+            await self.scheduler.poll_once()
+            started = [s for s in self.scheduler._startups.values() if s not in waiting]
+
+            # A startup that reached the host waits for its runner, which never comes.
+            def launched(launches=launches, started=started) -> bool:
+                pending = [startup for startup in started if not startup.done()]
+                return len(self.launched_at) - launches >= len(pending)
+
+            await poll_until_async(
+                launched,
+                timeout_s=budget(5),
+                interval_s=0.01,
+            )
+            if self.scheduler._recovery is not None:
+                await self.scheduler._recovery
+
+    def runs(self):
+        return self.store.list_runs(self.task.id)[0]
+
+    async def close(self) -> None:
+        await self.scheduler.stop()
+        await self.disconnect()
+
+
+@pytest.fixture
+async def reinstall_factory(db_uri, tmp_path):
+    made: list[_Reinstall] = []
+
+    def make(rrule: str = "FREQ=MINUTELY;INTERVAL=15") -> _Reinstall:
+        made.append(_Reinstall(db_uri, tmp_path, rrule))
+        return made[-1]
+
+    yield make
+    for outage in made:
+        await outage.close()
+
+
+@pytest.mark.asyncio
+async def test_a_run_skipped_while_its_host_reinstalls_runs_once_the_host_reconnects(
+    reinstall_factory,
+):
+    """The host drops just before the run is due and is back 5 minutes later."""
+    outage = reinstall_factory()
+    await outage.disconnect()
+    await outage.poll_until(outage.due)
+    [first] = [run for run in outage.runs() if run.status != "scheduled"]
+    assert (first.status, first.error_code) == ("skipped", "host_offline")
+
+    reconnect_at = outage.due + 300
+    await outage.poll_until(reconnect_at + 180, reconnect_at=reconnect_at)
+
+    assert len(outage.launched_at) == 1, outage.runs()
+    assert reconnect_at <= outage.launched_at[0] <= reconnect_at + 180
+    # With its host online, the occurrence ends started, not skipped.
+    latest = outage.store.list_latest_runs_for_tasks([outage.task.id])[outage.task.id]
+    assert latest.status == "starting", outage.runs()
+    assert outage.store.list_inbox_failures(owner_user_id=None)[0] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect_after_s", [300, 880, 905])
+async def test_a_host_back_before_or_at_the_next_slot_runs_each_slot_once(
+    reinstall_factory, reconnect_after_s
+):
+    """A missed slot's retry never runs alongside the next slot."""
+    outage = reinstall_factory()
+    await outage.disconnect()
+    await outage.poll_until(outage.due)
+    next_slot = outage.due + 900
+    reconnect_at = outage.due + reconnect_after_s
+    await outage.poll_until(next_slot + 60, reconnect_at=reconnect_at)
+
+    runs = outage.runs()
+    started = [run for run in runs if run.status == "starting"]
+    if reconnect_after_s < 900 - 180:
+        # Back well before the next slot: the missed one runs, then the next one does.
+        assert len(outage.launched_at) == 2, runs
+        assert outage.launched_at[0] <= reconnect_at + 180 < next_slot
+        assert outage.launched_at[1] == next_slot
+    else:
+        # Back around the next slot: only that slot runs, once.
+        assert len(outage.launched_at) == 1, runs
+        assert outage.launched_at[0] <= max(reconnect_at, next_slot) + 180
+        assert len(started) == 1, runs
+        assert started[0].trigger_key.endswith(f"schedule:{next_slot}"), runs
+    assert [run for run in runs if run.status == "scheduled"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_host_never_came_back_in_time_reaches_the_inbox(reinstall_factory):
+    """The host stays away until the slot's retries end: the owner is told it didn't run."""
+    from omnigent.server.scheduled.schedule import DEFERRED_START_DEADLINE_S
+
+    outage = reinstall_factory("FREQ=HOURLY")
+    await outage.disconnect()
+    await outage.poll_until(outage.due + 60)
+    # Still trying, so nothing to tell yet.
+    assert outage.store.list_inbox_failures(owner_user_id=None)[0] == []
+
+    await outage.poll_until(outage.due + DEFERRED_START_DEADLINE_S + 300)
+    assert outage.launched_at == []
+    assert [run for run in outage.runs() if run.status == "scheduled"] == []
+    [failure] = outage.store.list_inbox_failures(owner_user_id=None)[0]
+    assert (failure.task_id, failure.error_code) == (outage.task.id, "host_offline")
+
+    # The next slot runs once the host is back, and the notice clears.
+    await outage.poll_until(outage.due + 3600 + 30, reconnect_at=outage.due + 3000)
+    assert list(outage.launched_at) == [outage.due + 3600]
+    assert outage.store.list_inbox_failures(owner_user_id=None)[0] == []

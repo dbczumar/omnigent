@@ -520,7 +520,7 @@ def persist_scheduled_run_completion(
             if reported is not None:
                 status, (code, detail) = "failed", reported
         # Passed only when set, so stores that predate the keyword keep working.
-        extra = (
+        extra: dict[str, Any] = (
             {"retry_host_busy": True}
             if _host_busy_retry_allowed(conversation_id, run.id, status, code)
             else {}

@@ -754,20 +754,27 @@ function waitingTask(number: number) {
   });
 }
 
-it("opens an agent on its waiting task's own chat, with the task shown", async () => {
+it("opens an agent on its waiting task in the viewer's thread, with the task shown", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.openOmniAgentTaskChat.mockResolvedValue({
-    conversation_id: "task-chat-4",
-    created: false,
-    launch: null,
-  });
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
   renderSection();
 
   await screen.findByTestId("sidebar-agent-deploys-needs-you");
   fireEvent.click(screen.getByTestId("sidebar-agent-deploys"));
-  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/task-chat-4"));
-  expect(getFocusedTask("task-chat-4")).toMatchObject({ ticketId: "ticket-4", number: 4 });
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
+  expect(getFocusedTask("thread-1")).toMatchObject({ ticketId: "ticket-4", number: 4 });
+  expect(api.openOmniAgentTaskChat).not.toHaveBeenCalled();
+});
+
+it("goes back to the agent's thread from the row, as a new entry in history", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
+  // Pushed, not replaced, so the browser's Back from a task's chat returns to the thread.
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
 });
 
 it("opens the waiting task when tapped before the first answer says it waits", async () => {
@@ -779,17 +786,13 @@ it("opens the waiting task when tapped before the first answer says it waits", a
       answer = resolve;
     }),
   );
-  api.openOmniAgentTaskChat.mockResolvedValue({
-    conversation_id: "task-chat-4",
-    created: false,
-    launch: null,
-  });
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
   renderSection();
 
   fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
   await act(async () => answer({ agents: [], tasks: [], needs_you: { deploys: [4] } }));
-  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/task-chat-4"));
-  expect(getFocusedTask("task-chat-4")).toMatchObject({ ticketId: "ticket-4", number: 4 });
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
+  expect(getFocusedTask("thread-1")).toMatchObject({ ticketId: "ticket-4", number: 4 });
 });
 
 it("opens only the latest of two taps made before the first answer", async () => {
@@ -823,10 +826,9 @@ it("opens the agent as usual when the first answer fails", async () => {
   await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
 });
 
-it("opens an agent with no chat about its waiting task in the viewer's thread on it", async () => {
+it("opens an agent's waiting task in the viewer's thread, never in a chat about the task", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.openOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
   renderSection();
 
@@ -839,7 +841,6 @@ it("opens an agent with no chat about its waiting task in the viewer's thread on
 it("opens an agent the viewer has no thread with on its new chat, queued on the waiting task", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);
-  api.openOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: null });
   renderSection();
 
