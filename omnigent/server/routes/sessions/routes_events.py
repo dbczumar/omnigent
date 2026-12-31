@@ -1601,6 +1601,31 @@ def _legacy_side_chat_attachment(
 _REPORT_REFUSAL_CODES = frozenset({ErrorCode.FORBIDDEN, ErrorCode.NOT_FOUND})
 
 
+async def _relay_line(
+    request: Request | _RunnerEventContext | StartupInputContext, session_id: str
+) -> str | None:
+    """The line a person's chat says at once for a message it passed another agent."""
+    source = (
+        getattr(request.state, "verified_peer_source", None)
+        if isinstance(request, Request)
+        else None
+    )
+    factory = getattr(request.app.state, "factory", None) if source is not None else None
+    if factory is None:
+        return None
+    from omnigent.omni_agents.scope import relay_line
+
+    def read() -> str | None:
+        target = factory.session_conversation(session_id)
+        return relay_line(factory, source, target) if target is not None else None
+
+    try:
+        return await asyncio.to_thread(read)
+    except Exception:  # the message is sent either way
+        _logger.warning("Couldn't name the agent a message went to", exc_info=True)
+        return None
+
+
 def register_events_routes(
     router: APIRouter,
     *,
@@ -2220,8 +2245,14 @@ def register_events_routes(
             body=body,
         ) as activity:
             try:
-                return await _submit_event(request, session_id, body, activity=activity, **options)
+                result = await _submit_event(
+                    request, session_id, body, activity=activity, **options
+                )
             except OmnigentError as exc:
+                if exc.code == ErrorCode.RUNNER_UNAVAILABLE and body.type == "session_message":
+                    # Saved for when the session reconnects, which the sender reports as queued.
+                    if reply := await _relay_line(request, session_id):
+                        exc.fields["reply"] = reply
                 # A refusal is told to the chat that handed the sender its task. A routing,
                 # rate or conflict error isn't one: the sender's retry still delivers, and an
                 # offline host keeps the message until it's back.
@@ -2238,6 +2269,14 @@ def register_events_routes(
 
                     await asyncio.to_thread(post_undelivered_report, factory, source, session_id)
                 raise
+            if (
+                body.type == "session_message"
+                and not result.get("denied")
+                and not result.get("rejected")
+                and (reply := await _relay_line(request, session_id))
+            ):
+                result = {**result, "reply": reply}
+            return result
 
     async def _submit_event(
         request: Request | _RunnerEventContext | StartupInputContext,

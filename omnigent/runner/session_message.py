@@ -166,12 +166,14 @@ async def execute_message_tool(
             message = detail.get("message")
             if detail.get("code") == ErrorCode.RUNNER_UNAVAILABLE and isinstance(message, str):
                 if message.startswith(_PERSISTED_MESSAGE):
-                    return json.dumps(
-                        {
-                            "queued": True,
-                            "detail": "Queued for delivery when the session reconnects",
-                        }
-                    )
+                    queued: dict[str, Any] = {
+                        "queued": True,
+                        "detail": "Queued for delivery when the session reconnects",
+                    }
+                    # The line the sender says now, as an accepted send carries it.
+                    if isinstance(reply := detail.get("reply"), str):
+                        queued["reply"] = reply
+                    return json.dumps(queued)
                 # A launch that failed before the server saved the message.
                 if message.startswith(LAUNCH_FAILED_MESSAGE_PREFIX):
                     return _failed_send(_REFUSED_ERROR, "refused", detail=message)
