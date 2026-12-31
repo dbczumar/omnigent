@@ -6,6 +6,7 @@ failed for good although the host was back seconds later.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -52,7 +53,11 @@ def _rig(db_uri: str) -> tuple[SqlAlchemyConversationStore, ManagedStartupInputs
     return store, ManagedStartupInputs(store, HostRegistry()), app, (session.id, item)
 
 
-def _runner_lost(store: SqlAlchemyConversationStore, sent: list[str], failures: int) -> Any:
+def _runner_lost(
+    store: SqlAlchemyConversationStore, sent: list[str], failures: int, *, then_unbound: int = 0
+) -> Any:
+    """Lose the runner *failures* times, then find no runner *then_unbound* times."""
+
     async def dispatch(
         context: StartupInputContext, session_id: str, event: SessionEventInput
     ) -> dict[str, bool | str]:
@@ -63,6 +68,9 @@ def _runner_lost(store: SqlAlchemyConversationStore, sent: list[str], failures: 
                 code=ErrorCode.RUNNER_UNAVAILABLE,
                 details={RUNNER_LOST_DETAIL: True},
             )
+        if len(sent) < failures + then_unbound:
+            sent.append("unbound")
+            raise OmnigentError("No runner bound for session", code=ErrorCode.RUNNER_UNAVAILABLE)
         assert await context.claim(store, session_id)
         sent.append(event.data["content"][0]["text"])
         return {"queued": True}
@@ -107,5 +115,59 @@ async def test_the_message_fails_once_the_runner_stays_lost(
         assert failed.status == "failed"
         [error] = _errors(store, session_id)
         assert error.data.code == "startup_input_failed"
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_host_still_coming_back_keeps_the_message_waiting(db_uri: str) -> None:
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    sent: list[str] = []
+    inputs.dispatch = _runner_lost(store, sent, failures=1, then_unbound=1)
+    try:
+        for _ in range(3):
+            await inputs._deliver_scoped(app, session_id, item)
+        assert sent == ["lost", "unbound", "Hi"]
+        assert _errors(store, session_id) == []
+        assert session_id not in _session_sandbox_status_cache
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_line_ends_on_time_when_nothing_tries_again(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(startup_inputs, "_LOST_RUNNER_WAIT_S", 0.05)
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    inputs.dispatch = _runner_lost(store, [], failures=5)
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        assert _session_sandbox_status_cache[session_id].stage == "reconnecting"
+        await asyncio.sleep(0.2)
+        assert session_id not in _session_sandbox_status_cache
+        # The host came back too late: the next try fails the message.
+        await inputs._deliver_scoped(app, session_id, item)
+        assert [i.status for i in store.list_pending_inputs(session_id)] == ["failed"]
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_line_ends_when_the_message_is_no_longer_waiting(db_uri: str) -> None:
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    inputs.dispatch = _runner_lost(store, [], failures=5)
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        assert _session_sandbox_status_cache[session_id].stage == "reconnecting"
+        store.transition_pending_input(
+            session_id,
+            item.id,
+            expected="in_progress",
+            status="failed",
+            created_at=item.created_at,
+        )
+        await inputs._deliver_scoped(app, session_id, item)
+        assert session_id not in _session_sandbox_status_cache
     finally:
         await inputs.shutdown()
