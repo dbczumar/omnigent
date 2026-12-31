@@ -712,7 +712,7 @@ function BudgetSettings({
                 aria-label="Monthly limit in dollars"
                 inputMode="decimal"
                 placeholder="No limit"
-                className="w-36 max-md:h-11"
+                className="w-36"
                 value={draft}
                 aria-invalid={invalid}
                 onChange={(event) => setDraft(event.target.value)}
@@ -720,7 +720,6 @@ function BudgetSettings({
               <Button
                 type="submit"
                 size="sm"
-                className="max-md:h-11"
                 disabled={saving || parsed === null || parsed === limit}
               >
                 Save limit
@@ -730,7 +729,6 @@ function BudgetSettings({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="max-md:h-11"
                   disabled={saving}
                   data-testid="agent-settings-limit-remove"
                   onClick={() => {
