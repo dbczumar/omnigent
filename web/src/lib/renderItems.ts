@@ -47,6 +47,7 @@ import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
 import {
   foldAnsweredCards,
   foldRecordingLines,
+  foldRewrittenOutcomes,
   resolveStuckNotices,
   type TaskProgressCard,
   type TaskRecording,
@@ -314,6 +315,8 @@ export type Bubble =
       detail?: string;
       card?: TaskProgressCard;
       recording?: TaskRecording;
+      /** The task's Done again, in its agent's own final words. */
+      rewrites?: true;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
       /** Set on the item that marks a Waiting card answered, which shows on that card. */
@@ -489,19 +492,21 @@ export function buildBubbles(
   if (cache === undefined) {
     return markContinuedTurns(
       foldAnsweredCards(
-        foldRecordingLines(
-          resolveStuckNotices(
-            hideAgentRunTrailers(
-              walkBubbles(
-                blocks,
-                activeResponse,
-                interruptedResponses,
-                0,
-                [],
-                new Map(),
-                supersededRoutingChips(blocks),
-                liveTurnId,
-              ).bubbles,
+        foldRewrittenOutcomes(
+          foldRecordingLines(
+            resolveStuckNotices(
+              hideAgentRunTrailers(
+                walkBubbles(
+                  blocks,
+                  activeResponse,
+                  interruptedResponses,
+                  0,
+                  [],
+                  new Map(),
+                  supersededRoutingChips(blocks),
+                  liveTurnId,
+                ).bubbles,
+              ),
             ),
           ),
         ),
@@ -561,7 +566,9 @@ export function buildBubbles(
     cache.liveTurnId = liveTurnId;
     cache.bubbles = markContinuedTurns(
       foldAnsweredCards(
-        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+        foldRewrittenOutcomes(
+          foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+        ),
       ),
       activeResponse,
     );
@@ -587,7 +594,11 @@ export function buildBubbles(
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
   cache.bubbles = markContinuedTurns(
-    foldAnsweredCards(foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles)))),
+    foldAnsweredCards(
+      foldRewrittenOutcomes(
+        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles))),
+      ),
+    ),
     activeResponse,
   );
   cache.lastBubbleStart = full.lastBubbleStart;
@@ -1166,6 +1177,7 @@ function walkBubbles(
         detail: b.detail,
         card: b.card,
         recording: b.recording,
+        ...(b.rewrites ? { rewrites: true } : {}),
       });
       i += 1;
       continue;
@@ -1293,6 +1305,7 @@ function walkBubbles(
           detail: nb.detail,
           card: nb.card,
           recording: nb.recording,
+          ...(nb.rewrites ? { rewrites: true } : {}),
         });
       }
     }

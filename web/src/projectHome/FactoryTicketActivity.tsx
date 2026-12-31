@@ -212,6 +212,16 @@ export function FactoryTicketActivity({
       folded.add(ask.id);
       at.set(ask.position, entry.position);
     }
+    // An agent's own final update takes the place of the server's copy of its result, even
+    // when the copy was loaded before the update arrived.
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    for (const entry of entries) {
+      const replaced = entry.kind === "comment" ? entry.payload.replaces : undefined;
+      const copy = typeof replaced === "string" ? byId.get(replaced) : undefined;
+      if (copy === undefined) continue;
+      folded.add(copy.id);
+      at.set(copy.position, entry.position);
+    }
     const shown = entries.filter((entry) => !folded.has(entry.id));
     // A link or the unread boundary at a hidden progress post lands on the entry after it.
     for (const position of progressPosts) {

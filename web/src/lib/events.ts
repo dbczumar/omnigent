@@ -533,6 +533,7 @@ export interface TaskNoticeEvent {
   detail?: string;
   card?: TaskProgressCard;
   recording?: TaskRecording;
+  rewrites?: true;
   itemId: string;
   responseId: string;
 }

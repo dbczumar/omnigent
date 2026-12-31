@@ -373,6 +373,95 @@ describe("a new task's card", () => {
     ]);
     expect(bubbles[1]).not.toHaveProperty("folded");
   });
+
+  it("shows a task's Done in its agent's own final words, where the Done was posted", () => {
+    const doneItem = (
+      id: string,
+      text: string,
+      detail: string,
+      extra: object,
+      postedAt: number,
+    ) => ({
+      id,
+      type: "resource_event",
+      response_id: `task_outcome_${id}`,
+      event_type: TASK_OUTCOME_EVENT_TYPE,
+      resource_id: "ticket_9",
+      resource_type: "ticket",
+      resource: {
+        text,
+        outcome: "done",
+        detail,
+        ...extra,
+        card: {
+          ticket_id: "ticket_9",
+          number: 9,
+          title: "Ship the export",
+          state: "done",
+          done: 1,
+          total: 1,
+          finished: ["Tag the release"],
+          planned: [],
+          take: text,
+          next: null,
+          questions: 0,
+          done_ids: ["ticket_10"],
+          posted_at: postedAt,
+        },
+      },
+    });
+    const bubbles = buildBubbles(
+      itemsToBlocks([
+        doneItem("d", "T-9 is done: the copy.", "The copy of the result.", {}, 100),
+        doneItem(
+          "r",
+          "T-9 is done: the agent's words.",
+          "The agent's own words.",
+          { rewrites: true },
+          116,
+        ),
+      ] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "d",
+        text: "T-9 is done: the agent's words.",
+        detail: "The agent's own words.",
+        card: expect.objectContaining({ take: "T-9 is done: the agent's words.", postedAt: 100 }),
+      }),
+      expect.objectContaining({ itemId: "r", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("shows a rewritten Done as is when the Done it rewrites isn't loaded", () => {
+    expect(
+      readTaskNotice({
+        type: "resource_event",
+        event_type: TASK_OUTCOME_EVENT_TYPE,
+        resource_id: "ticket_9",
+        resource_type: "ticket",
+        resource: { text: "T-9 is done: the agent's words.", outcome: "done", rewrites: true },
+      }),
+    ).toEqual(expect.objectContaining({ ticketId: "ticket_9", outcome: "done", rewrites: true }));
+    const bubbles = buildBubbles(
+      itemsToBlocks([
+        {
+          id: "r",
+          type: "resource_event",
+          response_id: "task_outcome_r",
+          event_type: TASK_OUTCOME_EVENT_TYPE,
+          resource_id: "ticket_9",
+          resource_type: "ticket",
+          resource: { text: "T-9 is done: the agent's words.", outcome: "done", rewrites: true },
+        },
+      ] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([expect.objectContaining({ itemId: "r" })]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
 });
 
 describe("a question's card", () => {

@@ -97,6 +97,8 @@ export interface TaskNoticeFields {
   /** The card that shows in place of the line. */
   card?: TaskProgressCard;
   recording?: TaskRecording;
+  /** The task's Done again, in its agent's own final words. */
+  rewrites?: true;
 }
 
 const strings = (value: unknown): string[] =>
@@ -178,7 +180,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
     };
   }
   if (!NOTICE_EVENT_TYPES.includes(item.event_type)) return null;
-  const { text, outcome, detail, card } = resource as Record<string, unknown>;
+  const { text, outcome, detail, card, rewrites } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
   if (item.event_type === TASK_RECORDING_EVENT_TYPE) {
@@ -195,6 +197,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
       notice.ticketId = item.resource_id;
     }
     if (typeof detail === "string" && detail.trim()) notice.detail = detail;
+    if (outcome === "done" && rewrites === true) notice.rewrites = true;
   }
   return notice;
 }
@@ -231,6 +234,46 @@ export function resolveStuckNotices<T extends ResolvableNotice>(entries: T[]): T
     out ??= entries.slice();
     out[i] = { ...entry, resolved };
   }
+  return out ?? entries;
+}
+
+interface RewritableNotice {
+  kind: string;
+  outcome?: string;
+  ticketId?: string;
+  text: string;
+  detail?: string;
+  card?: TaskProgressCard;
+  rewrites?: true;
+  folded?: boolean;
+}
+
+/**
+ * Show a task's Done in its agent's own final words, where the Done was first posted: the
+ * agent's final update took the place of the server's copy of its result. The rewriting
+ * line folds away; one whose Done isn't loaded shows as is. Run before
+ * {@link foldAnsweredCards}, which reads the Done card in its place. Returns the same array
+ * when nothing changes; changed entries are copies.
+ */
+export function foldRewrittenOutcomes<T extends RewritableNotice>(entries: T[]): T[] {
+  const doneAt = new Map<string, number>();
+  let out: T[] | null = null;
+  entries.forEach((entry, index) => {
+    if (entry.kind !== "task_notice" || entry.outcome !== "done" || !entry.ticketId) return;
+    const at = doneAt.get(entry.ticketId);
+    if (!entry.rewrites) {
+      doneAt.set(entry.ticketId, index);
+      return;
+    }
+    if (at === undefined) return;
+    const head = (out ?? entries)[at]!;
+    // The card keeps the time it was first posted, as an updated card does.
+    const card =
+      entry.card && head.card ? { ...entry.card, postedAt: head.card.postedAt } : entry.card;
+    out ??= entries.slice();
+    out[at] = { ...head, text: entry.text, detail: entry.detail, card: card ?? head.card };
+    out[index] = { ...entry, folded: true };
+  });
   return out ?? entries;
 }
 
