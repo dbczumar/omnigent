@@ -1,26 +1,32 @@
 """E2E: a person's hand-off in an Omni chat gets a first reply in 10 s and its task in 30 s.
 
 A real ``omnigent server`` and host, and a real model. The person opens a chat with Omni and
-sends one plain hand-off. Every time comes from the server's own stamps: the user item's and
-the first assistant message's ``created_at`` from ``/v1/sessions/{id}/items``, and the task
-ticket's ``created_at`` on Omni's board. The reply also comes before the first tool call.
+sends one plain hand-off. The chat runs on the claude-native harness, which launches Claude
+Code in a terminal on the host and reaches the model through the workspace's Anthropic gateway.
+Every time comes from the server's own stamps: the user item's and the first assistant
+message's ``created_at`` from ``/v1/sessions/{id}/items``, and the task ticket's ``created_at``
+on Omni's board.
 
-A real model decides how the turn opens, so the test runs only with a real
-``--llm-api-key``; with the mock LLM it skips, and the mock-driven tests cover the ordering.
+The clock starts at the hand-off's user item, and the targets grade that clock. The cold send
+before the item, from the client's send until the item lands, is tracked separately: the test
+prints send -> first reply and send -> task alongside, but asserts only on the user item. The
+turn's first assistant text must also come before its first tool call.
 
-Run against OpenAI::
+A real model decides how the turn opens, so the test runs only with a real ``--llm-api-key``
+under ``--profile``. With the mock LLM it skips, and the mock-driven tests cover the ordering.
+It also needs ``claude`` and ``tmux`` on PATH and a host that can isolate system config.
 
-    pytest tests/e2e/test_omni_hand_off_first_reply_latency_e2e.py --llm-api-key "$OPENAI_API_KEY"
+Run against a Databricks workspace, with ``--llm-api-key`` a token for it::
 
-or through a Databricks workspace, with ``--llm-api-key`` a token for it::
-
-    pytest tests/e2e/test_omni_hand_off_first_reply_latency_e2e.py \
-        --llm-api-key "$DATABRICKS_TOKEN" --profile <profile>
+    pytest tests/e2e/test_omni_hand_off_first_reply_latency_e2e.py --profile <profile> \
+        --llm-api-key "$(databricks auth token -p <profile> \
+            | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')"
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
@@ -30,28 +36,29 @@ import httpx
 import pytest
 import yaml
 
-from omnigent.databricks_ai_gateway import CI_CONTEXT_ENV, ci_request_tags
+from omnigent.databricks_ai_gateway import CI_CONTEXT_ENV, ci_gateway_base_url, ci_request_tags
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests._helpers.session import bundle_files, post_session_bundle, send_user_text
+from tests._helpers.system_config import system_config_isolation_unavailable
 from tests._model_pools import resolve_model
 from tests.e2e.conftest import _DATABRICKS_MODEL_MAP
-from tests.e2e.helpers import harness_model_base_url
 
 FIRST_REPLY_TARGET_S = 10.0
 TASK_RECORD_TARGET_S = 30.0
 
 _HAND_OFF = "Hand this off: write a small Python function that adds two numbers, with one test."
-_HARNESS = "openai-agents"
-#: The OpenAI model the suite's real-model e2e use, mapped to its workspace twin under --profile.
-_OPENAI_MODEL = "gpt-5.4-mini"
-_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_HARNESS = "claude-native"
+#: The Claude model the suite's real-model e2e use, mapped to its workspace twin under --profile.
+_CLAUDE_MODEL = "claude-sonnet-4-20250514"
 #: Generous: past the targets the test fails on the timing asserts, not on a poll.
 _REPLY_WAIT_S = 120.0
 _TASK_WAIT_S = 180.0
 #: Item types that are a tool call, whichever way the harness records one.
 _TOOL_CALL_TYPES = frozenset({"function_call", "native_tool"})
+#: The task-record tool. The claude-native harness names its MCP tools ``mcp__<server>__<tool>``.
+_TASK_RECORD_TOOL = "omni_task_record"
 
 
 def _at(stamp: float | str) -> datetime:
@@ -61,10 +68,9 @@ def _at(stamp: float | str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
-def _user_item(items: list[dict[str, Any]]) -> dict[str, Any]:
-    return next(
-        item for item in items if item.get("type") == "message" and item.get("role") == "user"
-    )
+def seconds_between(start: float | str, end: float | str) -> float:
+    """Seconds from *start* to *end*, both server stamps or the client's send time."""
+    return (_at(end) - _at(start)).total_seconds()
 
 
 def _text(item: dict[str, Any]) -> str:
@@ -72,22 +78,47 @@ def _text(item: dict[str, Any]) -> str:
     return "".join(block.get("text", "") for block in blocks if isinstance(block, dict))
 
 
-def first_reply_seconds(items: list[dict[str, Any]]) -> float:
-    """Seconds from the person's first user item to the first agent message after it."""
-    user = _user_item(items)
-    reply = next(
+def _user_item(items: list[dict[str, Any]], text: str = _HAND_OFF) -> dict[str, Any]:
+    """The hand-off's user item: the first user message whose text is *text*."""
+    return next(
         item
         for item in items
         if item.get("type") == "message"
-        and item.get("role") == "assistant"
-        and _at(item["created_at"]) >= _at(user["created_at"])
+        and item.get("role") == "user"
+        and _text(item).strip() == text
     )
-    return (_at(reply["created_at"]) - _at(user["created_at"])).total_seconds()
 
 
-def task_record_seconds(user_created_at: float | str, ticket_created_at: float | str) -> float:
-    """Seconds from the person's message to the task row the board recorded for it."""
-    return (_at(ticket_created_at) - _at(user_created_at)).total_seconds()
+def _is_reply(item: dict[str, Any]) -> bool:
+    """An assistant message that says something; an empty one is not a reply."""
+    return (
+        item.get("type") == "message"
+        and item.get("role") == "assistant"
+        and bool(_text(item).strip())
+    )
+
+
+def has_reply(items: list[dict[str, Any]]) -> bool:
+    return any(_is_reply(item) for item in items)
+
+
+def first_reply(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """The first assistant text after the hand-off's user item."""
+    after_user = items[items.index(_user_item(items)) + 1 :]
+    return next(item for item in after_user if _is_reply(item))
+
+
+def first_reply_seconds(items: list[dict[str, Any]]) -> float:
+    """Seconds from the hand-off's user item to the first assistant text after it."""
+    return seconds_between(_user_item(items)["created_at"], first_reply(items)["created_at"])
+
+
+def _tool_name(item: dict[str, Any]) -> str:
+    return str(item.get("name") or "")
+
+
+def first_tool_call(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((item for item in items if item.get("type") in _TOOL_CALL_TYPES), None)
 
 
 def reply_precedes_first_tool_call(items: list[dict[str, Any]]) -> bool:
@@ -99,60 +130,111 @@ def reply_precedes_first_tool_call(items: list[dict[str, Any]]) -> bool:
     for item in after_user:
         if item.get("type") in _TOOL_CALL_TYPES:
             return False
-        if item.get("type") == "message" and item.get("role") == "assistant" and _text(item):
+        if _is_reply(item):
             return True
     return False
 
 
 def test_first_reply_and_task_timing_helpers_measure_server_stamps() -> None:
-    items = [
-        {"type": "message", "role": "user", "created_at": "2026-12-30T21:56:23Z"},
-        {"type": "message", "role": "assistant", "created_at": "2026-12-30T21:56:31Z"},
-    ]
-    assert first_reply_seconds(items) == 8.0
-    assert task_record_seconds("2026-12-30T21:56:23Z", "2026-12-30T21:56:50Z") == 27.0
-    # The API's own stamps are Unix seconds.
-    assert task_record_seconds(1_798_667_783, 1_798_667_810) == 27.0
-    user = {"type": "message", "role": "user", "content": [{"text": "Hand this off"}]}
-    said = {"type": "message", "role": "assistant", "content": [{"text": "On it."}]}
-    call = {"type": "function_call", "name": "_omnigent_factory__omni_task_record"}
-    assert reply_precedes_first_tool_call([user, said, call])
-    assert not reply_precedes_first_tool_call([user, call, said])
+    user = {
+        "type": "message",
+        "role": "user",
+        "created_at": "2026-12-30T21:56:23Z",
+        "content": [{"text": _HAND_OFF}],
+    }
+    said = {
+        "type": "message",
+        "role": "assistant",
+        "created_at": "2026-12-30T21:56:31Z",
+        "content": [{"text": "On it."}],
+    }
+    assert first_reply_seconds([user, said]) == 8.0
+    assert seconds_between("2026-12-30T21:56:23Z", "2026-12-30T21:56:50Z") == 27.0
+    # The API's own stamps are Unix seconds, and the client's send time is a float.
+    assert seconds_between(1_798_667_783, 1_798_667_810) == 27.0
+    assert seconds_between(1_798_667_780.5, 1_798_667_783) == 2.5
+
+    # An empty assistant message is not a reply: the first one that says something is.
+    empty = {
+        "type": "message",
+        "role": "assistant",
+        "created_at": "2026-12-30T21:56:25Z",
+        "content": [],
+    }
+    later = {**said, "created_at": "2026-12-30T21:56:40Z"}
+    assert first_reply_seconds([user, empty, later]) == 17.0
+    assert not has_reply([user, empty])
+    assert has_reply([user, said])
+
+    # The clock starts at the hand-off, not at whatever person message came first.
+    chatter = {
+        "type": "message",
+        "role": "user",
+        "created_at": "2026-12-30T21:56:10Z",
+        "content": [{"text": "Thanks for the update"}],
+    }
+    assert _user_item([chatter, user, said]) is user
+    assert first_reply_seconds([chatter, user, said]) == 8.0
+
+    record = {"type": "function_call", "name": f"mcp__omnigent__{_TASK_RECORD_TOOL}"}
+    read = {"type": "function_call", "name": "Read"}
+    assert reply_precedes_first_tool_call([user, said, record])
+    assert not reply_precedes_first_tool_call([user, record, said])
+    # The first tool call decides, not any later one.
+    assert reply_precedes_first_tool_call([user, said, read, record])
+    assert first_tool_call([user, said, read, record]) is read
+    assert first_tool_call([user, said]) is None
+    first_call = first_tool_call([user, said, record])
+    assert first_call is not None and _tool_name(first_call).endswith(_TASK_RECORD_TOOL)
+
+
+def _claude_base_url(workspace_host: str) -> str:
+    """The workspace's Anthropic gateway, as the other claude-native e2e address it."""
+    if ci_request_tags(strict=True):
+        return ci_gateway_base_url(workspace_host, "anthropic")
+    return workspace_host.rstrip("/") + "/serving-endpoints/anthropic"
 
 
 def _live_model(
-    llm_api_key: str, databricks_workspace_host: str | None
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """The chat's executor and the env its processes need to reach the real model."""
-    if databricks_workspace_host is None:
-        model, base_url = _OPENAI_MODEL, _OPENAI_BASE_URL
-    else:
-        model = resolve_model(_DATABRICKS_MODEL_MAP[_OPENAI_MODEL])
-        base_url = harness_model_base_url(databricks_workspace_host, _HARNESS)
-    env = {"OPENAI_API_KEY": llm_api_key, "OPENAI_BASE_URL": base_url}
+    llm_api_key: str, workspace_host: str
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """The chat's executor and the env its host and the Claude it launches need."""
+    model = resolve_model(_DATABRICKS_MODEL_MAP[_CLAUDE_MODEL])
+    env: dict[str, str | None] = {
+        # The workspace token is the gateway's bearer, as ``omnigent claude`` sends it.
+        "ANTHROPIC_BASE_URL": _claude_base_url(workspace_host),
+        "ANTHROPIC_AUTH_TOKEN": llm_api_key,
+        "ANTHROPIC_MODEL": model,
+        # A key in the environment makes Claude Code's "use this API key?" gate block the TUI.
+        "ANTHROPIC_API_KEY": None,
+    }
     if ci_tags := ci_request_tags(strict=True):
         env[CI_CONTEXT_ENV] = json.dumps(ci_tags, separators=(",", ":"))
-    # Expanded from the env when the spec loads, so the key isn't in the bundle.
-    auth = {"type": "api_key", "api_key": "$OPENAI_API_KEY", "base_url": base_url}
-    return {"harness": _HARNESS, "model": model, "auth": auth}, env
+    return {"harness": _HARNESS}, env
 
 
 def _hand_off_in_an_omni_chat(
-    tmp_path: Path, executor: dict[str, Any], model_env: dict[str, str]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Send one hand-off in a person's Omni chat; return its items and the board's tasks.
+    tmp_path: Path, executor: dict[str, Any], model_env: dict[str, str | None]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
+    """Send one hand-off in a person's Omni chat; return its items, the board's tasks, and
+    the client's send time.
 
     Returns once the chat has an assistant message and Omni's board has a task, or the
     waits run out; the caller grades the stamps.
     """
-    env = {
+    env: dict[str, str | None] = {
         **model_env,
         "OMNIGENT_FEATURES": "factory,memory",
         "OMNIGENT_SKIP_ONBOARD": "1",
         "OMNIGENT_NO_UPDATE_CHECK": "1",
         "OMNIGENT_DISABLE_CATALOG_LOOKUP": "1",
     }
-    spec = {"name": "omni-chat-timing", "prompt": "Reply briefly.", "executor": executor}
+    spec = {
+        "name": "omni-chat-timing",
+        "prompt": "Reply briefly.",
+        "executor": executor,
+        "os_env": {"type": "caller_process", "cwd": ".", "sandbox": {"type": "none"}},
+    }
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with (
@@ -205,19 +287,22 @@ def _hand_off_in_an_omni_chat(
             rows = items()
             errors = [row for row in rows if row.get("type") == "error"]
             assert not errors, f"the chat's turn failed: {errors}\n{stack.log_tail()}"
-            return any(
-                row.get("type") == "message" and row.get("role") == "assistant" for row in rows
-            )
+            return has_reply(rows)
 
+        sent_at = time.time()
         send_user_text(owner, session_id=chat, text=_HAND_OFF)
         poll_until(replied, timeout_s=_REPLY_WAIT_S)
         deadline = time.monotonic() + _TASK_WAIT_S
         while not tasks() and time.monotonic() < deadline:
             time.sleep(1.0)
-        return items(), tasks()
+        return items(), tasks(), sent_at
 
 
 @pytest.mark.timeout(600)
+@pytest.mark.skipif(
+    shutil.which("claude") is None or shutil.which("tmux") is None,
+    reason="claude-native needs Claude Code and tmux on PATH",
+)
 def test_a_hand_off_replies_and_files_within_target(
     tmp_path: Path,
     llm_api_key: str,
@@ -226,13 +311,29 @@ def test_a_hand_off_replies_and_files_within_target(
 ) -> None:
     if using_mock_llm:
         pytest.skip("needs a real model: the mock answers in no time, so timings prove nothing")
+    if databricks_workspace_host is None:
+        pytest.skip("claude-native's real-model route is the workspace gateway: pass --profile")
+    if isolation := system_config_isolation_unavailable():
+        pytest.skip(f"needs private /etc for the CLIs: {isolation}")
     executor, model_env = _live_model(llm_api_key, databricks_workspace_host)
-    items, tasks = _hand_off_in_an_omni_chat(tmp_path, executor, model_env)
+    items, tasks, sent_at = _hand_off_in_an_omni_chat(tmp_path, executor, model_env)
 
-    reply_s = first_reply_seconds(items)
-    assert reply_s <= FIRST_REPLY_TARGET_S, (reply_s, items)
+    assert has_reply(items), f"no reply to the hand-off; chat items: {items}"
     assert tasks, f"no task was recorded on Omni's board; chat items: {items}"
     first_task = min(tasks, key=lambda ticket: ticket["created_at"])
-    task_s = task_record_seconds(_user_item(items)["created_at"], first_task["created_at"])
+    user_at = _user_item(items)["created_at"]
+    reply_s = first_reply_seconds(items)
+    task_s = seconds_between(user_at, first_task["created_at"])
+    # The cold send is outside the targets; it is reported so a slow send is visible.
+    print(
+        f"hand-off timing: user item -> first reply {reply_s:.1f} s, "
+        f"send -> first reply {seconds_between(sent_at, first_reply(items)['created_at']):.1f} s, "
+        f"user item -> task {task_s:.1f} s, "
+        f"send -> task {seconds_between(sent_at, first_task['created_at']):.1f} s"
+    )
+    assert reply_s <= FIRST_REPLY_TARGET_S, (reply_s, items)
     assert 0 <= task_s <= TASK_RECORD_TARGET_S, (task_s, first_task)
     assert reply_precedes_first_tool_call(items), items
+    call = first_tool_call(items)
+    assert call is not None, f"the hand-off made no tool call; chat items: {items}"
+    assert _tool_name(call).endswith(_TASK_RECORD_TOOL), call
