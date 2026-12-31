@@ -45,6 +45,7 @@ import { UPDATE_MODE_ENTRY } from "@/pages/settings/search/catalog/updates";
 import { settingsDescriptionId } from "@/pages/settings/search/settingsControl";
 import { useSettingsAvailability } from "@/pages/settings/search/useSettingsAvailability";
 import { UI_FONT_SIZE_MOBILE_QUERY } from "@/lib/uiFontPreferences";
+import { COMPOSER_SEND_SHORTCUT_STORAGE_KEY } from "@/lib/composerSendShortcutPreferences";
 import {
   CODE_BLOCK_WORD_WRAP_STORAGE_KEY,
   useCodeBlockWordWrap,
@@ -1077,6 +1078,30 @@ describe("SettingsPage", () => {
     ).toHaveClass("md:hidden");
     expect(toggle).toHaveAttribute("aria-labelledby");
     expect(toggle).toHaveAccessibleName(/Submit with (?:⌘|Ctrl) \+ Enter on desktop/);
+  });
+
+  it("hides the composer shortcut row on phones without touching the saved preference", () => {
+    window.localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, "true");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const removeItem = vi.spyOn(Storage.prototype, "removeItem");
+    onTestFinished(() => {
+      setItem.mockRestore();
+      removeItem.mockRestore();
+      window.localStorage.removeItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY);
+    });
+
+    renderPage("/settings/general");
+    const toggle = screen.getByTestId("composer-submit-with-mod-enter-toggle");
+    const row = toggle.closest("[data-settings-item]");
+
+    // Hidden below the md breakpoint, shown (no other hiding class) on desktop.
+    expect(row).toHaveClass("max-md:hidden");
+    expect(row).not.toHaveClass("hidden");
+    expect(row).not.toHaveClass("md:hidden");
+    expect(toggle).toBeChecked();
+    expect(setItem).not.toHaveBeenCalledWith(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, expect.anything());
+    expect(removeItem).not.toHaveBeenCalledWith(COMPOSER_SEND_SHORTCUT_STORAGE_KEY);
+    expect(window.localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBe("true");
   });
 
   it("renders the Appearance section and applies a theme on card click", () => {

@@ -2171,7 +2171,8 @@ function ComposerSendShortcutControl() {
   return (
     <SettingsItem
       entry={SUBMIT_WITH_MOD_ENTER_ENTRY}
-      className="flex items-start justify-between gap-6"
+      // The shortcut needs a hardware keyboard, so the row is hidden on phones.
+      className="flex items-start justify-between gap-6 max-md:hidden"
     >
       <SettingsEntryLabel
         entry={SUBMIT_WITH_MOD_ENTER_ENTRY}
