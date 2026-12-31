@@ -311,8 +311,8 @@ def post_card(
 
     Its id comes from the task and what the card says, so a repeat finds it there.
 
-    :param follows: For a New card that updates the plan, the chat item it follows, so a
-        plan that goes back to an earlier one still updates the card.
+    :param follows: For a New card that updates the plan, or a Waiting card that a question
+        put in its place updates, the chat item it follows, so a repeat finds it there.
     """
     return _write_card(factory, project, chat_id, card, follows=follows) == "written"
 
@@ -339,7 +339,11 @@ def _write_card(
     # The label is writable from the board, so only a chat in this project takes a card.
     if chat is None or chat.project_id != project.id:
         return "refused"
-    if card["state"] in _ASK_STATES:
+    if card["state"] == "waiting" and follows:
+        # A question put in the card's place: it follows the item it updates, so a repeat
+        # finds it there.
+        seed = f"{card['ticket_id']}:waiting:{follows}:{card['ask']['key']}"
+    elif card["state"] in _ASK_STATES:
         # One card per question and state, however the task's count moves between reads.
         seed = f"{card['ticket_id']}:{card['state']}:{card['ask']['key']}"
     elif card["state"] == "new":
@@ -527,11 +531,12 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
 
 def _task_cards(
     store: ConversationStore, chat_id: str, ticket_id: str
-) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool]:
-    """The chat's cards for the task: Waiting cards by question, the questions settled, the
-    newest New card with its item id, and whether any other progress card followed it."""
+) -> tuple[list[tuple[str, dict[str, Any]]], set[str], tuple[str, dict[str, Any]] | None, bool]:
+    """The chat's cards for the task: its Waiting cards with their item ids, newest first; the
+    questions settled; the newest New card with its item id; and whether any other progress
+    card followed it."""
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
-    waiting: dict[str, dict[str, Any]] = {}
+    waiting: list[tuple[str, dict[str, Any]]] = []
     settled: set[str] = set()
     newest: tuple[str, dict[str, Any]] | None = None
     progressed = False
@@ -556,7 +561,7 @@ def _task_cards(
         if state in ("answered", "retired"):
             settled.add(ask["key"])
         elif state == "waiting":
-            waiting.setdefault(ask["key"], card)
+            waiting.append((item.id, card))
     return waiting, settled, newest, progressed
 
 
@@ -586,11 +591,23 @@ _ANSWER_PAGES = 5
 _ANSWERED_BY = frozenset({"comment", "merge", *SIGN_OFFS})
 
 
+def _same_question(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """Whether two asks on a ticket ask the same words, ignoring case and spacing, so a
+    re-raise of the question doesn't rewrite its card."""
+    words = _question_key(first.get("question"))
+    return words is not None and words == _question_key(second.get("question"))
+
+
+def _question_key(question: str | None) -> str | None:
+    text = " ".join((question or "").split()).casefold()
+    return text or None
+
+
 def _settled_by(
-    factory: FactoryRuntime, ask: dict[str, Any]
+    factory: FactoryRuntime, ask: dict[str, Any], *, before: int | None = None
 ) -> tuple[bool, str | None, str | None]:
     """Whether someone answered *ask* after it was raised, with the reply and the person
-    who wrote it when a reply did.
+    who wrote it when a reply did; only activity before position *before* counts.
 
     A question that only went away wasn't answered: its label edited off or closed with its
     task, or its task dropped, moved on or unlinked.
@@ -612,6 +629,8 @@ def _settled_by(
             payload = event.payload if isinstance(event.payload, dict) else {}
             if event.position <= position:
                 continue
+            if before is not None and event.position >= before:
+                return False, None, None
             if event.kind == "comment" and payload.get("cleared_needs_human"):
                 text = payload.get("text")
                 reply = _clip(text, ANSWER_MAX_CHARS) if isinstance(text, str) else None
@@ -645,6 +664,26 @@ def wake_saved(factory: FactoryRuntime, chat_id: str, stable_id: str) -> bool:
     return store is not None and store.get_item(chat_id, stable_id) is not None
 
 
+def _settle_card(
+    factory: FactoryRuntime,
+    project: Project,
+    chat_id: str,
+    live: tuple[str, str, dict[str, Any]],
+    answered: bool,
+    answer: str | None,
+    author: str | None,
+) -> bool:
+    """Post the answered or no-longer-needed card for the Waiting card *live*, in the chat
+    that holds it; returns whether it was written now."""
+    holding, _item_id, card = live
+    state = "answered" if answered else "retired"
+    ask = dict(card["ask"])
+    if answered:
+        by_you = author is not None and author == _chat_person(factory, chat_id)
+        ask.update(answer=answer, answered_by_you=by_you)
+    return post_card(factory, project, holding, {**card, "state": state, "ask": ask})
+
+
 def sync_task_cards(
     factory: FactoryRuntime,
     project: Project,
@@ -657,7 +696,9 @@ def sync_task_cards(
     - The New card is posted once its plan lands, and follows the plan until a part
       finishes. A task worked with no plan has its question and Done cards.
     - Each new question gets a Waiting card, and each one asked no more is marked answered,
-      or no longer needed when nothing answered it. A task the agent's chat filed itself
+      or no longer needed when nothing answered it. A task has one open question at a time:
+      a question put in the open one's place updates its card where it is, and the same
+      words raised again are that card. A task the agent's chat filed itself
       gets the same cards in that chat as a recorded one.
     - Once the person opens their own chat about the task, its new cards go there, but the
       cards already in the recording chat count: nothing is posted twice, and a settled
@@ -673,7 +714,7 @@ def sync_task_cards(
         return 0
     chats = card_chats(factory, project, task.id, recorded)
     chat_id = chats[0]
-    waiting: dict[str, tuple[str, dict[str, Any]]] = {}
+    waiting: list[tuple[str, str, dict[str, Any]]] = []
     settled: set[str] = set()
     newest: tuple[str, str, dict[str, Any]] | None = None
     progressed = False
@@ -681,8 +722,7 @@ def sync_task_cards(
         chat_waiting, chat_settled, chat_newest, chat_progressed = _task_cards(
             store, chat, task.id
         )
-        for key, card in chat_waiting.items():
-            waiting.setdefault(key, (chat, card))
+        waiting.extend((chat, item_id, card) for item_id, card in chat_waiting)
         settled |= chat_settled
         if newest is None and chat_newest is not None:
             newest = (chat, *chat_newest)
@@ -706,27 +746,52 @@ def sync_task_cards(
         ):
             written += post_card(factory, project, new_chat, card, follows=follows)
     asks = open_asks(factory, project, task)
+    # A ticket has one open question, so its newest Waiting card is the one that shows it.
+    current: dict[str, tuple[str, str, dict[str, Any]]] = {}
+    for chat, item_id, card in waiting:
+        current.setdefault(card["ask"]["ticket_id"], (chat, item_id, card))
     for ask in asks:
-        if ask["key"] not in waiting and ask["key"] not in settled:
+        if ask["key"] in settled:
+            continue
+        live = current.get(ask["ticket_id"])
+        if live is not None and live[2]["ask"]["key"] in settled:
+            live = None
+        if live is not None and live[2]["ask"]["key"] != ask["key"]:
+            # A reply that came before this question settles the live card as answered,
+            # even when no sync ran in between.
+            answered, answer, author = _settled_by(factory, live[2]["ask"], before=ask["position"])
+            if answered:
+                written += _settle_card(factory, project, chat_id, live, answered, answer, author)
+                live = None
+        if live is None:
             card = build_card(factory, project, task, "waiting", ask=ask)
             written += post_card(factory, project, chat_id, card)
-    still_open = {ask["key"] for ask in asks}
-    # A ticket asked again, or still asking: its Waiting card isn't done with.
-    still_asking = {ask["ticket_id"] for ask in asks}
-    for key, (holding, card) in waiting.items():
-        if key in settled or key in still_open:
             continue
-        answered, answer, author = _settled_by(factory, card["ask"])
-        if not answered and card["ask"].get("ticket_id") in still_asking:
-            # Its newer Waiting card shows the open question; this one isn't
-            # "No longer needed" until that ticket stops asking or the task ends.
+        holding, item_id, held = live
+        if held["ask"]["key"] == ask["key"] or _same_question(held["ask"], ask):
+            # The same question raised again is still the card that shows it.
             continue
-        state = "answered" if answered else "retired"
-        ask = dict(card["ask"])
-        if answered:
-            by_you = author is not None and author == _chat_person(factory, chat_id)
-            ask.update(answer=answer, answered_by_you=by_you)
-        written += post_card(factory, project, holding, {**card, "state": state, "ask": ask})
+        # A question put in the open one's place updates its card where it is.
+        card = build_card(factory, project, task, "waiting", ask=ask)
+        written += post_card(factory, project, holding, card, follows=item_id)
+    # A ticket that stopped asking settles every Waiting card it has. The cards its newer
+    # questions replaced are retired; the live one comes last, with the verdict, so the
+    # card the person sees ends on it.
+    asking = {ask["ticket_id"] for ask in asks}
+    for ticket_id, live in current.items():
+        if ticket_id in asking or live[2]["ask"]["key"] in settled:
+            continue
+        answered, answer, author = _settled_by(factory, live[2]["ask"])
+        for chat, item_id, card in reversed(waiting):
+            if (
+                card["ask"]["ticket_id"] == ticket_id
+                and item_id != live[1]
+                and card["ask"]["key"] not in settled
+            ):
+                written += _settle_card(
+                    factory, project, chat_id, (chat, item_id, card), False, None, None
+                )
+        written += _settle_card(factory, project, chat_id, live, answered, answer, author)
     closing = _done_event(factory, project, task)
     if closing is not None and closing.id not in _OUTCOMES_TRIED:
         # The notifier writes this line too, under the same id, so whichever pass runs first
