@@ -81,7 +81,12 @@ def _wait_done_allowing(agent: AgentStack, project_id: str, ticket_id: str, targ
             assert answered.status_code == 200, answered.text
             allowed = True
         time.sleep(_POLL_S)
-    raise AssertionError(f"task {ticket_id} never finished\n{agent.stack.log_tail()}")
+    events = _listed(agent, f"/v1/projects/{project_id}/tickets/{ticket_id}/events")[-12:]
+    seen = [(e.get("kind"), str(e.get("payload"))[:200]) for e in events]
+    raise AssertionError(
+        f"task {ticket_id} never finished; labels {_labels(ticket)}; last events {seen}\n"
+        f"{agent.stack.log_tail()}"
+    )
 
 
 def _ask_count(agent: AgentStack, project_id: str, ticket_id: str) -> int:
