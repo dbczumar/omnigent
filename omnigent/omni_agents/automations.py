@@ -18,6 +18,7 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
+import functools
 import hashlib
 import logging
 import re
@@ -77,6 +78,10 @@ BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 SOURCE_UNREACHABLE_ERROR_CODE = "source_unreachable"
 CHECK_STEP_FAILED_ERROR_CODE = "check_step_failed"
 UNCHECKED_NOTICE_LABEL_PREFIX = "omni_agent.unchecked_notice:"
+# A run its automation's cost cap stopped. It fails with this code, saying what it filed,
+# and the owner hears once per automation a day.
+COST_CAP_ERROR_CODE = "cost_budget_reached"
+COST_CAP_NOTICE_LABEL_PREFIX = "omni_agent.cost_cap_notice:"
 # Open tasks one owner's automations made on an agent's board stay few; the scan for a
 # repeat's task reads at most this many.
 _THREAD_SCAN_MAX = 500
@@ -86,11 +91,16 @@ _THREAD_SCAN_MAX = 500
 # while another is still working would share its turn.
 MATCH_LABEL_PREFIX = "omni_agent.match:"
 MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
+# The task a sweep filed for each item it listed, before the item's own run, so what it found
+# is on the board even when that run never starts.
+MATCH_TASK_LABEL_PREFIX = "omni_agent.match_task:"
 # A check's items each become a task with its own worker, so few run on their own; the
 # rest are named in the check's outcome for the person to pick up.
 MAX_MATCH_RUNS = 3
 #: A sweep covers every connected source at once, so it may find more items in one run.
 MAX_SWEEP_MATCH_RUNS = 10
+#: Tasks a sweep files for the items one run lists; any past this are named in its outcome.
+MAX_SWEEP_ITEM_TASKS = 25
 #: The automation the standing-jobs and new-agent skills set up to check every source.
 SWEEP_AUTOMATION_NAME = "Find work from connected sources"
 
@@ -168,6 +178,10 @@ PREVIOUS_HANDLED_HEAD = (
     "Items its earlier runs finished, which are not new: skip them, closed or answered ones "
     "included, and don't list them again:\n"
 )
+PREVIOUS_UNREPORTED_HEAD = (
+    "It also listed these, but none of them got a task, so they aren't reported yet; "
+    "list each again if it still needs your owner:\n"
+)
 
 
 def previous_run_note(
@@ -209,6 +223,11 @@ def previous_run_note(
             )
         reply = _final_reply(conversation_store, previous.conversation_id) or ""
         handled = earlier_handled_items(task_store, conversation_store, task, current_run_id)
+        unhandled = (
+            _unhandled_items(conversation_store, previous, runs, parse_matches(reply), handled)
+            if lists_items(task)
+            else []
+        )
     except Exception:
         _logger.warning("omni agent: couldn't read task %s's earlier runs", task.id, exc_info=True)
         return (
@@ -217,7 +236,13 @@ def previous_run_note(
             "reported.\n"
         )
     started = _utc_text(previous.fired_at or previous.scheduled_at)
-    reply = reply.strip()
+    # An item it listed that never got a task isn't reported yet, so it's left out of the
+    # record and named on its own instead.
+    reply = "\n".join(
+        line
+        for line in reply.strip().splitlines()
+        if not ((found := _MATCH_LINE.match(line)) and found.group("text")[:256] in unhandled)
+    ).strip()
     if len(reply) > _PREVIOUS_REPLY_MAX_CHARS:
         # Its outcome lines end the reply, so the end is what's kept.
         reply = "… " + reply[-_PREVIOUS_REPLY_MAX_CHARS:].lstrip()
@@ -241,7 +266,46 @@ def previous_run_note(
         )
         + "What it reported is already reported: don't report it again as new. Report only "
         "what changed since it started, or what it couldn't check.\n"
+        + (
+            PREVIOUS_UNREPORTED_HEAD
+            + "".join(f"  - {item}\n" for item in unhandled)
+            if unhandled
+            else ""
+        )
     )
+
+
+def _unhandled_items(
+    conversation_store: ConversationStore,
+    check: ScheduledTaskRun,
+    runs: list[ScheduledTaskRun],
+    matches: list[str],
+    finished: list[str],
+) -> list[str]:
+    """The items *check* listed that neither got a task nor had their own run recorded.
+
+    An item whose link is in *finished* was skipped as done, so it counts as handled.
+    The check's labels index only the items it kept, so they're matched by their text.
+    """
+    if not matches or check.conversation_id is None:
+        return []
+    indexes = range(len(matches))
+    item_keys = [match_label_key(check.id, index) for index in indexes]
+    task_keys = [match_task_label_key(check.id, index) for index in indexes]
+    labels = conversation_store.get_labels(check.conversation_id, (*item_keys, *task_keys))
+    done = {index for index, key in enumerate(task_keys) if key in labels}
+    for run in runs:
+        source = match_source(run.trigger_key)
+        if source is None or source.check_run_id != check.id or run.conversation_id is None:
+            continue
+        if conversation_store.get_labels(run.conversation_id, (outcome_label_keys(run.id)[0],)):
+            done.add(source.index)
+    handled = {labels[item_keys[index]] for index in done if item_keys[index] in labels}
+    return [
+        item
+        for item in matches
+        if item not in handled and (item_link(item) is None or item_link(item) not in finished)
+    ]
 
 
 def _utc_text(epoch: int | None) -> str:
@@ -289,6 +353,10 @@ _MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _NOT_CHECKED_LINE = re.compile(r"^\s*NOT\s+CHECKED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _HANDLED_LINE = re.compile(r"^\s*HANDLED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+# The line the cost-budget policy has the agent relay once a run's spend reaches its cap.
+_COST_CAP_LINE = re.compile(
+    r"^\s*You['’]ve hit the \$(?P<cap>\d+\.\d{2}) cost budget\.", re.IGNORECASE | re.MULTILINE
+)
 
 
 def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
@@ -298,6 +366,10 @@ def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
 
 def match_label_key(run_id: str, index: int) -> str:
     return f"{MATCH_LABEL_PREFIX}{run_id}:{index}"
+
+
+def match_task_label_key(run_id: str, index: int) -> str:
+    return f"{MATCH_TASK_LABEL_PREFIX}{run_id}:{index}"
 
 
 @dataclass(frozen=True)
@@ -459,11 +531,13 @@ def source_label(task: ScheduledTask) -> str:
 # The prompt the agent wrote may name only the source the person mentioned.
 SWEEP_LINE = (
     "This is your sweep of every source your owner connected, whatever this automation's "
-    f"instructions name. First call {SOURCES_TOOL_NAME}, then check each source it lists as "
-    "connected for what's new since the previous run and needs your owner: on GitHub, open "
-    "pull requests waiting on their review; on a calendar, invites still waiting on their "
-    "reply; in chat, messages that ask something of them; elsewhere, work for them. Each "
-    "such item is one item below. Name any source you couldn't read.\n"
+    f"instructions name. First call {SOURCES_TOOL_NAME}, then check each source for what's new "
+    "since the previous run and needs your owner: one it lists as connected through what its "
+    "`via` names, any other with your own tools if they can read it. On GitHub, open pull "
+    "requests waiting on their review; on a calendar, invites still waiting on their reply; in "
+    "chat, messages that ask something of them; elsewhere, work for them. Each such item is "
+    "one item below: list it from what the source shows, without reading further into it, as "
+    "each gets its own task and run. Name any source you couldn't read.\n"
 )
 
 
@@ -524,6 +598,10 @@ def agent_run_brief(
         "reply, message, issue or pull request) only if the person asked for that post. "
         "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
         "your reply.\n"
+        # Runs use auto-running permission modes, so nothing else stops other writes.
+        "Beyond reading and reporting, act on an outside service (a rollback, a restart, a "
+        "ticket or flag change) only where the person asked for that work or gave you a job "
+        "that covers it. Otherwise ask the owner one plain question in your reply.\n"
         # MCP servers can still be connecting a minute or more into a run.
         "Before you conclude that a service has no tools here, search for them with tool search "
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
@@ -818,18 +896,21 @@ def _add_to_task(
     outcome: AgentOutcome,
     conversation_id: str,
     user_id: str | None,
+    *,
+    worked_on: bool = False,
 ) -> None:
     """Comment what a repeat found on its open task, as the run's session, which wakes
-    the task's owner."""
+    the task's owner. With *worked_on*, it's what the item's own run did instead."""
     from omnigent.factory.access import agent_caller
     from omnigent.factory.tickets import COMMENT_MAX_CHARS, comment_on_ticket
 
+    lead = "Worked on it" if worked_on else "It came up again"
     if outcome.task_title is not None:
-        text = f"It came up again: {outcome.task_title}"
+        text = f"{lead}: {outcome.task_title}"
         if outcome.task_description:
             text += f"\n\n{outcome.task_description}"
     else:
-        text = f"It came up again: {outcome.line.removesuffix(' No task')}"
+        text = f"{lead}: {outcome.line.removesuffix(' No task')}"
     # The scheduler started the run's session for the automation's owner, so the session's
     # authority on the board is theirs; without sign-in, the agent's owner's.
     principal = user_id if user_id is not None else project.user_id
@@ -934,6 +1015,102 @@ def _file_task(
         else None,
     )
     return ticket.id
+
+
+def _file_sweep_items(
+    factory: FactoryRuntime | None,
+    project: Project,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    matches: list[str],
+) -> int | None:
+    """How many of the items a sweep listed now have a task, or ``None`` when it files none:
+    another automation's check, or a server without tasks."""
+    if not matches or factory is None or not is_sweep(task):
+        return None
+    return _file_item_tasks(factory, project, task, run, conversation_store, matches)
+
+
+def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
+    """The run's cost budget, in USD, when its reply relays the policy's stop at it.
+
+    The policy has the agent relay the stop on a line of its own naming the run's cap, so a
+    reply that only quotes some other budget, such as an item's text, doesn't count.
+    """
+    if task.max_cost_usd is None:
+        return None
+    for found in _COST_CAP_LINE.finditer(reply or ""):
+        if found.group("cap") == f"{task.max_cost_usd:.2f}":
+            return task.max_cost_usd
+    return None
+
+
+def _fail_at_cost_cap(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    line: str,
+) -> None:
+    """Mark a run its cost budget stopped as failed, once its outcome and items are saved.
+
+    Last, so a write that fails before it leaves the run to be recorded again in full.
+    """
+    if task_store is None:
+        return
+    flipped = task_store.update_run(
+        run.id,
+        status="failed",
+        finished_at=int(time.time()),
+        error=line,
+        error_code=COST_CAP_ERROR_CODE,
+        from_status="succeeded",
+    )
+    if flipped is not None:
+        _notify_owner_of_cost_cap(
+            task=task,
+            project=project,
+            factory=factory,
+            conversation_store=conversation_store,
+            outcome=line,
+        )
+
+
+def _notify_owner_of_cost_cap(
+    *,
+    task: ScheduledTask,
+    project: Project,
+    factory: FactoryRuntime | None,
+    conversation_store: ConversationStore,
+    outcome: str,
+) -> None:
+    """Put one notice in the agent owner's thread per automation a day."""
+    from omnigent.omni_agents.notice import cost_cap_notice_text, record_budget_stop_notice
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+
+    agent = OmniAgent.from_project(project)
+    if factory is None or agent is None or not project.user_id:
+        return
+    try:
+        thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
+            project.user_id, agent
+        )
+        if thread_id is None:
+            return
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        key_source = f"{task.id}:{day}".encode()
+        label_key = COST_CAP_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
+        record_budget_stop_notice(
+            conversation_store, thread_id, label_key, cost_cap_notice_text(task.name, outcome)
+        )
+    except Exception:
+        _logger.warning(
+            "omni agent: couldn't tell the owner task %s stopped", task.id, exc_info=True
+        )
 
 
 def _stop_for_budget(
@@ -1173,7 +1350,11 @@ def _record_run_outcome(
         # A failed turn's code can arrive before its transcript, so wait for it either way:
         # the guard below reads the turn's own prompt.
         while (
-            not (has_outcome_line(reply) or is_budget_exhausted_reply(reply))
+            not (
+                has_outcome_line(reply)
+                or is_budget_exhausted_reply(reply)
+                or _COST_CAP_LINE.search(reply or "") is not None
+            )
             and time.monotonic() < deadline
         ):
             time.sleep(_TRANSCRIPT_POLL_S)
@@ -1194,6 +1375,22 @@ def _record_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
+        source = match_source(run.trigger_key)
+        cap = _cost_cap_reached(task, reply)
+        if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
+            conversation_store.delete_label(conversation_id, resolving_key)
+            return False
+        # A run its budget stopped is recorded like any other, so what it found is kept.
+        stopped = f"Stopped at its ${cap:.2f} cost budget. " if cap is not None else ""
+        fail_at_cap = functools.partial(
+            _fail_at_cost_cap,
+            task=task,
+            run=run,
+            conversation_store=conversation_store,
+            task_store=task_store,
+            factory=factory,
+            project=project,
+        )
         # A later sweep reads whatever turn the session is on, which may be a person's own.
         if (
             (require_reply and reply is None)
@@ -1204,7 +1401,6 @@ def _record_run_outcome(
         ):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
-        source = match_source(run.trigger_key)
         _record_handled_items(conversation_store, run.id, conversation_id, reply, source)
         matches = parse_matches(reply) if lists_items(task) and source is None else []
         if matches and task_store is not None:
@@ -1219,14 +1415,29 @@ def _record_run_outcome(
             fresh = [match for match in matches if item_link(match) not in handled]
             if not fresh:
                 count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
-                conversation_store.set_labels(
-                    conversation_id, {outcome_key: f"Found {count}; all were finished before."}
-                )
+                line = f"{stopped}Found {count}; all were finished before."
+                conversation_store.set_labels(conversation_id, {outcome_key: line})
+                if cap is not None:
+                    fail_at_cap(line=line)
                 return True
             matches = fresh
         requester = _match_run_requester
+        filed = _file_sweep_items(factory, project, task, run, conversation_store, matches)
         if matches and requester is not None:
-            _start_match_runs(task, run, conversation_store, matches, requester, outcome_key)
+            _start_match_runs(
+                task,
+                run,
+                conversation_store,
+                matches,
+                requester,
+                outcome_key,
+                filed=filed,
+                prefix=stopped,
+            )
+            if cap is not None:
+                kept = MAX_SWEEP_MATCH_RUNS if is_sweep(task) else MAX_MATCH_RUNS
+                running = min(len(matches), kept)
+                fail_at_cap(line=(stopped + matches_line(len(matches), running, filed))[:256])
             return True
         if matches:
             _logger.warning(
@@ -1234,10 +1445,10 @@ def _record_run_outcome(
                 run.id,
                 len(matches),
             )
-            conversation_store.set_labels(
-                conversation_id,
-                {outcome_key: f"Found {len(matches)} items; they couldn't run on their own."},
-            )
+            line = (stopped + matches_line(len(matches), 0, filed))[:_LABEL_VALUE_MAX_CHARS]
+            conversation_store.set_labels(conversation_id, {outcome_key: line})
+            if cap is not None:
+                fail_at_cap(line=line)
             return True
         item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
@@ -1267,7 +1478,15 @@ def _record_run_outcome(
         title = outcome.task_title if source is None else None
         # A ticket named by an attempt that failed before recording its outcome.
         named = conversation_store.get_labels(conversation_id, (ticket_key,)).get(ticket_key)
-        open_task = _find_open_task(factory, project, task, thread, title)
+        # The sweep filed this item's task when it listed it; its run's work goes there.
+        prefiled, item_task = (
+            _item_task(factory, project, conversation_store, source)
+            if source is not None
+            else (False, None)
+        )
+        open_task = (
+            item_task if prefiled else _find_open_task(factory, project, task, thread, title)
+        )
         if named is not None and (open_task is None or open_task.id != named):
             labels[ticket_key] = named
         elif open_task is not None and _added_to_task(
@@ -1279,8 +1498,16 @@ def _record_run_outcome(
             conversation_id,
             ticket_key,
             task.user_id,
+            worked_on=open_task is item_task,
         ):
             labels = {outcome_key: added_line(open_task.title), ticket_key: open_task.id}
+        elif prefiled:
+            # A second task for the item would split its work from the one the sweep filed.
+            labels[outcome_key] = (
+                f"Couldn't add to its task: {item_task.title}"
+                if item_task is not None
+                else "Its task was closed, so nothing was added."
+            )[:_LABEL_VALUE_MAX_CHARS]
         elif outcome.task_title is not None:
             if factory is None:
                 labels[outcome_key] = (
@@ -1312,9 +1539,14 @@ def _record_run_outcome(
                 error_code=CHECK_STEP_FAILED_ERROR_CODE,
                 reason=failed_step,
             )
+        if cap is not None:
+            filed_line = labels[outcome_key] if ticket_key in labels else "It filed no tasks."
+            labels[outcome_key] = (stopped + filed_line)[:_LABEL_VALUE_MAX_CHARS]
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
+        if cap is not None:
+            fail_at_cap(line=labels[outcome_key])
         return True
     except Exception:
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
@@ -1351,9 +1583,12 @@ def _added_to_task(
     conversation_id: str,
     ticket_key: str,
     user_id: str | None,
+    *,
+    worked_on: bool = False,
 ) -> bool:
     """Whether the repeat was added to *ticket*; if not, it's handled like a first match,
-    so what it found isn't lost.
+    so what it found isn't lost. With *worked_on*, it's what the run of the item *ticket*
+    was filed for found.
 
     The run names the task before commenting, so a retry after the comment posted finds
     the name and doesn't comment again. A restart between the two drops the comment.
@@ -1364,7 +1599,9 @@ def _added_to_task(
         return True
     conversation_store.set_labels(conversation_id, {ticket_key: ticket.id})
     try:
-        _add_to_task(factory, project, ticket, outcome, conversation_id, user_id)
+        _add_to_task(
+            factory, project, ticket, outcome, conversation_id, user_id, worked_on=worked_on
+        )
     except Exception:
         _logger.warning("omni agent: couldn't add a repeat to task %s", ticket.id, exc_info=True)
         conversation_store.delete_label(conversation_id, ticket_key)
@@ -1379,22 +1616,131 @@ def _start_match_runs(
     matches: list[str],
     requester: MatchRunRequester,
     outcome_key: str,
+    *,
+    filed: int | None = None,
+    prefix: str = "",
 ) -> None:
     """Keep each item the check found and record the run that handles the first.
 
     The labels go first: a restart before the run is recorded drops the items' runs
-    instead of recording them twice.
+    instead of recording them twice. *filed* is how many of the items have a task already,
+    when the check filed them; *prefix* opens the outcome line.
     """
     assert run.conversation_id is not None
     kept = matches[: MAX_SWEEP_MATCH_RUNS if is_sweep(task) else MAX_MATCH_RUNS]
-    count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
-    line = f"Found {count}; each runs on its own."
-    if len(matches) > len(kept):
-        line = f"Found {count}; the first {len(kept)} run on their own."
-    labels = {outcome_key: line}
+    line = prefix + matches_line(len(matches), len(kept), filed)
+    labels = {outcome_key: line[:_LABEL_VALUE_MAX_CHARS]}
     labels.update({match_label_key(run.id, index): item for index, item in enumerate(kept)})
     conversation_store.set_labels(run.conversation_id, labels)
     _request_match(task, MatchSource(run.conversation_id, run.id, 0), requester)
+
+
+def matches_line(found: int, running: int, filed: int | None = None) -> str:
+    """The outcome of a check that listed *found* items, *running* of which run on their own,
+    after it filed a task for *filed* of them."""
+    count = f"{found} items" if found > 1 else "1 item"
+    if filed is None:
+        head = f"Found {count}"
+    elif filed == found:
+        head = f"Found {count} and filed a task for {'each' if found > 1 else 'it'}"
+    elif filed == 0:
+        head = f"Found {count} but couldn't file {'their tasks' if found > 1 else 'its task'}"
+    else:
+        head = f"Found {count} and filed {filed} task{'s' if filed > 1 else ''}"
+    if running == found:
+        return f"{head}; each runs on its own."
+    if running == 0:
+        return f"{head}; they couldn't run on their own."
+    return f"{head}; the first {running} run on their own."
+
+
+def _file_item_tasks(
+    factory: FactoryRuntime,
+    project: Project,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    matches: list[str],
+) -> int:
+    """File a task for each item a sweep listed, before any item's own run; returns how many
+    have one.
+
+    Filing reads no source, so it fits in what's left of a run's budget, and each item's
+    work then runs in its own run under its own budget. An item already on an open task
+    of this automation's, such as one still waiting from an earlier sweep, keeps that task.
+    Each task is named on the sweep's session as it's filed, so a retry files only the rest.
+    """
+    assert run.conversation_id is not None
+    keys = [match_task_label_key(run.id, index) for index in range(len(matches))]
+    named = conversation_store.get_labels(run.conversation_id, tuple(keys))
+    filed = 0
+    for item, key in zip(matches[:MAX_SWEEP_ITEM_TASKS], keys, strict=False):
+        if key in named:
+            filed += 1
+            continue
+        link = item_link(item)
+        thread = normalize_thread(link)
+        title = item.strip()[:_TITLE_MAX_CHARS]
+        try:
+            open_task = _find_open_task(factory, project, task, thread, None if thread else title)
+            ticket_id = (
+                open_task.id
+                if open_task is not None
+                else _file_task(
+                    factory,
+                    project,
+                    task,
+                    AgentOutcome(line=f"Made a task: {title}", task_title=title),
+                    run.conversation_id,
+                    thread,
+                    link,
+                    run=run,
+                    item=item,
+                )
+            )
+            index = int(key.rsplit(":", 1)[-1])
+            # The item's text goes with its task so the next run's note can tell which it was.
+            conversation_store.set_labels(
+                run.conversation_id, {key: ticket_id, match_label_key(run.id, index): item}
+            )
+        except Exception:
+            _logger.warning(
+                "omni agent: couldn't file the task for item %s of run %s",
+                key.rsplit(":", 1)[-1],
+                run.id,
+                exc_info=True,
+            )
+            continue
+        filed += 1
+    return filed
+
+
+def _item_task(
+    factory: FactoryRuntime | None,
+    project: Project,
+    conversation_store: ConversationStore,
+    source: MatchSource,
+) -> tuple[bool, Ticket | None]:
+    """Whether the sweep filed a task for this item run's item, and that task while open."""
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    if factory is None:
+        return False, None
+    key = match_task_label_key(source.check_run_id, source.index)
+    ticket_id = conversation_store.get_labels(source.conversation_id, (key,)).get(key)
+    if ticket_id is None:
+        return False, None
+    try:
+        ticket = factory.tickets.get_ticket(project.id, ticket_id)
+    except Exception:
+        _logger.warning("omni agent: couldn't read item task %s", ticket_id, exc_info=True)
+        return False, None
+    if ticket is None:
+        return False, None
+    stage = project_stages(factory_settings(project.config)).get(ticket.stage_id)
+    # A task the person closed before its item ran is left closed.
+    return True, None if stage is not None and stage.is_complete else ticket
 
 
 def _request_next_match(

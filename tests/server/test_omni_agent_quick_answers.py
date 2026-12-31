@@ -79,12 +79,39 @@ async def test_a_plain_question_is_answered_inline_and_a_late_helper_adds_little
     )
     assert "helper" not in flat(OMNI_GUIDANCE)
 
-    # A helper that reports after the answer adds nothing, or one line, and never repeats it.
+    # Work that reports after the answer says only what's new, and never repeats it.
     assert_lives_in(
         "skill:omni-quick-answers",
-        "If a helper reports after you've answered, add nothing, or at most one line "
-        "saying what's new",
+        "A helper or background command that reports after you've answered",
         "Never repeat or reword the answer you already gave",
+    )
+
+
+async def test_a_wake_up_the_person_never_saw_is_never_mentioned_to_them() -> None:
+    # A background command's finish wakes the chat with a hidden notice; a reply about
+    # "that notice" or "an earlier wait step" reads as nonsense to the person.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "wakes you with a wake-up notice the person never sees",
+        "Never mention the notice, a wake-up or a wait step",
+    )
+    # A long job kept in the chat may never load the skill, so every reply holds the line.
+    assert "task numbers, wake-up notices or other internals" in flat(OMNI_GUIDANCE)
+    # Saying nothing never swallows the job's own result.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "A finished job's result is always new: say it, even if you said it was running",
+    )
+
+
+async def test_a_question_sent_while_work_runs_gets_its_own_answer_first() -> None:
+    # A quick factual question mid-job once got only a status line on the job, though the
+    # agent had looked the answer up.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "A message the person sends while your work runs gets its own direct answer first",
+        "with anything you looked up for it",
+        "then at most one line on the work",
     )
 
 

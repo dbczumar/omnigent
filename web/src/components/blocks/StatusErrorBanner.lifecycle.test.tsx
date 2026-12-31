@@ -54,7 +54,9 @@ function Transcript() {
   return (
     <>
       {buildBubbles(blocks, activeResponse).map((bubble, index) =>
-        "items" in bubble ? <BlockRenderer key={index} items={bubble.items} /> : null,
+        "items" in bubble ? (
+          <BlockRenderer key={index} items={bubble.items} sessionStatus="idle" />
+        ) : null,
       )}
     </>
   );

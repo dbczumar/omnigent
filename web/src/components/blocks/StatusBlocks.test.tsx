@@ -2114,6 +2114,18 @@ describe("TaskNotice result files", () => {
     expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
   });
 
+  it("links each whole-word use of a name, from the start of the text, but not inside another name", async () => {
+    renderDoneLine(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
+
+    await screen.findAllByRole("link", { name: "final-report.md" });
+    expect(screen.getAllByRole("link", { name: "final-report.md" })).toHaveLength(2);
+    expect(screen.getByTestId("task-notice-detail")).toHaveTextContent(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
+  });
+
   it("does not load the task's attachments before the result is shown", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>

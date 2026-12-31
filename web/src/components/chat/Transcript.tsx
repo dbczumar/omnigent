@@ -36,6 +36,7 @@ import {
   isSystemUserContent,
   PEER_MESSAGE_WAKE_TEXT,
   parseSystemMessage,
+  SCHEDULED_WAKE_TEXT,
 } from "@/lib/systemMessage";
 import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
@@ -261,7 +262,8 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   // renders as a message, so it stays.
   if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
   if (userMessageOrigin(bubble.content) !== null) return false;
-  return extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+  const text = extractUserText(bubble.content);
+  return text === PEER_MESSAGE_WAKE_TEXT || text === SCHEDULED_WAKE_TEXT;
 }
 
 /**
@@ -270,7 +272,7 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
- * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
+ * :param hideAgentChatNoise: Also drop the peer and scheduled wake markers and standalone sub-agent
  *     returns, in an agent's chat only.
  * :param hideBackgroundWakes: Drop the row of a finished background task's wake, in every
  *     chat. Pass ``false`` to keep the wake block, which the stopped-response lookup needs.
@@ -373,7 +375,10 @@ function TranscriptImpl({
   const activeResponse = useChatStore((s) => s.activeResponse);
   const interruptedResponseIds = useChatStore((s) => s.interruptedResponseIds);
   const sessionStatus = useChatStore((s) => s.sessionStatus);
-  const sandboxFailed = useChatStore((s) => s.sandboxStatus?.stage === "failed");
+  // A failed launch or a message waiting for its host has its own line instead of Working.
+  const sandboxFailed = useChatStore(
+    (s) => s.sandboxStatus?.stage === "failed" || s.sandboxStatus?.stage === "reconnecting",
+  );
   const subagentRoutingOverride = useChatStore((s) => s.subagentRoutingOverride);
   const mcpStartupActive = useChatStore((s) => s.mcpStartup !== null);
   const conversationId = useChatStore((s) => s.conversationId);
@@ -744,6 +749,10 @@ function TranscriptImpl({
             ) : (
               emptyState
             )}
+            {/* Once notices post, the task's card stays as the chat's head above them. */}
+            {taskChat && !empty && !hasMoreHistory && !loadingConversation ? (
+              <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+            ) : null}
             {empty ? (
               sandboxLaunching || sandboxFailed ? (
                 <RunnerStartingIndicator variant="hero" />

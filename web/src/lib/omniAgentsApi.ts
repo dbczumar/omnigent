@@ -222,6 +222,10 @@ export async function createOmniAgent(input: {
   icon?: string;
   /** Started before the first message, so its session is up by send. */
   warm?: boolean;
+  /** The native harness picked before the first message; its settings show it. */
+  worker_harness?: string;
+  /** The agent picked for that harness; the agent's chats start on it. */
+  chat_agent_id?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {

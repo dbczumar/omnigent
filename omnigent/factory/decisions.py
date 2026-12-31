@@ -1,9 +1,10 @@
-"""Project decisions: a person's answer to a rule-conflict ask, kept for the project's workers.
+"""Project decisions: a person's answer that settles a question, kept for the project's workers.
 
 A worker that can't tell which of two standing rules wins asks a person with the
 ``rule-conflict`` label on the same write as ``needs-human``. When someone who can decide
-for the project (its owner or a Manager) answers that ask in a comment, the server keeps
-the comment's stored words in project memory, under :data:`PROJECT_DECISIONS_PREFIX`.
+for the project (its owner or a Manager) answers that ask in a comment, or answers any
+question with a standing "don't ask again", the server keeps the comment's stored words in
+project memory, under :data:`PROJECT_DECISIONS_PREFIX`.
 Only that write path sets a decision's marker, and project memory refuses other writes
 there, so no agent can add or change one. Later role sessions get the decisions in their
 startup text and follow them without asking again. A person removes one by deleting its
@@ -13,6 +14,7 @@ memory entry.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -43,11 +45,28 @@ DECISIONS_MAX = 20
 DECISIONS_GUIDANCE_BYTES = 8_000
 DECISIONS_HEADING = "## Project decisions"
 DECISIONS_INTRO = (
-    "A person settled each rule conflict below on this project. Only the Answer is their "
+    "A person settled each question below on this project. Only the Answer is their "
     "wording, kept as written; the question is an agent's. Follow a decision as written, and "
     "don't stretch it to cases it doesn't name. A person can remove one."
 )
 _DECISIONS_LABEL = "PROJECT_DECISIONS"
+#: Set by an agent on a question it raises again after a decision was shown and doesn't
+#: cover it.
+DECISIONS_CHECKED_LABEL = "decisions-checked"
+#: Most decisions a refused question is shown.
+DECISIONS_SHOWN = 5
+_DECISION_ANSWER_SHOWN_CHARS = 200
+#: An answer that tells the agents not to ask it again, so it holds past its own ticket.
+_STANDING_ANSWER = re.compile(
+    r"\b(?:don['’]?t|do\s+not|never)\s+(?:ever\s+)?ask(?:\s+(?:me|us))?"
+    r"(?:\s+(?:this|that|it))?\s+(?:again|anymore|any\s+more)\b",
+    re.IGNORECASE,
+)
+
+
+def is_standing_answer(text: str | None) -> bool:
+    """Whether a person's answer *text* says not to ask the question again."""
+    return text is not None and _STANDING_ANSWER.search(text) is not None
 
 
 def decision_path(ticket_id: str, ask_position: int) -> str:
@@ -64,6 +83,7 @@ def record_rule_conflict_decision(
     answer: str,
     answered_by: str,
     answered_at: int,
+    rule_conflict: bool = True,
 ) -> bool:
     """Keep *answer*, a person's comment that settled *ask*, as a project decision.
 
@@ -76,7 +96,8 @@ def record_rule_conflict_decision(
 
     when = datetime.fromtimestamp(answered_at, UTC).strftime("%Y-%m-%d %H:%M UTC")
     text = (
-        f"Project decision on ticket {ticket_id}, from a rule-conflict question.\n"
+        f"Project decision on ticket {ticket_id}, from "
+        f"{'a rule-conflict question' if rule_conflict else 'a question answered for good'}.\n"
         f"Question (written by an agent on the ticket): {ask.question or '(none)'}\n"
         f"Answer, in the words of {answered_by} on {when}:\n{answer}"
     )
@@ -139,6 +160,44 @@ def repeat_conflict_refusal(open_asks: Sequence[Ticket]) -> str:
         "ticket, with no needs-human, and keep working on what doesn't depend on it; its "
         "answer releases you. If it's a different conflict, add needs-human without the "
         "rule-conflict label."
+    )
+
+
+def project_decisions(store: SqlAlchemyBetaFactoryStore, project: Project) -> list[str]:
+    """The text of each decision a person settled on *project*, in key order."""
+    from omnigent.factory.beta.memory import MemoryList, ProjectMemory
+
+    memory = ProjectMemory(store, project.id)
+    listed = memory.list_entries(
+        MemoryList(path_prefix=PROJECT_DECISIONS_PREFIX, page_size=DECISIONS_MAX)
+    )
+    entries = [memory.read(entry["path"]) for entry in listed["entries"]]
+    return [entry["text"] for entry in entries if entry is not None and "decision" in entry]
+
+
+def _answer_first(text: str) -> str:
+    """One decision as its answer, then the question it settled, each cut short."""
+    # The answer is last, so an agent's question can't pose as it.
+    head, _, answer = text.rpartition("\nAnswer, in the words of ")
+    answer = answer.partition(":\n")[2] or answer
+    question = head.partition("\nQuestion (written by an agent on the ticket): ")[2]
+
+    def short(part: str) -> str:
+        return " ".join(part.split())[:_DECISION_ANSWER_SHOWN_CHARS]
+
+    return f"Answer: {short(answer)} (to: {short(question)})" if question else short(text)
+
+
+def settled_question_refusal(decisions: Sequence[str]) -> str:
+    """Why an agent's new question is refused while *decisions* stand, and what to do."""
+    shown = [_answer_first(text) for text in decisions[:DECISIONS_SHOWN]]
+    more = len(decisions) - len(shown)
+    listed = "\n".join(f"- {text}" for text in shown) + (f"\n- and {more} more" if more else "")
+    return (
+        "A person already settled questions on this project, and their answers stand:\n"
+        f"{listed}\n"
+        "If one of these answers covers your question, act on it now and don't ask. Only if "
+        f"none does, ask again on the same write with the `{DECISIONS_CHECKED_LABEL}` label."
     )
 
 

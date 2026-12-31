@@ -110,7 +110,7 @@ export function TaskProgressCard({
       data-testid="task-progress-card"
       data-state={card.state}
       className={cn(
-        "not-prose flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm",
+        "not-prose flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-left text-sm",
         TOOL_SURFACE_WIDTH_CLASS,
       )}
     >
@@ -153,6 +153,11 @@ export function TaskProgressCard({
           </time>
         )}
       </div>
+      {card.state === "done" && card.doer && (
+        <div className="min-w-0 pl-5 text-muted-foreground" data-testid="task-progress-doer">
+          Done by {card.doer}
+        </div>
+      )}
       {rows.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-5">
           {rows.map((title, index) => (

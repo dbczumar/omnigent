@@ -59,6 +59,17 @@ _CHECKED = (
 )
 
 
+_FIRST_NOTE = (
+    "Wrote the first note to fe6-d3-one.md. It lists the release steps in the order the team "
+    "runs them, with an owner for each step and the date someone last checked it against the "
+    "running system."
+)
+_SECOND_NOTE = (
+    "Wrote the second note to fe6-d3-two.md. It lists the rollback steps in the order to run "
+    "them, with the command for each step and where its output is kept for the on-call person."
+)
+
+
 class _Delivery:
     """Records the turns the task watcher sends, in place of starting a model's turn."""
 
@@ -192,7 +203,8 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert progress["finished"] == ["Merge the ramp to 0%"]
         assert (progress["done"], progress["total"]) == (1, 2)
         assert progress["next"] == "Check new exports skip the old queue"
-        assert progress["take"] == ""
+        # The part's own result, from its final update, is the card's take.
+        assert progress["take"] == "The export is at 0% (merged at 11:43 AM)"
         assert progress["questions"] == 0
         assert progress["planned"] == []
         assert len(_cards(db_uri, chat_id)) == 2
@@ -432,6 +444,47 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
             remove()
 
 
+async def test_a_task_opened_in_its_own_chat_gets_its_waiting_card_there(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a sub-task's question is carded in the person's own chat about the task,
+    the chat they open it in, as the task's Done card is."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _recorded, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        own = _agent_in(db_uri, board)
+        own_id = own[ORCHESTRATION_SOURCE_HEADER]
+        claimed = await client.put(
+            f"/v1/omni-agents/{board}/tasks/{task}/chat",
+            json={"conversation_id": own_id},
+            headers=HEADERS,
+        )
+        assert claimed.status_code == 200, claimed.text
+        assert claimed.json()["conversation_id"] == own_id
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        await _sub_task(client, office, board, task, "Tag the release")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.heard(board, notes)
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version goes in the notes?",
+        )
+        assert not failed, asked
+        await briefs.heard(board, notes)
+        assert [entry["card"]["state"] for entry in _cards(db_uri, own_id)] == ["new", "waiting"]
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_a_completed_part_posts_one_card_however_often_the_task_is_read(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -661,6 +714,115 @@ async def test_each_completed_part_posts_one_card_and_no_turn_starts(
             ["Tag the release"],
         ]
         assert [card["done"] for card in completions] == [1, 2]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_card_takes_what_its_part_delivered_and_done_takes_the_whole_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a progress card's take is the result of the part it lists, from that part's
+    own final update, and that the Done card's take covers every part, not only the first."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        progress = _cards(db_uri, chat_id)[-1]["card"]
+        assert progress["state"] == "progress"
+        assert progress["take"].startswith("Wrote the first note to fe6-d3-one.md")
+        # The task's own comment, written while the second part still runs, says only what
+        # the first part delivered.
+        failed, note = await _call(
+            client, office, "ticket_update", ticket_id=task, comment=_FIRST_NOTE
+        )
+        assert not failed, note
+        await _finish(client, office, second, _SECOND_NOTE)
+        # The task is moved to Done by its worker, not closed by its sub-tasks.
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=task, stage_id="done"
+        )
+        assert not failed, moved
+        project = factory.project(board, refresh_gate=False)
+        closed = next(
+            event
+            for event in factory.tickets.list_events(board, task, newest_first=True).items
+            if event.kind == "updated"
+            and (event.payload.get("changes") or {}).get("stage_id") == "done"
+        )
+        post_outcome(factory, project, closed)
+        done = _cards(db_uri, chat_id)[-1]["card"]
+        assert done["state"] == "done"
+        # One sentence per part, never a part's whole result cut at the card's limit.
+        assert done["take"] == (
+            "Wrote the first note to fe6-d3-one.md; Wrote the second note to fe6-d3-two.md"
+        ), done["take"]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_done_take_is_the_agents_own_final_update_when_it_wrote_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task's Done take is its own final update when its agent wrote one, and
+    that a card's take keeps the file a part names as inline code, so the card can link it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await _finish(
+            client,
+            office,
+            first,
+            _FIRST_NOTE.replace("fe6-d3-one.md", "`fe6-d3-one.md`"),
+        )
+        await briefs.heard(board, first)
+        progress = _cards(db_uri, chat_id)[-1]["card"]
+        assert progress["take"] == "Wrote the first note to `fe6-d3-one.md`", progress["take"]
+        await _finish(client, office, second, _SECOND_NOTE)
+        # The agent's own final update of the task says what it delivered, and it wins.
+        agent_final = (
+            "Both notes are written: the release steps are in the first one and the rollback "
+            "steps are in the second. Each has an owner and a date, and the team can follow "
+            "them as they stand."
+        )
+        failed, closing = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            stage_id="done",
+            comment=agent_final,
+            final=True,
+        )
+        assert not failed, closing
+        project = factory.project(board, refresh_gate=False)
+        closed = next(
+            event
+            for event in factory.tickets.list_events(board, task, newest_first=True).items
+            if event.kind == "updated"
+            and (event.payload.get("changes") or {}).get("stage_id") == "done"
+        )
+        post_outcome(factory, project, closed)
+        done = _cards(db_uri, chat_id)[-1]["card"]
+        assert done["take"] == agent_final, done["take"]
     finally:
         for remove in unregister:
             remove()
@@ -1048,6 +1210,84 @@ def test_a_moved_step_shows_its_title_and_another_agents_step_does_not() -> None
     assert _title(other) == "a sub-task on another board"
 
 
+def test_a_step_on_another_board_of_the_same_person_shows_its_title_without_its_suffix() -> None:
+    """A step handed to another of the task owner's agents keeps its title on the card, and
+    the "(for <agent> T-n)" its filer added never shows."""
+    from types import SimpleNamespace
+
+    from omnigent.factory.sub_tasks import SubTask, _title, shown_title
+    from omnigent.factory.ticket_store import TicketRef
+    from omnigent.omni_agents.progress_cards import sub_task_title
+
+    ticket = SimpleNamespace(title="Build the CLI on a new branch (for UX test p27 T-1)")
+    ref = TicketRef("p1", "t1")
+    handed = SubTask(ref, ticket, None, False, None, editable=False, same_owner=True)
+    assert sub_task_title(handed) == "Build the CLI on a new branch"
+    assert _title(handed) == "“Build the CLI on a new branch”"
+    # Someone else's agent's board still shows only the placeholder.
+    others = SubTask(ref, ticket, None, False, None, editable=False)
+    assert sub_task_title(others) == "A sub-task on another board"
+    # Nor does a board of the same owner that the reader can't open.
+    unreadable = SubTask(
+        ref, ticket, None, False, None, editable=False, hidden=True, same_owner=True
+    )
+    assert _title(unreadable) == "a sub-task on another board"
+    assert shown_title("Plan (for the launch)") == "Plan (for the launch)"
+    assert shown_title("(for Ship T-1)") == "(for Ship T-1)"
+
+
+async def test_a_question_asked_again_is_not_no_longer_needed_while_it_is_open(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task's question raised again, such as when it's marked stuck, leaves no
+    "No longer needed" card while the task still waits on the person; that card comes only
+    once the question goes away or the task ends."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        factory = client._transport.app.state.factory
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            add_labels=[{"key": "needs-human", "value": "Which repo?"}],
+            comment=f"@{ALICE} Which repo should I work in?",
+        )
+        assert not failed, asked
+        await briefs.sync_cards(board, task)
+        assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "waiting"
+        failed, again = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            add_labels=[{"key": "needs-human", "value": "Stuck: which repo?"}],
+            comment=f"@{ALICE} I'm stuck until I know which repo to work in.",
+        )
+        assert not failed, again
+        await briefs.sync_cards(board, task)
+        states = [entry["card"]["state"] for entry in _cards(db_uri, chat_id)]
+        assert "retired" not in states, states
+        assert states[-1] == "waiting", states
+
+        failed, dropped = await _call(
+            client, office, "ticket_update", ticket_id=task, stage_id="canceled"
+        )
+        assert not failed, dropped
+        await briefs.sync_cards(board, task)
+        asks = [entry["card"] for entry in _cards(db_uri, chat_id) if entry["card"].get("ask")]
+        assert [card["state"] for card in asks].count("retired") == 2, asks
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_an_answer_given_while_a_part_runs_is_not_still_needed_on_the_next_card(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -1119,3 +1359,124 @@ async def test_an_answer_given_while_a_part_runs_is_not_still_needed_on_the_next
     finally:
         for remove in unregister:
             remove()
+
+
+async def test_a_task_whose_chat_is_switched_keeps_its_cards_in_one_place(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that once the person opens their own chat about a task, the cards already in
+    the recording chat aren't posted again in the new one, and that the answer to a question
+    marks its Waiting card in the chat that holds it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        recorded_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        await _sub_task(client, office, board, task, "Tag the release")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.heard(board, notes)
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version goes in the notes?",
+        )
+        assert not failed, asked
+        await briefs.heard(board, notes)
+        recorded_states = [entry["card"]["state"] for entry in _cards(db_uri, recorded_id)]
+        assert recorded_states == ["new", "waiting"]
+
+        own = _agent_in(db_uri, board)
+        own_id = own[ORCHESTRATION_SOURCE_HEADER]
+        claimed = await client.put(
+            f"/v1/omni-agents/{board}/tasks/{task}/chat",
+            json={"conversation_id": own_id},
+            headers=HEADERS,
+        )
+        assert claimed.status_code == 200, claimed.text
+        # The question is already carded in the recording chat, so the new chat gets no copy.
+        await briefs.heard(board, notes)
+        assert _cards(db_uri, own_id) == []
+
+        answered = await client.post(
+            f"/v1/projects/{board}/tickets/{notes}/comments",
+            headers=HEADERS,
+            json={"text": "Use 2.4"},
+        )
+        assert answered.status_code in (200, 201), answered.text
+        await briefs.heard(board, notes)
+        assert _cards(db_uri, own_id) == []
+        cards = _cards(db_uri, recorded_id)
+        assert [entry["card"]["state"] for entry in cards] == ["new", "waiting", "answered"]
+        assert cards[-1]["card"]["ask"]["answer"] == "Use 2.4"
+        # Heard again, nothing more posts in either chat.
+        await briefs.heard(board, notes)
+        assert len(_cards(db_uri, recorded_id)) == 3
+        assert _cards(db_uri, own_id) == []
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_completed_part_in_the_opened_task_chat_skips_what_the_agent_listed(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the progress card a completed part posts in the chat the person opened
+    about a task leaves out the parts the agent's own card there already listed, and that the
+    agent's own card can be posted there too."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _recorded, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        own = _agent_in(db_uri, board)
+        own_id = own[ORCHESTRATION_SOURCE_HEADER]
+        claimed = await client.put(
+            f"/v1/omni-agents/{board}/tasks/{task}/chat",
+            json={"conversation_id": own_id},
+            headers=HEADERS,
+        )
+        assert claimed.status_code == 200, claimed.text
+        ramp = await _sub_task(client, office, board, task, "Merge the ramp")
+        check = await _sub_task(client, office, board, task, "Check new exports")
+        await _finish(client, office, ramp, _FINAL)
+        failed, posted = await _call(
+            client,
+            own,
+            PROGRESS_TOOL_NAME,
+            task=f"T-{receipt['number']}",
+            take="The ramp is merged.",
+        )
+        assert not failed, posted
+        assert [entry["card"]["finished"] for entry in _cards(db_uri, own_id)] == [
+            ["Merge the ramp"]
+        ]
+
+        await _finish(client, office, check, _CHECKED)
+        await TaskBriefs(factory, _Delivery()).heard(board, check)  # type: ignore[arg-type]
+        cards = _cards(db_uri, own_id)
+        assert [entry["card"]["finished"] for entry in cards] == [
+            ["Merge the ramp"],
+            ["Check new exports"],
+        ]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+def test_a_take_clipped_inside_a_code_span_drops_the_open_tick() -> None:
+    """Guards that a take clipped in the middle of a file name it links doesn't leave the
+    rest of the card in code: the words before the name stay, the open span goes."""
+    lead = "Wrote the note to " + "w" * (DONE_TAKE_MAX_CHARS - 40)
+    take = short_take(f"{lead} `fe6-d3-one-and-a-longer-name.md` and more words after it.")
+    assert take.endswith("…")
+    assert "`" not in take
+    assert take.startswith("Wrote the note to ww")

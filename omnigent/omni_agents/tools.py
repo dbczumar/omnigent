@@ -140,9 +140,10 @@ from omnigent.omni_agents.progress_cards import (
     NEXT_MAX_CHARS,
     TAKE_MAX_CHARS,
     build_card,
-    last_card_done,
+    card_chats,
     post_card,
     post_new_card,
+    shown_done_ids,
 )
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
@@ -426,6 +427,11 @@ _SCHEMA = {
         "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
         "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
         "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
+        "Exception: when the person says the job itself spans weeks with several people, "
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next with their "
+        "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
+        "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
+        "never count as people, and wanting more agents or parallel work never counts. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
@@ -835,10 +841,11 @@ class TaskScaleUp(BaseModel):
 _SCALE_UP_SCHEMA = {
     "name": SCALE_UP_TOOL_NAME,
     "description": (
-        "Make a task on this agent's board that has grown into a project: its own page, "
-        "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. Only for a large effort over weeks that needs its own plan, team and "
-        "page; never because the person wants more agents, speed or parallel work on it, "
+        "Make a task on this agent's board that has grown into a project, or one just "
+        "recorded that already is that large: its own page, board and lead, owned by "
+        "this agent's owner, with the task's outcome as its mandate. Only for a large "
+        "effort over weeks that needs its own plan, team and page; never because the "
+        "person wants more agents, speed or parallel work on it, "
         "which its workers split into sub-tasks on this board. The task links to the "
         "project, its open sub-tasks move to the project's board with their roles, and "
         "the project's lead starts with them and `handoff` and coordinates them from then "
@@ -893,8 +900,8 @@ def hand_off_ask(number: int | str) -> str:
         "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
-        "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
-        "done or waiting."
+        "`needs-human`, not only here, so it reaches their Tasks page. Reply again only when "
+        "it's waiting on the person: the chat gets the card when it's done."
     )
 
 
@@ -2455,13 +2462,15 @@ class OmniTaskTools:
             ),
             None,
         )
-        if ticket is None or chat != conversation.id:
+        # The recording chat, or the person's own chat about the task once they've opened one.
+        chats = card_chats(factory, project, ticket.id, chat) if ticket and chat else []
+        if ticket is None or conversation.id not in chats:
             return _error(f"{spec.task} isn't a task this chat recorded")
         stages = project_stages(factory_settings(project.config))
         stage = stages.get(ticket.stage_id)
         if stage is not None and stage.is_complete:
             return _error(f"{spec.task} is finished; its Done card is posted for it")
-        shown = last_card_done(store, conversation.id, ticket.id)
+        shown = shown_done_ids(store, chats, ticket.id)
         card = build_card(
             factory,
             project,
@@ -2474,7 +2483,7 @@ class OmniTaskTools:
         # Only a completion is news: between them, a card would say nothing new.
         if not card["finished"]:
             return _error(f"Nothing of {spec.task} finished since its last card; post nothing")
-        if not post_card(factory, project, conversation.id, card):
+        if not post_card(factory, project, chats[0], card):
             return _error(f"{spec.task}'s card for these parts is already posted")
         summary = {key: card[key] for key in ("done", "total", "finished", "next")}
         return {"result": {"output": json.dumps({"posted": True, **summary})}, "isError": False}

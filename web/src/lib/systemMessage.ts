@@ -117,6 +117,11 @@ const HOST_NOTE_CUT_RE = /^cut by a restart\b/;
 // omnigent/harnesses/claude_native/__init__.py. Agent chats hide it (see Transcript).
 export const PEER_MESSAGE_WAKE_TEXT = "[System: Message from another session]";
 
+// The turn boundary the Claude bridge writes when output resumes after a stopped turn; must
+// match _SCHEDULED_WAKE_MARKER_TEXT in omnigent/harnesses/claude_native/bridge.py. Agent chats
+// hide it like the peer wake: it's no message the person sent.
+export const SCHEDULED_WAKE_TEXT = "[System: scheduled prompt fired]";
+
 const TASK_KIND_LABEL: Record<string, string> = {
   tool: "Tool",
   sub_agent: "Sub-agent",
@@ -417,12 +422,27 @@ const READ_ONLY_LINE =
   "reply, message, issue or pull request) only if the person asked for that post. " +
   "Otherwise leave it out, and if a post would help, ask the owner one plain question in " +
   "your reply.\n";
+// Briefs stored before this line lack it.
+const ACT_ONLY_WHEN_ASKED_LINE =
+  "Beyond reading and reporting, act on an outside service (a rollback, a restart, a " +
+  "ticket or flag change) only where the person asked for that work or gave you a job " +
+  "that covers it. Otherwise ask the owner one plain question in your reply.\n";
 const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
   "up to two minutes in all; only then say the service is unreachable.\n";
 // Only a run of an agent's sweep of every connected source has this line.
 const SWEEP_LINE =
+  "This is your sweep of every source your owner connected, whatever this automation's " +
+  "instructions name. First call omni_sources_check, then check each source for what's new " +
+  "since the previous run and needs your owner: one it lists as connected through what its " +
+  "`via` names, any other with your own tools if they can read it. On GitHub, open pull " +
+  "requests waiting on their review; on a calendar, invites still waiting on their reply; in " +
+  "chat, messages that ask something of them; elsewhere, work for them. Each such item is " +
+  "one item below: list it from what the source shows, without reading further into it, as " +
+  "each gets its own task and run. Name any source you couldn't read.\n";
+// Sweep runs saved before the line said how to list each item.
+const SWEEP_LINE_BEFORE_LISTING =
   "This is your sweep of every source your owner connected, whatever this automation's " +
   "instructions name. First call omni_sources_check, then check each source it lists as " +
   "connected for what's new since the previous run and needs your owner: on GitHub, open " +
@@ -450,6 +470,10 @@ const PREVIOUS_HEAD = "This automation's previous run started ";
 const PREVIOUS_HANDLED_HEAD =
   "Items its earlier runs finished, which are not new: skip them, closed or answered ones " +
   "included, and don't list them again:\n";
+// Items the previous run listed that never got a task; older briefs lack them.
+const PREVIOUS_UNREPORTED_HEAD =
+  "It also listed these, but none of them got a task, so they aren't reported yet; " +
+  "list each again if it still needs your owner:\n";
 const PREVIOUS_TAIL =
   "What it reported is already reported: don't report it again as new. Report only " +
   "what changed since it started, or what it couldn't check.\n";
@@ -530,9 +554,9 @@ function escapeRegExp(text: string): string {
 // The whole brief must end the message; a lookalike block with any other line stays visible.
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
-    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
-    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*(?:${escapeRegExp(PREVIOUS_HANDLED_HEAD)}(?:  - [^\\n]*\\n)+)?${escapeRegExp(PREVIOUS_TAIL)})?` +
-    `(?:${escapeRegExp(SWEEP_LINE)})?` +
+    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(ACT_ONLY_WHEN_ASKED_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
+    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*(?:${escapeRegExp(PREVIOUS_HANDLED_HEAD)}(?:  - [^\\n]*\\n)+)?${escapeRegExp(PREVIOUS_TAIL)}(?:${escapeRegExp(PREVIOUS_UNREPORTED_HEAD)}(?:  - [^\\n]*\\n)+)?)?` +
+    `(?:${escapeRegExp(SWEEP_LINE)}|${escapeRegExp(SWEEP_LINE_BEFORE_LISTING)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
