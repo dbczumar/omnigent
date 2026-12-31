@@ -44,7 +44,13 @@ import {
   stripAutomationContext,
 } from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
-import { foldAnsweredCards, resolveStuckNotices, type TaskProgressCard } from "./taskNotice";
+import {
+  foldAnsweredCards,
+  foldRecordingLines,
+  resolveStuckNotices,
+  type TaskProgressCard,
+  type TaskRecording,
+} from "./taskNotice";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
 import type { ActiveResponse, UploadFailure } from "@/store/types";
 
@@ -307,6 +313,7 @@ export type Bubble =
       ticketId?: string;
       detail?: string;
       card?: TaskProgressCard;
+      recording?: TaskRecording;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
       /** Set on the item that marks a Waiting card answered, which shows on that card. */
@@ -482,18 +489,20 @@ export function buildBubbles(
   if (cache === undefined) {
     return markContinuedTurns(
       foldAnsweredCards(
-        resolveStuckNotices(
-          hideAgentRunTrailers(
-            walkBubbles(
-              blocks,
-              activeResponse,
-              interruptedResponses,
-              0,
-              [],
-              new Map(),
-              supersededRoutingChips(blocks),
-              liveTurnId,
-            ).bubbles,
+        foldRecordingLines(
+          resolveStuckNotices(
+            hideAgentRunTrailers(
+              walkBubbles(
+                blocks,
+                activeResponse,
+                interruptedResponses,
+                0,
+                [],
+                new Map(),
+                supersededRoutingChips(blocks),
+                liveTurnId,
+              ).bubbles,
+            ),
           ),
         ),
       ),
@@ -551,7 +560,9 @@ export function buildBubbles(
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
     cache.bubbles = markContinuedTurns(
-      foldAnsweredCards(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+      foldAnsweredCards(
+        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+      ),
       activeResponse,
     );
     cache.lastBubbleStart = rest.lastBubbleStart;
@@ -576,7 +587,7 @@ export function buildBubbles(
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
   cache.bubbles = markContinuedTurns(
-    foldAnsweredCards(resolveStuckNotices(hideAgentRunTrailers(full.bubbles))),
+    foldAnsweredCards(foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles)))),
     activeResponse,
   );
   cache.lastBubbleStart = full.lastBubbleStart;
@@ -1154,6 +1165,7 @@ function walkBubbles(
         ticketId: b.ticketId,
         detail: b.detail,
         card: b.card,
+        recording: b.recording,
       });
       i += 1;
       continue;
@@ -1280,6 +1292,7 @@ function walkBubbles(
           ticketId: nb.ticketId,
           detail: nb.detail,
           card: nb.card,
+          recording: nb.recording,
         });
       }
     }
@@ -2347,6 +2360,7 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
       a.detail === b.detail &&
       // A card is fixed for its item, but each read parses a new copy of it.
       JSON.stringify(a.card) === JSON.stringify(b.card) &&
+      JSON.stringify(a.recording) === JSON.stringify(b.recording) &&
       a.resolved === b.resolved &&
       a.folded === b.folded
     );

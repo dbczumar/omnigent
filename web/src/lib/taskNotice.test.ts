@@ -12,6 +12,8 @@ import {
   STUCK_PAUSED_RESOLUTION,
   TASK_OUTCOME_EVENT_TYPE,
   TASK_PROGRESS_EVENT_TYPE,
+  TASK_RECORDING_EVENT_TYPE,
+  TASK_RECORDING_SETTLED_EVENT_TYPE,
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
 } from "./taskNotice";
 import type { ConversationItem } from "./conversationItems";
@@ -523,5 +525,123 @@ describe("a question's card", () => {
     expect(timed[1]).toMatchObject({ itemId: "later", folded: true });
     const untimed = notices([newCard("first"), newCard("later", 1798676000)]);
     expect(untimed[0]).toMatchObject({ itemId: "first", card: { postedAt: null } });
+  });
+});
+
+describe("a task's recording line", () => {
+  const LINE = "On it: recording \u201cShip the export\u201d\u2026";
+  const line = {
+    id: "line",
+    type: "resource_event",
+    response_id: "task_notice_line",
+    event_type: TASK_RECORDING_EVENT_TYPE,
+    resource_id: "rec_1",
+    resource_type: "task_recording",
+    resource: { text: LINE },
+  };
+  const settled = (ticketId: string | null) => ({
+    id: "settled",
+    type: "resource_event",
+    response_id: "task_notice_settled",
+    event_type: TASK_RECORDING_SETTLED_EVENT_TYPE,
+    resource_id: "rec_1",
+    resource_type: "task_recording",
+    resource: { ticket_id: ticketId },
+  });
+  const reply = {
+    id: "reply",
+    type: "message",
+    response_id: "turn_1",
+    role: "assistant",
+    model: "omni",
+    content: [{ type: "output_text", text: "I've added it to your tasks." }],
+  };
+  const newCard = {
+    id: "card",
+    type: "resource_event",
+    response_id: "task_progress_card",
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: New.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "new",
+        done: 0,
+        total: 1,
+        planned: ["Tag the release"],
+        questions: 0,
+      },
+    },
+  };
+  const notices = (items: unknown[]) =>
+    buildBubbles(itemsToBlocks(items as ConversationItem[]), null).filter(
+      (bubble) => bubble.kind !== "assistant",
+    );
+
+  it("reads the line and its settling item", () => {
+    expect(readTaskNotice(line)).toEqual({ text: LINE, recording: { id: "rec_1" } });
+    expect(readTaskNotice(settled("ticket_9"))).toEqual({
+      text: "",
+      recording: { id: "rec_1", settles: true, ticketId: "ticket_9" },
+    });
+    expect(readTaskNotice({ ...line, resource_id: "" })).toBeNull();
+  });
+
+  it("parses a live line, so it shows while the record call runs", () => {
+    expect(parseEvent("response.output_item.done", { item: line })).toEqual({
+      type: "task_notice",
+      text: LINE,
+      recording: { id: "rec_1" },
+      itemId: "line",
+      responseId: "task_notice_line",
+    });
+    expect(notices([line])).toEqual([
+      expect.objectContaining({ itemId: "line", text: LINE, recording: { id: "rec_1" } }),
+    ]);
+    expect(notices([line])[0]).not.toHaveProperty("folded");
+  });
+
+  it("gives way to the task's New card, in the line's place, however late the card comes", () => {
+    const bubbles = notices([line, settled("ticket_9"), reply, newCard]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "line",
+        folded: false,
+        card: expect.objectContaining({ ticketId: "ticket_9", state: "new" }),
+      }),
+      expect.objectContaining({ itemId: "settled", folded: true }),
+      expect.objectContaining({ itemId: "card", folded: true }),
+    ]);
+  });
+
+  it("folds away once its call ends with no card, or files nothing", () => {
+    for (const ticket of ["ticket_9", null]) {
+      expect(notices([line, settled(ticket), reply])).toEqual([
+        expect.objectContaining({ itemId: "line", folded: true }),
+        expect.objectContaining({ itemId: "settled", folded: true }),
+      ]);
+    }
+  });
+
+  it("leaves another task's New card where it was posted", () => {
+    const other = {
+      ...newCard,
+      resource: {
+        ...newCard.resource,
+        card: { ...newCard.resource.card, ticket_id: "ticket_8" },
+      },
+    };
+    expect(notices([line, settled("ticket_9"), other])).toEqual([
+      expect.objectContaining({ itemId: "line", folded: true }),
+      expect.objectContaining({ itemId: "settled", folded: true }),
+      expect.objectContaining({
+        itemId: "card",
+        card: expect.objectContaining({ ticketId: "ticket_8" }),
+      }),
+    ]);
   });
 });
