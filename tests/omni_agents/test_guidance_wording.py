@@ -89,6 +89,22 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
     )
 
 
+def test_a_fix_handed_off_says_whether_it_was_reproduced() -> None:
+    # A forwarder that didn't reproduce a fix must say so, not pass on the
+    # reporter's numbers as checked.
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "a fix you hand off carries what you reproduced: what you ran and saw",
+        "Not reproduced here; the reporter saw <what they saw>.",
+        "name the check the workers should run",
+        "add one line to your reply (or to the asking session) that it isn't confirmed yet",
+        "Never present a fix from code reading alone as confirmed",
+        "or give a reporter's measurement as your own.",
+        # The reply rule's "nothing more" must name this line, or the two contradict.
+        "Nothing more, except the unconfirmed line for a fix you didn't reproduce (below)",
+    )
+
+
 def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
     # A task is for work that needs tracking; a few minutes of local work needs none.
     assert "a small change you can check here" in flat(OMNI_GUIDANCE)
@@ -397,8 +413,23 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
         "`omni_agent_create`",
         "passing its id as `project_id`",
         "A reminder, digest or summary for the person stays an automation",
+        # Recurring work is the exception to a small automation, so it can't be a small job.
+        "that isn't recurring work with its own process, below, is a small job",
+        # It's made before its open questions are asked, so the watch route can't ask first.
+        "even when which repos or sources are still open",
+        "plus each open question for its first run to ask once on its board; "
+        "never ask them before the agent is made",
     )
-    assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
+    automations = skill_text("omni-automations")
+    assert automations.index("Recurring work that needs a process of its own") < automations.index(
+        "Watching an outside service"
+    )
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "its automation is aimed at the new agent",
+        "Make it right away, even when details such as which repos or sources are still open",
+        "never ask them in this chat first",
+    )
 
 
 def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:

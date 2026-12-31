@@ -63,6 +63,7 @@ from omnigent.omni_agents.failure_watch import (
     LEAD_WAKE_GRACE_S,
     MARKER_KEY,
     MAX_RESTARTS,
+    PROMPT_ASK_LABEL,
     RESTART_COOLDOWN_S,
     REVIVED_BRIEF,
     STUCK_LABEL,
@@ -863,6 +864,131 @@ async def test_a_permission_prompt_is_surfaced_once_and_a_missing_worker_is_star
     await watch.check_once()
     assert started == [(project_id, ticket.id)]
     assert delivery.sent == []
+
+
+def _raise_ask(ctx: SimpleNamespace, question: str, *, session_id: str) -> None:
+    """A question on the ticket from *session_id*, replacing any open one, as an agent's
+    ``needs-human`` raises it."""
+
+    def edit(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+        kept = [label for label in locked.labels if label.get("key") != NEEDS_HUMAN_LABEL]
+        return TicketChange(labels=[*kept, {"key": NEEDS_HUMAN_LABEL, "value": question}])
+
+    actor = EventActor(user_id=ALICE, session_id=session_id)
+    assert ctx.tickets.edit_ticket(ctx.project_id, ctx.ticket.id, actor=actor, edit=edit)
+    ctx.tickets.append_event(
+        ctx.project_id,
+        ctx.ticket.id,
+        kind="ask",
+        payload={"reason": "question", "responders": [ALICE], "question": question},
+        actor=actor,
+    )
+
+
+def _labels(ctx: SimpleNamespace) -> dict[str, str]:
+    ticket = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+    assert ticket is not None
+    return {str(label["key"]): str(label.get("value") or "") for label in ticket.labels}
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_raises_a_marked_ask_that_ends_when_the_worker_is_past_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    watch = FailureWatch(ctx.factory, ctx.conversations, _RecordingDelivery())
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    await watch.check_once()
+    paused = next(event for event in _watch_events(ctx.tickets, ctx.project_id, ctx.ticket.id))
+    assert "It's under Needs you, with Approve and Decline" in paused.payload["text"]
+    assert "Answer it in the worker's session" not in paused.payload["text"]
+    labels = _labels(ctx)
+    assert labels[NEEDS_HUMAN_LABEL].startswith("The worker is waiting on a permission prompt")
+    assert labels[NEEDS_HUMAN_LABEL].endswith("Approve or decline it under Needs you.")
+    # The ask is marked with the worker and its paused line.
+    assert labels[PROMPT_ASK_LABEL] == f"{ctx.worker}:{paused.position}"
+    # Asked once, however many passes see the prompt.
+    await watch.check_once()
+    assert _labels(ctx)[PROMPT_ASK_LABEL] == f"{ctx.worker}:{paused.position}"
+
+    # The worker gets past the prompt: the watch says so and its own ask comes off.
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    labels = _labels(ctx)
+    assert NEEDS_HUMAN_LABEL not in labels and PROMPT_ASK_LABEL not in labels
+    assert (
+        "The worker is no longer waiting on its permission prompt. "
+        "The question about it is withdrawn."
+    ) in _ticket_texts(ctx)
+    # Said once.
+    await watch.check_once()
+    assert sum("no longer waiting" in text for text in _ticket_texts(ctx)) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_agents_approve_question_stands_when_the_worker_is_past_its_prompt(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    watch = FailureWatch(ctx.factory, ctx.conversations, _RecordingDelivery())
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    await watch.check_once()
+    assert PROMPT_ASK_LABEL in _labels(ctx)
+    # Another agent asks its own question about approval while the worker waits.
+    _raise_ask(ctx, "Can you approve the merge?", session_id="c" * 32)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    labels = _labels(ctx)
+    assert labels[NEEDS_HUMAN_LABEL] == "Can you approve the merge?"
+    assert PROMPT_ASK_LABEL not in labels
+    texts = _ticket_texts(ctx)
+    assert "The worker is no longer waiting on its permission prompt." in texts
+    assert not any("withdrawn" in text for text in texts)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_leaves_the_ask_marked_for_the_worker_before_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    watch = FailureWatch(ctx.factory, ctx.conversations, _RecordingDelivery())
+    question = "The worker is waiting on a permission prompt to push. Approve or decline it."
+    _raise_ask(ctx, question, session_id="d" * 32)
+
+    def mark(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+        return TicketChange(
+            labels=[*locked.labels, {"key": PROMPT_ASK_LABEL, "value": f"{'d' * 32}:4"}]
+        )
+
+    actor = EventActor(user_id=ALICE)
+    assert ctx.tickets.edit_ticket(ctx.project_id, ctx.ticket.id, actor=actor, edit=mark)
+    await watch.check_once()
+    labels = _labels(ctx)
+    assert labels[NEEDS_HUMAN_LABEL] == question
+    assert labels[PROMPT_ASK_LABEL] == f"{'d' * 32}:4"
+    assert not any("withdrawn" in text for text in _ticket_texts(ctx))
+
+
+@pytest.mark.asyncio
+async def test_a_question_open_before_the_prompt_stands_and_gets_no_prompt_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    watch = FailureWatch(ctx.factory, ctx.conversations, _RecordingDelivery())
+    _raise_ask(ctx, "Should I approve the vendored copy too?", session_id=ctx.worker)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    await watch.check_once()
+    labels = _labels(ctx)
+    assert labels[NEEDS_HUMAN_LABEL] == "Should I approve the vendored copy too?"
+    assert PROMPT_ASK_LABEL not in labels
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    assert _labels(ctx)[NEEDS_HUMAN_LABEL] == "Should I approve the vendored copy too?"
+    assert "The worker is no longer waiting on its permission prompt." in _ticket_texts(ctx)
 
 
 @pytest.mark.asyncio
