@@ -405,7 +405,9 @@ function ProjectLink({
       // Starts with the visible words so speech input can say them (WCAG 2.5.3).
       aria-label={`Project · Open: ${project.name}`}
       title={project.name}
-      className="shrink-0 text-sm text-muted-foreground hover:text-foreground hover:underline"
+      // py-1 with -my-1 grows the click target to at least 24px tall (WCAG
+      // 2.5.8) without changing the row's height or the link's look.
+      className="-my-1 shrink-0 py-1 text-sm text-muted-foreground hover:text-foreground hover:underline"
       onClick={(event) => {
         // The row opens the task; this opens its project instead.
         event.stopPropagation();
