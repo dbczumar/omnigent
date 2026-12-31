@@ -110,6 +110,7 @@ from omnigent.server.scheduled.schedule import (
     events_share_hosts,
     failure_backoff_s,
     fits_reminder,
+    host_offline_retry_delay_s,
     is_event_trigger_key,
     is_queued_trigger_key,
     is_trigger_automation,
@@ -350,8 +351,9 @@ _FAILED, _RUNNING, _SUCCEEDED = (
 _STARTED_RUN_STATUSES = frozenset({_RUNNING, _SUCCEEDED})
 # Failures of the start itself, even in a run whose prompt was already saved or on its way.
 _FAILED_START_CODES = RETRYABLE_STARTUP_ERROR_CODES | {"runner_start_failed", "startup_expired"}
-# Newest runs read to count failed starts in a row. Many retries in between can make the
-# count fall short, which only shortens the wait.
+# Newest runs that were not skipped read to count failed starts in a row. Many retries in
+# between can make the count fall short, which only shortens the wait. Skipped runs, such as
+# the many tries of a run waiting for its offline host, are left out of the read.
 _FAILED_STARTS_READ_LIMIT = 50
 _NOT_DISPATCHED, _DISPATCHED = (
     encode_scheduled_task_run_prompt_dispatch(state) for state in ("not_started", "started")
@@ -422,13 +424,19 @@ def _occurrence_due_at(session: Session, run: SqlScheduledTaskRun) -> int | None
     )
 
 
+def _waits_for_host(run: SqlScheduledTaskRun) -> bool:
+    """Whether *run* was skipped because its host was offline, so its next try waits for it."""
+    return run.status == _SKIPPED and run.error_code in HOST_OFFLINE_ERROR_CODES
+
+
 def _rate_limited_tries_before(
     session: Session, run: SqlScheduledTaskRun, *, current: bool = False
 ) -> tuple[int, bool]:
-    """How many earlier tries of *run*'s occurrence were rate-limited startups, and whether
-    the one just before *run* was, which makes *run* a deferred start.
+    """How many earlier tries of *run*'s occurrence were deferred, and whether the one just
+    before *run* was, which makes *run* a deferred start.
 
-    *current* makes it a locking read, as for :func:`_waiting_retry`.
+    A try is deferred when it was a rate-limited startup or skipped while its host was
+    offline. *current* makes it a locking read, as for :func:`_waiting_retry`.
     """
     assert run.trigger_key is not None  # guarded by the caller
     earlier = earlier_trigger_keys(run.trigger_key)
@@ -438,7 +446,13 @@ def _rate_limited_tries_before(
         SqlScheduledTaskRun.workspace_id == run.workspace_id,
         SqlScheduledTaskRun.scheduled_task_id == run.scheduled_task_id,
         SqlScheduledTaskRun.trigger_key.in_(earlier),
-        SqlScheduledTaskRun.error_code == RATE_LIMITED_STARTUP_ERROR_CODE,
+        or_(
+            SqlScheduledTaskRun.error_code == RATE_LIMITED_STARTUP_ERROR_CODE,
+            and_(
+                SqlScheduledTaskRun.status == _SKIPPED,
+                SqlScheduledTaskRun.error_code.in_(sorted(HOST_OFFLINE_ERROR_CODES)),
+            ),
+        ),
     )
     if current:
         stmt = stmt.with_for_update()
@@ -534,9 +548,12 @@ def _schedule_retry(
 
     The retry is due at once. A rate-limited startup, which never began, is instead
     deferred whatever ``max_retries`` allows: due after a jittered, growing delay,
-    until ``DEFERRED_START_DEADLINE_S`` after the occurrence. Deferred starts don't use
-    up the task's retries. With *host_busy_free_retry*, a first try that failed at the
-    busy-host check gets one retry, a minute later, that doesn't use them up either.
+    until ``DEFERRED_START_DEADLINE_S`` after the occurrence. So is a scheduled run
+    skipped while its host was offline, with the delay capped at
+    ``HOST_OFFLINE_RETRY_MAX_DELAY_S`` so a host back from a reinstall runs it soon.
+    Deferred starts don't use up the task's retries. With *host_busy_free_retry*, a first
+    try that failed at the busy-host check gets one retry, a minute later, that doesn't
+    use them up either.
     Either is left out when the task's next occurrence is due or already started, since
     that occurrence runs the prompt anyway, and when another retry is still waiting. The
     caller holds the task lock.
@@ -554,6 +571,8 @@ def _schedule_retry(
         return _schedule_event_retry(
             session, task, run, now, deferred=deferred, host_busy=host_busy
         )
+    host_wait = _waits_for_host(run)
+    deferred = deferred or host_wait
     if (
         run.trigger_key is None
         or task.kind == _TIMER_KIND
@@ -565,7 +584,8 @@ def _schedule_retry(
     if host_busy:
         retry_at = now + HOST_BUSY_RETRY_DELAY_S + 1
     if deferred:
-        retry_at = now + int(deferred_start_delay_s(retry_attempt(run.trigger_key) + 1))
+        delay_s = host_offline_retry_delay_s if host_wait else deferred_start_delay_s
+        retry_at = now + int(delay_s(retry_attempt(run.trigger_key) + 1))
         due_at = _occurrence_due_at(session, run)
         if due_at is None or retry_at >= due_at + DEFERRED_START_DEADLINE_S:
             return False
@@ -903,8 +923,10 @@ def _claim_pending_in(
                 # A run started since the scheduler looked, such as a retry on
                 # another replica, or the check can't tell yet.
                 return None
-        # An older retry must not start beside the occurrence that replaced it.
-        _supersede_waiting_retry(session, task, now)
+    if queued or (attempt == 0 and trigger_kind(row.trigger_key) == "manual"):
+        # An older retry must not start beside the occurrence that replaced it, nor a
+        # try waiting for its offline host beside the Run now request that sends it.
+        _supersede_waiting_retry(session, task, now, only_host_wait=not queued)
     row.status = encode_scheduled_task_run_status("starting")
     row.fired_at = now
     row.lease_expires_at = now + lease_seconds
@@ -1143,11 +1165,30 @@ def _has_queued_run(session: Session, workspace_id: int, task_id: str) -> bool:
     return queued is not None
 
 
-def _supersede_waiting_retry(session: Session, task: SqlScheduledTask, now: int) -> None:
-    """Skip the task's retry that has not started: its next occurrence runs instead."""
+def _supersede_waiting_retry(
+    session: Session, task: SqlScheduledTask, now: int, *, only_host_wait: bool = False
+) -> None:
+    """Skip the task's retry that has not started: its next occurrence runs instead.
+
+    With *only_host_wait*, only a retry waiting for its offline host is skipped.
+    """
     retry = _waiting_retry(session, task)
-    if retry is not None:
-        _skip_run(retry, now, "retry_superseded")
+    if retry is None or (only_host_wait and not _follows_offline_skip(session, retry)):
+        return
+    _skip_run(retry, now, "retry_superseded")
+
+
+def _follows_offline_skip(session: Session, retry: SqlScheduledTaskRun) -> bool:
+    """Whether the try before *retry* was skipped while its host was offline."""
+    assert retry.trigger_key is not None  # a retry always has one
+    previous = session.scalars(
+        select(SqlScheduledTaskRun).where(
+            SqlScheduledTaskRun.workspace_id == retry.workspace_id,
+            SqlScheduledTaskRun.scheduled_task_id == retry.scheduled_task_id,
+            SqlScheduledTaskRun.trigger_key == earlier_trigger_keys(retry.trigger_key)[-1],
+        )
+    ).first()
+    return previous is not None and _waits_for_host(previous)
 
 
 def _drop_ruled_out_retry(session: Session, task: SqlScheduledTask, now: int) -> None:
@@ -1277,6 +1318,26 @@ def _newest_offline_skipped_retry(workspace_id: int, task_id: str) -> Select[Any
     )
 
 
+def _offline_skip_behind_waiting_retry(
+    session: Session, workspace_id: int, task_id: str
+) -> Row[Any] | None:
+    """The offline skip a task's newest run, a retry waiting for its host, follows.
+
+    ``None`` when the newest run is not such a retry. The retry is dated after the try it
+    follows, so that try is the run just before it.
+    """
+    newest = session.execute(_newest_run(workspace_id, task_id, limit=2)).all()
+    if (
+        len(newest) == 2
+        and newest[0].status == _PENDING
+        and newest[0].trigger_kind == _RETRY_KIND
+        and newest[1].status == _SKIPPED
+        and newest[1].error_code in HOST_OFFLINE_ERROR_CODES
+    ):
+        return newest[1]
+    return None
+
+
 def _newest_run(
     workspace_id: int, task_id: str, *where: ColumnElement[bool], limit: int = 1
 ) -> Select[Any]:
@@ -1357,7 +1418,9 @@ def _failed_starts_in_a_row(session: Session, task: SqlScheduledTask) -> tuple[i
     Any run that started ends the count, even if its turn failed later.
     """
     failures, first_failed_at = 0, 0
-    newest = _newest_run(task.workspace_id, task.id, limit=_FAILED_STARTS_READ_LIMIT)
+    newest = _newest_run(task.workspace_id, task.id, limit=_FAILED_STARTS_READ_LIMIT).where(
+        SqlScheduledTaskRun.status != _SKIPPED
+    )
     for run in session.execute(newest.add_columns(SqlScheduledTaskRun.prompt_dispatch)):
         # A sandbox run saves its prompt before the sandbox starts, so the code decides too.
         started_then_failed = (
@@ -2606,12 +2669,19 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
                 ):
                     run = _latest_run(session, current_workspace_id(), task.id, newest=run)
                 if run is not None and (
-                    run.status == encode_scheduled_task_run_status("failed")
-                    and (
-                        run.conversation_id is None
-                        or run.error_code in AGENT_REPORTED_ERROR_CODES.values()
-                        or (include_host_busy and run.error_code == HOST_BUSY_STARTUP_ERROR_CODE)
+                    (
+                        run.status == encode_scheduled_task_run_status("failed")
+                        and (
+                            run.conversation_id is None
+                            or run.error_code in AGENT_REPORTED_ERROR_CODES.values()
+                            or (
+                                include_host_busy
+                                and run.error_code == HOST_BUSY_STARTUP_ERROR_CODE
+                            )
+                        )
                     )
+                    # Still the newest run, so no try of it waits: its occurrence never ran.
+                    or (run.status == _SKIPPED and run.error_code in HOST_OFFLINE_ERROR_CODES)
                 ):
                     failed_runs.append((task, run))
             # One primary-key read for the reasons, only when an agent reported a failure
@@ -3010,7 +3080,9 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
         its newest run that is not one, in a fixed number of seeks (see ``_latest_run``).
         An offline-skipped retry counts only among the task's newest
         ``_OFFLINE_RETRY_LOOKBACK`` skipped retries; an older one is passed over like any
-        other skipped retry. Tasks with no runs are absent from the map.
+        other skipped retry. A task whose newest run is a retry waiting for its offline host
+        reports the offline skip before it, in one more seek. Tasks with no runs are absent
+        from the map.
         """
         if not scheduled_task_ids:
             return {}
@@ -3064,8 +3136,13 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
                     continue
                 if _passes_over_newest(status, kind, error_code):
                     run = _latest_run(session, workspace_id, task_id)
-                    if run is not None:
-                        status, error_code = run.status, run.error_code
+                elif status == _PENDING and kind == _RETRY_KIND:
+                    # The card keeps saying the host is offline while the run waits for it.
+                    run = _offline_skip_behind_waiting_retry(session, workspace_id, task_id)
+                else:
+                    run = None
+                if run is not None:
+                    status, error_code = run.status, run.error_code
                 latest[task_id] = LatestRunSummary(
                     status=decode_scheduled_task_run_status(status), error_code=error_code
                 )

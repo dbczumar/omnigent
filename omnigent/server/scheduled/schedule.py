@@ -214,8 +214,8 @@ RETRYABLE_STARTUP_ERROR_CODES = frozenset(
     }
 )
 
-# A repeating task's scheduled run records these skipped, not failed: its next slot runs
-# once the host is back.
+# A repeating task's scheduled run records these skipped, not failed, and is tried again
+# once the host is back, until its next slot.
 HOST_OFFLINE_ERROR_CODES = frozenset({"host_offline", "no_online_host"})
 
 # Failed starts that repeat until a person changes the session or host the automation uses,
@@ -264,6 +264,24 @@ DEFERRED_START_DEADLINE_S = 30 * 60
 def deferred_start_delay_s(attempt: int, *, jitter: Callable[[], float] = random.random) -> float:
     """Seconds before deferred start *attempt* (1-based): half to all of its step."""
     step = DEFERRED_START_STEPS_S[min(attempt, len(DEFERRED_START_STEPS_S)) - 1]
+    return step / 2 + jitter() * step / 2
+
+
+# A scheduled run skipped while its host was offline waits for the host like a deferred
+# start, but tries at least this often, so a host back from a reinstall runs it within
+# a couple of minutes.
+HOST_OFFLINE_RETRY_MAX_DELAY_S = 120
+
+
+def host_offline_retry_delay_s(
+    attempt: int, *, jitter: Callable[[], float] = random.random
+) -> float:
+    """Seconds before try *attempt* (1-based) of a run skipped while its host was offline.
+
+    Half to all of its deferred-start step, capped at ``HOST_OFFLINE_RETRY_MAX_DELAY_S``.
+    """
+    step = DEFERRED_START_STEPS_S[min(attempt, len(DEFERRED_START_STEPS_S)) - 1]
+    step = min(step, HOST_OFFLINE_RETRY_MAX_DELAY_S)
     return step / 2 + jitter() * step / 2
 
 

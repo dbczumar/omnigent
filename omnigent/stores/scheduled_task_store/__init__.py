@@ -377,6 +377,7 @@ class ScheduledTaskStore(ABC):
         """Page owned tasks and return their latest failures without a session.
 
         A failure the run's agent reported shows even with a session, with its reason.
+        So does a run skipped while its host was offline once no later try of it waits.
 
         The cursor advances over examined tasks, including healthy/deleted tasks,
         so an empty page can still have a continuation. Legacy stores return empty.
@@ -953,7 +954,8 @@ class ScheduledTaskStore(ABC):
         ``failed`` rather than a stuck ``running``. A retry that never started
         (``skipped``) is passed over, however many there are: the task reports its
         newest run that is not one. A retry skipped because its host was offline is
-        not passed over; it is the latest run.
+        not passed over; it is the latest run. So is one whose next try waits for that
+        host: the task reports the skip, not the waiting try.
 
         Workspace-scoped (filters on ``current_workspace_id()``) like every other
         read; an empty id list returns an empty map without a query.

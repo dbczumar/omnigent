@@ -289,7 +289,9 @@ class ScheduledTaskDispatchStore(Protocol):
         records the occurrence's next retry, a pending run the scheduler
         starts on its next poll, dated after the run it retries. None is recorded if
         the task has no retry left or already has one waiting, or if its next
-        occurrence is already due or a later one already has a run.
+        occurrence is already due or a later one already has a run. A run skipped
+        while its host was offline needs no retry left: its next try waits a short,
+        growing time for the host, as a deferred start does.
 
         Executors use an unexpired lease. Reconcilers use ``expired=True`` only
         after checking whether the prompt was sent: preserve a started run,
