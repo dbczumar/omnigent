@@ -655,6 +655,16 @@ def message_refusal(
     return WORKER_NOT_REQUESTER
 
 
+#: What a chat does with the relay line: its answer comes back as a message, so the chat
+#: never needs to hold its turn open waiting for it.
+RELAY_NEXT = (
+    "Once nothing else is left this turn, send the person `reply` as is, unless your "
+    "instructions give another line for this send, and end your turn. The agent's answer "
+    "comes back to this chat as a new message, so don't wait, sleep or read its history "
+    "for it now."
+)
+
+
 def relay_line(factory: FactoryRuntime, source: Conversation, target: Conversation) -> str | None:
     """The line a person's chat says the moment it passes *target*'s agent a message.
 

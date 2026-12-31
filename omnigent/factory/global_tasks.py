@@ -1194,6 +1194,7 @@ def list_tasks(
 
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
+    from omnigent.omni_agents.failure_watch import asks_only_for_prompt
 
     prompted = [
         ticket
@@ -1297,11 +1298,15 @@ def list_tasks(
             row["needs_you"] = True
             row["mine"] = True
         # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
+        # The watch's ask about the prompt points at the prompt, so the prompt shows instead.
+        prompt_ask = row["ask"] is not None and asks_only_for_prompt(ticket.labels)
         approval = (
             approvals.get((ticket.project_id, ticket.id))
-            if row["ask"] is None and row["state"] != "done"
+            if (row["ask"] is None or prompt_ask) and row["state"] != "done"
             else None
         )
+        if approval is not None and prompt_ask:
+            row["ask"] = None
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True

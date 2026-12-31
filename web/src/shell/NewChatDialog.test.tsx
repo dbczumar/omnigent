@@ -2384,7 +2384,8 @@ describe("NewChatLandingScreen initial picker loading", () => {
       vi.advanceTimersByTime(SLOW_START_REASON_MS);
     });
     const notice = screen.getByTestId("new-chat-landing-submit-reason");
-    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
     expect(notice.textContent).not.toMatch(/reload/i);
 
     // The hung read is given up on and retried after the first backoff step.
@@ -6755,7 +6756,8 @@ describe("NewChatLandingScreen", () => {
 
     const notice = screen.getByTestId("new-chat-landing-submit-reason");
     // The page keeps trying by itself, so the note never sends anyone to reload.
-    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
     expect(notice.textContent).not.toMatch(/reload/i);
   });
 

@@ -2,11 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiErrorFromResponse } from "@/lib/apiError";
 import { authenticatedFetch } from "@/lib/identity";
 import { getOmnigentServerIdentity } from "@/lib/host";
-import {
-  isRetryableRequestError,
-  readDeadlineSignal,
-  retryTransientErrors,
-} from "@/lib/queryRetry";
+import { isRetryableRequestError, withReadDeadline, retryTransientErrors } from "@/lib/queryRetry";
 
 /** The model and effort a new chat in an agent's project starts on; nulls elsewhere. */
 export interface AgentLaunchDefaults {
@@ -14,19 +10,21 @@ export interface AgentLaunchDefaults {
   effort: string | null;
 }
 
-async function fetchAgentLaunchDefaults(
+function fetchAgentLaunchDefaults(
   hostId: string,
   harness: string,
   projectId: string,
 ): Promise<AgentLaunchDefaults> {
-  const res = await authenticatedFetch(
-    `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/agent-defaults?project_id=${encodeURIComponent(projectId)}`,
-    { signal: readDeadlineSignal() },
-  );
-  // An ApiError lets a lasting refusal (no such host, not your project) fail at once.
-  if (!res.ok) throw await apiErrorFromResponse(res);
-  const body = (await res.json()) as Partial<AgentLaunchDefaults>;
-  return { model: body.model ?? null, effort: body.effort ?? null };
+  return withReadDeadline(async (signal) => {
+    const res = await authenticatedFetch(
+      `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/agent-defaults?project_id=${encodeURIComponent(projectId)}`,
+      { signal },
+    );
+    // An ApiError lets a lasting refusal (no such host, not your project) fail at once.
+    if (!res.ok) throw await apiErrorFromResponse(res);
+    const body = (await res.json()) as Partial<AgentLaunchDefaults>;
+    return { model: body.model ?? null, effort: body.effort ?? null };
+  });
 }
 
 // The server answers with no model while the host can't list its models yet (a cold
@@ -39,14 +37,19 @@ const MODELLESS_REFETCH_LIMIT = 12;
  * before the session exists. `data` is `undefined` while loading, on error or
  * when disabled; `pending` is true only while an enabled first fetch is in flight.
  * `failed` is true once a first fetch's transient failure outlasted its retries;
- * `retry` asks again.
+ * `retry` asks again and settles once that read does.
  */
 export function useAgentLaunchDefaults(
   hostId: string | null,
   harness: string | null,
   projectId: string | null,
   enabled = true,
-): { data: AgentLaunchDefaults | undefined; pending: boolean; failed: boolean; retry: () => void } {
+): {
+  data: AgentLaunchDefaults | undefined;
+  pending: boolean;
+  failed: boolean;
+  retry: () => Promise<unknown>;
+} {
   const server = getOmnigentServerIdentity();
   const active = enabled && hostId !== null && harness !== null && projectId !== null;
   const { data, isPending, isLoadingError, error, refetch } = useQuery({
@@ -67,21 +70,20 @@ export function useAgentLaunchDefaults(
     pending: active && isPending,
     // A refusal (offline host, no such project) is shown elsewhere and won't change on a retry.
     failed: active && isLoadingError && isRetryableRequestError(error),
-    retry: () => void refetch(),
+    retry: () => refetch(),
   };
 }
 
-async function fetchChatLaunchDefaults(
-  hostId: string,
-  harness: string,
-): Promise<AgentLaunchDefaults> {
-  const res = await authenticatedFetch(
-    `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/chat-defaults`,
-    { signal: readDeadlineSignal() },
-  );
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  const body = (await res.json()) as Partial<AgentLaunchDefaults>;
-  return { model: body.model ?? null, effort: body.effort ?? null };
+function fetchChatLaunchDefaults(hostId: string, harness: string): Promise<AgentLaunchDefaults> {
+  return withReadDeadline(async (signal) => {
+    const res = await authenticatedFetch(
+      `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/chat-defaults`,
+      { signal },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    const body = (await res.json()) as Partial<AgentLaunchDefaults>;
+    return { model: body.model ?? null, effort: body.effort ?? null };
+  });
 }
 
 /**

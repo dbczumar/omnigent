@@ -14,21 +14,27 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, ScheduledTask
 from omnigent.entities.scheduled_task import ScheduledTaskPolicy
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.runtime.policies.builder import invalidate_session_policy_specs_cache
+from omnigent.spec.types import Phase, PolicyAction
 from omnigent.stores.conversation_store import (
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_LAUNCH_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
     SCHEDULED_TASK_POLICIES_CLEARED,
     SCHEDULED_TASK_POLICIES_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 from omnigent.stores.policy_store import ManagedSessionPolicy, SessionPolicyNameConflict
+
+if TYPE_CHECKING:
+    from omnigent.policies.types import PolicyResult
 
 _logger = logging.getLogger(__name__)
 
@@ -46,6 +52,45 @@ class TaskPolicyConflict(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.name = name
+
+
+async def mark_cost_budget_denied(
+    conversation_store: Any, session_id: str, phase: Phase, result: PolicyResult
+) -> None:
+    """Mark the run a session serves when its automation's cost budget denied a call.
+
+    The mark names the run, so a deny that lands after the next run starts isn't
+    counted against it. Best-effort: a failed write leaves the run recorded by its
+    reply alone.
+
+    :param conversation_store: Store holding the session's labels.
+    :param session_id: The session the call was made in, e.g. ``"conv_abc123"``.
+    :param phase: The phase the call was evaluated in.
+    :param result: The policy verdict on the call.
+    """
+    if (
+        result.action != PolicyAction.DENY
+        or phase not in (Phase.REQUEST, Phase.TOOL_CALL)
+        or result.deciding_policy != COST_BUDGET_POLICY_NAME
+    ):
+        return
+
+    def mark() -> None:
+        # A sub-agent's call counts against the run's whole tree; its root serves the run.
+        conv = conversation_store.get_conversation(session_id)
+        root = (conv.root_conversation_id if conv is not None else None) or session_id
+        run_id = conversation_store.get_labels(root, (SCHEDULED_TASK_RUN_LABEL_KEY,)).get(
+            SCHEDULED_TASK_RUN_LABEL_KEY
+        )
+        if run_id:
+            conversation_store.set_labels(
+                root, {SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY: run_id}
+            )
+
+    try:
+        await asyncio.to_thread(mark)
+    except Exception:
+        _logger.warning("couldn't mark session %s's cost budget deny", session_id, exc_info=True)
 
 
 def task_policy_id(task_id: str, session_id: str, name: str) -> str:

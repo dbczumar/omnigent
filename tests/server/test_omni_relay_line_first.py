@@ -15,6 +15,7 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem
 from omnigent.omni_agents.guidance import AGENT_LIST_TOOL_NAME
+from omnigent.omni_agents.scope import RELAY_NEXT
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runner.session_message import execute_message_tool
 from omnigent.server.omni_agents import OmniAgentService
@@ -82,6 +83,9 @@ async def test_the_chat_names_the_agent_at_once_and_the_answer_follows_on_its_ow
         line = sent.get("reply")
         assert isinstance(line, str), sent
         assert "Research Notes" in line and "\n" not in line, line
+        # The send also says to end the turn on that line, so the chat doesn't hold its turn
+        # open polling for an answer that arrives as its own message.
+        assert sent.get("next") == RELAY_NEXT, sent
 
         # The thread's launch delivers the message, and the agent answers it later, as its
         # own message in the chat.
@@ -108,6 +112,7 @@ async def test_the_chat_names_the_agent_at_once_and_the_answer_follows_on_its_ow
         assert answered.status_code == 202, answered.text
         # Answering the chat isn't passing anything on, so it gets no line of its own.
         assert "Passed to" not in answered.text, answered.text
+        assert "next" not in answered.json(), answered.text
         answers = [text for text in _inputs(db_uri, chat_id) if ANSWER in text]
         assert len(answers) == 1, _inputs(db_uri, chat_id)
         assert line not in answers[0]

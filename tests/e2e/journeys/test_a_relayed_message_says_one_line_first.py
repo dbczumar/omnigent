@@ -44,6 +44,22 @@ def _chat_items(agent: AgentStack, chat_id: str) -> list[dict[str, Any]]:
     return list(response.json().get("items", []))
 
 
+def _waits_for_the_answer(item: dict[str, Any]) -> bool:
+    """Whether *item* is a call that sits waiting on the other agent: a sleep or a history read."""
+    if item.get("type") != "function_call":
+        return False
+    data = _fields(item)
+    return "get_history" in str(data.get("name", "")) or "sleep " in str(data.get("arguments", ""))
+
+
+def _fields(item: dict[str, Any]) -> dict[str, Any]:
+    return item["data"] if isinstance(item.get("data"), dict) else item
+
+
+def _says_something(item: dict[str, Any]) -> bool:
+    return item.get("type") == "message" and bool(assistant_text([item]).strip())
+
+
 def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
     """The assistant text that comes into the chat past item *after*, once it mentions the
     other agent's answer."""
@@ -87,6 +103,27 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
     )
     assert not any("get_history" in name for name in calls), (
         f"the chat checked the other agent's history before replying; it called {calls}"
+    )
+    # The person hears from the chat once it has passed the message on, before anything that
+    # waits on the other agent's answer.
+    items = list(first.items)
+    sent_at = next(
+        (
+            at
+            for at, item in enumerate(items)
+            if item.get("type") == "function_call"
+            and "session_message" in str(_fields(item).get("name"))
+        ),
+        None,
+    )
+    assert sent_at is not None, f"the first turn never passed the message on: {items}"
+    waits = [at for at, item in enumerate(items) if at > sent_at and _waits_for_the_answer(item)]
+    said = next(
+        (at for at, item in enumerate(items) if at > sent_at and _says_something(item)), None
+    )
+    assert not waits or (said is not None and said < waits[0]), (
+        "the chat waited on the other agent's answer before telling the person anything: "
+        f"{[items[at] for at in waits]}"
     )
     lines = [line for line in first.text.splitlines() if line.strip()]
     assert len(lines) <= 2, f"the first reply is more than one short line: {first.text!r}"

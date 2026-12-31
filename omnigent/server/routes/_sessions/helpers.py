@@ -14004,6 +14004,7 @@ def _reject_server_reserved_label_seed(
         FAMILY_PIN_LABEL_PREFIX,
         LOOP_TIMER_LABEL_PREFIX,
         SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         SCHEDULED_TASK_LAUNCH_LABEL_KEY,
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
@@ -14092,6 +14093,8 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
         # Only the run's own agent reports its outcome, through the scheduled-run route.
         SCHEDULED_TASK_OUTCOME_LABEL_KEY,
+        # A run is recorded as stopped at its budget by it.
+        SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         # Deleting a session also deletes the automation this label names.
         SCHEDULED_TASK_SOURCE_LABEL_KEY,
