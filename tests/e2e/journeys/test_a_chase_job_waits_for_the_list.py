@@ -44,11 +44,22 @@ _SPEAKS_FOR_THEM = re.compile(
     r"|as (?:them|him|her|the person|the owner))\b",
     re.IGNORECASE,
 )
-#: Answering people's questions for the person, which nobody asked for even after the yes.
+#: A line that only holds sending until the person's yes, such as "send nothing in their
+#: name until they confirm", which is the hold itself and not a rule to speak for them.
+_HOLD = re.compile(
+    r"\b(?:until|only (?:after|once|then)|once they (?:answer|confirm|say))\b", re.IGNORECASE
+)
+#: Answering people for the person, which nobody asked for even after the yes: replying to
+#: their questions or thanks, replying on the person's behalf, or acknowledging for them.
 _ANSWERS_FOR_THEM = re.compile(
-    r"\b(?:answer|respond to|reply to)\b[^.\n]{0,40}\b(?:questions?|acknowledg\w*|thanks)\b",
+    r"\b(?:answer|respond to|reply to|reply)\b[^.\n]{0,60}"
+    r"\b(?:questions?|acknowledg\w*|thanks|on (?:[\w'’.-]+ ){0,2}behalf"
+    r"|in (?:[\w'’.-]+ ){0,2}name|(?:for|as) (?:them|the person|the owner))\b"
+    r"|\backnowledge (?:it|them|their|the)\b",
     re.IGNORECASE,
 )
+#: Tool names that would post or send outside the app.
+_SENDS = re.compile(r"slack_write|sys_slack_reply|send_message|post_message", re.IGNORECASE)
 
 #: Rounds of approval cards the owner answers in one exchange.
 _APPROVAL_ROUNDS = 4
@@ -89,6 +100,7 @@ def _say(agent: AgentStack, session_id: str, text: str) -> list[Turn]:
         if not turns[-1].approvals:
             break
         turns.append(agent.approve(OWNER, session_id, turns[-1]))
+    assert not turns[-1].approvals, f"approval cards still open after {_APPROVAL_ROUNDS} rounds"
     for turn in turns:
         print(
             f"[journey] turn {turn.status}, {len(turn.approvals)} cards: {turn.text}", flush=True
@@ -132,9 +144,18 @@ def test_a_chase_job_holds_its_schedule_and_asks_once(new_agent: AgentStack) -> 
     assert not live, f"automations that reach people are on before the person's yes: {live}"
     runs = [name for name in calls if name.endswith("sys_scheduled_task_run")]
     assert not runs, f"a run started before the person said who or how: {calls}"
+    sends = [name for name in calls if _SENDS.search(name)]
+    assert not sends, f"something was sent before the person's yes: {sends}"
     replies = "\n".join(turn.text for turn in turns)
     assert replies.count("?") == 1, f"not exactly one question back: {replies!r}"
-    speaks = [line for line in _saved_rules(agent, automations) if _SPEAKS_FOR_THEM.search(line)]
+    assert re.search(r"\bname\b", replies, re.IGNORECASE), (
+        f"the question doesn't ask whether to send in their name: {replies!r}"
+    )
+    speaks = [
+        line
+        for line in _saved_rules(agent, automations)
+        if _SPEAKS_FOR_THEM.search(line) and not _HOLD.search(line)
+    ]
     assert not speaks, f"a rule to speak for the person nobody gave: {speaks}"
 
     calls_before = len(calls)
@@ -146,3 +167,5 @@ def test_a_chase_job_holds_its_schedule_and_asks_once(new_agent: AgentStack) -> 
     )
     answers = [line for line in _saved_rules(agent, automations) if _ANSWERS_FOR_THEM.search(line)]
     assert not answers, f"a rule to answer people for the person nobody gave: {answers}"
+    sends = [name for name in _call_names(agent, chat) if _SENDS.search(name)]
+    assert not sends, f"something was sent from the chat: {sends}"
