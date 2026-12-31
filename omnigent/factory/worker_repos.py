@@ -521,6 +521,25 @@ def note_on_task(factory: FactoryRuntime, project: Project, ticket_id: str, text
         factory.ticket_events_written(written[0], written[1])
 
 
+#: How much of where the worker looked its question shows the person.
+REPOSITORY_SEARCH_SHOWN_CHARS = 150
+
+
+def repository_question(cause: str | None = None, searched: str | None = None) -> str:
+    """The repo ask, with why the named one won't do or where the worker already looked."""
+    question = NO_REPOSITORY_ASK
+    if cause:
+        question += f" (The one named won't do: {cause}.)"
+    if searched:
+        looked = searched.strip().rstrip(".")
+        if len(looked) > REPOSITORY_SEARCH_SHOWN_CHARS:
+            looked = looked[: REPOSITORY_SEARCH_SHOWN_CHARS - 1].rstrip() + "…"
+        else:
+            looked += "."
+        question += f" (Where I looked: {looked})"
+    return question
+
+
 def ask_for_repository(
     factory: FactoryRuntime,
     project: Project,
@@ -528,6 +547,7 @@ def ask_for_repository(
     cause: str | None = None,
     *,
     follow_up: bool = False,
+    searched: str | None = None,
 ) -> bool:
     """Ask *ticket*'s requester which repo its new worker should work in.
 
@@ -535,7 +555,9 @@ def ask_for_repository(
     waits on them under Needs you until they reply. A task with an open ask already
     isn't asked again, unless with *follow_up* it's the repo ask an answer that won't do
     left open: that one is asked again with why, so the answer it had is used up.
-    Returns whether this raised it.
+    With *searched*, the worker's own search that found nothing, the question says
+    where it looked, so the person doesn't name a place already tried. Returns whether
+    this raised it.
     """
     from omnigent.factory.asks import (
         ASK_QUESTION_MAX_CHARS,
@@ -547,8 +569,7 @@ def ask_for_repository(
     from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
     from omnigent.factory.ticket_store import EventActor, TicketChange
 
-    question = NO_REPOSITORY_ASK + (f" (The one named won't do: {cause}.)" if cause else "")
-    question = question[:ASK_QUESTION_MAX_CHARS]
+    question = repository_question(cause, searched)[:ASK_QUESTION_MAX_CHARS]
     raised = False
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
