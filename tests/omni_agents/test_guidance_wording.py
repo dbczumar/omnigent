@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from omnigent.factory.instructions import mandate_block
+from omnigent.factory.instructions import MACHINE_NOTES_RULE, mandate_block
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
@@ -588,12 +588,13 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     )
 
 
-def test_replies_never_pass_on_the_machines_storage_rules() -> None:
-    # The host's own storage rules reach an agent as instructions, and replies relayed
-    # their checkout and restart caveats, which a person of the app can't act on.
-    # Every session working for an agent reads its rules, so the framing sits with them.
+def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
+    # The host's own instruction files reach an agent too, and its replies relayed their
+    # checkout and stop/start caveats, which a person using the app can't act on.
     assert (
-        "The machine's own notes on its checkouts, worktrees or what a stop keeps are for "
-        "whoever runs it, not for your working folder, which the app runs: never tell people "
-        "about them or offer to move work because of them."
+        "the machine's own notes on what its checkouts keep or what survives a stop are for "
+        "whoever runs the machine, and people using the app can't act on them: unless someone "
+        "asks, don't pass them on or offer to move work because of them."
     ) in mandate_block("Rules.", agent=True)
+    assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
+    assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
