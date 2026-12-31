@@ -154,7 +154,7 @@ export function TaskProgressCard({
                 className={cn("shrink-0", accent ? "text-brand-accent" : "text-muted-foreground")}
                 data-testid="task-progress-status"
               >
-                <span className="max-md:hidden">· </span>
+                <span className="max-md:sr-only">· </span>
                 {status}
               </span>
             )}
