@@ -747,7 +747,7 @@ function TranscriptImpl({
               emptyState
             )}
             {/* Once notices post, the task's card stays as the chat's head above them. */}
-            {taskChat && !empty && !hasMoreHistory ? (
+            {taskChat && !empty && !hasMoreHistory && !loadingConversation ? (
               <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
             ) : null}
             {empty ? (
