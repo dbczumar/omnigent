@@ -45,7 +45,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, Request
@@ -507,25 +507,54 @@ def spend(
 
     :raises BetaStoreError: When *days* isn't between 1 and :data:`SPEND_DAYS_MAX`.
     """
+    return spend_many(store, [project_id], days=days, now=now)[project_id]
+
+
+def spend_many(
+    store: SqlAlchemyBetaFactoryStore,
+    project_ids: Sequence[str],
+    *,
+    days: int = 30,
+    now: float | None = None,
+) -> dict[str, dict[str, Any]]:
+    """:func:`spend` for each of *project_ids*, by id as given, with every project's first
+    page of totals read together and only a longer window's further pages read on their own.
+
+    :raises BetaStoreError: When *days* isn't between 1 and :data:`SPEND_DAYS_MAX`.
+    """
     if not 1 <= days <= SPEND_DAYS_MAX:
         raise BetaStoreError(f"days must be between 1 and {SPEND_DAYS_MAX}")
     today = day_of(time.time() if now is None else now)
     first = today - days + 1
+    window = {"first_prefix": total_key(first, ""), "last_prefix": total_key(today, "")}
+    if len(set(project_ids)) == 1:
+        pages = {
+            project_id: store.list_docs(project_id, _KIND, **window, limit=PAGE_MAX)
+            for project_id in set(project_ids)
+        }
+    else:
+        pages = store.list_docs_first_pages(list(project_ids), _KIND, **window, limit=PAGE_MAX)
+    return {
+        project_id: _window_spend(store, project_id, pages[project_id], window, first, today)
+        for project_id in project_ids
+    }
+
+
+def _window_spend(
+    store: SqlAlchemyBetaFactoryStore,
+    project_id: str,
+    page: Any,
+    window: dict[str, str],
+    first: int,
+    today: int,
+) -> dict[str, Any]:
     by_day = dict.fromkeys(range(first, today + 1), 0)
     key_format = DOC_KINDS[_KIND].key
-    unreadable, after = 0, None
+    unreadable = 0
     # The keys run from the first day's key prefix through the last day's. Each page
     # starts past the last one's final key, and the project holds at most the kind's
     # cap of documents, so this ends.
     while True:
-        page = store.list_docs(
-            project_id,
-            _KIND,
-            first_prefix=total_key(first, ""),
-            last_prefix=total_key(today, ""),
-            after=after,
-            limit=PAGE_MAX,
-        )
         unreadable += page.unreadable
         for doc in page.items:
             day = int(doc.key.partition(":")[0]) if key_format.matches(doc.key) else None
@@ -536,6 +565,7 @@ def spend(
                 unreadable += 1
         if (after := page.next_cursor) is None:
             break
+        page = store.list_docs(project_id, _KIND, **window, after=after, limit=PAGE_MAX)
     reasons = ["lossy_collection"]
     if unreadable:
         reasons.append("unreadable_totals")
