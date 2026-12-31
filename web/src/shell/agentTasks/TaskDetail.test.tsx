@@ -582,7 +582,7 @@ it("shows no Source row for a task filed before sources were kept", async () => 
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
   await within(panel).findByText("Updated");
-  expect(within(panel).queryByTestId("factory-ticket-source")).toBeNull();
+  expect(within(panel).queryByTestId("task-detail-source")).toBeNull();
   expect(within(panel).queryByText("Source")).toBeNull();
 });
 

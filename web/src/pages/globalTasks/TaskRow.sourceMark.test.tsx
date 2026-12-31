@@ -210,7 +210,7 @@ it("opens the card when the mark takes keyboard focus", () => {
   expect(screen.getByTestId("task-row-source-card-t-1")).toBeInTheDocument();
 });
 
-it("names a person's request You when the viewer asked, else their name, else their email", () => {
+it("names a person's request You when the viewer asked, else their name, from their email when only that is known", () => {
   renderRow(task({ source: source({ kind: "person", name: "You", where: null, who: ME }) }));
   const card = hoverMark();
   expect(within(card).getByTestId("task-row-source-card-t-1-title")).toHaveTextContent(/^You$/);
@@ -236,7 +236,14 @@ it("names a person's request You when the viewer asked, else their name, else th
       source: source({ kind: "person", name: "You", where: null, who: "alice@example.com" }),
     }),
   );
-  expect(screen.getByRole("img", { name: "alice@example.com" })).toBeInTheDocument();
+  // Only the email is known, so the name comes from it, as the Requested-by row writes it.
+  expect(screen.getByRole("img", { name: "Alice" })).toBeInTheDocument();
+  cleanup();
+
+  // A single-user server's one person is always the viewer, even before identity loads.
+  renderRow(task({ source: source({ kind: "person", name: "You", where: null, who: "local" }) }));
+  expect(screen.getByRole("img", { name: "You" })).toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "local" })).toBeNull();
   cleanup();
 });
 

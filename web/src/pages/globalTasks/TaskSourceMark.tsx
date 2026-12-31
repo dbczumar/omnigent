@@ -19,6 +19,7 @@ import type { GlobalTaskSource, TaskSourceKind } from "@/lib/globalTasksApi";
 import { longRelativeTime } from "@/lib/relativeTime";
 import { cn } from "@/lib/utils";
 import {
+  personName,
   TASK_SOURCE_LABEL,
   TASK_SOURCE_META_LABEL,
   TASK_SOURCE_QUOTE_LABEL,
@@ -27,6 +28,8 @@ import {
 
 /** How a person's source reads where no name or email is known, such as a copy on another board. */
 const SOMEONE = "Someone";
+/** The requester id a single-user server records for its one person. */
+const SINGLE_USER_ID = "local";
 /** The names a person's source stores that say nothing about who they are. */
 const PERSON_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set(["You", SOMEONE, "A person"]);
 
@@ -90,14 +93,16 @@ export function TaskSourceKindIcon({ kind, className }: { kind: string; classNam
 
 /**
  * A person's source as the viewer reads it: "You" when the viewer is the requester, else the
- * person's name when it's a real one, else their email, else "Someone".
+ * person's name, from the source when it's a real one or else from their id, else "Someone".
+ * Single-user servers file every request as "local", which is always the viewer, even before
+ * the viewer's identity loads.
  */
 function requesterName(source: GlobalTaskSource, viewerId: string | null): string {
   const who = source.who?.trim() ?? "";
-  if (who !== "" && viewerId !== null && who === viewerId) return "You";
+  if (who === SINGLE_USER_ID || (who !== "" && viewerId !== null && who === viewerId)) return "You";
   const name = source.name.trim();
   if (name !== "" && !PERSON_PLACEHOLDER_NAMES.has(name)) return name;
-  return who || SOMEONE;
+  return who !== "" ? personName(who) : SOMEONE;
 }
 
 /** The source's name as people read it; a person's is who asked, as the viewer knows them. */
