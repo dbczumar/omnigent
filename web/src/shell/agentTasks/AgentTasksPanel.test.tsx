@@ -24,7 +24,6 @@ vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
   TaskDetail: ({
-    projectId,
     ticketId,
     onBack,
     backLabel,
@@ -43,7 +42,9 @@ vi.mock("./TaskDetail", () => ({
       </button>
       <button
         type="button"
-        onClick={() => onOpenTask?.({ projectId, ticketId: "t-related", title: "Related task" })}
+        onClick={() =>
+          onOpenTask?.({ projectId: "other-board", ticketId: "t-related", title: "Related task" })
+        }
       >
         Open related
       </button>

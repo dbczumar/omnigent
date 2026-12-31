@@ -186,7 +186,7 @@ export function AgentTasksPanel({
       </div>
     );
   }
-  if (!conversationId && landingAgentId && pending?.projectId === projectId) {
+  if (!conversationId && landingAgentId && pending) {
     return (
       <div
         className="flex h-full min-h-0 flex-col overflow-hidden"

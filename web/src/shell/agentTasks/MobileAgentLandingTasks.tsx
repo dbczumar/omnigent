@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
-import { useNextAgentThreadFocus } from "@/store/taskFocus";
+import { type FocusedTaskRef, useNextAgentThreadFocus } from "@/store/taskFocus";
 import { MobileHeaderActionsPortal } from "../MobileHeaderControlsSlot";
 import { MobilePanelDrawer } from "../MobilePanelDrawer";
 import { AgentTasksPanel, useAgentTasksWaitingCount } from "./AgentTasksPanel";
@@ -11,13 +11,13 @@ import { useBoardAgent } from "./useBoardAgent";
 export function MobileAgentLandingTasks({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
   const waiting = useAgentTasksWaitingCount(projectId);
-  // A task the agent's first thread will open on opens the sheet on it, once per task, so
-  // closing it stays closed.
+  // Each time a task is queued for the agent's first thread, the sheet opens on it once, so
+  // closing it stays closed until the viewer opens the agent on a task again. Every queuing
+  // stores a fresh object, so identity tells a new click from a re-render.
   const pending = useNextAgentThreadFocus(useBoardAgent(projectId)?.id);
-  const pendingKey = pending ? `${pending.projectId}:${pending.ticketId}` : null;
-  const [shownFor, setShownFor] = useState<string | null>(null);
-  if (pendingKey !== null && pendingKey !== shownFor) {
-    setShownFor(pendingKey);
+  const [shownFor, setShownFor] = useState<FocusedTaskRef | null>(null);
+  if (pending !== null && pending !== shownFor) {
+    setShownFor(pending);
     setOpen(true);
   }
   return (

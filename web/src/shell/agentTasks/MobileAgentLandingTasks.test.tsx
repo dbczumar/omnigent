@@ -61,3 +61,12 @@ it("opens again for a different task", () => {
   act(() => focusNextAgentThread("agent-1", { ...TASK, ticketId: "t-other", number: 5 }));
   expect(screen.getByTestId("drawer")).toBeTruthy();
 });
+
+it("opens again when the agent is opened on the same task again", () => {
+  focusNextAgentThread("agent-1", TASK);
+  render(<MobileAgentLandingTasks projectId="board-1" />);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+  act(() => focusNextAgentThread("agent-1", TASK));
+  expect(screen.getByTestId("drawer")).toBeTruthy();
+});
