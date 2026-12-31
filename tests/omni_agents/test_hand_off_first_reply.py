@@ -60,3 +60,13 @@ def test_the_record_tool_is_always_loaded_for_an_agents_person_chat() -> None:
     }
     assert loaded[TASK_TOOL_NAME]["_meta"][guidance.ALWAYS_LOAD_META_KEY] is True
     assert "_meta" not in loaded["ticket_get"]
+
+
+def test_follow_ups_write_no_line_between_the_acknowledgement_and_the_result() -> None:
+    # A line on the task's stage or holder between the calls showed up mid-reply as a fragment.
+    follow_up = flat(
+        skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    )
+    quiet = follow_up.index("write nothing else until the change is on the task")
+    assert follow_up.index("ticket_get") < quiet < follow_up.index("ticket_comment")
+    assert "no line on its stage, who has it or where the change goes" in follow_up
