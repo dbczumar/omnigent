@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -143,4 +143,48 @@ it("says so when the team can't load, and tries again", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load the team.");
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByTestId("project-team-member-code-review")).toBeInTheDocument();
+});
+
+it("folds members past the third into a +N chip that lists them, each opening its chat", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    agent("reviewer", "Code Reviewer"),
+    agent("writer", "Docs Writer"),
+    agent("a", "Tester"),
+    agent("b", "Deployer"),
+    agent("c", "Designer"),
+  ]);
+  api.listBoardTeam.mockResolvedValue([
+    member("reviewer", "Code Reviewer", "code-review"),
+    member("writer", "Docs Writer", "docs"),
+    member("a", "Tester", "testing"),
+    member("b", "Deployer", "deploys"),
+    member("c", "Designer", "design"),
+  ]);
+  renderChips(false);
+  const more = await screen.findByTestId("project-team-more");
+  expect(more).toHaveTextContent("+2");
+  expect(more).toHaveAccessibleName("2 more team members");
+  expect(more).toHaveAttribute("title", "Deployer, Designer");
+  expect(screen.getByTestId("project-team-member-testing")).toBeInTheDocument();
+  expect(screen.queryByTestId("project-team-member-deploys")).toBeNull();
+  fireEvent.click(more);
+  const folded = await screen.findByRole("dialog", { name: "More team members" });
+  expect(
+    within(folded).getByRole("link", { name: "Deployer, team member for deploys" }),
+  ).toHaveAttribute("href", "/?project=Deployer");
+  expect(within(folded).getByTestId("project-team-member-design")).toBeInTheDocument();
+  // Each member chip stays capped and truncates, keeping its full name in its hover.
+  const chip = screen.getByTestId("project-team-member-code-review");
+  expect(chip).toHaveClass("max-w-40");
+  expect(chip).toHaveAttribute("title", "Code Reviewer, team member for code-review");
+});
+
+it("gives each chip a phone-sized hit area without growing it", async () => {
+  api.listBoardTeam.mockResolvedValue([member("reviewer", "Code Reviewer", "code-review")]);
+  renderChips(true);
+  expect(await screen.findByTestId("project-team-member-code-review")).toHaveClass(
+    "mobile-hit-area",
+    "h-6",
+  );
+  expect(screen.getByTestId("project-team-add")).toHaveClass("mobile-hit-area", "h-6");
 });
