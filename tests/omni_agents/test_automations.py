@@ -60,7 +60,10 @@ from omnigent.server.scheduled.session_triggers import (
     TICKET_EVENT_TYPES,
     SessionEvent,
 )
-from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
+from omnigent.stores.conversation_store import (
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -705,6 +708,51 @@ def test_a_failed_turn_that_answered_records_its_outcome(
     assert _outcome(store, conversation_id, run.id) == {
         outcome_label_keys(run.id)[0]: "Nothing new. No task"
     }
+
+
+def test_a_failed_turn_its_cost_budget_stopped_fails_at_its_cap(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deny names the run, so a turn that errored after its cost budget denied a call
+    is recorded at the cap, not as one that checked nothing."""
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "I can't spend more on this run.")
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY: run.id})
+    monkeypatch.setattr(automations, "_TRANSCRIPT_WAIT_S", 0.2)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id, max_cost_usd=2.0),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert [code for _, _, code, _ in tasks.updates] == [automations.COST_CAP_ERROR_CODE]
+    outcome = _outcome(store, conversation_id, run.id)[outcome_label_keys(run.id)[0]]
+    assert outcome.startswith("Stopped at its $2.00 cost budget.")
+
+
+def test_a_failed_turn_whose_model_budget_ran_out_stops_for_the_budget(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", BUDGET_LINE)
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == [(run.id, "failed", "budget_exhausted", "succeeded")]
 
 
 def test_a_failed_edge_while_the_session_still_runs_leaves_the_run_alone(

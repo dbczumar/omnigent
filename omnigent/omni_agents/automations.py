@@ -1587,9 +1587,11 @@ def _record_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
-        if turn_failed and not (
-            has_outcome_line(reply) or _COST_CAP_LINE.search(reply or "") is not None
-        ):
+        cap = _cost_cap_reached(task, reply)
+        if cap is None:
+            cap = _budget_denied(task, run, conversation_store, conversation_id)
+        # A run its cost budget stopped is recorded at its cap, whatever error ended it.
+        if turn_failed and cap is None and not has_outcome_line(reply):
             return _fail_failed_turn(
                 task=task,
                 run=run,
@@ -1601,9 +1603,6 @@ def _record_run_outcome(
                 resolving_key=resolving_key,
             )
         source = match_source(run.trigger_key)
-        cap = _cost_cap_reached(task, reply)
-        if cap is None:
-            cap = _budget_denied(task, run, conversation_store, conversation_id)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -2302,8 +2301,8 @@ def turn_ended_hook(
     """Build the hook that records a continued session's run when the session's turn ends.
 
     Such a run succeeds once its prompt is delivered, so the run-completion path never
-    sees its end. The session names its newest run in a label. A failed turn is recorded
-    only when the model's budget refused it.
+    sees its end. The session names its newest run in a label. A failed turn that never
+    answered fails its run with a plain reason.
     """
     from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
