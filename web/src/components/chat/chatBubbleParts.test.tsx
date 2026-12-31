@@ -2891,6 +2891,14 @@ describe("AssistantBubble when a native turn ends before its last items land", (
     expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
   });
 
+  it("holds the notice for a turn whose first item lands after the end", () => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    render(renderBubble({ ...working, createdAtS: Date.now() / 1000 - 5 }));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+
   it("says at once that a turn loaded already ended was stopped", () => {
     useChatStore.setState({ sessionStatus: "idle" });
     render(renderBubble(working));

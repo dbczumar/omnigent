@@ -92,6 +92,9 @@ function lastItemProgress(last: RenderItem | undefined): string {
   return "";
 }
 
+/** Forwarder posts can trail a turn's start by this long, so a bubble this new is still live. */
+const RECENT_TURN_WINDOW_MS = 60_000;
+
 /** Changes whenever a turn's items grow or its last item fills in. */
 export function turnItemsProgress(items: readonly RenderItem[]): string {
   const last = items.at(-1);
@@ -106,9 +109,20 @@ export function turnItemsProgress(items: readonly RenderItem[]): string {
  *
  * @param settled - Whether the turn reads as over now.
  * @param progress - The turn's {@link turnItemsProgress}.
+ * @param createdAtS - When the turn's bubble started, in epoch seconds.
  */
-export function useWatchedTurnEndAt(settled: boolean, progress: string): number | null {
-  const [seen, setSeen] = useState(() => ({ settled, progress, endedAt: null as number | null }));
+export function useWatchedTurnEndAt(
+  settled: boolean,
+  progress: string,
+  createdAtS?: number,
+): number | null {
+  // A turn whose first item only lands after the end mounts settled; one this recent is
+  // still arriving, not history, so it gets the grace too.
+  const [seen, setSeen] = useState(() => {
+    const arriving =
+      settled && createdAtS !== undefined && Date.now() - createdAtS * 1000 < RECENT_TURN_WINDOW_MS;
+    return { settled, progress, endedAt: arriving ? Date.now() : (null as number | null) };
+  });
   if (seen.settled !== settled || seen.progress !== progress) {
     const watched = settled && (!seen.settled || seen.endedAt !== null);
     setSeen({ settled, progress, endedAt: watched ? Date.now() : null });

@@ -2118,6 +2118,7 @@ function AssistantBubble({
   const watchedTurnEndAt = useWatchedTurnEndAt(
     isLastAssistant && turnSettled,
     turnItemsProgress(items),
+    bubble.createdAtS,
   );
   const lateReplyGraceOver = useLateReplyGraceOver(watchedTurnEndAt);
   const quietNoticeEndedAt = scopedConversationId
