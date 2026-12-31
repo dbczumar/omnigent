@@ -739,6 +739,15 @@ USE_NOT_LINKED = (
     "{name}, {name} doesn't take work from it, and no person named it for this work. Don't "
     "file or ask on its board. Ask the person in your own chat whether to use it."
 )
+#: The receipt's note when the back office's task now asks whether it may use the agent.
+USE_ASKED = (
+    "This task now asks its person whether {name} may take this agent's work. Don't file or "
+    "ask on {name}'s board meanwhile. When they answer Allow, call {tool} again."
+)
+USE_DECLINED = (
+    "A person answered Don't allow to using {name} for this agent. Don't file or ask on its "
+    "board; do the work another way or ask the person in your own chat."
+)
 
 
 def _names_agent(text: str, agent: OmniAgent) -> bool:
@@ -2972,9 +2981,9 @@ class OmniTaskTools:
                 code=ErrorCode.FORBIDDEN,
             )
         if not self._linked(creator, agent, conversation):
-            raise OmnigentError(
-                USE_NOT_LINKED.format(name=agent.project.name), code=ErrorCode.FORBIDDEN
-            )
+            asked = self._ask_to_use(caller, agent, conversation)
+            if asked is not None:
+                return asked
         active = ensure_agent_active(factory, agent.id, owner)
         readers = list(factory_settings(active.config).get("board_readers") or [])
         if creator.id not in readers:
@@ -3012,6 +3021,46 @@ class OmniTaskTools:
             return True
         said = self._person_words(conversation) if conversation is not None else None
         return said is not None and _names_agent(said, agent)
+
+    def _ask_to_use(
+        self, caller: FactoryCaller, agent: OmniAgent, conversation: Conversation | None
+    ) -> dict[str, Any] | None:
+        """Ask on the back office's task whether the caller may use *agent*; ``None`` once
+        a person allowed it, so the link is recorded. Refused outside a task, with no task
+        to ask on, and after a person said no."""
+        from omnigent.factory.board_reads import back_office_task
+        from omnigent.omni_agents import agent_use_asks
+
+        factory = self._factory
+        board = caller.project
+        name = agent.project.name
+        ticket_id = (
+            back_office_task(factory, board, conversation) if conversation is not None else None
+        )
+        if conversation is None or ticket_id is None:
+            raise OmnigentError(USE_NOT_LINKED.format(name=name), code=ErrorCode.FORBIDDEN)
+        said = agent_use_asks.answer(factory, board, ticket_id, agent.project)
+        if said is not None:
+            agent_use_asks.clear_ask(factory, board, ticket_id, conversation.id)
+            if said == "deny":
+                raise OmnigentError(USE_DECLINED.format(name=name), code=ErrorCode.FORBIDDEN)
+            return None
+        if not agent_use_asks.raise_ask(
+            factory,
+            board,
+            ticket_id,
+            agent.project,
+            session_id=conversation.id,
+            responders=[board.user_id, *_managers(factory, board)],
+        ):
+            raise OmnigentError(USE_NOT_LINKED.format(name=name), code=ErrorCode.FORBIDDEN)
+        return {
+            "id": agent.id,
+            "name": name,
+            "can_file": False,
+            "asked": True,
+            "note": USE_ASKED.format(name=name, tool=AGENT_USE_TOOL_NAME),
+        }
 
     def _person_words(self, conversation: Conversation) -> str | None:
         """The message a person typed to start *conversation*'s live turn, if one did.
