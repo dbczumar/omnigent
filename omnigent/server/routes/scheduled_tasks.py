@@ -3402,7 +3402,10 @@ def create_scheduled_tasks_router(
         # Room for a timestamp and a task ID in any form the store allocates.
         after: str | None = Query(default=None, max_length=256),
     ) -> AutomationFailurePage:
-        """Latest sessionless failures; a session-linked failure shows on its session instead."""
+        """Latest sessionless failures and occurrences skipped because their host stayed offline.
+
+        Any other session-linked failure shows on its session instead.
+        """
         owner = _owner(request)
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
         cursor = _timestamp_cursor(after, "Invalid automation Inbox cursor")
