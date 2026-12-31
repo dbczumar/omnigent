@@ -1332,6 +1332,18 @@ def _inbox_cursor_task_id(task_id: str) -> str:
         return task_id
 
 
+def _host_busy_retries_on(request: Request) -> bool:
+    """Whether a busy-host failure is shown in the inbox, as it is while it's retried.
+
+    A flag that can't be read counts as off, the failure's plain pre-change listing.
+    """
+    try:
+        return bool(request.app.state.feature_flags.enabled(Feature.AUTOMATION_HOST_BUSY_RETRIES))
+    except Exception:
+        _logger.exception("reading the host-busy retry flag failed; the inbox leaves those out")
+        return False
+
+
 def _timestamp_cursor(value: str | None, detail: str) -> tuple[int, str] | None:
     """Parse a ``timestamp:task_id`` cursor from a previous page.
 
@@ -3390,6 +3402,7 @@ def create_scheduled_tasks_router(
             after=cursor,
             limit=limit,
             exclude_agent_ids=PROACTIVE_AGENT_IDS,
+            include_host_busy=_host_busy_retries_on(request),
         )
         return AutomationFailurePage(
             data=failures,

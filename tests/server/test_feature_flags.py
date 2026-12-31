@@ -28,6 +28,7 @@ def test_unset_or_empty_uses_feature_defaults(environ: dict[str, str]) -> None:
 
     assert flags.enabled_features == frozenset(
         {
+            Feature.AUTOMATION_HOST_BUSY_RETRIES,
             Feature.AUTOMATION_RESTART_GRACE,
             Feature.AUTOMATIONS,
             Feature.AUTOMATIONS_V2,
@@ -107,6 +108,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
     assert flags.enabled(Feature.USAGE_PAGE)
     assert flags.enabled(Feature.HARNESS_INSTALL)
     assert flags.enabled_names() == (
+        "automation_host_busy_retries",
         "automation_restart_grace",
         "automations",
         "automations_v2",
@@ -146,6 +148,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
 @pytest.mark.parametrize(
     "feature",
     [
+        "automation_host_busy_retries",
         "automation_restart_grace",
         "automations",
         "automations_v2",
@@ -173,6 +176,7 @@ def test_explicit_disable_wins_and_preserves_other_features(override: str, featu
     flags = resolve_feature_flags({FEATURES_ENV_VAR: f"usage_page,{features}"})
 
     assert set(flags.enabled_names()) == {
+        "automation_host_busy_retries",
         "automation_restart_grace",
         "automations",
         "automations_v2",
@@ -205,6 +209,7 @@ def test_default_off_features_can_also_be_explicitly_disabled(feature: str) -> N
     flags = resolve_feature_flags({FEATURES_ENV_VAR: f"{feature},-{feature}"})
 
     assert flags.enabled_names() == (
+        "automation_host_busy_retries",
         "automation_restart_grace",
         "automations",
         "automations_v2",
@@ -281,6 +286,7 @@ def test_canvas_is_a_frontend_visible_feature() -> None:
     assert flags.enabled(Feature.CANVAS)
     assert flags.frontend_dict()["canvas"] is True
     assert flags.enabled_names() == (
+        "automation_host_busy_retries",
         "automation_restart_grace",
         "automations",
         "automations_v2",

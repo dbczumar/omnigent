@@ -163,6 +163,7 @@ def startup_failure_stage(error_code: str | None) -> str | None:
         "runner_start_failed": "runner_start",
         "launch_failed": "launch_or_dispatch",
         "rate_limited": "runner_start",
+        "harness_check_timed_out": "runner_start",
         "startup_expired": "recovery_unknown",
     }.get(error_code or "")
 

@@ -186,6 +186,12 @@ def is_queued_trigger_key(trigger_key: str | None) -> bool:
     return trigger_key is not None and trigger_key.startswith("schedule:")
 
 
+# A run whose host was too busy to finish the harness's settings check before the prompt
+# was sent. Nothing is misconfigured, so one retry a minute later can get past it. Only
+# the live turn reports it; the launch path never sees it.
+HOST_BUSY_STARTUP_ERROR_CODE = "harness_check_timed_out"
+HOST_BUSY_RETRY_DELAY_S = 60
+
 # Executor failures from before the prompt could reach the agent that a later attempt
 # can get past. Ones a retry would repeat, such as a rejected permission mode, are left out.
 RETRYABLE_STARTUP_ERROR_CODES = frozenset(
