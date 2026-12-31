@@ -196,6 +196,7 @@ from omnigent.stores.conversation_store import (
     DailyCostState,
     DeletedConversation,
     DeliveryClaim,
+    ItemPageRequest,
     LabelChange,
     LoopSessionSupersededError,
     PendingInputCancellation,
@@ -406,6 +407,8 @@ _LIST_ITEMS_MAX_ROWS_PER_STATEMENT = 200
 # Fixed aggregate raw-row ceiling across pending-input refills in a single bounded
 # ``list_items`` call (strictly within the 10,001-row query-scan bound).
 _LIST_ITEMS_MAX_RAW_ROWS_PER_CALL = 10_000
+# Pages one ``list_item_pages`` statement reads: 20 * 200 = 4,000 rows at most.
+_ITEM_PAGES_PER_READ = 20
 
 # Bounds for ``list_child_conversation_ids_by_parent`` behind ``bounded_store_reads``:
 # each UNION ALL batch reads at most 20 * 500 = 10,000 rows (<= 10,001).
@@ -6404,6 +6407,131 @@ class SqlAlchemyConversationStore(ConversationStore):
             last_id=items[-1].id if items else None,
             has_more=has_more,
         )
+
+    def list_item_pages(
+        self, requests: Sequence[ItemPageRequest]
+    ) -> dict[int, PagedList[ConversationItem]]:
+        """Several first pages as :meth:`list_items` reads them, by index into *requests*:
+        their cursors in one read and their rows in another, :data:`_ITEM_PAGES_PER_READ` at a
+        time. A page whose cursor is gone, that needs more than one statement's rows, or whose
+        hidden rows would need a refill is left out, for its own read to answer as before."""
+        bounded = bounded_store_reads_enabled()
+        workspace_id = current_workspace_id()
+        item_columns = _CONVERSATION_ITEMS.c
+        wanted = [
+            (index, request)
+            for index, request in enumerate(requests)
+            if request.order in ("asc", "desc")
+            and request.limit + 1 <= _LIST_ITEMS_MAX_ROWS_PER_STATEMENT
+        ]
+        pages: dict[int, PagedList[ConversationItem]] = {}
+        with shared_read_scope(), self._conv_session("list_item_pages") as session:
+            positions: dict[int, int] = {}
+            cursors = [(index, request) for index, request in wanted if request.after]
+            for batch in batched(cursors, _ITEM_PAGES_PER_READ):
+                members = []
+                for index, request in batch:
+                    probe = select(
+                        literal(index).label("page_request"), SqlConversationItem.position
+                    ).where(
+                        SqlConversationItem.workspace_id == workspace_id,
+                        SqlConversationItem.conversation_id == request.conversation_id,
+                        SqlConversationItem.id == request.after,
+                    )
+                    if bounded:
+                        probe = probe.with_hint(
+                            SqlConversationItem, "FORCE INDEX (PRIMARY)", dialect_name="mysql"
+                        )
+                    members.append(select(probe.limit(2).subquery()))
+                found: dict[int, list[int]] = {}
+                for row in session.execute(union_all(*members)):
+                    found.setdefault(row.page_request, []).append(row.position)
+                # A cursor not found, or found twice, is its own read's to report.
+                positions.update(
+                    (index, rows[0]) for index, rows in found.items() if len(rows) == 1
+                )
+            readable = [
+                (index, request)
+                for index, request in wanted
+                if not request.after or index in positions
+            ]
+            rows_by_page: dict[int, list[Row[Any]]] = {index: [] for index, _ in readable}
+            for batch in batched(readable, _ITEM_PAGES_PER_READ):
+                members = []
+                for index, request in batch:
+                    is_asc = request.order == "asc"
+                    stmt = select(
+                        literal(index).label("page_request"),
+                        item_columns.id,
+                        item_columns.response_id,
+                        item_columns.created_at,
+                        item_columns.status,
+                        item_columns.position,
+                        item_columns.type,
+                        item_columns.data,
+                        item_columns.created_by,
+                    ).where(
+                        item_columns.workspace_id == workspace_id,
+                        item_columns.conversation_id == request.conversation_id,
+                    )
+                    if bounded:
+                        stmt = stmt.add_columns(
+                            (item_columns.response_id != PENDING_INPUT_RESPONSE_ID).label(
+                                "is_visible"
+                            )
+                        ).with_hint(
+                            _CONVERSATION_ITEMS,
+                            "FORCE INDEX (ix_conversation_items_conv_type_position)"
+                            if request.type is not None
+                            else "FORCE INDEX (ix_conversation_items_conversation_id_position)",
+                            dialect_name="mysql",
+                        )
+                    else:
+                        stmt = stmt.where(item_columns.response_id != PENDING_INPUT_RESPONSE_ID)
+                    if request.type is not None:
+                        stmt = stmt.where(item_columns.type == encode_item_type(request.type))
+                    if request.after:
+                        after_pos = positions[index]
+                        stmt = stmt.where(
+                            item_columns.position > after_pos
+                            if is_asc
+                            else item_columns.position < after_pos
+                        )
+                    sort_fn = asc if is_asc else desc
+                    members.append(
+                        select(
+                            stmt.order_by(sort_fn(item_columns.position))
+                            .limit(request.limit + 1)
+                            .subquery()
+                        )
+                    )
+                for row in session.execute(union_all(*members)):
+                    rows_by_page[row.page_request].append(row)
+        # Decoded after the session closes, as list_items does.
+        for index, request in readable:
+            target = request.limit + 1
+            chunk = sorted(
+                rows_by_page[index],
+                key=lambda row: row.position,
+                reverse=request.order == "desc",
+            )
+            rows = [row for row in chunk if row.is_visible] if bounded else chunk
+            if bounded and len(chunk) == target and len(rows) < target:
+                # Hidden rows took places the page needs: its own read refills them.
+                continue
+            has_more = len(rows) > request.limit
+            rows = rows[: request.limit]
+            decoded = self._decode_item_data_batch([row.data for row in rows])
+            items = [
+                _to_item(row, data_json) for row, data_json in zip(rows, decoded, strict=True)
+            ]
+            pages[index] = PagedList(
+                data=items,
+                first_id=items[0].id if items else None,
+                last_id=items[-1].id if items else None,
+                has_more=has_more,
+            )
+        return pages
 
     @staticmethod
     def _resolve_item_cursor_position(

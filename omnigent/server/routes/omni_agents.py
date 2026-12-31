@@ -368,6 +368,7 @@ def create_omni_agents_router(
 
         Polled every few seconds for the spinners and needs-you pills on agent rows.
         """
+        from omnigent.db.statement_count import counting_statements
         from omnigent.factory.global_tasks import ListPhases
         from omnigent.omni_agents.working import working
 
@@ -375,22 +376,23 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> tuple[dict[str, Any], str]:
-            phases = ListPhases()
-            shared = [
-                agent
-                for project, level in shared_agent_projects(factory, user_id)
-                if (agent := shared_agent(project, level)) is not None
-            ]
-            phases.mark("agents")
-            found = working(
-                store=conversation_store,
-                factory=factory,
-                agents=[*service.active(user_id), *shared],
-                user_id=user_id,
-                now=int(time.time()),
-                phases=phases,
-            )
-            return found, phases.header()
+            with counting_statements() as statements:
+                phases = ListPhases(statements)
+                shared = [
+                    agent
+                    for project, level in shared_agent_projects(factory, user_id)
+                    if (agent := shared_agent(project, level)) is not None
+                ]
+                phases.mark("agents")
+                found = working(
+                    store=conversation_store,
+                    factory=factory,
+                    agents=[*service.active(user_id), *shared],
+                    user_id=user_id,
+                    now=int(time.time()),
+                    phases=phases,
+                )
+                return found, phases.header()
 
         found, timing = await single_flight(("working", user_id), WORKING_POLLS, read)
         # A poll that joined another's read reports that read's steps.

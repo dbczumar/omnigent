@@ -152,7 +152,8 @@ async def test_tasks_list_times_its_steps(server: Any, db_uri: str) -> None:  # 
     listed = await client.get("/v1/factory/tasks", headers=AS_ALICE)
     assert listed.status_code == 200, listed.text
     steps = dict(
-        entry.strip().split(";dur=") for entry in listed.headers["server-timing"].split(",")
+        entry.strip().split(";desc=")[0].split(";dur=")
+        for entry in listed.headers["server-timing"].split(",")
     )
     assert {"projects", "tickets", "rows", "workers"} <= steps.keys(), steps
     assert all(value.isdigit() for value in steps.values()), steps

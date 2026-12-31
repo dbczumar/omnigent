@@ -96,6 +96,7 @@ from omnigent.stores.project_store.access import (
 from omnigent.stores.project_store.sqlalchemy_store import project_entity
 from omnigent.util.dedicated_executor import DedicatedExecutor
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
+from omnigent.util.uuid import parse_uuid
 
 if TYPE_CHECKING:
     from fastapi import FastAPI, Request
@@ -1057,6 +1058,16 @@ class FactoryRuntime:
             and self.settings.lead_exists(project.id)
         )
 
+    def projects_active(self, projects: Sequence[Project]) -> set[str]:
+        """The ids of *projects* :meth:`project_active` holds for, from one Lead read for all."""
+        return self.settings.projects_turned_on(
+            {
+                project.id: project.config
+                for project in projects
+                if self._enabled_for(project.user_id)
+            }
+        )
+
     def session_active(self, conversation: Conversation, owner_id: str | None) -> bool:
         """Whether the session's project has Factory enabled for its project owner.
 
@@ -1133,9 +1144,37 @@ class FactoryRuntime:
         parsed = parse_id(project_id)
         if parsed is None:
             return False
+        turned_on = project is not None and self.project_active(project)
+        self._remember_gate(parsed, project, turned_on)
+        return turned_on
+
+    def refresh_project_gates(self, project_ids: Iterable[str]) -> None:
+        """Refresh the beta gate of each of *project_ids* whose check :meth:`beta_open` would
+        refresh, as :meth:`refresh_project_gate` does, with one project read and one Lead
+        read for all of them rather than two each."""
+        from omnigent.factory.beta.store import is_reserved_scope
+
+        now = self._monotonic()
+        stale: list[str] = []
+        for project_id in dict.fromkeys(project_ids):
+            parsed = parse_id(project_id)
+            if parsed is None or is_reserved_scope(parsed):
+                continue
+            with self._lock:
+                entry = self._gate_cache.get((current_workspace_id(), parsed))
+            if entry is None or now - entry[2] >= BETA_GATE_TTL_SECONDS:
+                stale.append(parsed)
+        if not stale:
+            return
+        found = self.projects(stale)
+        active = self.projects_active(list(found.values()))
+        for parsed in dict.fromkeys(stale):
+            project = found.get(parsed)
+            self._remember_gate(parsed, project, project is not None and project.id in active)
+
+    def _remember_gate(self, parsed: str, project: Project | None, turned_on: bool) -> None:
         from omnigent.omni_agents import agent_block
 
-        turned_on = project is not None and self.project_active(project)
         owner_id = project.user_id if project is not None else None
         agent_board = project is not None and agent_block(project.config) is not None
         key = (current_workspace_id(), parsed)
@@ -1144,7 +1183,6 @@ class FactoryRuntime:
             self._gate_cache.move_to_end(key)
             if len(self._gate_cache) > BETA_GATE_CACHE_MAX:
                 self._gate_cache.popitem(last=False)
-        return turned_on
 
     # ── Tools ───────────────────────────────────────────────────────────────
 
@@ -1810,6 +1848,24 @@ class FactoryRuntime:
                 session_id, label_keys=tuple(sorted({CLOSED_LABEL_KEY, *label_keys}))
             )
         return self.eligible_project_session(project, session)
+
+    def read_project_sessions(
+        self, session_ids: Sequence[str], *, label_keys: tuple[str, ...]
+    ) -> dict[str, Conversation | None]:
+        """Each of *session_ids* as :meth:`project_session` reads it, before
+        :meth:`eligible_project_session` checks it, in one read for all of them."""
+        if self._sessions is None:
+            return dict.fromkeys(session_ids)
+        keys = tuple(sorted({CLOSED_LABEL_KEY, *label_keys}))
+        batched = sorted({sid for sid in session_ids if parse_uuid(sid) is not None})
+        found = self._sessions.get_conversations(batched, label_keys=keys) if batched else {}
+        # Found under its stored spelling; an id that isn't a uuid is read on its own, as before.
+        return {
+            session_id: found.get(parsed)
+            if (parsed := parse_uuid(session_id)) is not None
+            else self.session_conversation(session_id, label_keys=keys)
+            for session_id in session_ids
+        }
 
     def eligible_project_session(
         self, project: Project, session: Conversation | None

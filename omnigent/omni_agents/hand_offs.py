@@ -278,6 +278,16 @@ def hand_off_echo(store: ConversationStore, ticket_id: str, thread_id: str) -> A
     return store.get_item(thread_id, echo_id) if echo_id is not None else None
 
 
+def _reply_page(after: str) -> dict[str, Any]:
+    """The arguments of a thread read for the reply after the item *after*."""
+    return {"limit": _ITEMS_READ, "after": after}
+
+
+def _messages_page(after: str | None, order: str) -> dict[str, Any]:
+    """The arguments of a read of a page of a session's messages past the item *after*."""
+    return {"limit": _CHAT_MESSAGES_PAGE, "after": after, "order": order, "type": "message"}
+
+
 def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -> bool | None:
     """Whether the receiving agent has taken a turn on the hand-off's request.
 
@@ -297,12 +307,12 @@ def hand_off_reply(store: ConversationStore, ticket_id: str, thread_id: str) -> 
     request_id = hand_off_item_id(ticket_id, thread_id)
     try:
         try:
-            after = store.list_items(thread_id, limit=_ITEMS_READ, after=request_id)
+            after = store.list_items(thread_id, **_reply_page(request_id))
         except StaleCursorError:
             echo = hand_off_echo(store, ticket_id, thread_id)
             if echo is None:
                 return True, None
-            after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
+            after = store.list_items(thread_id, **_reply_page(echo.id))
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
         return False, None
@@ -348,12 +358,12 @@ def hand_off_declined(
     request_id = hand_off_item_id(ticket_id, thread_id)
     try:
         try:
-            after = store.list_items(thread_id, limit=_ITEMS_READ, after=request_id)
+            after = store.list_items(thread_id, **_reply_page(request_id))
         except StaleCursorError:
             echo = hand_off_echo(store, ticket_id, thread_id)
             if echo is None:
                 return None, None
-            after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
+            after = store.list_items(thread_id, **_reply_page(echo.id))
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
         return None, None
@@ -462,9 +472,7 @@ def _batch_numbers(
         cursor = request_item_id
         for _ in range(_CHAT_MESSAGE_PAGES):
             try:
-                page = store.list_items(
-                    thread_id, limit=_CHAT_MESSAGES_PAGE, after=cursor, order=order, type="message"
-                )
+                page = store.list_items(thread_id, **_messages_page(cursor, order))
             except Exception:
                 _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
                 return None
@@ -488,9 +496,7 @@ def _chat_messages(store: ConversationStore, chat_id: str) -> Iterator[Any]:
     """The chat's messages, newest first; raises when the chat can't be read."""
     older_than: str | None = None
     for _ in range(_CHAT_MESSAGE_PAGES):
-        page = store.list_items(
-            chat_id, limit=_CHAT_MESSAGES_PAGE, after=older_than, order="desc", type="message"
-        )
+        page = store.list_items(chat_id, **_messages_page(older_than, "desc"))
         yield from page.data
         if not page.data or not page.has_more:
             return
@@ -561,25 +567,11 @@ def _messaged_chat(store: ConversationStore, chat_id: str, thread_id: str, since
     return False
 
 
-def hand_off_acknowledgement(
-    store: ConversationStore,
-    chat_id: str,
-    thread_id: str,
-    ticket_id: str,
-    since: int,
-    number: int | None,
-) -> str | None:
-    """What the receiving agent's acknowledgement in the handing chat says, if one came.
-
-    The agent answers from the thread the task was sent into, which every hand-off from
-    the chat to that agent shares. So its acknowledgement is a message into the chat from
-    that thread, after the hand-off, that names this task's number.
-
-    :returns: Its own task number such as ``"T-3"``, ``""`` for an acknowledgement that
-        names none, or ``None`` when none has come or the chat can't be read.
-    """
-    if number is None:
-        return None
+def _acknowledging_reply(
+    store: ConversationStore, chat_id: str, thread_id: str, since: int, number: int
+) -> tuple[Any, int] | None:
+    """The thread's message into the chat acknowledging task *number*, and when the thread's
+    message before it came; ``None`` when none has come or the chat can't be read."""
     header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
     # The thread's messages into the chat, newest first, back to the earliest a batch with
     # this hand-off can start. Its acknowledgement is the first after the hand-off naming its
@@ -606,6 +598,32 @@ def hand_off_acknowledgement(
     reply = replies[answers[-1]]
     earlier = replies[answers[-1] + 1 :]
     previous = earlier[0].created_at if earlier else since - _REQUESTS_WINDOW_SECONDS
+    return reply, previous
+
+
+def hand_off_acknowledgement(
+    store: ConversationStore,
+    chat_id: str,
+    thread_id: str,
+    ticket_id: str,
+    since: int,
+    number: int | None,
+) -> str | None:
+    """What the receiving agent's acknowledgement in the handing chat says, if one came.
+
+    The agent answers from the thread the task was sent into, which every hand-off from
+    the chat to that agent shares. So its acknowledgement is a message into the chat from
+    that thread, after the hand-off, that names this task's number.
+
+    :returns: Its own task number such as ``"T-3"``, ``""`` for an acknowledgement that
+        names none, or ``None`` when none has come or the chat can't be read.
+    """
+    if number is None:
+        return None
+    found = _acknowledging_reply(store, chat_id, thread_id, since, number)
+    if found is None:
+        return None
+    reply, previous = found
     requested = _batch_numbers(
         store,
         thread_id,
@@ -616,6 +634,7 @@ def hand_off_acknowledgement(
     )
     if requested is None:
         return ""
+    header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
     theirs = _their_number(message_text(reply)[len(header) :], number, requested)
     return f"T-{theirs}" if theirs is not None else ""
 
@@ -661,6 +680,34 @@ def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | 
         else None
     )
     return (True if acknowledged is not None else started), acknowledged
+
+
+def hand_off_page_reads(ticket: Ticket) -> list[tuple[str, dict[str, Any]]]:
+    """The first ``list_items`` reads :func:`hand_off_progress` makes for *ticket*, each as
+    its session and arguments, for a caller that reads many tickets' together."""
+    thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
+    if thread_id is None:
+        return []
+    reads = [(thread_id, _reply_page(hand_off_item_id(ticket.id, thread_id)))]
+    chat_id = _label(ticket, HAND_OFF_CHAT_LABEL)
+    if chat_id is not None and ticket.number is not None:
+        reads.append((chat_id, _messages_page(None, "desc")))
+    return reads
+
+
+def hand_off_batch_reads(
+    store: ConversationStore, ticket: Ticket
+) -> list[tuple[str, dict[str, Any]]]:
+    """The thread reads :func:`hand_off_progress` makes next for an acknowledged *ticket*,
+    as :func:`hand_off_page_reads` gives them, found from its chat read through *store*."""
+    thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
+    chat_id = _label(ticket, HAND_OFF_CHAT_LABEL)
+    if thread_id is None or chat_id is None or ticket.number is None:
+        return []
+    if _acknowledging_reply(store, chat_id, thread_id, ticket.created_at, ticket.number) is None:
+        return []
+    request_item_id = hand_off_item_id(ticket.id, thread_id)
+    return [(thread_id, _messages_page(request_item_id, order)) for order in ("desc", "asc")]
 
 
 def hand_off_view(

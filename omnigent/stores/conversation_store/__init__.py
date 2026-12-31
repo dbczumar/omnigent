@@ -96,6 +96,17 @@ class ConversationPlacement:
 
 
 @dataclass(frozen=True)
+class ItemPageRequest:
+    """One :meth:`ConversationStore.list_items` call's arguments, for a batch of them."""
+
+    conversation_id: str
+    limit: int = 100
+    after: str | None = None
+    order: str = "asc"
+    type: str | None = None
+
+
+@dataclass(frozen=True)
 class DeliveryClaim:
     """Validate a pinned receipt and optionally complete it with its destination input."""
 
@@ -1811,6 +1822,16 @@ class ConversationStore(ABC):
             enumeration.
         """
         ...
+
+    def list_item_pages(
+        self, requests: Sequence["ItemPageRequest"]
+    ) -> dict[int, PagedList[ConversationItem]]:
+        """Several :meth:`list_items` pages in a few reads rather than one each, by index
+        into *requests*. A page this store can't read so is left out, for its caller to read
+        on its own; that's every page here, and stores that batch them override this.
+        """
+        del requests
+        return {}
 
     @abstractmethod
     def list_latest_message_items_for_conversations(

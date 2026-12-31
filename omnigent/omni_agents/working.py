@@ -199,10 +199,10 @@ class _SharedReads:
         if not agents:
             return
         # The boards' prompts are read with them when the lists' visible boards are known.
-        visible, _roles = self.get()
+        visible, roles = self.get()
         try:
             self.boards = prefetch_boards(
-                self._factory, self._user_id, [agent.project for agent in agents], visible
+                self._factory, self._user_id, [agent.project for agent in agents], visible, roles
             )
         except Exception as exc:  # noqa: BLE001 -- each scan reads for itself instead.
             _logger.warning("Couldn't read the agents' boards together (%s)", type(exc).__name__)

@@ -52,7 +52,12 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.agent_spend import month_spend, month_window, unflushed_spend
+from omnigent.factory.agent_spend import (
+    month_spend,
+    month_spends,
+    month_window,
+    unflushed_spend,
+)
 from omnigent.factory.asks import ASK_EVENT, ASK_RESPONDERS_MAX, ASK_REWORDED_PAYLOAD_KEY
 from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
@@ -175,12 +180,56 @@ def read_budget(
     return budget
 
 
+def read_budgets(factory: FactoryRuntime, projects: Sequence[Project]) -> dict[str, Budget | None]:
+    """:func:`read_budget` for each of *projects*, by id, with the spend of those not cached
+    read together rather than one read each."""
+    clock = time.time()
+    month = month_window(clock)[0]
+    budgets: dict[str, Budget | None] = {}
+    missing: dict[str, tuple[Project, int, tuple[Any, ...]]] = {}
+    for project in projects:
+        if agent_block(project.config) is None:
+            budgets[project.id] = None
+            continue
+        limit = limit_of(project)
+        if limit is None:
+            budgets[project.id] = Budget(month, None, 0)
+            continue
+        key = (_workspace(), project.id, limit)
+        with _cache_lock:
+            cached = _cache.get(key)
+        if cached is not None and clock - cached[0] < BUDGET_CACHE_SECONDS:
+            if cached[1].month == month:
+                budgets[project.id] = cached[1]
+                continue
+        missing[project.id] = (project, limit, key)
+    spent = months_spent(factory, [project for project, _, _ in missing.values()], now=clock)
+    for project_id, (_project, limit, key) in missing.items():
+        budget = Budget(month, limit, spent[project_id])
+        with _cache_lock:
+            _cache[key] = (clock, budget)
+        budgets[project_id] = budget
+    return budgets
+
+
 def month_spent(factory: FactoryRuntime, project: Project, *, now: float) -> int:
     """This month's spend on *project*, counting cost the buffer hasn't written yet."""
-    view = month_spend(factory, project.id, now=now)
-    spent = int(view["spent_micros"])
-    if view["tracked"]:
-        spent += unflushed_spend(factory, project.id, now=now)
+    return months_spent(factory, [project], now=now)[project.id]
+
+
+def months_spent(
+    factory: FactoryRuntime, projects: Sequence[Project], *, now: float
+) -> dict[str, int]:
+    """:func:`month_spent` for each of *projects*, by id, their spend read together."""
+    if not projects:
+        return {}
+    views = month_spends(factory, [project.id for project in projects], now=now)
+    spent: dict[str, int] = {}
+    for project in projects:
+        view = views[project.id]
+        spent[project.id] = int(view["spent_micros"])
+        if view["tracked"]:
+            spent[project.id] += unflushed_spend(factory, project.id, now=now)
     return spent
 
 

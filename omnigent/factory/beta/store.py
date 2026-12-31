@@ -48,14 +48,17 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, cast, overload
 import zstandard
 from sqlalchemy import (
     LargeBinary,
+    Select,
     Table,
     and_,
     bindparam,
     delete,
+    literal,
     or_,
     select,
     tuple_,
     type_coerce,
+    union_all,
     update,
 )
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError, StatementError
@@ -182,6 +185,8 @@ SWEEP_SEEK_MAX_EXECUTION_MS = 1000
 _HINT = "/*+ MAX_EXECUTION_TIME(1000) */"
 #: Most keys one ``IN`` list looks up: one accepted page's worth.
 _KEY_LOOKUP_BATCH = PAGE_OCCURRENCE_LIMIT
+#: Most projects' document pages one read lists together.
+_PAGES_PER_READ = 32
 _TOTAL_KEY = b"total"
 _USER_SCOPE_KEY = "factory_user_scope"
 _RESERVED_SCOPE_TTL_DAYS = 30
@@ -582,6 +587,45 @@ def _limit(limit: int) -> int:
     if limit < 1:
         raise BetaStoreError("limit must be positive")
     return min(limit, PAGE_MAX)
+
+
+def _docs_page_statement(
+    project: str,
+    spec: DocKind,
+    *,
+    prefix: str = "",
+    first_prefix: str = "",
+    last_prefix: str = "",
+    after: str | None = None,
+    limit: int,
+) -> Select[Any]:
+    """One project's page of a kind's documents in key order, with one row past the page."""
+    if not all(_KEY_PREFIX.fullmatch(text) for text in (prefix, first_prefix, last_prefix)):
+        raise BetaStoreError("a key prefix holds only characters keys may hold")
+    key = SqlBetaFactoryDoc.doc_key
+    stmt = (
+        select(*_DOC_COLUMNS)
+        # MySQL could otherwise read the kind's documents through the index by age
+        # and sort them, instead of reading only the key range in key order.
+        .with_hint(SqlBetaFactoryDoc, "FORCE INDEX (PRIMARY)", "mysql")
+        .where(
+            SqlBetaFactoryDoc.workspace_id == current_workspace_id(),
+            SqlBetaFactoryDoc.project_id == project,
+            SqlBetaFactoryDoc.kind == spec.code,
+        )
+    )
+    if prefix:
+        stmt = stmt.where(key >= prefix.encode(), key < _past_prefix(prefix))
+    if first_prefix:
+        stmt = stmt.where(key >= first_prefix.encode())
+    if last_prefix:
+        stmt = stmt.where(key < _past_prefix(last_prefix))
+    if after is not None:
+        try:
+            stmt = stmt.where(key > bytes.fromhex(after))
+        except ValueError as exc:
+            raise BetaStoreError("malformed cursor") from exc
+    return stmt.order_by(key).limit(limit + 1)
 
 
 def _metadata_changed(current: dict[str, Any], expected: dict[str, Any] | None) -> bool:
@@ -1798,38 +1842,77 @@ class SqlAlchemyBetaFactoryStore:
         """Read a bounded document page after a caller has checked access or deletion."""
         project, limit = _project(project_id), _limit(limit)
         spec = _doc_kind(kind, project)
-        if not all(_KEY_PREFIX.fullmatch(text) for text in (prefix, first_prefix, last_prefix)):
-            raise BetaStoreError("a key prefix holds only characters keys may hold")
-        key = SqlBetaFactoryDoc.doc_key
-        stmt = (
-            select(*_DOC_COLUMNS)
-            .prefix_with(_HINT, dialect="mysql")
-            # MySQL could otherwise read the kind's documents through the index by age
-            # and sort them, instead of reading only the key range in key order.
-            .with_hint(SqlBetaFactoryDoc, "FORCE INDEX (PRIMARY)", "mysql")
-            .where(
-                SqlBetaFactoryDoc.workspace_id == current_workspace_id(),
-                SqlBetaFactoryDoc.project_id == project,
-                SqlBetaFactoryDoc.kind == spec.code,
-            )
+        stmt = _docs_page_statement(
+            project,
+            spec,
+            prefix=prefix,
+            first_prefix=first_prefix,
+            last_prefix=last_prefix,
+            after=after,
+            limit=limit,
         )
-        if prefix:
-            stmt = stmt.where(key >= prefix.encode(), key < _past_prefix(prefix))
-        if first_prefix:
-            stmt = stmt.where(key >= first_prefix.encode())
-        if last_prefix:
-            stmt = stmt.where(key < _past_prefix(last_prefix))
-        if after is not None:
-            try:
-                stmt = stmt.where(key > bytes.fromhex(after))
-            except ValueError as exc:
-                raise BetaStoreError("malformed cursor") from exc
         with self._session("list_docs") as session:
-            rows = list(session.execute(stmt.order_by(key).limit(limit + 1)))
+            rows = list(session.execute(stmt.prefix_with(_HINT, dialect="mysql")))
+        return self._docs_page(project, kind, spec, rows, limit)
+
+    def list_docs_first_pages(
+        self,
+        project_ids: Sequence[str],
+        kind: str,
+        *,
+        first_prefix: str = "",
+        last_prefix: str = "",
+        limit: int = 50,
+    ) -> dict[str, Page[Doc]]:
+        """:meth:`list_docs`'s first page of each of *project_ids*, by id as given, in one
+        read for :data:`_PAGES_PER_READ` of them rather than one each. A project whose gate is
+        closed has an empty page, as there."""
+        limit = _limit(limit)
+        scopes = {project_id: _project(project_id) for project_id in project_ids}
+        specs = {project: _doc_kind(kind, project) for project in scopes.values()}
+        if not all(_KEY_PREFIX.fullmatch(text) for text in (first_prefix, last_prefix)):
+            raise BetaStoreError("a key prefix holds only characters keys may hold")
+        open_scopes = sorted({project for project in scopes.values() if self._gate(project)})
+        rows_by_scope: dict[str, list[Any]] = {project: [] for project in open_scopes}
+        for start in range(0, len(open_scopes), _PAGES_PER_READ):
+            batch = open_scopes[start : start + _PAGES_PER_READ]
+            # SQLite needs each compound member's LIMIT inside a subquery.
+            members = []
+            for project in batch:
+                bounded = _docs_page_statement(
+                    project,
+                    specs[project],
+                    first_prefix=first_prefix,
+                    last_prefix=last_prefix,
+                    limit=limit,
+                ).subquery()
+                members.append(select(literal(project).label("page_scope"), *bounded.c))
+            members[0] = members[0].prefix_with(_HINT, dialect="mysql")
+            with self._session("list_docs") as session:
+                for row in session.execute(union_all(*members)):
+                    rows_by_scope[row.page_scope].append(row)
+        return {
+            project_id: (
+                self._docs_page(
+                    project,
+                    kind,
+                    specs[project],
+                    sorted(rows_by_scope[project], key=lambda row: row.doc_key),
+                    limit,
+                )
+                if project in rows_by_scope
+                else Page([])
+            )
+            for project_id, project in scopes.items()
+        }
+
+    def _docs_page(
+        self, project: str, kind: str, spec: DocKind, rows: list[Any], limit: int
+    ) -> Page[Doc]:
         page = rows[:limit]
         payloads = open_json_envelope_page(
             current_workspace_id(),
-            [row[1] for row in page],
+            [row.payload for row in page],
             max_stored_bytes=BETA_FACTORY_DOC_PAYLOAD_MAX_STORED_BYTES,
             domain=FACTORY_ENVELOPE_DOMAIN,
             max_decoded_bytes=spec.max_decoded_bytes,

@@ -15,8 +15,8 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from omnigent.entities import Project
-from omnigent.factory.assignees import Roles, project_roles
+from omnigent.entities import Conversation, Project
+from omnigent.factory.assignees import Roles, project_roles_many
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import Stage, project_stages
@@ -94,6 +94,11 @@ def router_is_down(
     session = factory.project_session(
         project, session_id, label_keys=(PROJECT_IDENTITY_LABEL_KEY,)
     )
+    return router_session_is_down(session, router)
+
+
+def router_session_is_down(session: Conversation | None, router: str) -> bool:
+    """:func:`router_is_down` for a session already read and checked."""
     return session is None or session.labels.get(PROJECT_IDENTITY_LABEL_KEY) != router
 
 
@@ -215,6 +220,7 @@ def not_started_asks(
     user_id: str | None,
     *,
     parents: Mapping[tuple[str, str], tuple[str, str]] | None = None,
+    known_roles: Mapping[str, Roles] | None = None,
     now: float | None = None,
 ) -> list[dict[str, Any]]:
     """One question per agent board and cause the person has to answer.
@@ -225,7 +231,8 @@ def not_started_asks(
     tasks, and only boards with Factory on, since nothing runs on the rest. Below Manager a
     question covers the caller's own tasks: everyone's are the Managers' to see. A sub-task
     that hasn't started waits on its task, so only tasks count for that; a stuck sub-task is
-    asked about on its task, found through *parents*.
+    asked about on its task, found through *parents*. *known_roles* are boards' roles
+    this list has read already.
     """
     cutoff = (time.time() if now is None else now) - NOT_STARTED_GRACE_SECONDS
     parents = parents or {}
@@ -242,7 +249,8 @@ def not_started_asks(
         if key in children or not is_unstarted(row) or row["created_at"] > cutoff:
             continue
         by_board.setdefault(key[0], []).append(row)
-    asks: list[dict[str, Any]] = []
+    # Every board's reads are batched, so a read costs the same for one board as for many.
+    candidates: list[tuple[Project, list[Mapping[str, Any]], list[tuple[Any, Any]]]] = []
     for project_id in sorted(by_board.keys() | down_by_board.keys()):
         project, level = projects[project_id]
         if level < LEVEL_EDIT or agent_block(project.config) is None:
@@ -255,13 +263,37 @@ def not_started_asks(
 
         rows = [row for row in by_board.get(project_id, []) if theirs(row)]
         down = [pair for pair in down_by_board.get(project_id, []) if theirs(pair[1])]
-        if not (rows or down) or not factory.project_active(project):
-            continue
-        roles = project_roles(factory.identities, project)
+        if rows or down:
+            candidates.append((project, rows, down))
+    if not candidates:
+        return []
+    active = factory.projects_active([project for project, _, _ in candidates])
+    candidates = [entry for entry in candidates if entry[0].id in active]
+    known = known_roles or {}
+    read_roles = project_roles_many(
+        factory.identities,
+        [project for project, _, _ in candidates if project.id not in known],
+    )
+    roles_by_board = {**read_roles, **known}
+    routed = {
+        project.id: session_id
+        for project, _, _ in candidates
+        if (router := roles_by_board[project.id].router) is not None
+        and (session_id := roles_by_board[project.id].sessions.get(router)) is not None
+    }
+    read = factory.read_project_sessions(
+        list(routed.values()), label_keys=(PROJECT_IDENTITY_LABEL_KEY,)
+    )
+    asks: list[dict[str, Any]] = []
+    for project, rows, down in candidates:
+        roles = roles_by_board[project.id]
         router = roles.router
-        router_down = router is not None and router_is_down(
-            factory, project, router, roles.sessions.get(router)
+        session = (
+            factory.eligible_project_session(project, read[routed[project.id]])
+            if project.id in routed
+            else None
         )
+        router_down = router is not None and router_session_is_down(session, router)
         ask = unstarted_ask(project, rows, roles, router_down=router_down)
         if ask is not None:
             asks.append(ask)
