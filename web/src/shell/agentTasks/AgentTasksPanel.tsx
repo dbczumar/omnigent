@@ -267,8 +267,9 @@ function AgentTaskList({
       // the Tasks page; Omni's Everything I can see is that page's list, with no "via".
       void openGlobalTask(task, navigate);
     } else if (agent && task.project_id === projectId) {
-      // The agent's task opens in the viewer's thread with it, as from the Tasks page. Where
-      // that thread can't be read, it opens beside this chat, or on the board with no chat.
+      // The agent's task opens beside this chat, which stays put, or in the viewer's thread with
+      // it when this chat isn't one of theirs. Where that can't be read, it opens beside this
+      // chat, or on the board with no chat.
       const ref = {
         projectId: task.project_id,
         ticketId: task.id,

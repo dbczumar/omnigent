@@ -1,17 +1,20 @@
-import { ApiError } from "@/lib/apiError";
+import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import {
+  agentOfChat,
   getOmniAgent,
   getOmniAgentThread,
   openOmniAgentTaskChat,
   type OmniAgentTaskChatOpened,
 } from "@/lib/omniAgentsApi";
 import { getSession, launchRunner } from "@/lib/sessionsApi";
+import type { Session } from "@/lib/types";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { openTasksTab } from "@/store/sessionTasksActions";
+import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import {
-  type FocusedTaskRef,
   focusNextAgentThread,
+  hideTaskDetail,
   openTask as focusTask,
   showTaskDetail,
 } from "@/store/taskFocus";
@@ -19,6 +22,12 @@ import { isTaskChatLaunching, launchTaskChat, NO_TASK_CHAT_RUNNER } from "@/stor
 import { markTaskOpened } from "@/store/taskOpened";
 
 type Launch = OmniAgentTaskChatOpened["launch"];
+
+/** The agent a task opens with, named when the caller has its name. */
+interface AgentRef {
+  id: string;
+  name?: string | null;
+}
 
 /** Start *chatId*'s runner on its thread's host and folder (*launch*), or none without one. */
 function startTaskChat(chatId: string, launch: Launch): Promise<unknown> {
@@ -39,57 +48,57 @@ async function relaunchStrandedTaskChat(chatId: string, launch: Launch): Promise
 }
 
 /**
- * Open the viewer's own chat with an agent about one of its tasks, with the task's detail
- * shown: the first open starts it, later ones bring it back. Before the viewer has a thread
- * with the agent, a new chat with the agent starts that thread, and the shell focuses it on
- * the task once it's created. A task that can't have a chat of its own opens in that thread.
- * From the chat itself (*from*) it opens in place.
+ * *from* when it's a chat with the agent, its thread or a chat about one of its tasks; else the
+ * thread. Only a chat that isn't the thread itself is read, to learn which agent it's with.
+ */
+function chatWithAgent(
+  from: string | null | undefined,
+  agentId: string,
+  threadId: string | null,
+  fromChat: Session | null,
+): string | null {
+  if (!from) return threadId;
+  if (from === threadId) return from;
+  return fromChat && agentOfChat(fromChat.labels, fromChat.projectId) === agentId ? from : threadId;
+}
+
+/** Show *task*'s detail in *chatId*'s Tasks panel, and go to the chat unless it's *from*. */
+function showInChat(
+  chatId: string,
+  task: FocusedTaskRef,
+  navigate: (to: string) => void,
+  from?: string | null,
+): void {
+  focusTask(chatId, task);
+  showTaskDetail(chatId);
+  openTasksTab(chatId);
+  if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
+}
+
+/**
+ * Open *task*'s detail beside the chat the viewer is in. From a chat with *agent*, the viewer
+ * stays in it; from anywhere else, the agent's thread opens with the detail shown, and before
+ * the viewer has a thread with the agent, a new chat with the agent starts one, focused on the
+ * task once it's created. The task's own chat is reached from its detail, not from here.
  *
  * :param agent: The agent, with its name when the caller has it.
- * :raises: When the viewer can't read the agent's thread, or the task's chat fails to open
- *   for another reason than its being out of their reach.
+ * :raises: When the viewer can't read the agent's thread.
  */
 export async function openAgentTask(
-  agent: { id: string; name?: string | null },
+  agent: AgentRef,
   task: FocusedTaskRef,
   navigate: (to: string) => void,
   from?: string | null,
 ): Promise<void> {
   markTaskOpened(task.ticketId);
-  // Read alongside, as opening the thread keeps the agent on; only a chat-less open waits.
-  const threadRead = Promise.resolve(getOmniAgentThread(agent.id));
-  threadRead.catch(() => {});
-  // Undefined when the task can't have a chat of its own, such as a ticket the viewer
-  // didn't ask for or an agent they may only read: it opens in their thread instead.
-  const opened = await openOmniAgentTaskChat(agent.id, task.ticketId).then(
-    (reply) => reply,
-    (error: unknown) => {
-      if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
-        return undefined;
-      }
-      throw error;
-    },
-  );
-  const show = (chatId: string) => {
-    focusTask(chatId, task);
-    showTaskDetail(chatId);
-    openTasksTab(chatId);
-    if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
-  };
-  const chatId = opened?.conversation_id;
-  if (opened && chatId) {
-    show(chatId);
-    if (opened.created) {
-      // Held from here, so what's sent before the runner is up waits for it.
-      void launchTaskChat(chatId, () => startTaskChat(chatId, opened.launch));
-    } else {
-      void relaunchStrandedTaskChat(chatId, opened.launch).catch(() => {});
-    }
-    return;
-  }
-  const { conversation_id: threadId } = await threadRead;
-  if (threadId) {
-    show(threadId);
+  // Read together: the thread and the chat the viewer is in are both needed to decide.
+  const [{ conversation_id: threadId }, fromChat] = await Promise.all([
+    getOmniAgentThread(agent.id),
+    from ? getSession(from).catch(() => null) : Promise.resolve(null),
+  ]);
+  const chatId = chatWithAgent(from, agent.id, threadId, fromChat);
+  if (chatId) {
+    showInChat(chatId, task, navigate, from);
     return;
   }
   focusNextAgentThread(agent.id, task);
@@ -99,9 +108,46 @@ export async function openAgentTask(
 }
 
 /**
+ * Start the viewer's chat about *task* with *agent*, or bring back the one there is, and go to
+ * it with the task focused. Its detail's button is the way in. Without a thread with the agent
+ * there's no chat to start, so the task opens as :func:`openAgentTask` opens it.
+ *
+ * :raises: When the chat can't be opened, such as for an agent the viewer may only read.
+ */
+export async function openTaskChat(
+  agent: AgentRef,
+  task: FocusedTaskRef,
+  navigate: (to: string) => void,
+  from?: string | null,
+): Promise<void> {
+  markTaskOpened(task.ticketId);
+  const opened = await openOmniAgentTaskChat(agent.id, task.ticketId);
+  const chatId = opened.conversation_id;
+  if (!chatId) {
+    await openAgentTask(agent, task, navigate, from);
+    return;
+  }
+  // The chat is focused on the task, but its detail isn't shown: the chat's own Tasks panel
+  // would open over it, and on a phone the sheet would cover the composer.
+  focusTask(chatId, task);
+  if (chatId !== from) {
+    // The detail the viewer left open in the chat they're leaving would cover the new one.
+    if (from && !isDesktopLayout()) hideTaskDetail(from);
+    navigate(`/c/${encodeURIComponent(chatId)}`);
+  }
+  if (opened.created) {
+    // Held from here, so what's sent before the runner is up waits for it.
+    void launchTaskChat(chatId, () => startTaskChat(chatId, opened.launch));
+  } else {
+    void relaunchStrandedTaskChat(chatId, opened.launch).catch(() => {});
+  }
+}
+
+/**
  * Where a Tasks page row goes. A task an agent has now (its receiver, once handed off) opens
- * in the viewer's chat with that agent about it, with its detail in the Tasks tab, so the agent's board stays internal. A project task opens on its project's page, as
- * does an agent's task when its thread can't be read or the agent's id isn't known.
+ * in the viewer's thread with that agent, with its detail shown, so the agent's board stays
+ * internal. A project task opens on its project's page, as does an agent's task when its
+ * thread can't be read or the agent's id isn't known.
  */
 export async function openGlobalTask(
   task: GlobalTask,

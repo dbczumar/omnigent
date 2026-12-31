@@ -1,14 +1,18 @@
 // The pink tray above the composer while a chat is focused on a task. The title opens the
-// task's detail; × ends the focus, except in a chat about the task itself. Same thread, same composer.
+// task's detail; × ends the focus, except in a chat about the task itself, where a back button
+// goes to the agent's main thread instead. Same thread, same composer.
 import { useEffect, useMemo } from "react";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
 import {
   useIsOmniAgentThread,
+  useOmniAgentThreadAgent,
   useOmniAgentThreadId,
   useTaskChatTask,
 } from "@/hooks/useIsOmniAgentThread";
 import { getTicket } from "@/lib/factoryApi";
+import { agentDestination, getOmniAgentThread, type OmniAgent } from "@/lib/omniAgentsApi";
 import { useNavigate, useSearchParams } from "@/lib/routing";
 import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { openTasksTab } from "@/store/sessionTasksActions";
@@ -48,6 +52,7 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   const detailShown = useTaskDetailShown(conversationId);
   const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
   const taskChat = useTaskChatTask(conversationId);
+  const chatAgent = useOmniAgentThreadAgent(conversationId);
   // A chat about one task is focused on it wherever it opens, such as on another device,
   // and again once a different task it showed is closed.
   useEffect(() => {
@@ -74,6 +79,9 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   }, [conversationId, taskChat, task?.ticketId]);
   const backTarget = useTaskBackTarget(conversationId);
   if (!conversationId || !task) return null;
+  // The agent's main thread, kept open beside the task's chat: the chat about the task is one
+  // way in, and this goes back out without ending it.
+  const backToAgent = taskChat && chatAgent ? <BackToAgentThread agent={chatAgent} /> : undefined;
   const openDetail = () => {
     showTaskDetail(conversationId);
     if (railHostsDetail) openTasksTab(conversationId);
@@ -87,6 +95,7 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
           taskChat?.ticketId === task.ticketId ? undefined : () => clearTaskFocus(conversationId)
         }
         onOpen={openDetail}
+        backTo={backToAgent}
       />
       {/* Where no agent Tasks tab can host it, the detail opens over the chat, however it was
           opened: from a list, a reply's link, or the tray. */}
@@ -117,15 +126,38 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   );
 }
 
+/** Goes from a chat about a task back to its agent's thread; the rest of the tray stays put. */
+function BackToAgentThread({ agent }: { agent: OmniAgent }) {
+  // Kept out of the tray itself: the tray renders wherever a chat does, not always in a router.
+  const navigate = useNavigate();
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="-mr-1 shrink-0"
+      onClick={() => {
+        void getOmniAgentThread(agent.id, { peek: true })
+          .then(
+            (thread) => thread.conversation_id,
+            () => null,
+          )
+          .then((threadId) => navigate(agentDestination(agent, threadId)));
+      }}
+    >
+      {`← Back to ${agent.name}`}
+    </Button>
+  );
+}
+
 function parseTaskParam(value: string | null): { projectId: string; ticketId: string } | null {
   const match = value ? /^([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/.exec(value) : null;
   return match ? { projectId: match[1]!, ticketId: match[2]! } : null;
 }
 
 /**
- * Open the chat about the task a `?task=` link names: the viewer's own chat about it, for a
- * task of the agent the chat is with, else this chat focused on it. Then drop the parameter
- * so a reload or a later focus change isn't overridden by it.
+ * Show the task a `?task=` link names: its detail beside the chat, for a task of the agent the
+ * chat is with, else the chat focused on it. Then drop the parameter so a reload or a later
+ * focus change isn't overridden by it.
  */
 export function useTaskFocusLink(conversationId: string | null): void {
   const [search, setSearch] = useSearchParams();

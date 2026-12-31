@@ -2,6 +2,7 @@
 // agent's new-chat page before its thread exists. The title opens the task's detail where
 // there is a thread to open it in; × ends the focus, except in a chat about the task itself.
 import { ListTodoIcon, XIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { ComposerTray } from "@/components/composer/ComposerTrayFrame";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { clearNextAgentThreadFocus, useNextAgentThreadFocus } from "@/store/taskFocus";
@@ -10,12 +11,15 @@ export function TaskFocusTray({
   task,
   onEnd,
   onOpen,
+  backTo,
 }: {
   task: FocusedTaskRef;
   /** Ends the focus; without it the tray stays, as in a chat about the task itself. */
   onEnd?: () => void;
   /** Opens the task's detail; without it the title only names the task. */
   onOpen?: () => void;
+  /** The way back to the agent's main thread from a chat about the task, in place of ×. */
+  backTo?: ReactNode;
 }) {
   return (
     <ComposerTray
@@ -31,7 +35,9 @@ export function TaskFocusTray({
           >
             <XIcon className="size-3.5" aria-hidden="true" />
           </button>
-        ) : undefined
+        ) : (
+          backTo
+        )
       }
     >
       {/* The label stays whole; only the title gives way to the tray's width. */}
