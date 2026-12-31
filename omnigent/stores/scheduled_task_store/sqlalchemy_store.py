@@ -97,6 +97,8 @@ from omnigent.server.scheduled.schedule import (
     EVENT_TRIGGER_KEY_PREFIX,
     FAILURE_PAUSE_COUNT,
     FAILURE_PAUSE_MIN_SPAN_S,
+    HOST_BUSY_RETRY_DELAY_S,
+    HOST_BUSY_STARTUP_ERROR_CODE,
     HOST_OFFLINE_ERROR_CODES,
     PAUSING_STARTUP_ERROR_CODES,
     RATE_LIMITED_STARTUP_ERROR_CODE,
@@ -444,16 +446,39 @@ def _rate_limited_tries_before(
     return len(limited), earlier[-1] in limited
 
 
+def _host_busy_free_retries_before(
+    session: Session, run: SqlScheduledTaskRun, *, current: bool = False
+) -> int:
+    """How many of *run*'s earlier tries were a busy host's free retry, ``0`` or ``1``.
+
+    A busy host's first try gets one free retry, so the chain has one exactly when its
+    first try carries the busy code. *current* makes it a locking read, as for
+    :func:`_waiting_retry`.
+    """
+    assert run.trigger_key is not None  # guarded by the caller
+    if retry_attempt(run.trigger_key) == 0:
+        return 0
+    stmt = select(SqlScheduledTaskRun.error_code).where(
+        SqlScheduledTaskRun.workspace_id == run.workspace_id,
+        SqlScheduledTaskRun.scheduled_task_id == run.scheduled_task_id,
+        SqlScheduledTaskRun.trigger_key == original_trigger_key(run.trigger_key),
+    )
+    if current:
+        stmt = stmt.with_for_update()
+    return int(session.scalar(stmt) == HOST_BUSY_STARTUP_ERROR_CODE)
+
+
 def _has_retry_left(session: Session, task: SqlScheduledTask, run: SqlScheduledTaskRun) -> bool:
     """Whether ``max_retries`` allows another ordinary retry of *run*'s occurrence.
 
-    Deferred starts don't count toward it.
+    Deferred starts and a busy host's free retry don't count toward it.
     """
     attempt = retry_attempt(run.trigger_key)
-    if attempt < task.max_retries:
+    busy_free = _host_busy_free_retries_before(session, run)
+    if attempt - busy_free < task.max_retries:
         return True
     deferred, _ = _rate_limited_tries_before(session, run)
-    return attempt - deferred < task.max_retries
+    return attempt - busy_free - deferred < task.max_retries
 
 
 def _past_retry_limit(
@@ -462,13 +487,15 @@ def _past_retry_limit(
     """Whether *run*, a waiting try, is an ordinary retry beyond the task's ``max_retries``.
 
     A deferred start never is, and earlier deferred starts don't count toward the limit.
+    Neither does a busy host's free retry.
     *current* reads the earlier tries as :func:`_waiting_retry` reads the waiting one.
     """
     attempt = retry_attempt(run.trigger_key)
-    if attempt <= task.max_retries:
+    busy_free = _host_busy_free_retries_before(session, run, current=current)
+    if attempt - busy_free <= task.max_retries:
         return False
     deferred, deferred_start = _rate_limited_tries_before(session, run, current=current)
-    return not deferred_start and attempt - deferred > task.max_retries
+    return not deferred_start and attempt - busy_free - deferred > task.max_retries
 
 
 def _has_later_occurrence(session: Session, run: SqlScheduledTaskRun) -> bool:
@@ -496,31 +523,47 @@ def _has_later_occurrence(session: Session, run: SqlScheduledTaskRun) -> bool:
 
 
 def _schedule_retry(
-    session: Session, task: SqlScheduledTask, run: SqlScheduledTaskRun, now: int
+    session: Session,
+    task: SqlScheduledTask,
+    run: SqlScheduledTaskRun,
+    now: int,
+    *,
+    host_busy_free_retry: bool = False,
 ) -> bool:
     """Record the next try of *run*'s occurrence if the task has a retry left.
 
     The retry is due at once. A rate-limited startup, which never began, is instead
     deferred whatever ``max_retries`` allows: due after a jittered, growing delay,
     until ``DEFERRED_START_DEADLINE_S`` after the occurrence. Deferred starts don't use
-    up the task's retries. Either is left out when the task's next occurrence is due
-    or already started, since that occurrence runs the prompt anyway, and when
-    another retry is still waiting. The caller holds the task lock.
+    up the task's retries. With *host_busy_free_retry*, a first try that failed at the
+    busy-host check gets one retry, a minute later, that doesn't use them up either.
+    Either is left out when the task's next occurrence is due or already started, since
+    that occurrence runs the prompt anyway, and when another retry is still waiting. The
+    caller holds the task lock.
 
     :returns: Whether a retry of *run*'s occurrence now waits, for an event run, whose
         retry the runs claimed with it can wait for. Other runs return ``False``.
     """
     deferred = run.error_code == RATE_LIMITED_STARTUP_ERROR_CODE
+    host_busy = (
+        host_busy_free_retry
+        and run.error_code == HOST_BUSY_STARTUP_ERROR_CODE
+        and retry_attempt(run.trigger_key) == 0
+    )
     if run.trigger_key is not None and is_event_trigger_key(run.trigger_key):
-        return _schedule_event_retry(session, task, run, now, deferred=deferred)
+        return _schedule_event_retry(
+            session, task, run, now, deferred=deferred, host_busy=host_busy
+        )
     if (
         run.trigger_key is None
         or task.kind == _TIMER_KIND
         or task.state not in _RETRYABLE_TASK_STATES
-        or (not deferred and not _has_retry_left(session, task, run))
+        or (not deferred and not host_busy and not _has_retry_left(session, task, run))
     ):
         return False
     retry_at = now
+    if host_busy:
+        retry_at = now + HOST_BUSY_RETRY_DELAY_S + 1
     if deferred:
         retry_at = now + int(deferred_start_delay_s(retry_attempt(run.trigger_key) + 1))
         due_at = _occurrence_due_at(session, run)
@@ -552,7 +595,13 @@ def _schedule_retry(
 
 
 def _schedule_event_retry(
-    session: Session, task: SqlScheduledTask, run: SqlScheduledTaskRun, now: int, *, deferred: bool
+    session: Session,
+    task: SqlScheduledTask,
+    run: SqlScheduledTaskRun,
+    now: int,
+    *,
+    deferred: bool,
+    host_busy: bool = False,
 ) -> bool:
     """Record the next try of an event run: each event is its own occurrence.
 
@@ -564,10 +613,12 @@ def _schedule_event_retry(
     """
     assert run.trigger_key is not None  # guarded by the caller
     if task.state not in _RETRYABLE_TASK_STATES or (
-        not deferred and not _has_retry_left(session, task, run)
+        not deferred and not host_busy and not _has_retry_left(session, task, run)
     ):
         return False
     retry_at = now
+    if host_busy:
+        retry_at = now + HOST_BUSY_RETRY_DELAY_S + 1
     if deferred:
         retry_at = now + int(deferred_start_delay_s(retry_attempt(run.trigger_key) + 1))
         due_at = _occurrence_due_at(session, run)
@@ -2490,6 +2541,7 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
         after: tuple[int, str] | None = None,
         limit: int = 50,
         exclude_agent_ids: frozenset[str] = frozenset(),
+        include_host_busy: bool = False,
     ) -> tuple[builtins.list[AutomationFailure], tuple[int, str] | None]:
         """Bound discovery by the owner/task index, then batch indexed newest-run reads."""
         if not 1 <= limit <= 100:
@@ -2558,15 +2610,17 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
                     and (
                         run.conversation_id is None
                         or run.error_code in AGENT_REPORTED_ERROR_CODES.values()
+                        or (include_host_busy and run.error_code == HOST_BUSY_STARTUP_ERROR_CODE)
                     )
                 ):
                     failed_runs.append((task, run))
-            # One primary-key read for the reasons, only when an agent reported a failure or
-            # one paused its automation.
+            # One primary-key read for the reasons, only when an agent reported a failure
+            # or its automation was paused.
             reported_ids = [
                 run.id
                 for task, run in failed_runs
                 if run.error_code in AGENT_REPORTED_ERROR_CODES.values()
+                or (include_host_busy and run.error_code == HOST_BUSY_STARTUP_ERROR_CODE)
                 or (
                     task.state == encode_scheduled_task_state("paused")
                     and run.error_code in PAUSING_STARTUP_ERROR_CODES
@@ -2716,12 +2770,15 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
         error: str | None = None,
         error_code: str | None = None,
         from_status: str = "running",
+        retry_host_busy: bool = False,
     ) -> ScheduledTaskRun | None:
         """Transition a run in *from_status* to a terminal status.
 
         Conditional on the current status being *from_status* so an
         already-terminal run is never clobbered and concurrent sweeps cannot
-        double-transition (see the interface docstring).
+        double-transition (see the interface docstring). With *retry_host_busy*, a
+        failure at the busy-host check is retried in the same write, the first try
+        free and later ones within ``max_retries`` (see :func:`_schedule_retry`).
         """
         from_code = encode_scheduled_task_run_status(from_status)
 
@@ -2747,6 +2804,13 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
             row.finished_at = finished_at
             row.error = error
             row.error_code = error_code
+            if (
+                retry_host_busy
+                and status == "failed"
+                and error_code == HOST_BUSY_STARTUP_ERROR_CODE
+                and task is not None
+            ):
+                _schedule_retry(session, task, row, finished_at, host_busy_free_retry=True)
             result = _run_to_entity(row)
             _purge_finished_deleted_task(session, task, row)
             return result

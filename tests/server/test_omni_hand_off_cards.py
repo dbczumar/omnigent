@@ -31,6 +31,7 @@ from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
+    HEADERS,
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
@@ -59,6 +60,7 @@ _FINAL = (
 @dataclass
 class _Scene:
     chat_id: str
+    task_board_id: str
     task_id: str
     task_number: int
     filed_number: int
@@ -190,6 +192,7 @@ async def _completed_hand_off(
 
     return _Scene(
         chat_id=chat_id,
+        task_board_id=omni_id,
         task_id=handed["id"],
         task_number=handed["number"],
         filed_number=receiver.number,
@@ -219,6 +222,34 @@ async def test_a_hand_off_completion_shows_one_done_card_naming_the_agent(
         # The Done card is the task's only line: no plain "is done" notice beside it.
         outcomes = [item for item in scene.shown if item["event_type"] == TASK_OUTCOME_EVENT_TYPE]
         assert all("card" in item for item in outcomes), outcomes
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_requesters_task_reads_closed_with_the_result_when_read_by_id(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat's task a hand-off closed reads as done, with its completion date and the
+    agent's result, from the ticket read; the board's listing carries no completion date."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        scene = await _completed_hand_off(client, db_uri, monkeypatch)
+        tickets = f"/v1/projects/{scene.task_board_id}/tickets"
+        read = await client.get(f"{tickets}/{scene.task_id}", headers=HEADERS)
+        assert read.status_code == 200, read.text
+        task = read.json()
+        assert task["completed_at"] is not None, task
+        assert str(task["latest_update"]).startswith("Writers finished it:"), task
+        assert "release note" in task["latest_update"], task
+        listed = await client.get(tickets, headers=HEADERS, params={"limit": 100})
+        assert listed.status_code == 200, listed.text
+        row = next(row for row in listed.json()["data"] if row["id"] == scene.task_id)
+        assert row["stage_id"] == task["stage_id"]
+        assert row.get("completed_at") is None, row
     finally:
         for stop in unregister:
             stop()

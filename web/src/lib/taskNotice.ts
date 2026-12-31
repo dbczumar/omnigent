@@ -57,6 +57,13 @@ export interface TaskProgressAsk {
 
 const CARD_STATES = ["new", "progress", "done", "waiting", "answered", "retired"] as const;
 
+const TASK_CARD_STATES = ["in_progress", "waiting", "stuck", "done"] as const;
+
+export type TaskCardState = (typeof TASK_CARD_STATES)[number];
+
+const isTaskCardState = (value: unknown): value is TaskCardState =>
+  (TASK_CARD_STATES as readonly unknown[]).includes(value);
+
 const isCardState = (value: unknown): value is (typeof CARD_STATES)[number] =>
   (CARD_STATES as readonly unknown[]).includes(value);
 
@@ -77,6 +84,10 @@ export interface TaskProgressCard {
   next: string | null;
   /** Questions waiting on the person. */
   questions: number;
+  /** What happened since the chat's last card for the task, its first line. */
+  change?: string;
+  /** The task's own state, which its status shows; absent on a card from before it was kept. */
+  taskState?: TaskCardState;
   /** A task chat's head: the task waits on the person now, so its status says so. */
   waitingOnYou?: boolean;
   /** A question's card's question: waiting, answered, or no longer needed. */
@@ -128,6 +139,8 @@ export function readTaskProgressCard(value: unknown): TaskProgressCard | undefin
     take: typeof card.take === "string" ? card.take : "",
     next: typeof card.next === "string" && card.next.trim() ? card.next : null,
     questions: typeof card.questions === "number" ? card.questions : 0,
+    ...(typeof card.change === "string" && card.change.trim() ? { change: card.change } : {}),
+    ...(isTaskCardState(card.task_state) ? { taskState: card.task_state } : {}),
     ...(ask ? { ask } : {}),
     ...(typeof card.doer === "string" && card.doer.trim() ? { doer: card.doer } : {}),
     postedAt: typeof card.posted_at === "number" ? card.posted_at : null,
@@ -241,7 +254,8 @@ interface RewritableNotice {
   kind: string;
   outcome?: string;
   ticketId?: string;
-  text: string;
+  // Optional so non-notice bubbles pass through; only task notices are rewritten.
+  text?: string;
   detail?: string;
   card?: TaskProgressCard;
   rewrites?: true;

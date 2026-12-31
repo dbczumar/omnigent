@@ -425,6 +425,37 @@ the limit.
 {CONFLICT_ORDER}"""
 
 
+#: The Lead hands ticket work to roles, so it skips the worker-only blocks and keeps a
+#: short form of the rest; its startup text has a token budget.
+LEAD_KEEP_GOING_GUIDANCE = """### Keep going on your own
+- Take the next clear step and say in one line what you did; don't end a turn with \
+"Should I…?" about part of the request.
+- A refusal, such as a declined approval or a denied permission, is a decision: don't \
+retry it or get the same result another way.
+- Close a ticket as not needed only on a check someone ran (say what it showed) or the \
+asker's word; reading the code isn't a check."""
+
+LEAD_OMNI_GUIDANCE = f"""## Omni Agent
+You work on the board of {{name}}, an Omni Agent: a long-lived assistant that owns the \
+tasks people give it. What it's for, as its description puts it: "{{purpose}}".
+
+{REQUESTER_STEPS_GUIDANCE}
+
+### How you write
+{REPLY_FORMAT_GUIDANCE}
+
+{PERSON_FACING_UPDATES_GUIDANCE}
+
+{LEAD_KEEP_GOING_GUIDANCE}
+
+{ROLE_LEARNING_GUIDANCE}
+
+A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
+monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
+the limit.
+
+{CONFLICT_ORDER}"""
+
 #: What an agent is for when its description is empty.
 DEFAULT_AGENT_PURPOSE = "a long-lived assistant"
 #: The most of a description the guidance quotes; the rest is the settings page's.
@@ -525,8 +556,14 @@ class OmniGuidanceProvider:
                 return None
         name = project.name or "Omni"
         purpose = agent_purpose(agent_block(project.config))
-        if (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
-            return ROLE_OMNI_GUIDANCE.format(name=name, purpose=purpose)
+        identity = (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+        if identity:
+            from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+
+            role_guidance = (
+                LEAD_OMNI_GUIDANCE if identity == LEAD_IDENTITY_UUID else ROLE_OMNI_GUIDANCE
+            )
+            return role_guidance.format(name=name, purpose=purpose)
         guidance = OMNI_GUIDANCE.format(name=name, purpose=purpose)
         block = agent_block(project.config) or {}
         note = empty_description_note(

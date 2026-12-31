@@ -1,9 +1,10 @@
-"""Journeys: a sub-task filed just before its back office restarts still gets worked.
+"""Journeys: a role's ticket still gets worked when a server restart loses its first turn.
 
-The back office splits a person's task into a sub-task for one of the board's roles, and is
-then started again before that sub-task's worker begins. By the server's own timestamps, a
-worker is at work on the sub-task within 60 s of the restart, or the sub-task says it hasn't
-been picked up within 5 min. It never sits with an idle session and nothing said.
+A ticket is filed to one of the board's roles, as the back office files a sub-task, and the
+server is started again the moment the ticket's worker is linked, before that worker's first
+turn reaches it. By the server's own timestamps, a worker is at work on the ticket within 60 s
+of the restart, or the ticket says it hasn't been picked up within 5 min. It never sits with an
+idle session and nothing said.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.assignees import identity_assignee
+from omnigent.factory.ticket_workers import _WORKING
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, _items
 
@@ -20,7 +23,8 @@ from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, _items
 _WORKER_WITHIN_S = 60.0
 _NOTICE_WITHIN_S = 300.0
 _POLL_S = 5.0
-_REVIVED = "The back office wasn't running, so it was started again."
+#: How often the worker's link is looked for, so the restart lands before its first turn.
+_LINK_POLL_S = 0.1
 #: What the sub-task says when its role hasn't picked it up, or its idle worker is woken.
 _NOTICES = ("hasn't picked it up", "given its turn again")
 
@@ -51,25 +55,19 @@ def _events(agent: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
     return _listed(agent, f"/v1/projects/{agent.project_id}/tickets/{ticket_id}/events")
 
 
-def _sub_task(agent: AgentStack, task_id: str) -> dict[str, Any] | None:
-    return next(
-        (
-            ticket
-            for ticket in _listed(agent, f"/v1/projects/{agent.project_id}/tickets")
-            if ticket.get("parent_id") == task_id
-        ),
-        None,
+def _role(agent: AgentStack) -> str:
+    """A role made up front, so the ticket's worker is the only session started: its id."""
+    response = agent.client(OWNER).post(
+        f"/v1/projects/{agent.project_id}/identities",
+        json={"name": "Greeting writer", "instructions": "Write the code a ticket asks for."},
     )
+    assert response.status_code in (200, 201), response.text
+    return str(response.json()["id"])
 
 
-def _revived_at(agent: AgentStack, task_id: str) -> float | None:
-    return next(
-        (
-            float(event["created_at"])
-            for event in _events(agent, task_id)
-            if (event.get("payload") or {}).get("text") == _REVIVED
-        ),
-        None,
+def _worker_linked(agent: AgentStack, ticket_id: str) -> bool:
+    return any(
+        link.get("involvement") == _WORKING for link in agent.task_session_links(OWNER, ticket_id)
     )
 
 
@@ -84,7 +82,8 @@ def _working_at(agent: AgentStack, ticket_id: str) -> float | None:
             item.get("type") == "function_call"
             or (
                 item.get("type") == "message"
-                and (item.get("data") or {}).get("role") == "assistant"
+                and (item.get("data") if isinstance(item.get("data"), dict) else item).get("role")
+                == "assistant"
             )
         )
     ]
@@ -108,30 +107,31 @@ def _noticed_at(agent: AgentStack, ticket_id: str) -> float | None:
 def test_a_sub_task_filed_before_a_back_office_restart_is_worked_or_flagged(
     agent: AgentStack,
 ) -> None:
-    task_id = agent.file_task(
+    agent.start_host(OWNER)
+    role_id = _role(agent)
+    ticket_id = agent.file_ticket(
         OWNER,
         "Add a greeting helper",
-        "Split this into one sub-task for an engineer role on your board and let that role do "
-        "it: write a function greet(name) in src/greet.py that returns 'Hello, <name>.'. "
-        "Don't write the code yourself.",
+        "Write a function greet(name) in src/greet.py that returns 'Hello, <name>.', then post "
+        "what you wrote as your result on this ticket.",
+        assignee=identity_assignee(role_id),
     )
     deadline = time.monotonic() + TASK_TIMEOUT_S
-    sub_task = _poll(
-        lambda: _sub_task(agent, task_id),
-        deadline,
-        f"the back office filed no sub-task\n{agent.stack.log_tail()}",
-    )
-    # The back office's restart, as the server recorded it; within minutes of the filing.
-    restarted_at = _poll(
-        lambda: _revived_at(agent, task_id),
-        min(deadline, time.monotonic() + _NOTICE_WITHIN_S),
-        f"the back office was never started again on {task_id}; this case needs that\n"
-        f"{agent.stack.log_tail()}",
-    )
+    while not _worker_linked(agent, ticket_id):
+        assert time.monotonic() < deadline, (
+            f"no worker was started on {ticket_id}\n{agent.stack.log_tail()}"
+        )
+        time.sleep(_LINK_POLL_S)
+    # Lose the worker's first turn, as an app deploy does, before it reaches the worker.
+    restarted_at = time.time()
+    agent.stack.restart_server()
+    began = _working_at(agent, ticket_id)
+    if began is not None and began < restarted_at:
+        pytest.skip(f"the worker began {ticket_id} before the restart")
 
     # Read until a worker is at work within its bar, or a notice is up, or both bars pass.
     def outcome() -> tuple[float | None, float | None] | None:
-        working, noticed = _working_at(agent, sub_task["id"]), _noticed_at(agent, sub_task["id"])
+        working, noticed = _working_at(agent, ticket_id), _noticed_at(agent, ticket_id)
         if noticed is not None or (
             working is not None and working - restarted_at <= _WORKER_WITHIN_S
         ):
@@ -143,7 +143,10 @@ def test_a_sub_task_filed_before_a_back_office_restart_is_worked_or_flagged(
             outcome, min(deadline, time.monotonic() + _NOTICE_WITHIN_S + 60), "no outcome"
         )
     except AssertionError:
-        working, noticed = _working_at(agent, sub_task["id"]), _noticed_at(agent, sub_task["id"])
+        working, noticed = _working_at(agent, ticket_id), _noticed_at(agent, ticket_id)
+    if noticed is None and working is not None and working - restarted_at <= _WORKER_WITHIN_S:
+        # Every recovery of a lost turn says so on the ticket, so this first turn survived.
+        pytest.skip(f"the worker's first turn on {ticket_id} survived the restart")
     on_time = (working is not None and working - restarted_at <= _WORKER_WITHIN_S) or (
         noticed is not None and noticed - restarted_at <= _NOTICE_WITHIN_S
     )
@@ -151,6 +154,5 @@ def test_a_sub_task_filed_before_a_back_office_restart_is_worked_or_flagged(
         f"after the restart, a worker at work after "
         f"{None if working is None else round(working - restarted_at)}s and a notice after "
         f"{None if noticed is None else round(noticed - restarted_at)}s: "
-        f"{agent.task_session_links(OWNER, sub_task['id'])}\n{agent.stack.log_tail()}",
-        sub_task,
+        f"{agent.task_session_links(OWNER, ticket_id)}\n{agent.stack.log_tail()}"
     )

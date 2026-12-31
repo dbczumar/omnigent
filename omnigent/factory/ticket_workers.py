@@ -139,7 +139,7 @@ def _workers(
     for link in page.items:
         # A full read: a caller's bounded label projection would hide the worker labels.
         session = sessions.get_conversation(link.session_id)
-        if _works_ticket(factory, project, ticket_id, session):
+        if session is not None and _works_ticket(factory, project, ticket_id, session):
             workers.append((session, link.involvement))
     return workers
 

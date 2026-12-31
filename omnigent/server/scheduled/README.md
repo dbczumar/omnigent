@@ -162,6 +162,21 @@ is saved.
   schedulers still share the database. Off, such a startup fails
   `launch_failed` and its host isn't asked about the runner; a deferred try
   already waiting still starts.
+- **Busy hosts.** With the `automation_host_busy_retries` release feature, a
+  run whose agent turn fails `harness_check_timed_out` (the host was too busy to
+  finish the harness's settings check, so the prompt never reached the agent) is
+  retried `HOST_BUSY_RETRY_DELAY_S` (60 s) later. Only the live path reports this
+  code, in `persist_scheduled_run_completion`; the launch step never does. The
+  run is retried only while the agent hasn't worked on it, since a later failure
+  would send the prompt twice. The retry is recorded by `update_run` in the same
+  write that fails the run, with `retry_host_busy` set by the caller. The first
+  try's retry doesn't count toward `max_retries`, so it applies even at 0; a
+  later failure follows `max_retries` like any other, and with none left the run
+  ends failed. The owner's inbox lists busy failures only while the flag is on
+  (`list_inbox_failures(include_host_busy=...)`, set by the route). Off, the run
+  fails `harness_check_timed_out` without a retry and stays out of the inbox, as
+  before. `harness_not_configured` is never retried, since a retry repeats the
+  same refusal.
 - **Proof that a prompt was not sent.** A claim sets the run's `prompt_dispatch`
   to `not_started`. `StartupLease.begin_dispatch` sets it to `started` under the
   live lease, and the built-in executor calls it just before it sends the prompt
