@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.ticket_workers import WORKER_INVOLVEMENTS
+from omnigent.factory.ticket_workers import _ENDED, _WORKING
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack
 
@@ -23,6 +23,8 @@ _VERSION = "9.9.9-harbor"
 #: The bar: a worker within 60 s of a ticket's filing.
 _WORKER_WITHIN_S = 60.0
 _POLL_S = 5.0
+#: A worker that got a host and worked the ticket, not one replaced for never getting one.
+_WORKED = frozenset({_WORKING, _ENDED})
 
 
 def _listed(agent: AgentStack, path: str) -> list[dict[str, Any]]:
@@ -39,8 +41,8 @@ def _listed(agent: AgentStack, path: str) -> list[dict[str, Any]]:
             return rows
 
 
-def _poll(check: Any, timeout: float, message: str) -> Any:
-    deadline = time.monotonic() + timeout
+def _poll(check: Any, deadline: float, message: str) -> Any:
+    """Poll *check* until it returns something truthy, up to the monotonic *deadline*."""
     while time.monotonic() < deadline:
         found = check()
         if found:
@@ -62,23 +64,37 @@ def _new_role(agent: AgentStack, before: set[str]) -> dict[str, Any] | None:
     )
 
 
-def _ticket_for(agent: AgentStack, role: dict[str, Any]) -> dict[str, Any] | None:
-    """The board's ticket assigned to *role*, once one is filed."""
+def _assigned_to(labels: list[dict[str, Any]], role: dict[str, Any]) -> bool:
+    return any(
+        label.get("key") == "assignee"
+        and (
+            label.get("identity_id") == role["id"]
+            or str(label.get("value", "")).lower() == _ROLE.lower()
+        )
+        for label in labels
+    )
+
+
+def _ticket_for(agent: AgentStack, role: dict[str, Any], task_id: str) -> dict[str, Any] | None:
+    """The board's ticket assigned to *role*, once one is filed, other than the person's task."""
     return next(
         (
             ticket
             for ticket in _listed(agent, f"/v1/projects/{agent.project_id}/tickets")
-            if any(
-                label.get("key") == "assignee"
-                and (
-                    label.get("identity_id") == role["id"]
-                    or str(label.get("value", "")).lower() == _ROLE.lower()
-                )
-                for label in ticket.get("labels", [])
-            )
+            if ticket["id"] != task_id and _assigned_to(ticket.get("labels", []), role)
         ),
         None,
     )
+
+
+def _assigned_at(agent: AgentStack, ticket: dict[str, Any], role: dict[str, Any]) -> float:
+    """When *ticket* was given to *role*: the edit that set its assignee, else its filing."""
+    events = _listed(agent, f"/v1/projects/{agent.project_id}/tickets/{ticket['id']}/events")
+    for event in sorted(events, key=lambda event: event["position"]):
+        changes = (event.get("payload") or {}).get("changes") or {}
+        if event.get("kind") == "updated" and _assigned_to(changes.get("labels") or [], role):
+            return float(event["created_at"])
+    return float(ticket["created_at"])
 
 
 def _first_worker(agent: AgentStack, ticket_id: str) -> dict[str, Any] | None:
@@ -86,20 +102,20 @@ def _first_worker(agent: AgentStack, ticket_id: str) -> dict[str, Any] | None:
         (
             link
             for link in agent.task_session_links(OWNER, ticket_id)
-            if link.get("involvement") in WORKER_INVOLVEMENTS
+            if link.get("involvement") in _WORKED
         ),
         None,
     )
 
 
-@pytest.mark.timeout(int(TASK_TIMEOUT_S) + 300)
+@pytest.mark.timeout(int(TASK_TIMEOUT_S) + 900)
 def test_a_ticket_filed_to_a_just_made_role_gets_a_worker_within_a_minute(
     agent: AgentStack,
 ) -> None:
     before = {
         identity["id"] for identity in _listed(agent, f"/v1/projects/{agent.project_id}/identities")
     }
-    agent.file_task(
+    task_id = agent.file_task(
         OWNER,
         "Release notes for the next version",
         f"Your board has no one who writes release notes. Add a new role to your board named "
@@ -108,22 +124,24 @@ def test_a_ticket_filed_to_a_just_made_role_gets_a_worker_within_a_minute(
         "don't write the note yourself.",
     )
 
+    # One deadline for every wait, so together they stay inside the case's timeout.
+    deadline = time.monotonic() + TASK_TIMEOUT_S
     role = _poll(
         lambda: _new_role(agent, before),
-        TASK_TIMEOUT_S / 2,
+        deadline,
         f"the board never made a {_ROLE!r} role\n{agent.stack.log_tail()}",
     )
     ticket = _poll(
-        lambda: _ticket_for(agent, role),
-        TASK_TIMEOUT_S / 2,
+        lambda: _ticket_for(agent, role, task_id),
+        deadline,
         f"no ticket was filed to the new role {role['id']}\n{agent.stack.log_tail()}",
     )
-    filed_at = float(ticket["created_at"])
+    filed_at = _assigned_at(agent, ticket, role)
 
     # Read past the bar, so a late worker fails on its timestamp, not on the wait.
     link = _poll(
         lambda: _first_worker(agent, ticket["id"]),
-        _WORKER_WITHIN_S * 5,
+        min(deadline, time.monotonic() + _WORKER_WITHIN_S * 5),
         f"the new role's ticket {ticket['id']} never got a worker: "
         f"{agent.task_session_links(OWNER, ticket['id'])}\n{agent.stack.log_tail()}",
     )
