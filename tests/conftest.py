@@ -401,6 +401,16 @@ def pytest_addoption(parser):
         ),
     )
     parser.addoption(
+        "--llm-api-key-stdin",
+        action="store_true",
+        default=False,
+        help=(
+            "Read the LLM API key from the first line of stdin instead of argv. The "
+            "real-agent suites (tests/e2e/learning, tests/e2e/journeys) then keep it in "
+            "memory only."
+        ),
+    )
+    parser.addoption(
         "--omnigent-server-url",
         action="store",
         default=None,
