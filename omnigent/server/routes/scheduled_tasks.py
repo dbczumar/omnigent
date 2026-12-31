@@ -3277,6 +3277,15 @@ def create_scheduled_tasks_router(
                 next_run_at=_next_run_at(task, request),
             )
             await _with_agent_fields(request, [(task, created)])
+            # A paused sweep checks nothing yet, so it isn't announced as checking. The task is
+            # saved by now, so a line that can't be worded mustn't read as a failed create.
+            if omni_agent_automations.is_sweep(task) and task.state == "active":
+                try:
+                    created["announcement"] = omni_agent_automations.sweep_announcement(
+                        task, request.app.state
+                    )
+                except Exception:
+                    _logger.exception("could not word the announcement for sweep %s", task.id)
             return created
         finally:
             if registration is not None:
