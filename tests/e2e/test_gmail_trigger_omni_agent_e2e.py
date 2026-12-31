@@ -115,7 +115,7 @@ def test_a_matching_email_starts_one_run_as_the_agent(
         runs = _settled(client, task_id, 2)
         assert len(runs) == 2, runs
         by_outcome = {run["agent_outcome"]: run for run in runs}
-        check = by_outcome["Found 1 item; each runs on its own."]
+        check = by_outcome["Found 1 item; it runs on its own."]
         handled = by_outcome["Drafted a reply about the overdue invoice. No task"]
         assert handled["id"] != check["id"]
         assert handled["agent_ticket"] is None, handled

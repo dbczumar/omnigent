@@ -957,10 +957,10 @@ def test_a_check_that_finds_several_items_runs_each_on_its_own_one_after_another
             factory=factory,
             project=agent_project,
         )
-        # A quick answer to an item still leaves its task row, titled by the answer.
+        # A quick answer to an item still leaves its task row, titled by the item.
         assert run_outcome_fields(store, factory, first_run, agent_project.id)[
             "agent_outcome"
-        ] == ("Made a task: Restarted the db replica.")
+        ] == ("Made a task: INC-1 db slow")
         assert len(requested) == 2
         second = match_source(requested[1])
         assert second is not None
@@ -988,8 +988,13 @@ def test_a_check_that_finds_several_items_runs_each_on_its_own_one_after_another
             project=agent_project,
         )
         fields = run_outcome_fields(store, factory, second_run, agent_project.id)
-        assert fields["agent_outcome"] == "Made a task: Renew the cert"
+        # The task takes the item's title; the run's own task title leads its description.
+        assert fields["agent_outcome"] == "Made a task: INC-2 cert expiring"
         assert fields["agent_ticket"] is not None
+        ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
+        assert ticket is not None
+        assert ticket.stage_id == _initial_stage_id(agent_project)
+        assert ticket.description.startswith("Renew the cert\n\nExpires Friday.")
         assert len(requested) == 2
     finally:
         install_match_run_requester(None)
@@ -1014,10 +1019,12 @@ def test_a_quick_answer_to_a_listed_item_files_a_task_linked_to_the_item(
         task=task, run=run, conversation_store=store, factory=factory, project=agent_project
     )
     fields = run_outcome_fields(store, factory, run, agent_project.id)
-    assert fields["agent_outcome"] == "Made a task: Replied to the question."
+    assert fields["agent_outcome"] == "Made a task: Question from a teammate about the rollout"
     ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
     assert ticket is not None
     assert ticket.description == item
+    # The item was finished in one line, so its task is already Done.
+    assert ticket.stage_id in _done_stage_ids(agent_project)
     assert {"key": "source_link", "value": "https://chat.example.com/archives/C1/p2"} in (
         ticket.labels
     )
@@ -1106,7 +1113,7 @@ def test_a_quick_answer_to_an_omnigent_event_stays_in_its_run_history(
     }
 
 
-def test_a_repeat_of_a_listed_item_without_a_thread_adds_to_its_open_task(
+def test_a_repeat_of_a_listed_item_without_a_thread_adds_to_its_task(
     db_uri: str, factory_app: Any, agent_project: Any
 ) -> None:
     conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Replied once.")
@@ -1126,11 +1133,13 @@ def test_a_repeat_of_a_listed_item_without_a_thread_adds_to_its_open_task(
             task=task, run=run, conversation_store=store, factory=factory, project=agent_project
         )
     tickets = factory.tickets.list_tickets(agent_project.id).items
-    assert [ticket.title for ticket in tickets] == ["Replied once."]
+    assert [ticket.title for ticket in tickets] == ["Review request for the cache change"]
     second = run_outcome_fields(
         store, factory, _run(conversation_id, run_id=second_run_id), agent_project.id
     )
-    assert second["agent_outcome"].startswith("Added to ")
+    # The first run's task is Done already, and the repeat still joins it.
+    assert second["agent_outcome"] == "Added to Review request for the cache change"
+    assert second["agent_ticket"]["id"] == tickets[0].id
 
 
 @pytest.mark.parametrize(
@@ -1151,17 +1160,235 @@ def test_an_item_links_to_its_first_web_link(text: str | None, link: str | None)
     assert item_link(text) == link
 
 
-def test_a_finding_keeps_a_task_outcome_and_titles_a_quick_one_by_its_line() -> None:
+def _item_run(
+    db_uri: str,
+    factory_app: Any,
+    project: Any,
+    reply: str,
+    *,
+    item: str,
+    run_id: str,
+    check_run_id: str = "e" * 32,
+) -> dict[str, Any]:
+    """Record the run that handles *item*, which a check *check_run_id* listed; returns its
+    outcome fields."""
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    conversation_id = _conversation_with_reply(db_uri, reply, project_id=project.id)
+    store.set_labels(conversation_id, {match_label_key(check_run_id, 0): item})
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    run = _run(
+        conversation_id,
+        run_id=run_id,
+        trigger_key=match_trigger_key(conversation_id, check_run_id, 0),
+    )
+    assert resolve_run_outcome(
+        task=task, run=run, conversation_store=store, factory=factory, project=project
+    )
+    return run_outcome_fields(store, factory, run, project.id)
+
+
+def test_an_item_its_run_finished_in_one_line_files_a_task_that_starts_done(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    fields = _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "OUTCOME: Summarised the pull request; nothing needs follow-up.",
+        item="Add cache warmup https://github.com/o/r/pull/1065",
+        run_id="c" * 32,
+    )
+    factory = factory_app.state.factory
+    ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
+    assert ticket is not None
+    assert ticket.stage_id in _done_stage_ids(agent_project)
+    assert (
+        factory.tickets.list_tickets(
+            agent_project.id, stage_id=_initial_stage_id(agent_project)
+        ).items
+        == []
+    )
+    # The run's line is the task's result, posted once on the ticket.
+    assert _comments(factory, agent_project.id, ticket.id) == [
+        "Summarised the pull request; nothing needs follow-up."
+    ]
+
+
+def test_an_item_task_is_titled_by_the_item_not_by_the_runs_sentence(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    fields = _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "OUTCOME: Summarised the merged pull request (#1065); nothing needs follow-up.",
+        item="Add cache warmup https://github.com/o/r/pull/1065",
+        run_id="c" * 32,
+    )
+    assert fields["agent_outcome"] == "Made a task: Add cache warmup"
+    ticket = factory_app.state.factory.tickets.get_ticket(
+        agent_project.id, fields["agent_ticket"]["id"]
+    )
+    assert ticket is not None
+    assert ticket.title == "Add cache warmup"
+    assert "merged" not in ticket.title
+
+
+def test_repeat_runs_of_one_item_join_its_one_task_whatever_thread_line_they_name(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    item = "Add cache warmup https://github.com/o/r/pull/1065"
+    first = _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "THREAD: https://github.com/o/r/pull/1065\nOUTCOME: Summarised it.",
+        item=item,
+        run_id="c" * 32,
+        check_run_id="e" * 32,
+    )
+    ticket_id = first["agent_ticket"]["id"]
+    # The automation fired again and the repeat's reply names the same PR another way.
+    repeat = _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "THREAD: o/r#1065\nOUTCOME: Still open.",
+        item=item,
+        run_id="d" * 32,
+        check_run_id="f" * 32,
+    )
+    assert repeat["agent_outcome"] == "Added to Add cache warmup"
+    assert repeat["agent_ticket"]["id"] == ticket_id
+    assert [
+        t.id for t in factory_app.state.factory.tickets.list_tickets(agent_project.id).items
+    ] == [ticket_id]
+
+
+def test_a_repeat_that_cannot_join_its_items_task_is_not_filed_again(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.factory import tickets as factory_tickets
+
+    item = "Add cache warmup https://github.com/o/r/pull/1065"
+    _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "OUTCOME: Summarised it.",
+        item=item,
+        run_id="c" * 32,
+    )
+
+    def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("comment refused")
+
+    monkeypatch.setattr(factory_tickets, "comment_on_ticket", refused)
+    repeat = _item_run(
+        db_uri,
+        factory_app,
+        agent_project,
+        "OUTCOME: Still open.",
+        item=item,
+        run_id="d" * 32,
+        check_run_id="f" * 32,
+    )
+    assert repeat["agent_outcome"] == ("Couldn't add to Add cache warmup; it has a task already.")
+    assert repeat["agent_ticket"] is None
+    assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 1
+
+
+@pytest.mark.parametrize(
+    ("listed", "outcome", "requesting"),
+    [
+        (
+            "MATCH: INC-1 db slow",
+            "Found 1 item; it runs on its own.",
+            True,
+        ),
+        (
+            "MATCH: INC-1 db slow\nMATCH: INC-2 cert expiring",
+            "Found 2 items; each runs on its own.",
+            True,
+        ),
+        (
+            "MATCH: INC-1 db slow",
+            "Found 1 item; it couldn't run on its own.",
+            False,
+        ),
+        (
+            "MATCH: INC-1 db slow\nMATCH: INC-2 cert expiring",
+            "Found 2 items; they couldn't run on their own.",
+            False,
+        ),
+    ],
+)
+def test_a_check_that_lists_items_says_how_many_and_whether_they_run(
+    db_uri: str,
+    factory_app: Any,
+    agent_project: Any,
+    listed: str,
+    outcome: str,
+    requesting: bool,
+) -> None:
+    requested: list[str] = []
+    # Without a requester this server can't start the items' runs, which the line says.
+    install_match_run_requester((lambda _task, key: requested.append(key)) if requesting else None)
+    try:
+        fields = _resolve(
+            db_uri,
+            factory_app,
+            agent_project,
+            listed,
+            task=_task(prompt=TRIGGER_PROMPT, session_mode="continue"),
+        )
+    finally:
+        install_match_run_requester(None)
+    assert fields["agent_outcome"] == outcome
+    assert fields["agent_ticket"] is None
+    assert bool(requested) == requesting
+
+
+def test_a_finding_titles_an_item_task_by_the_item_and_keeps_the_run_s_own_task_text() -> None:
     task_outcome = AgentOutcome(
-        line="Made a task: Renew", task_title="Renew", task_description="x"
+        line="Made a task: Renew", task_title="Renew", task_priority=2, task_description="x"
     )
-    assert finding_outcome(task_outcome, "item") is task_outcome
-    quick = finding_outcome(AgentOutcome(line="Replied once. No task"), "the item")
+    assert finding_outcome(task_outcome, "Renew the cert https://example.com/1") == AgentOutcome(
+        line="Made a task: Renew the cert",
+        task_title="Renew the cert",
+        task_description="Renew\n\nx",
+        task_priority=2,
+    )
+
+
+def test_a_finding_titles_a_quick_one_by_the_item_and_keeps_the_line_as_its_result() -> None:
+    quick = finding_outcome(
+        AgentOutcome(line="Replied once. No task"),
+        "Review request https://example.com/9 for the cache change.",
+    )
     assert quick == AgentOutcome(
-        line="Made a task: Replied once.",
-        task_title="Replied once.",
-        task_description="the item",
+        line="Made a task: Review request for the cache change",
+        task_title="Review request for the cache change",
+        task_description="Review request https://example.com/9 for the cache change.",
+        finished="Replied once.",
     )
+    # An item with no words of its own is titled by its link.
+    bare = finding_outcome(AgentOutcome(line="Replied once. No task"), "https://example.com/9")
+    assert bare.task_title == "https://example.com/9"
+
+
+@pytest.mark.parametrize(
+    ("item", "title"),
+    [
+        ("INC-1 db slow https://pd.example.com/incidents/1", "INC-1 db slow"),
+        ("<https://x.example.com/archives/C1/p2|the rollout thread>", "the rollout thread"),
+        ("PR (https://github.com/o/r/pull/9).", "PR"),
+        ("No link in this item", "No link in this item"),
+    ],
+)
+def test_an_item_title_is_its_own_words_without_the_link(item: str, title: str) -> None:
+    assert automations.item_title(item) == title
 
 
 class _RequestStore:
@@ -1255,6 +1482,21 @@ def _resolve(
 def _comments(factory: Any, project_id: str, ticket_id: str) -> list[str]:
     events = factory.tickets.list_events_of_kind(project_id, ticket_id, "comment").items
     return [event.payload["text"] for event in reversed(events)]
+
+
+def _done_stage_ids(project: Any) -> set[str]:
+    from omnigent.factory.stages import DONE, project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    stages = project_stages(factory_settings(project.config))
+    return {stage.id for stage in stages.end_stages if stage.outcome == DONE}
+
+
+def _initial_stage_id(project: Any) -> str:
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    return project_stages(factory_settings(project.config)).initial.id
 
 
 def test_a_repeat_of_a_thread_adds_to_its_open_task_until_the_task_closes(
@@ -1505,9 +1747,10 @@ def test_a_check_that_finds_one_item_runs_it_and_files_one_linked_row(
             project=agent_project,
         )
         fields = run_outcome_fields(store, factory, item_run, agent_project.id)
-        assert fields["agent_outcome"] == "Made a task: Restarted the db replica."
+        assert fields["agent_outcome"] == "Made a task: INC-1 db slow"
         ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
         assert ticket is not None
+        assert ticket.title == "INC-1 db slow"
         assert {"key": "source_link", "value": "https://pd.example.com/incidents/1"} in (
             ticket.labels
         )
@@ -2079,7 +2322,7 @@ def test_a_check_that_lists_an_item_an_earlier_run_finished_starts_only_the_new_
             task_store=tasks,
         )
         assert run_outcome_fields(store, factory, check, agent_project.id) == {
-            "agent_outcome": "Found 1 item; each runs on its own.",
+            "agent_outcome": "Found 1 item; it runs on its own.",
             "agent_ticket": None,
         }
         assert len(requested) == 1
