@@ -31,12 +31,12 @@ _FINISHED_RUN = ("succeeded", "failed", "skipped")
 _RUN_S = 300.0
 _POLL_S = 5.0
 
-#: Three parts a person would hand off, in one natural ask.
+#: One task in three parts, asked the way a person would hand it off.
 _ASK = (
-    "I have three small things for the notes folder, and I'd rather not sit on them: write "
-    "the word alpha to notes/one.txt, write beta to notes/two.txt, and write gamma to "
-    "notes/three.txt. Have your team take them on in the background, and keep me posted as "
-    "each one finishes."
+    "Please take this on as one background task with three parts, and have your team "
+    "split it up: write the word alpha to notes/one.txt, write beta to notes/two.txt, and "
+    "write gamma to notes/three.txt. File it as a single task, not three, and keep me "
+    "posted as the parts finish."
 )
 
 
@@ -72,13 +72,33 @@ def _receipts(agent: AgentStack, chat: str) -> list[dict[str, Any]]:
             or str(_field(item, "call_id")) not in call_ids
         ):
             continue
+        receipts.extend(_receipt_bodies(str(_field(item, "output") or "")))
+    return receipts
+
+
+def _receipt_bodies(output: str) -> list[dict[str, Any]]:
+    """The receipt dicts in a tool output.
+
+    An MCP tool's output is stored as the JSON of its content blocks
+    (``[{"type": "text", "text": "{...}"}]``); a native tool's is the receipt itself.
+    """
+    try:
+        body = json.loads(output)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(body, dict):
+        return [body]
+    found: list[dict[str, Any]] = []
+    for block in body if isinstance(body, list) else []:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
         try:
-            body = json.loads(str(_field(item, "output") or ""))
+            inner = json.loads(str(block.get("text") or ""))
         except json.JSONDecodeError:
             continue
-        if isinstance(body, dict):
-            receipts.append(body)
-    return receipts
+        if isinstance(inner, dict):
+            found.append(inner)
+    return found
 
 
 def _label_value(ticket: dict[str, Any], key: str) -> str | None:
@@ -179,7 +199,11 @@ def test_a_handed_off_task_checks_in_on_what_is_new_and_only_then(agent: AgentSt
     # The hand-off: the receipt names the check-in, and its schedule exists.
     receipts = _receipts(agent, chat)
     assert receipts, f"the chat recorded no task:\n{turn.text}\n{agent.stack.log_tail()}"
-    receipt = receipts[-1]
+    assert len(receipts) == 1, (
+        f"the ask should be filed as one task with parts, not {len(receipts)}: "
+        f"{[r.get('reference') for r in receipts]}"
+    )
+    receipt = receipts[0]
     ticket_id = str(receipt["id"])
     assert "check_in" in receipt, f"the hand-off made no check-in: {receipt}"
     check_in_id = str(receipt["check_in"]["id"])
