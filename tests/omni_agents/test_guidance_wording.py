@@ -290,10 +290,12 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     assert "Lead with the answer or the result" in text
     assert "Use the person's name when you know it" in text
     assert (
-        "never mention the board, tickets, stages, roles, the back office, your Lead, "
+        "never mention the board, tickets, stages, roles, helpers, the back office, your Lead, "
         "coordinators or workers, or how a hand-off is done"
     ) in text
-    assert '("I checked your tasks")' in text and "I checked your board" not in text
+    # The team's work reads as the agent's own, as the task's activity names it.
+    assert 'you and your team did as yours, in plain words ("I\'m opening your dashboard")' in text
+    assert "I checked your board" not in text
     # People see tasks by their titles; numbers are the board's.
     assert "Name a task by its title" in text
     assert "task numbers like T-4 are fine" not in text

@@ -199,13 +199,17 @@ export function FactoryTicketActivity({
   const [shownEntries, commentAt] = useMemo(() => {
     const folded = new Set<string>();
     const at = new Map<number, number>();
-    const progressPosts: number[] = [];
+    const hiddenPositions: number[] = [];
     for (const entry of entries) {
       // A task's progress already shows as its latest update and its sub-task count, and the
-      // board's own bookkeeping isn't news to the person reading an agent's task.
-      if (isTaskProgressPost(entry) || (boardAgent && isWatchBookkeeping(entry))) {
+      // board's own bookkeeping and the agent's notes to its team aren't for the person
+      // reading an agent's task.
+      if (
+        isTaskProgressPost(entry) ||
+        (boardAgent && (isWatchBookkeeping(entry) || isAgentNote(entry)))
+      ) {
         folded.add(entry.id);
-        progressPosts.push(entry.position);
+        hiddenPositions.push(entry.position);
       }
       const ask = askFor.get(entry.id);
       if (ask === undefined) continue;
@@ -223,8 +227,8 @@ export function FactoryTicketActivity({
       at.set(copy.position, entry.position);
     }
     const shown = entries.filter((entry) => !folded.has(entry.id));
-    // A link or the unread boundary at a hidden progress post lands on the entry after it.
-    for (const position of progressPosts) {
+    // A link or the unread boundary at a hidden entry lands on the entry after it.
+    for (const position of hiddenPositions) {
       const next = shown.find((entry) => entry.position > position);
       if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
     }
@@ -477,10 +481,7 @@ export function FactoryTicketActivity({
             />,
           ];
           if (Array.isArray(group)) {
-            if (isAgentNote(firstEvent) && boardAgent) {
-              // In a task's detail the agent's notes read as its other updates do, with no fold.
-              rows.push(...group.map((note) => renderEntry(note, undefined, `note:${note.id}`)));
-            } else if (isAgentNote(firstEvent)) {
+            if (isAgentNote(firstEvent)) {
               rows.push(
                 <AgentNotesFold
                   key={`group:${groupKey}`}

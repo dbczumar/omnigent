@@ -471,7 +471,7 @@ it("names each person once, leaving out rows that would only say you again", asy
   expect(within(again).getByText("Escalates to")).toBeVisible();
 });
 
-it("says the task in its activity, and shows the agent's notes without a fold", async () => {
+it("says the task in its activity, and leaves out the agent's notes to its team", async () => {
   server.events = [
     {
       id: "event-created",
@@ -483,17 +483,25 @@ it("says the task in its activity, and shows the agent's notes without a fold", 
       created_at: FILED_AT,
     },
     {
-      ...event(2, "Checked the retry queue."),
-      payload: { text: "Checked the retry queue.", audience: "agents" },
+      ...event(2, "Routed: created the KPI fixer role and filed T-2 under this task."),
+      payload: {
+        text: "Routed: created the KPI fixer role and filed T-2 under this task.",
+        audience: "agents",
+      },
     },
+    event(3, "Started on it: I'm opening your dashboard."),
   ];
-  server.ticket = { ...server.ticket, last_position: 2 };
+  server.ticket = { ...server.ticket, last_position: 3 };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
-  expect(await within(panel).findByText("Checked the retry queue.")).toBeVisible();
+  expect(
+    await within(panel).findByText("Started on it: I'm opening your dashboard."),
+  ).toBeVisible();
   expect(within(panel).getByText(/created the task/)).toBeVisible();
+  expect(panel).not.toHaveTextContent("Routed");
+  expect(panel).not.toHaveTextContent("KPI fixer role");
+  expect(panel).not.toHaveTextContent(/note for agents|agent note/);
   expect(panel).not.toHaveTextContent("filed the ticket");
-  expect(panel).not.toHaveTextContent(/agent note/);
 });
 
 it("puts each section's actions at the right of its header, as the panel's other sections do", async () => {
