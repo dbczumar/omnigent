@@ -151,6 +151,20 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
+def test_a_backlog_run_finds_its_rules_in_the_board_skill_it_loads() -> None:
+    """A run that keeps a board moving loads the board skill, not the one for taking on a
+    job, so the rules for acting on stale and unshipped tasks must be there."""
+    assert_lives_in(
+        "skill:omni-board",
+        "Keeping a backlog moving",
+        "starts with `ticket_summary`",
+        "Name each question once in one line",
+        "items to act on, not to count",
+        "reopen it to its open stage with a comment saying why",
+    )
+    assert "Keeping a backlog moving" not in skill_text("omni-standing-jobs")
+
+
 def test_guidance_answers_and_edits_from_the_board() -> None:
     assert_lives_in(
         "skill:omni-board",

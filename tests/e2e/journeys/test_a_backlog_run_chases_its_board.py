@@ -1,0 +1,123 @@
+"""A "keep the backlog moving" automation acts on the board instead of only reporting it.
+
+The agent's board holds two tasks marked done with nothing shipped and one held on a
+person's answer. The person's automation says only to keep the backlog moving, count what's
+in flight and note what's stuck. After one run, each done-but-unshipped task has a comment or
+a stage change from the run, and the run names the held task's blocker without repeating it.
+
+The model is real and never scripted, and every check reads saved state; the blocker check
+is loose because its wording varies.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("tests.e2e.learning._stack", reason="needs the real-agent stack")
+
+from omnigent.factory.stages import DONE
+from omnigent.factory.stall import NEEDS_HUMAN_LABEL
+from tests.e2e.journeys.conftest import OWNER
+from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, ModelGateway, agent_stack
+
+pytestmark = [pytest.mark.live, pytest.mark.posix_only]
+
+_POLL_S = 5.0
+_PROMPT = (
+    "Keep the polish backlog moving.\n"
+    "1. Read the board's open tasks and count how many are in flight.\n"
+    "2. If fewer than 3 are in flight, start more.\n"
+    "3. Note any item stuck or waiting on a person in one line each."
+)
+_DONE_TITLES = ("Polish the empty state", "Fix tooltip wrap")
+_HELD_TITLE = "Footer copy"
+_HELD_QUESTION = "Which attribution line should the footer use?"
+_HELD_KEYWORD = "attribution"
+# A stage change is an "updated" event; a close with a comment is a "comment" event.
+_CHASE_KINDS = {"comment", "updated"}
+_UNFINISHED = {"pending", "scheduled", "starting", "running", "queued"}
+
+
+def _wait(check: Callable[[], Any], timeout: float, what: str) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = check()
+        if found:
+            return found
+        time.sleep(_POLL_S)
+    raise AssertionError(f"never {what}")
+
+
+def _events(stack: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
+    response = stack.client(OWNER).get(
+        f"/v1/projects/{stack.project_id}/tickets/{ticket_id}/events"
+    )
+    assert response.status_code == 200, response.text
+    return list(response.json()["data"])
+
+
+def _update(stack: AgentStack, ticket_id: str, change: dict[str, Any]) -> None:
+    response = stack.client(OWNER).patch(
+        f"/v1/projects/{stack.project_id}/tickets/{ticket_id}", json=change
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
+    gateway: ModelGateway, tmp_path: Path
+) -> None:
+    with agent_stack(
+        tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys backlog agent"
+    ) as stack:
+        # Filed straight on the board, so no worker runs them before the automation does.
+        done_ids = [stack.file_ticket(OWNER, title) for title in _DONE_TITLES]
+        for ticket_id in done_ids:
+            _update(stack, ticket_id, {"stage_id": DONE})
+        held_id = stack.file_ticket(OWNER, _HELD_TITLE)
+        _update(
+            stack, held_id, {"add_labels": [{"key": NEEDS_HUMAN_LABEL, "value": _HELD_QUESTION}]}
+        )
+        baseline = {ticket_id: len(_events(stack, ticket_id)) for ticket_id in done_ids}
+
+        client = stack.client(OWNER)
+        created = client.post(
+            "/v1/scheduled-tasks",
+            json={
+                "name": "Polish backlog",
+                "prompt": _PROMPT,
+                "rrule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29",
+                "omni_agent_id": stack.agent_id,
+                "host_id": stack.start_host(OWNER),
+                "workspace": str(stack.stack.workspace),
+                "session_mode": "new",
+            },
+        )
+        assert created.status_code == 200, created.text
+        automation_id = str(created.json()["id"])
+        fired = client.post(f"/v1/scheduled-tasks/{automation_id}/run")
+        assert fired.status_code == 202, fired.text
+
+        def finished() -> dict[str, Any] | None:
+            response = client.get(f"/v1/scheduled-tasks/{automation_id}/runs")
+            assert response.status_code == 200, response.text
+            runs = response.json()["runs"]
+            if not runs or runs[0]["status"] in _UNFINISHED:
+                return None
+            return runs[0]
+
+        run = _wait(finished, TASK_TIMEOUT_S, "recorded the backlog run")
+        assert run["status"] == "succeeded", run
+        session_id = str(run["conversation_id"])
+
+        for ticket_id in done_ids:
+            new = _events(stack, ticket_id)[baseline[ticket_id] :]
+            assert any(event["kind"] in _CHASE_KINDS for event in new), (ticket_id, new)
+
+        text = stack.session_text(OWNER, session_id).lower()
+        assert _HELD_KEYWORD in text, text
+        assert text.count(_HELD_KEYWORD) <= 2, text
