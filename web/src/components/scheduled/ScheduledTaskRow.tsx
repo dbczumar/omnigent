@@ -53,9 +53,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { describeSchedule, formatNextRunAt } from "@/lib/scheduleText";
-import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
-import { isTriggerPrompt, triggerWatchSummary } from "./triggerTemplates";
+import { automationNextRun, automationScheduleSummary, runsOnMatches } from "./automationSummary";
 import { AutomationAgentSuffix } from "./automationAgents";
 import { automationOwnerName, isSharedWithViewer, OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 import { useOmnigentAnalytics } from "@/lib/analytics";
@@ -120,7 +118,7 @@ function ScheduledTaskRowContent({
   const navigate = useNavigate();
   const info = useServerInfo();
   const detailPageEnabled = isFeatureEnabled(info, "automations_v2");
-  const triggerMode = task.sessionMode === "continue" && isTriggerPrompt(task.prompt);
+  const triggerMode = runsOnMatches(task);
   const [menuOpen, setMenuOpen] = useState(false);
   const failureLabelId = useId();
   const failed = task.lastRunStatus === "failed";
@@ -131,15 +129,8 @@ function ScheduledTaskRowContent({
   // (active tasks only — a paused task has null nextRunAt). We only format the
   // delta from the server value against the ticking `now`; we never recompute
   // WHICH instant is next on the client.
-  // An event trigger runs on events; its rule is one the server keeps for older servers.
-  const scheduleSummary = useMemo(
-    () =>
-      task.triggerConfig
-        ? describeOmnigentEventTrigger(task.triggerConfig)
-        : describeSchedule(task.rrule, task.timezone),
-    [task.triggerConfig, task.rrule, task.timezone],
-  );
-  const nextRun = useMemo(() => formatNextRunAt(task.nextRunAt, now), [task.nextRunAt, now]);
+  const scheduleSummary = useMemo(() => automationScheduleSummary(task), [task]);
+  const nextRun = useMemo(() => automationNextRun(task, now), [task, now]);
 
   // Navigate to the task's detail page from the card BODY. The ⋯ menu (trigger
   // + portalled content) stops propagation so opening / using it never also
@@ -202,16 +193,13 @@ function ScheduledTaskRowContent({
               Shared by {automationOwnerName(task)} ·{" "}
             </span>
           )}
-          {triggerMode && !task.triggerConfig ? (
-            <span className={scheduleClass}>
-              {triggerWatchSummary(task.prompt) ?? "Runs when new items match"}
-            </span>
-          ) : (
-            <span className={scheduleClass} data-testid="task-schedule-summary">
-              {scheduleSummary}
-            </span>
-          )}
-          {!triggerMode && !task.triggerConfig && nextRun && (
+          <span
+            className={scheduleClass}
+            data-testid={triggerMode && !task.triggerConfig ? undefined : "task-schedule-summary"}
+          >
+            {scheduleSummary}
+          </span>
+          {nextRun && (
             <span className="min-w-0 shrink-[1000] truncate whitespace-pre">
               {" · "}
               <span data-testid="task-next-run">Next run {nextRun}</span>
