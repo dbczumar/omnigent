@@ -8,8 +8,10 @@ import { type GlobalTask, seedNewAgentTasks } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import { OMNI_AGENT_TASK_CHAT_LABEL } from "@/lib/omniAgentsApi";
 import {
+  focusNextAgentThread,
   getFocusedTask,
   openTask,
+  peekNextAgentThreadFocus,
   resetTaskFocusForTesting,
   showTaskDetail,
   useTaskDetailHostedByPanel,
@@ -22,7 +24,6 @@ vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
   TaskDetail: ({
-    projectId,
     ticketId,
     onBack,
     backLabel,
@@ -41,7 +42,9 @@ vi.mock("./TaskDetail", () => ({
       </button>
       <button
         type="button"
-        onClick={() => onOpenTask?.({ projectId, ticketId: "t-related", title: "Related task" })}
+        onClick={() =>
+          onOpenTask?.({ projectId: "other-board", ticketId: "t-related", title: "Related task" })
+        }
       >
         Open related
       </button>
@@ -1385,5 +1388,37 @@ describe("AgentTasksPanel over a chat about one task", () => {
     renderTaskChatDetail("t-other", closeToChat);
     await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
     expect(closeToChat).not.toHaveBeenCalled();
+  });
+});
+
+describe("AgentTasksPanel on an agent's new chat", () => {
+  const WAITING = { projectId: "p-agent", ticketId: "t-wait", number: 4, title: "Pick a color" };
+
+  it("shows the task the agent's first thread will open on", async () => {
+    focusNextAgentThread("p-agent", WAITING);
+    renderPanel(board, null);
+    expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-wait");
+  });
+
+  it("goes back to the list and drops the task from the first message", async () => {
+    focusNextAgentThread("p-agent", WAITING);
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByRole("button", { name: "Tasks" }));
+    expect(screen.queryByTestId("task-detail")).toBeNull();
+    expect(peekNextAgentThreadFocus("p-agent")).toBeNull();
+  });
+
+  it("opens a related task in the detail's place", async () => {
+    focusNextAgentThread("p-agent", WAITING);
+    renderPanel(board, null);
+    await userEvent.click(await screen.findByRole("button", { name: "Open related" }));
+    expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-related");
+    expect(peekNextAgentThreadFocus("p-agent")).toMatchObject({ ticketId: "t-related" });
+  });
+
+  it("lists the tasks when no task is waiting to open", async () => {
+    renderPanel(board, null);
+    expect(await screen.findByTestId("agent-tasks-panel")).toBeTruthy();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
   });
 });

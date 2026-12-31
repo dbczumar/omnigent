@@ -39,11 +39,14 @@ import {
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   backFromTaskDetail,
+  clearNextAgentThreadFocus,
+  focusNextAgentThread,
   hostTaskDetailInPanel,
   openTask as focusTask,
   openTaskFromTask,
   showTaskDetail,
   useFocusedTask,
+  useNextAgentThreadFocus,
   useTaskBackTarget,
   useTaskDetailShown,
 } from "@/store/taskFocus";
@@ -144,6 +147,10 @@ export function AgentTasksPanel({
   const detailShown = useTaskDetailShown(conversationId);
   const backTarget = useTaskBackTarget(conversationId);
   const taskChat = useTaskChatTask(conversationId);
+  // Before the viewer has a thread with the agent, the task that thread will open on is shown
+  // here, so opening the agent on a task waiting for them shows it without a chat.
+  const landingAgentId = useBoardAgent(projectId)?.id ?? null;
+  const pending = useNextAgentThreadFocus(conversationId ? null : landingAgentId);
   // The panel shows the detail itself while it is on screen, so the chat's tray dialog stands down.
   useEffect(
     () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
@@ -175,6 +182,22 @@ export function AgentTasksPanel({
           }}
           backLabel={backToChat ? "Chat" : backTarget?.title}
           onOpenTask={(task) => openTaskFromTask(conversationId, task)}
+        />
+      </div>
+    );
+  }
+  if (!conversationId && landingAgentId && pending) {
+    return (
+      <div
+        className="flex h-full min-h-0 flex-col overflow-hidden"
+        data-testid="agent-task-detail-panel"
+      >
+        <TaskDetail
+          key={`${pending.projectId}:${pending.ticketId}`}
+          projectId={pending.projectId}
+          ticketId={pending.ticketId}
+          onBack={() => clearNextAgentThreadFocus(landingAgentId)}
+          onOpenTask={(task) => focusNextAgentThread(landingAgentId, task)}
         />
       </div>
     );
