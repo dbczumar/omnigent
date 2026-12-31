@@ -478,7 +478,8 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
-        "what you never do, one rule per line",
+        "what you do and how, one rule per line",
+        "only when the person stated it, in their words",
     )
 
 

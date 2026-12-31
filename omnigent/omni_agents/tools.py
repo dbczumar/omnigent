@@ -431,7 +431,9 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting standing rules, drawn only from what the person asked or clearly "
-            "implied: what you do, how, and what you never do, one rule per line. Only on "
+            'implied: what you do and how, one rule per line. A limit, such as a "never" '
+            'or a "without my OK", only when the person stated it, in their words: the '
+            "app's own approval rules apply without being written here. Only on "
             "your first naming. They're saved as bullets under a heading, unless you give "
             f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
@@ -524,8 +526,10 @@ class AgentCreate(BaseModel):
         default="",
         max_length=16_000,
         description=(
-            "Its starting mandate: what it does, how, and what it never does. With "
-            "from_role, leave it empty to start from the role's instructions."
+            "Its starting mandate: what it does and how, from what the person asked. A "
+            "limit only when the person stated it, in their words: the app's own approval "
+            "rules apply without being written here. With from_role, leave it empty to start "
+            "from the role's instructions."
         ),
     )
     kind: str | None = Field(
