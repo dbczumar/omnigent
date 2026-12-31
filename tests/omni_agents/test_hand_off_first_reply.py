@@ -72,3 +72,12 @@ def test_follow_ups_write_no_line_between_the_acknowledgement_and_the_result() -
     assert "no line on its stage, who has it or where the change goes" in follow_up
     # A finished task's "it's done" waits for the final reply, not a line between calls.
     assert "say it's done in your final reply" in follow_up
+
+
+def test_a_recorded_follow_ups_reply_says_what_was_added_without_done() -> None:
+    # "Done, Corey." on a follow-up added to an open task read as finished work.
+    follow_up = flat(
+        skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    )
+    assert "one line saying what was added to the task" in follow_up
+    assert 'Don\'t open that line with "Done", which is only for finished work' in follow_up
