@@ -1446,6 +1446,7 @@ class OmniTaskTools:
                 store,
                 conversation.id,
                 recording_line(title, handed["name"] if handed else None),
+                hand_off=handed is not None,
             )
             if store is not None
             else None

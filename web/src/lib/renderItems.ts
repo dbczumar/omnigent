@@ -48,6 +48,7 @@ import {
   foldAnsweredCards,
   foldRecordingLines,
   foldRewrittenOutcomes,
+  placeHandOffCards,
   resolveStuckNotices,
   type TaskProgressCard,
   type TaskRecording,
@@ -321,6 +322,8 @@ export type Bubble =
       resolved?: string;
       /** Set on the item that marks a Waiting card answered, which shows on that card. */
       folded?: boolean;
+      /** A hand-off's New card: the id of its recording line, to show below its reply. */
+      handOffLine?: string;
     }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   /** A task a watch filed on the agent's board, as a line in the agent's chat. */
@@ -490,28 +493,30 @@ export function buildBubbles(
   // it, so this is null unless the session is running.
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
-    return markContinuedTurns(
-      foldAnsweredCards(
-        foldRewrittenOutcomes(
-          foldRecordingLines(
-            resolveStuckNotices(
-              hideAgentRunTrailers(
-                walkBubbles(
-                  blocks,
-                  activeResponse,
-                  interruptedResponses,
-                  0,
-                  [],
-                  new Map(),
-                  supersededRoutingChips(blocks),
-                  liveTurnId,
-                ).bubbles,
+    return placeHandOffCards(
+      markContinuedTurns(
+        foldAnsweredCards(
+          foldRewrittenOutcomes(
+            foldRecordingLines(
+              resolveStuckNotices(
+                hideAgentRunTrailers(
+                  walkBubbles(
+                    blocks,
+                    activeResponse,
+                    interruptedResponses,
+                    0,
+                    [],
+                    new Map(),
+                    supersededRoutingChips(blocks),
+                    liveTurnId,
+                  ).bubbles,
+                ),
               ),
             ),
           ),
         ),
+        activeResponse,
       ),
-      activeResponse,
     );
   }
 
@@ -522,7 +527,7 @@ export function buildBubbles(
     cache.interruptedResponseIds === interruptedResponseIds &&
     cache.liveTurnId === liveTurnId
   ) {
-    return cache.bubbles;
+    return shownBubbles(cache.bubbles);
   }
 
   // Only a change to a routing decision or its position can supersede a chip.
@@ -575,7 +580,7 @@ export function buildBubbles(
     cache.lastBubbleStart = rest.lastBubbleStart;
     cache.lastBubbleCount = rest.lastBubbleCount;
     cache.supersededChips = superseded;
-    return cache.bubbles;
+    return shownBubbles(cache.bubbles);
   }
 
   // Cache miss (session switch, history prepend, in-place edit) — full rebuild.
@@ -604,7 +609,20 @@ export function buildBubbles(
   cache.lastBubbleStart = full.lastBubbleStart;
   cache.lastBubbleCount = full.lastBubbleCount;
   cache.supersededChips = superseded;
-  return cache.bubbles;
+  return shownBubbles(cache.bubbles);
+}
+
+// The cache keeps bubbles in walk order, since its prefix is reused by position; each
+// cached array's shown order is kept beside it, so an unchanged call returns the same array.
+const shownOrder = new WeakMap<Bubble[], Bubble[]>();
+
+function shownBubbles(bubbles: Bubble[]): Bubble[] {
+  let shown = shownOrder.get(bubbles);
+  if (shown === undefined) {
+    shown = placeHandOffCards(bubbles);
+    shownOrder.set(bubbles, shown);
+  }
+  return shown;
 }
 
 /** Whether a user message was sent with an automation run's brief, which asks for a trailer. */
