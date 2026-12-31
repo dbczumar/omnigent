@@ -639,8 +639,9 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
     # The skill went unread on the app, so the create call itself carries the hold.
     assert_lives_in(
         "tool:sys_scheduled_task_create",
-        "when they didn't say who the people are or where replies show up, is created with "
-        "`state` `paused`; your reply then asks them, in one question,",
+        "when they didn't say who the people are or where their replies or submissions show "
+        "up, is created with `state` `paused` and none of its runs started; your reply then "
+        "asks them, in one question,",
     )
     # A held chase job also got a sweep of every source nobody asked for.
     assert_lives_in(

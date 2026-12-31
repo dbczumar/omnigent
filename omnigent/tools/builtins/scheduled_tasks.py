@@ -270,9 +270,9 @@ class SysScheduledTaskCreateTool(Tool):
             "host then, else the run is recorded as failed). The task fires "
             "automatically until paused or deleted. An automation that reaches out to people "
             "for the person, such as chasing timesheets, when they didn't say who the people are "
-            "or where replies show up, is created with `state` `paused`; your reply then asks "
-            "them, in one question, who, where replies show up, and whether messages go out in "
-            "their name."
+            "or where their replies or submissions show up, is created with `state` `paused` "
+            "and none of its runs started; your reply then asks them, in one question, who, "
+            "where replies or submissions show up, and whether messages go out in their name."
         )
 
     def get_schema(self) -> dict[str, Any]:
