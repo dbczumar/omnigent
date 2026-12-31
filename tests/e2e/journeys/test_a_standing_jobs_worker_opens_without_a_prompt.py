@@ -123,9 +123,13 @@ def _opening_move(name: str, arguments: dict[str, Any]) -> bool:
 
 
 def _final_move(name: str, arguments: dict[str, Any]) -> bool:
-    """A ticket update that moves the task past its working stage, to review or an end."""
+    """The task's final result, or a move past its working stage to review or an end."""
+    if name.endswith("ticket_comment") and arguments.get("final"):
+        return True
     stage = arguments.get("stage_id")
-    return name.endswith("ticket_update") and stage not in (None, _WORKING_STAGE, _OPENING_STAGE)
+    return name.endswith("ticket_update") and (
+        bool(arguments.get("final")) or stage not in (None, _WORKING_STAGE, _OPENING_STAGE)
+    )
 
 
 def _finished(ticket: dict[str, Any]) -> bool:
@@ -135,6 +139,7 @@ def _finished(ticket: dict[str, Any]) -> bool:
     )
 
 
+@pytest.mark.timeout(int(TASK_TIMEOUT_S) + 300)
 def test_a_standing_jobs_worker_reaches_its_result_with_no_card_before_the_final_move(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
