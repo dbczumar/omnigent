@@ -591,9 +591,9 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
 def test_replies_never_pass_on_the_machines_storage_rules() -> None:
     # The host's own storage rules reach an agent as instructions, and replies relayed
     # their checkout and restart caveats, which a person of the app can't act on.
-    assert "wake-up notices or other internals, or pass on the machine's storage rules." in (
-        flat(always_loaded())
-    )
-    assert "workers or hand-offs, or the machine's storage rules." in flat(
-        PERSON_FACING_UPDATES_GUIDANCE
-    )
+    # Every session working for an agent reads its rules, so the framing sits with them.
+    assert (
+        "The machine's own notes on its checkouts, worktrees or what a stop keeps are for "
+        "whoever runs it, not for your working folder, which the app runs: never tell people "
+        "about them or offer to move work because of them."
+    ) in mandate_block("Rules.", agent=True)
