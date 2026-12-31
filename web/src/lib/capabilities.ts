@@ -17,7 +17,7 @@
 
 import { ApiError, parseRetryAfterMs } from "./apiError";
 import { hostFetch } from "./host";
-import { isRetryableRequestError, queryRetryDelay } from "./queryRetry";
+import { isRetryableRequestError, queryRetryDelay, readDeadlineSignal } from "./queryRetry";
 import { isNetworkFailure, observeServerResponse } from "./serverRestart";
 import {
   effectiveQuickPickEnabled,
@@ -956,14 +956,22 @@ export async function fetchServerStartedAt(): Promise<number | null> {
   return startedAtSeconds(data.server_started_at);
 }
 
+/**
+ * Longest one `/v1/info` read may take. A boot read that hangs (a pod rolled
+ * mid-request) then fails and retries like any other; without a deadline the
+ * page stays on the stalled probe's fallback until it is reloaded.
+ */
+export const SERVER_INFO_READ_TIMEOUT_MS = 15_000;
+
 async function readServerInfo(failures: number): Promise<ServerInfo> {
   let failure: unknown;
+  const signal = readDeadlineSignal(undefined, SERVER_INFO_READ_TIMEOUT_MS);
   try {
     // Route through the host transport (`hostFetch`) so the embed hits the
     // proxied omnigent API; standalone `hostFetch` falls back to plain
     // `fetch("/v1/info")`, preserving the original behavior.
     const res = await observeServerResponse(() =>
-      hostFetch("/v1/info", undefined, { hostless: true }),
+      hostFetch("/v1/info", { signal }, { hostless: true }),
     );
     if (res.ok) {
       const data = (await res.json()) as Partial<ServerInfo>;
@@ -1139,7 +1147,9 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
     );
   } catch (error) {
     // Network failure or unreadable body; the check below decides whether to retry.
-    failure = error;
+    // A transport may reject a deadline abort with a plain AbortError, which reads
+    // as lasting; the deadline's own reason keeps it retryable.
+    failure = signal.aborted ? signal.reason : error;
   }
   serverInfoUpdatedAt = Date.now();
   // A failed refresh keeps the previous answer; only a boot without one retries.
