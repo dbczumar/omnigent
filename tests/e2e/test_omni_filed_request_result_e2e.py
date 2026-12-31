@@ -43,6 +43,7 @@ LONG_RESULT = (
     "is still read first; it averages 0.3 seconds and is left for now."
 )
 PR_URL = "https://github.com/example/omnigent/pull/123"
+PROGRESS = "I'm working on the startup explanation now."
 #: How long the requesting task may take to hear the specialist's result.
 REPORT_SECONDS = 60
 
@@ -144,6 +145,15 @@ def _finished_request(
                 labels=[{"key": "assignee", "value": f"identity:{role['id']}"}],
             )
         )["id"]
+        # Written while its sub-task is out, so it's no part of the result.
+        _tool(
+            served,
+            coordinator,
+            "ticket_comment",
+            ticket_id=filed["id"],
+            text=PROGRESS,
+            audience="human",
+        )
     worker = _bound(served, _worker(served, specialist, done_id, role["id"]))
     _tool(
         served,
@@ -219,4 +229,6 @@ def test_a_request_its_specialist_did_as_a_sub_task_reports_the_whole_result(
 ) -> None:
     # The sub-task's finish closes the request, whose own brief is only a clipped summary.
     report = _assert_one_report(_finished_request(server, placed=True, nested=True))
-    assert "left for now" in str(report["payload"]["text"]), report
+    text = str(report["payload"]["text"])
+    assert "left for now" in text, report
+    assert PROGRESS not in text, report
