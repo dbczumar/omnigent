@@ -644,6 +644,22 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
     )
 
 
+def test_named_work_asked_as_where_to_start_is_recorded_and_reminded() -> None:
+    # A first message named three pieces of work and asked "where do I start?"; the agent
+    # sent a plan ending "which should I start on?", with no task and no reminder.
+    assert_lives_in(f"tool:{TASK_TOOL_NAME}", 'even when the message ends "where do I start?"')
+    assert_lives_in(
+        f"tool:{TASK_TOOL_NAME}",
+        "set one for yourself in the same turn with `sys_scheduled_task_create`, once on its date",
+    )
+    assert_lives_in(f"tool:{TASK_TOOL_NAME}", "How-to advice on a goal of their own")
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "pieces of work they say they need that you can make or set up, even when they ask where "
+        "to start",
+    )
+
+
 def test_a_sweep_is_announced_with_its_real_sources_and_how_to_stop_it() -> None:
     # A step line guessed "email and calendar" before the check, and the sweep also read
     # Slack; the reply never said how to turn it off, or split that over several lines.

@@ -699,6 +699,7 @@ def agent_stack(
     instructions: str = "",
     mcp_services: Sequence[FakeMcpService] = (),
     system_files: Mapping[str, str] | None = None,
+    features: Sequence[str] = (),
 ) -> Iterator[AgentStack]:
     """Boot a server, create a throwaway agent owned by the first person, and yield it.
 
@@ -714,8 +715,12 @@ def agent_stack(
     :param system_files: Files the hosts' Claude Code and Codex see in place of the
         machine's own ``/etc/claude-code`` and ``/etc/codex``, by path under ``/etc``, such
         as ``{"claude-code/CLAUDE.md": ...}``. By default they see none.
+    :param features: Server features to turn on beyond the stack's own, such as
+        ``one_time_automations``.
     """
     env = _base_env(gateway)
+    if features:
+        env["OMNIGENT_FEATURES"] = ",".join([env["OMNIGENT_FEATURES"], *features])
     emails = list(people.values())
     owner = emails[0]
     try:

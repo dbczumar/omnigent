@@ -109,6 +109,6 @@ def test_a_one_off_review_given_to_a_specialist_sets_up_no_automation() -> None:
     )
     assert_lives_in(
         "tool:sys_scheduled_task_create",
-        "Create one only when a person, or your requester, asked for a schedule or a watch: a "
-        "one-off task is not that ask.",
+        "Create one only when a person, or your requester, asked for a schedule, a watch or a "
+        "reminder: a one-off task is not that ask.",
     )
