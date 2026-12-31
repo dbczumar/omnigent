@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { itemsToBlocks } from "./itemsToBlocks";
-import { buildBubbles } from "./renderItems";
+import { buildBubbles, createBubbleCache } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
   BUDGET_STOP_NOTICE_EVENT_TYPE,
@@ -903,5 +903,117 @@ describe("a task's recording line", () => {
         card: expect.objectContaining({ ticketId: "ticket_8" }),
       }),
     ]);
+  });
+
+  describe("for a hand-off", () => {
+    const HANDING = "Handing \u201cShip the export\u201d to Release desk\u2026";
+    const handing = { ...line, resource: { text: HANDING, hand_off: true } };
+    const question = {
+      id: "ask",
+      response_id: "resp_ask",
+      type: "message",
+      role: "user",
+      status: "completed",
+      content: [{ type: "input_text", text: "Ship the export with Release desk." }],
+    };
+    const next = { ...question, id: "next", response_id: "resp_next" };
+    // Every bubble that shows, in order, with the card named by its task.
+    const shown = (items: unknown[]) =>
+      buildBubbles(itemsToBlocks(items as ConversationItem[]), null)
+        .filter((bubble) => !("folded" in bubble && bubble.folded))
+        .map((bubble) =>
+          bubble.kind === "task_notice" && bubble.card
+            ? `card:${bubble.card.ticketId}`
+            : bubble.kind,
+        );
+
+    it("reads the line's mark", () => {
+      expect(readTaskNotice(handing)).toEqual({
+        text: HANDING,
+        recording: { id: "rec_1", handOff: true },
+      });
+    });
+
+    it("shows the New card below the reply that announces it, however late the card comes", () => {
+      expect(shown([question, handing, settled("ticket_9"), reply, newCard])).toEqual([
+        "user",
+        "assistant",
+        "card:ticket_9",
+      ]);
+      // Posted after the next message too: it stays where it was posted.
+      expect(shown([question, handing, settled("ticket_9"), reply, next, newCard])).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "card:ticket_9",
+      ]);
+    });
+
+    it("moves a New card posted before the reply to just below it", () => {
+      for (const items of [
+        [question, handing, newCard, settled("ticket_9"), reply, next],
+        [question, handing, settled("ticket_9"), newCard, reply, next],
+      ]) {
+        expect(shown(items)).toEqual(["user", "assistant", "card:ticket_9", "user"]);
+      }
+    });
+
+    it("shows the card where it was posted until the reply arrives", () => {
+      expect(shown([question, handing, newCard, settled("ticket_9")])).toEqual([
+        "user",
+        "card:ticket_9",
+      ]);
+    });
+
+    it("keeps the cards' order when two hand-offs come before one reply", () => {
+      const second = (item: Record<string, unknown>, id: string) => ({
+        ...item,
+        id: `${item.id}_2`,
+        resource_id: id,
+      });
+      const handing2 = second(handing, "rec_2");
+      const settled2 = {
+        ...second(settled("ticket_8"), "rec_2"),
+        resource: { ticket_id: "ticket_8" },
+      };
+      const card8 = {
+        ...newCard,
+        id: "card_8",
+        resource_id: "ticket_8",
+        resource: {
+          ...newCard.resource,
+          card: { ...newCard.resource.card, ticket_id: "ticket_8", number: 8 },
+        },
+      };
+      expect(
+        shown([question, handing, settled("ticket_9"), handing2, settled2, newCard, card8, reply]),
+      ).toEqual(["user", "assistant", "card:ticket_9", "card:ticket_8"]);
+    });
+
+    it("places the card the same way when the chat is built a block at a time", () => {
+      const items = [question, handing, newCard, settled("ticket_9"), reply, next];
+      const blocks = itemsToBlocks(items as ConversationItem[]);
+      const cache = createBubbleCache();
+      const order = (bubbles: ReturnType<typeof buildBubbles>) =>
+        bubbles
+          .filter((bubble) => !("folded" in bubble && bubble.folded))
+          .map((b) => ("itemId" in b ? b.itemId : b.kind));
+      let built = buildBubbles(blocks.slice(0, 1), null, cache);
+      for (let end = 2; end <= blocks.length; end++) {
+        built = buildBubbles(end < blocks.length ? blocks.slice(0, end) : blocks, null, cache);
+        expect(order(built)).toEqual(order(buildBubbles(blocks.slice(0, end), null)));
+      }
+      expect(shown(items)).toEqual(["user", "assistant", "card:ticket_9", "user"]);
+      // Unchanged input hands back the same array.
+      expect(buildBubbles(blocks, null, cache)).toBe(built);
+    });
+
+    it("leaves a kept task's card in its line's place, above the reply", () => {
+      expect(shown([question, line, settled("ticket_9"), reply, newCard])).toEqual([
+        "user",
+        "card:ticket_9",
+        "assistant",
+      ]);
+    });
   });
 });

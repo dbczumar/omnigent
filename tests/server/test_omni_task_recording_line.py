@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from omnigent.omni_agents import tools as omni_tools
+from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME
 from omnigent.omni_agents.notice import (
     RECORDING_NOTICE_EVENT_TYPE,
     RECORDING_SETTLED_EVENT_TYPE,
@@ -81,6 +82,37 @@ async def test_the_line_shows_before_filing_and_settles_with_the_task(
     assert _recording_items(db_uri, chat[ORCHESTRATION_SOURCE_HEADER])[1:] == [
         (RECORDING_SETTLED_EVENT_TYPE, line_id, {"ticket_id": receipt["id"]})
     ]
+
+
+async def test_a_hand_off_line_is_marked_so_its_card_shows_below_the_reply(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def sent(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(omni_tools.OmniTaskTools, "_send_hand_off", sent)
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, board, ALICE)
+        failed, deploys = await _call(
+            client, chat, AGENT_CREATE_TOOL_NAME, name="Deploys", description="Ships releases"
+        )
+        assert not failed, deploys
+        failed, receipt = await _call(
+            client, chat, omni_tools.TASK_TOOL_NAME, title="Ship 2.1", handed_to=deploys["id"]
+        )
+        assert not failed, receipt
+    finally:
+        for stop in unregister:
+            stop()
+
+    (event, _, line), *_ = _recording_items(db_uri, chat[ORCHESTRATION_SOURCE_HEADER])
+    assert event == RECORDING_NOTICE_EVENT_TYPE
+    assert line == {"text": "Handing \u201cShip 2.1\u201d to Deploys\u2026", "hand_off": True}
 
 
 async def test_a_record_that_files_nothing_settles_its_line_without_a_task(

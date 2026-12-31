@@ -259,18 +259,24 @@ def recording_line(title: str, via: str | None = None) -> str:
     return f"On it: recording \u201c{title}\u201d\u2026"
 
 
-def post_recording_notice(store: ConversationStore, chat_id: str, text: str) -> str | None:
+def post_recording_notice(
+    store: ConversationStore, chat_id: str, text: str, *, hand_off: bool = False
+) -> str | None:
     """Show *text* in *chat_id* at once; returns the line's id, or ``None`` if it wasn't saved.
 
     The model's reply waits on the whole record call, so without it the chat shows nothing
-    until filing ends. Best effort: the task is recorded either way.
+    until filing ends. A *hand_off* line is marked so the chat shows the task's New card
+    below the reply that announces the hand-off. Best effort: the task is recorded either way.
     """
     recording_id = uuid.uuid4().hex
+    resource: dict[str, Any] = {"text": text}
+    if hand_off:
+        resource["hand_off"] = True
     item_data: dict[str, Any] = {
         "event_type": RECORDING_NOTICE_EVENT_TYPE,
         "resource_id": recording_id,
         "resource_type": "task_recording",
-        "resource": {"text": text},
+        "resource": resource,
     }
     try:
         ids = _append_notice(store, chat_id, item_data)

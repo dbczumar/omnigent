@@ -35,6 +35,8 @@ export interface TaskRecording {
   settles?: true;
   /** On the settling item: the task the call filed, or null when it filed none. */
   ticketId?: string | null;
+  /** On a hand-off's line: its task's New card shows below the reply announcing it. */
+  handOff?: true;
 }
 
 /** The question a Waiting card shows: an open ask on the task or one of its sub-tasks. */
@@ -193,12 +195,12 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
     };
   }
   if (!NOTICE_EVENT_TYPES.includes(item.event_type)) return null;
-  const { text, outcome, detail, card, rewrites } = resource as Record<string, unknown>;
+  const { text, outcome, detail, card, rewrites, hand_off } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
   if (item.event_type === TASK_RECORDING_EVENT_TYPE) {
     if (!recordingId) return null;
-    notice.recording = { id: recordingId };
+    notice.recording = hand_off === true ? { id: recordingId, handOff: true } : { id: recordingId };
     return notice;
   }
   const progress = readTaskProgressCard(card);
@@ -397,18 +399,22 @@ interface RecordingNotice {
   card?: TaskProgressCard;
   folded?: boolean;
   recording?: TaskRecording;
+  handOffLine?: string;
 }
 
 /**
  * Show each recording line only until its record call ends. Its task's New card then
  * takes the line's place, wherever the card was posted; a call that filed nothing, or a
- * task with no New card, leaves the line folded away. Settling items never show. Run
- * before {@link foldAnsweredCards}, so later New cards update the one in the line's place.
- * Returns the same array when nothing changes; changed entries are copies.
+ * task with no New card, leaves the line folded away. A hand-off's card instead stays
+ * where it was posted, marked with its line for {@link placeHandOffCards}. Settling items
+ * never show. Run before {@link foldAnsweredCards}, so later New cards update the one in
+ * the line's place. Returns the same array when nothing changes; changed entries are
+ * copies.
  */
 export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[] {
   const lines = new Map<string, number>();
   const settledFor = new Map<string, number>();
+  const handOffs = new Set<number>();
   let out: T[] | null = null;
   const put = (index: number, entry: T) => {
     (out ??= entries.slice())[index] = entry;
@@ -419,7 +425,12 @@ export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[]
   };
   // It keeps the line's id, so the row doesn't remount where the line stood.
   const takeSlot = (at: number, index: number, card: T) => {
-    put(at, { ...card, itemId: (out ?? entries)[at]!.itemId, folded: false });
+    const line = (out ?? entries)[at]!.itemId;
+    if (handOffs.has(at) && line !== undefined) {
+      if (card.handOffLine !== line) put(index, { ...card, handOffLine: line });
+      return;
+    }
+    put(at, { ...card, itemId: line, folded: false });
     fold(index);
   };
   entries.forEach((entry, index) => {
@@ -427,6 +438,7 @@ export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[]
     const recording = entry.recording;
     if (recording && !recording.settles) {
       lines.set(recording.id, index);
+      if (recording.handOff) handOffs.add(index);
       return;
     }
     if (recording?.settles) {
@@ -457,6 +469,40 @@ export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[]
     if (isOpenNewCard(entry, card.ticketId)) takeSlot(at, index, entry);
   });
   return out ?? entries;
+}
+
+/**
+ * Show each hand-off's New card right below the reply that announces it: the turn's
+ * first reply after the hand-off's line. A card posted after that reply stays where it
+ * is, and so does one whose reply hasn't come yet. Cards for one reply keep their order.
+ * Moves entries, so it runs on the finished bubbles and its result is never reused as a
+ * cached prefix. Returns the same array when nothing moves.
+ */
+export function placeHandOffCards<T extends RecordingNotice>(entries: T[]): T[] {
+  const moves: { from: number; after: number }[] = [];
+  entries.forEach((entry, index) => {
+    const line = entry.handOffLine;
+    if (line === undefined || entry.folded) return;
+    let at = index - 1;
+    while (at >= 0 && entries[at]!.itemId !== line) at--;
+    if (at < 0) return;
+    for (let reply = at + 1; reply < entries.length; reply++) {
+      const kind = entries[reply]!.kind;
+      if (kind === "user") return;
+      if (kind !== "assistant") continue;
+      if (index < reply) moves.push({ from: index, after: reply });
+      return;
+    }
+  });
+  if (!moves.length) return entries;
+  const order = entries.map((_, index) => index);
+  const last = new Map<number, number>();
+  for (const { from, after } of moves) {
+    order.splice(order.indexOf(from), 1);
+    order.splice(order.indexOf(last.get(after) ?? after) + 1, 0, from);
+    last.set(after, from);
+  }
+  return order.map((index) => entries[index]!);
 }
 
 /**
