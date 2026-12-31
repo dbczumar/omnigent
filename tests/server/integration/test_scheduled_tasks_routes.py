@@ -12580,7 +12580,7 @@ async def test_the_shared_list_takes_a_fixed_number_of_reads_and_worker_hops(
     async def listed() -> tuple[int, int, int]:
         nonlocal hops
         hops = 0
-        with recorded_statements(db_uri) as statements:
+        with recorded_statements(db_uri, own_work_only=True) as statements:
             page = await auth_client.get(
                 "/v1/scheduled-tasks/shared", params={"limit": 50}, headers=_BOB
             )
