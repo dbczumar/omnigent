@@ -499,7 +499,7 @@ import {
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useProjectConfig, useProjects, useProjectNameResolution } from "@/hooks/useConversations";
 import { createProject as apiCreateProject, projectAfterCreateConflict } from "@/lib/projectsApi";
-import { ApiError } from "@/lib/apiError";
+import { ApiError, WRONG_REPLICA_CODE } from "@/lib/apiError";
 import type { SessionListWireItem } from "@/lib/sessionListCache";
 import { nextPushedSession } from "@/lib/sessionUpdatesSocket";
 import { CLIENT_CREATE_TOKEN_LABEL, newTempConversation } from "@/lib/tempConversationId";
@@ -1052,6 +1052,10 @@ export function sessionsSharingDirectory(
   );
 }
 
+/** A create the client resent while its host's tunnel moved, and that still missed. */
+export const WRONG_REPLICA_CREATE_MESSAGE =
+  "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.";
+
 /**
  * Best-effort human-readable message for a failed POST /v1/sessions.
  *
@@ -1091,6 +1095,14 @@ export async function describeCreateError(res: Response): Promise<string> {
       if (typeof b.message === "string") return b.message;
       const err = b.error;
       if (typeof err === "string") return err;
+      // A host tunnel that never settled; its routing detail means nothing to the person.
+      if (
+        err &&
+        typeof err === "object" &&
+        (err as Record<string, unknown>).code === WRONG_REPLICA_CODE
+      ) {
+        return WRONG_REPLICA_CREATE_MESSAGE;
+      }
       if (
         err &&
         typeof err === "object" &&
