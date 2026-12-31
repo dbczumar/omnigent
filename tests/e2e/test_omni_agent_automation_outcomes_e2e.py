@@ -286,10 +286,11 @@ def _check_finds_two_items(
     )
 
     _run_now(http_client, task_id)
+    # Each listed item gets a task titled by its own words, even one its run finished.
     expected = {
         "Found 2 items; each runs on its own.",
-        "Answered the question in the thread. No task",
-        "Made a task: Fix the flaky deploy",
+        "Made a task: INC-1 login question",
+        "Made a task: INC-2 flaky deploy",
     }
     runs: list[dict[str, Any]] = []
 
@@ -300,13 +301,14 @@ def _check_finds_two_items(
     poll_until(all_recorded, timeout_s=600, interval_s=2.0)
     by_outcome = {run["agent_outcome"]: run for run in runs if run.get("agent_outcome")}
     check = by_outcome["Found 2 items; each runs on its own."]
-    first = by_outcome["Answered the question in the thread. No task"]
-    second = by_outcome["Made a task: Fix the flaky deploy"]
+    first = by_outcome["Made a task: INC-1 login question"]
+    second = by_outcome["Made a task: INC-2 flaky deploy"]
     assert len({check["id"], first["id"], second["id"]}) == 3, runs
     assert {first["conversation_id"], second["conversation_id"]} == {check["conversation_id"]}
-    assert check["agent_ticket"] is None and first["agent_ticket"] is None, runs
-    assert second["agent_ticket"] is not None, second
-    assert second["agent_ticket"]["project_id"] == omni_agent_id, second
+    assert check["agent_ticket"] is None, runs
+    for item_run in (first, second):
+        assert item_run["agent_ticket"] is not None, item_run
+        assert item_run["agent_ticket"]["project_id"] == omni_agent_id, item_run
 
     # Each item's prompt names only its own item.
     item_prompts = [
@@ -320,7 +322,15 @@ def _check_finds_two_items(
     assert "INC-2" not in item_prompts[0], item_prompts[0]
     assert "INC-2 flaky deploy" in item_prompts[1], item_prompts[1]
     tickets = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))
-    assert [ticket["title"] for ticket in tickets["data"]] == ["Fix the flaky deploy"], tickets
+    assert sorted(ticket["title"] for ticket in tickets["data"]) == [
+        "INC-1 login question",
+        "INC-2 flaky deploy",
+    ], tickets
+    # The title the run asked for leads the item task's description.
+    tracked = _ok(
+        http_client.get(f"/v1/projects/{omni_agent_id}/tickets/{second['agent_ticket']['id']}")
+    )
+    assert (tracked.get("description") or "").startswith("Fix the flaky deploy"), tracked
 
 
 def _agent_setup(
