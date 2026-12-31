@@ -726,7 +726,18 @@ def _report_result(
     receiver's done line, so the comment wakes no one. A failure is logged: the close stands.
     """
     from omnigent.omni_agents.filed_reports import report_event_id, write_report
+    from omnigent.server.auth import LEVEL_READ
 
+    # The result is copied for good onto the chat's board, so only while its owner can
+    # still read the board it comes from.
+    try:
+        level = project_access(
+            factory, receiver_board.id, sender_project.user_id, project=receiver_board
+        ).level
+    except OmnigentError:
+        return
+    if not factory_enabled(receiver_board.config) or (level or 0) < LEVEL_READ:
+        return
     stage = project_stages(factory_settings(receiver_board.config)).get(receiver.stage_id)
     cancelled = stage is not None and stage.outcome == CANCELLED
     agent = _value(sender, HANDED_OFF_LABEL) or receiver_board.name
