@@ -510,3 +510,39 @@ describe("taskGrouping", () => {
     expect(isOverdue(task("d", { target_date: "2027-01-01", state: "done" }), today)).toBe(false);
   });
 });
+
+describe("the Source filter", () => {
+  const sourceOf = (kind: string, name: string, who: string | null = null) => ({
+    kind,
+    name,
+    where: null,
+    who,
+    when: null,
+    url: null,
+    quote: null,
+    automation: null,
+  });
+
+  it("offers the kind an older task's via label names, and filters by it", () => {
+    const viaOnly = task("via", {
+      labels: [{ key: "source", value: "via PagerDuty · Triage incidents" }],
+    });
+    const slack = task("slack", { source: sourceOf("slack", "Slack") });
+    const none = task("none");
+    const tasks = [viaOnly, slack, none];
+    const options = filterOptions(tasks, { doneOpen: false }).source;
+    expect(options).toEqual([
+      { value: "pagerduty", label: "PagerDuty", count: 1 },
+      { value: "slack", label: "Slack", count: 1 },
+    ]);
+    expect(
+      applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, source: ["pagerduty"] }).map((t) => t.id),
+    ).toEqual(["via"]);
+  });
+
+  it("names a request another board copied Someone, never A person", () => {
+    const copied = task("copied", { source: sourceOf("person", "Someone") });
+    const options = filterOptions([copied], { doneOpen: false }).source;
+    expect(options).toEqual([{ value: "person", label: "Someone", count: 1 }]);
+  });
+});
