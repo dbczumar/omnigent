@@ -68,19 +68,18 @@ def _relay_handler(upstream: str, key: str) -> type[BaseHTTPRequestHandler]:
                 if name.lower() not in _HOP_HEADERS
             }
             sent = [name for name in headers if name.lower() in _AUTH_HEADERS]
+            if not sent or any(PLACEHOLDER_KEY not in headers[name] for name in sent):
+                # Only the stack's own processes hold the placeholder; anything else on
+                # this machine that finds the port gets nothing signed.
+                self.send_error(401, "relay: unknown key")
+                return
             for name in sent:
-                value = headers[name]
-                if PLACEHOLDER_KEY not in value:
-                    # Only the stack's own processes hold the placeholder.
-                    self.send_error(401, "relay: unknown key")
-                    return
-                headers[name] = value.replace(PLACEHOLDER_KEY, key)
-            if not sent:
-                headers["Authorization"] = f"Bearer {key}"
+                headers[name] = headers[name].replace(PLACEHOLDER_KEY, key)
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
             request = client.build_request(self.command, self.path, headers=headers, content=body)
-            with client.send(request, stream=True) as response:
+            response = client.send(request, stream=True)
+            try:
                 self.send_response(response.status_code)
                 for name, value in response.headers.multi_items():
                     if name.lower() not in _HOP_HEADERS:
@@ -93,6 +92,8 @@ def _relay_handler(upstream: str, key: str) -> type[BaseHTTPRequestHandler]:
                         self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                         self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
+            finally:
+                response.close()
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _forward
 
@@ -124,9 +125,14 @@ def files_holding_key(relay: str, root: Path) -> list[Path]:
 
 @contextmanager
 def key_relay(workspace_host: str, key: str) -> Iterator[str]:
-    """Run the relay to *workspace_host* and yield its ``http://127.0.0.1:port`` base."""
+    """Run the relay to *workspace_host* and yield its ``http://127.0.0.1:port`` base.
+
+    A bare host or ``https://`` URL is reached over HTTPS; an ``http://`` URL (a local
+    stand-in in tests) is reached as given.
+    """
     parsed = urlparse(workspace_host)
-    upstream = f"https://{parsed.netloc or parsed.path}".rstrip("/")
+    scheme = "http" if parsed.scheme == "http" else "https"
+    upstream = f"{scheme}://{parsed.netloc or parsed.path}".rstrip("/")
     server = ThreadingHTTPServer(("127.0.0.1", 0), _relay_handler(upstream, key))
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, name="key-relay", daemon=True)
