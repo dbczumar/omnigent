@@ -68,17 +68,32 @@ def _wake(items: list[dict[str, Any]]) -> int | None:
     return None
 
 
-def _settled(agent: AgentStack, chat: str) -> bool:
-    """Whether the chat has sat idle across two reads, so its agent's turn is over."""
-    for _ in range(2):
-        snapshot = agent.client(OWNER).get(
-            f"/v1/sessions/{chat}", params={"include_items": "false"}
-        )
-        snapshot.raise_for_status()
-        if snapshot.json().get("status") != "idle":
-            return False
-        time.sleep(_POLL_S)
-    return True
+def _status(agent: AgentStack, chat: str) -> str:
+    snapshot = agent.client(OWNER).get(f"/v1/sessions/{chat}", params={"include_items": "false"})
+    snapshot.raise_for_status()
+    return str(snapshot.json().get("status"))
+
+
+def _wait_wake_turn(agent: AgentStack, chat: str, woke: int) -> None:
+    """Wait until the chat's agent has taken the turn the wake at *woke* started.
+
+    The wake is stored as it's delivered, while the chat may still read idle, so the turn
+    counts as taken only once the chat has run (or written past the wake) and gone idle.
+    """
+    deadline = time.monotonic() + _WAIT_S
+    ran = False
+    while time.monotonic() < deadline:
+        status = _status(agent, chat)
+        ran = ran or status in ("running", "waiting")
+        if not ran:
+            ran = any(
+                item.get("type") == "message" and _data(item).get("role") == "assistant"
+                for item in _items(agent, chat)[woke + 1 :]
+            )
+        if ran and status == "idle":
+            return
+        time.sleep(1.0)
+    raise AssertionError(f"the chat's agent never took its turn\n{agent.stack.log_tail()}")
 
 
 def _labels(ticket: dict[str, Any]) -> dict[str, str]:
@@ -101,7 +116,7 @@ def _hand_off_task(agent: AgentStack, chat: str) -> dict[str, Any] | None:
 
 def _until(read: Any, what: str, agent: AgentStack) -> Any:
     deadline = time.monotonic() + _WAIT_S
-    while (found := read()) in (None, [], False):
+    while (found := read()) is None or found == [] or found is False:
         if time.monotonic() > deadline:
             raise AssertionError(f"{what}\n{agent.stack.log_tail()}")
         time.sleep(_POLL_S)
@@ -145,7 +160,7 @@ def test_a_change_of_plan_shows_one_card_and_no_reply_repeating_it(agent: AgentS
 
     _until(lambda: _rerouted(_items(agent, chat)), "no change-of-plan card in the chat", agent)
     woke = _until(lambda: _wake(_items(agent, chat)), "the chat's agent was never told", agent)
-    _until(lambda: _settled(agent, chat), "the chat's agent never finished its turn", agent)
+    _wait_wake_turn(agent, chat, woke)
 
     items = _items(agent, chat)
     cards = _rerouted(items)

@@ -1933,6 +1933,7 @@ def _doer_wake(
 ) -> TurnDeliveryRequest:
     """The turn that tells the chat's agent the *line* it was just shown, as a fact."""
     from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+    from omnigent.factory.instructions import fenced_data
     from omnigent.omni_agents.failure_watch import watch_notice_header
     from omnigent.planes.api import TurnDeliveryRequest
     from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -1940,10 +1941,11 @@ def _doer_wake(
 
     text = (
         f"{watch_notice_header('Change of plan')}\n"
-        f'The chat now shows the person: "{line}" That is who does the work now. Don\'t '
-        "hand it off or record it again, and don't repeat or acknowledge the line: the "
-        "person already sees it, and it corrects anything you said about who does the work. "
-        "End your turn without writing anything."
+        "The chat now shows the person the card below. It names who does the work now. "
+        "Don't hand it off or record it again, and don't repeat or acknowledge the card: "
+        "the person already sees it, and it corrects anything you said about who does the "
+        "work. End your turn without writing anything.\n\n"
+        f"{fenced_data('CHANGE_OF_PLAN', 'Card text', line)}"
     )
     return TurnDeliveryRequest(
         workspace_id=workspace_id,

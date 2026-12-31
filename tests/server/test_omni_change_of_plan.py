@@ -147,7 +147,8 @@ async def test_a_taken_over_task_routed_to_a_new_agent_tells_the_chat_once(
         assert woken == chat_id
         assert request.text.startswith("[System: Change of plan]\n")
         assert line["text"] in request.text and "Don't hand it off" in request.text
-        assert "don't repeat or acknowledge the line" in request.text
+        assert "don't repeat or acknowledge the card" in request.text
+        assert "<<<CHANGE_OF_PLAN" in request.text
 
         # Heard again, from either ticket, nothing more is said.
         await briefs.heard(omni_id, sent["id"])
