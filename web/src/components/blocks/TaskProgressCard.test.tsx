@@ -238,6 +238,30 @@ describe("TaskProgressCard", () => {
     );
   });
 
+  it("gives a long title its own row on a phone, with status and time on the row below", () => {
+    const title = "Ship the export for every workspace and tell each owner when theirs is ready";
+    renderCard({ ...NEW, title, postedAt: Math.floor(Date.now() / 1000) });
+    const header = screen.getByText(title).closest("button")!.parentElement!.parentElement!;
+    const titleCell = header.children[1];
+    const meta = screen.getByTestId("task-progress-meta");
+    // Phone: the row wraps, the title fills the first line beside its icon, and the status and
+    // time take a full-width line below it; only screen readers keep the leading "·".
+    expect(header.className).toContain("max-md:flex-wrap");
+    expect(titleCell.className).toContain("max-md:flex-1");
+    expect(titleCell.className).toContain("max-md:basis-0");
+    expect(meta.parentElement).toBe(header);
+    expect(meta.className).toContain("max-md:basis-full");
+    expect(meta.className).toContain("max-md:pl-5");
+    const status = screen.getByTestId("task-progress-status");
+    expect(status.firstElementChild?.textContent).toBe("· ");
+    expect(status.firstElementChild?.className).toBe("max-md:sr-only");
+    expect(Array.from(meta.children)).toEqual([status, screen.getByTestId("task-progress-time")]);
+    // Desktop: no wrapping, and the status and time sit in the header's own row as before.
+    expect(header.className).not.toMatch(/(^|\s)flex-wrap/);
+    expect(meta.className).toContain("md:contents");
+    expect(screen.getByTestId("task-progress-time").className).toContain("ml-auto");
+  });
+
   it("marks a Done card and its finished parts with the green Done check", () => {
     const { container } = renderCard(DONE);
     // The header's check is hidden: the status after the title already says Done.
