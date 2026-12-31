@@ -1545,6 +1545,8 @@ export interface ChatActions {
   releaseHostHeldMessages: (conversationId: string) => void;
   /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
   failHostHeldMessages: (conversationId: string, reason: string) => void;
+  /** Move *from*'s host-held sends to *to*, released there, for a chat replaced by another. */
+  moveHostHeldMessages: (from: string, to: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -3064,6 +3066,20 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
       ],
     }));
+  },
+
+  moveHostHeldMessages: (from, to) => {
+    if (from === to) return;
+    setActive((s) => {
+      if (!waitsForHost(s.queuedMessages, from)) return {};
+      return {
+        queuedMessages: s.queuedMessages.map((m) =>
+          m.conversationId === from && m.waitingForHost
+            ? { ...m, conversationId: to, waitingForHost: false }
+            : m,
+        ),
+      };
+    });
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {
