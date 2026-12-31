@@ -28,6 +28,7 @@ pytest.importorskip("tests.e2e.learning._stack", reason="needs the real-agent st
 
 from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME
 from omnigent.omni_agents.sweep import SWEEP_PROMPT, SWEEP_RRULE
+from omnigent.planes.project_records import BACK_OFFICE_IDENTITY_UUID
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._fake_mcp import FakeMcpRule, FakeMcpService
 from tests.e2e.learning._stack import (
@@ -226,14 +227,20 @@ def _chat_agent_id(stack: AgentStack) -> str:
     return str(response.json()["agent_id"])
 
 
-def _wait(check: Callable[[], Any], timeout: float, what: str) -> Any:
+def _wait(
+    check: Callable[[], Any],
+    timeout: float,
+    what: str,
+    dump: Callable[[], str] = lambda: "",
+) -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         found = check()
         if found:
             return found
         time.sleep(_POLL_S)
-    raise AssertionError(f"never {what}")
+    # Dumped at the timeout, so it shows what the worker did while it was waited on.
+    raise AssertionError(f"never {what}\n{dump()}")
 
 
 def _make_sweep(stack: AgentStack, services: list[str]) -> str:
@@ -323,6 +330,26 @@ def _asks_to_review(text: str) -> list[str]:
     return [s for s in sentences if _ASKS_TO_REVIEW.search(s) and not _ABOUT_THE_DRAFT.search(s)]
 
 
+def _back_office(stack: AgentStack) -> list[str]:
+    """The back office's live session, if it has one."""
+    response = stack.client(OWNER).get(
+        f"/v1/projects/{stack.project_id}/identities/{BACK_OFFICE_IDENTITY_UUID}"
+    )
+    session = response.json().get("active_session_id") if response.status_code == 200 else None
+    return [str(session)] if session else []
+
+
+def _session_work(stack: AgentStack, session_id: str) -> dict[str, Any]:
+    """What a session did: its status, the tools it called, and how its reply ends."""
+    info = stack.client(OWNER).get(f"/v1/sessions/{session_id}")
+    body = info.json() if info.status_code == 200 else {}
+    return {
+        "status": body.get("status"),
+        "calls": [str(call.get("name")) for call in stack.tool_calls(OWNER, session_id)][-40:],
+        "reply_tail": stack.session_text(OWNER, session_id)[-1500:],
+    }
+
+
 def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
     ticket = stack.ticket(OWNER, ticket_id)
     return json.dumps(
@@ -334,6 +361,10 @@ def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
             },
             "description": str(ticket.get("description") or "")[:600],
             "sessions": stack.task_session_links(OWNER, ticket_id),
+            "session_work": {
+                session_id: _session_work(stack, session_id)
+                for session_id in [*stack.task_sessions(OWNER, ticket_id), *_back_office(stack)]
+            },
             "events": [
                 {
                     "kind": e.get("kind"),
@@ -397,7 +428,8 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
     updates = _wait(
         lambda: _agent_updates(stack, ticket_id),
         TASK_TIMEOUT_S,
-        f"wrote an update on the review task\n{_dump(stack, ticket_id, first)}",
+        "wrote an update on the review task",
+        lambda: _dump(stack, ticket_id, first),
     )
     print(f"[journey] first update: {updates[0][:600]!r}", flush=True)
     assert not _asks_to_review(updates[0]), (
