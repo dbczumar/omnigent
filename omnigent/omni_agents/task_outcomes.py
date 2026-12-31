@@ -398,6 +398,33 @@ def delivered_text(
     return "; ".join(parts)
 
 
+def task_chat_or(factory: FactoryRuntime, project: Project, ticket_id: str, chat_id: str) -> str:
+    """The chat about *ticket_id* of whoever owns *chat_id* once they've opened it, else *chat_id*.
+
+    A task's lines go where its person talks with the agent about it.
+    """
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+    from omnigent.server.routes._auth_helpers import get_session_owner_id
+
+    store = factory.conversation_store
+    agent = OmniAgent.from_project(project)
+    if store is None or agent is None:
+        return chat_id
+    permissions = (
+        getattr(factory, "permission_store", None)
+        if getattr(factory, "authenticated", False)
+        else None
+    )
+    try:
+        owner = get_session_owner_id(chat_id, permissions) if permissions is not None else None
+        if permissions is not None and owner is None:
+            return chat_id
+        return OmniAgentThreads(store, permissions).task_chat(owner, agent, ticket_id) or chat_id
+    except Exception:
+        _logger.warning("Couldn't look up the chat about task %s", ticket_id, exc_info=True)
+        return chat_id
+
+
 def _chat_for(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, direct_only: bool
 ) -> tuple[str, str | None] | None:
@@ -411,7 +438,7 @@ def _chat_for(
         chat_id = _label(current, HAND_OFF_CHAT_LABEL)
         if chat_id:
             part_of = None if current.id == ticket.id else f"T-{current.number}"
-            return chat_id, part_of
+            return task_chat_or(factory, project, current.id, chat_id), part_of
         if direct_only:
             return None
         family = factory.tickets.get_family(project.id, current.id)
@@ -436,7 +463,7 @@ def _filed_chat(
     if family is not None and family.parent is not None:
         return None
     chat_id = creating_thread(factory, project, ticket)
-    return (chat_id, None) if chat_id else None
+    return (task_chat_or(factory, project, ticket.id, chat_id), None) if chat_id else None
 
 
 def outcome_chat(

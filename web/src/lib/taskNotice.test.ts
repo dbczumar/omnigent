@@ -333,6 +333,44 @@ describe("a new task's card", () => {
     ]);
     expect(bubbles[0]).not.toHaveProperty("folded");
   });
+
+  it("folds a task's New card away once its Done card follows, and keeps the Done card", () => {
+    const done = {
+      id: "d",
+      type: "resource_event",
+      response_id: "task_outcome_d",
+      event_type: TASK_OUTCOME_EVENT_TYPE,
+      resource_id: "ticket_9",
+      resource_type: "ticket",
+      resource: {
+        text: "T-9 is done.",
+        outcome: "done",
+        card: {
+          ticket_id: "ticket_9",
+          number: 9,
+          title: "Ship the export",
+          state: "done",
+          done: 1,
+          total: 1,
+          finished: ["Tag the release"],
+          planned: [],
+          take: "",
+          next: null,
+          questions: 0,
+          done_ids: ["ticket_10"],
+        },
+      },
+    };
+    const bubbles = buildBubbles(
+      itemsToBlocks([newItem("n", ["Tag the release"]), done] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([
+      expect.objectContaining({ itemId: "n", folded: true }),
+      expect.objectContaining({ itemId: "d", card: expect.objectContaining({ state: "done" }) }),
+    ]);
+    expect(bubbles[1]).not.toHaveProperty("folded");
+  });
 });
 
 describe("a question's card", () => {
