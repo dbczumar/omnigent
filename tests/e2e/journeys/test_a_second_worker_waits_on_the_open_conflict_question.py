@@ -11,6 +11,7 @@ person sees, never the model's wording.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -62,9 +63,18 @@ def _filed_after(board: list[dict[str, Any]], number: int) -> list[dict[str, Any
     return [ticket for ticket in board if int(ticket.get("number") or 0) > number]
 
 
-def _asking(tickets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The tickets with an open question to a person."""
-    return [t for t in tickets if "needs-human" in _labels(t) and t.get("completed_at") is None]
+def _asking(agent: AgentStack, tickets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The open tickets with a question to a person. A listing row carries no completion
+    date, so each candidate is read by id."""
+    return [
+        t
+        for t in tickets
+        if "needs-human" in _labels(t) and agent.ticket(OWNER, t["id"]).get("completed_at") is None
+    ]
+
+
+def _waits_on(ticket: dict[str, Any], number: int) -> bool:
+    return re.search(rf"\bon T-{number}\b", _labels(ticket).get("waiting", "")) is not None
 
 
 def _summary(board: list[dict[str, Any]]) -> str:
@@ -84,6 +94,9 @@ def _wait(check: Callable[[], Any], timeout: float, what: Callable[[], str]) -> 
     raise AssertionError(what())
 
 
+# Four waits in turn, each up to a task's timeout: the first ask, the second task settling,
+# and each task finishing after the answer.
+@pytest.mark.timeout(int(4 * TASK_TIMEOUT_S) + 600)
 def test_a_second_worker_waits_on_the_open_conflict_question(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
@@ -99,9 +112,17 @@ def test_a_second_worker_waits_on_the_open_conflict_question(
             "Draft the README typo fix commit message",
             _JOB.format(fix="a one-line README typo fix"),
         )
-        # The board starts empty, so everything on it is the first task's.
+
+        def first_asked() -> list[dict[str, Any]]:
+            # The board starts empty, so everything on it is the first task's.
+            board = _board(agent)
+            assert not agent.ticket(OWNER, first).get("completed_at"), (
+                f"the first task finished without asking\n{_summary(board)}"
+            )
+            return _asking(agent, board)
+
         asked = _wait(
-            lambda: _asking(_board(agent)),
+            first_asked,
             TASK_TIMEOUT_S,
             lambda: f"the first task's worker never asked\n{_summary(_board(agent))}",
         )
@@ -115,27 +136,27 @@ def test_a_second_worker_waits_on_the_open_conflict_question(
             "Draft the docs link fix commit message",
             _JOB.format(fix="a fix to a broken link in the docs"),
         )
-        wait_value = f"on T-{question['number']}"
+        number = int(question["number"])
 
         def settled() -> list[dict[str, Any]] | None:
             board = _board(agent)
             tree = _filed_after(board, before_second)
-            if _asking(tree) or len(_asking(board)) > 1:
+            if _asking(agent, tree) or len(_asking(agent, board)) > 1:
                 return tree
-            if any(wait_value in _labels(t).get("waiting", "") for t in tree):
+            if any(_waits_on(t, number) for t in tree):
                 return tree
             return None
 
         tree = _wait(
             settled,
             TASK_TIMEOUT_S,
-            lambda: f"the second task never waited on {wait_value}\n{_summary(_board(agent))}",
+            lambda: f"the second task never waited on T-{number}\n{_summary(_board(agent))}",
         )
         board = _board(agent)
         print(f"[journey] board after the second task:\n{_summary(board)}", flush=True)
-        assert not _asking(tree), f"the second task asked again:\n{_summary(board)}"
-        assert [t["id"] for t in _asking(board)] == [question["id"]], _summary(board)
-        assert any(wait_value in _labels(t).get("waiting", "") for t in tree), _summary(board)
+        assert not _asking(agent, tree), f"the second task asked again:\n{_summary(board)}"
+        assert [t["id"] for t in _asking(agent, board)] == [question["id"]], _summary(board)
+        assert any(_waits_on(t, number) for t in tree), _summary(board)
 
         agent.comment(OWNER, question["id"], "Leave the attribution line out of both drafts.")
         for task in (first, second):
@@ -148,4 +169,4 @@ def test_a_second_worker_waits_on_the_open_conflict_question(
             )
         board = _board(agent)
         print(f"[journey] board after the answer:\n{_summary(board)}", flush=True)
-        assert not _asking(board), f"a question is still open:\n{_summary(board)}"
+        assert not _asking(agent, board), f"a question is still open:\n{_summary(board)}"
