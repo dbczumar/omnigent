@@ -4,7 +4,6 @@ import {
   HarnessPickerConfigPage,
   HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
-import * as DropdownMenuPrimitive from "radix-ui/dropdown-menu";
 import { PickerSectionHeader } from "@/components/composer/HarnessMenuRow";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -65,7 +64,12 @@ import {
 } from "@/lib/composerCapabilities";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useSessionField } from "@/components/composer/sessionPickerInputs";
-import { cn } from "@/lib/utils";
+import {
+  HarnessFlyoutRow,
+  ModelMenuBody,
+  modelMenuContentClassName,
+  nestEffortsUnderModels,
+} from "@/components/composer/ModelEffortMenu";
 
 /** The conversation a picker targets: *sessionId*, else whichever is active now. */
 function useTargetConversationId(sessionId: string | undefined): string | null {
@@ -506,53 +510,33 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     showEffort && availableEfforts.length > 0
       ? buildEffortSection(availableEfforts, shownEffort, routingOn, selectEffort)
       : undefined;
-  // Desktop menu: models first, each opening its own Effort flyout to the right.
-  const nestedModelCandidate: ComposerConfigSection | undefined =
+  // Desktop menu: models first, each opening its own Effort flyout to the right. Only when
+  // the current model's row carries the flyout; otherwise (no catalog, a current model
+  // outside it, or none known) the Effort section stays top-level.
+  const nestedModelSection =
     !isMobile && modelSection && effortSection
-      ? {
-          ...modelSection,
-          choices: modelSection.choices.map((choice) => {
-            if (!choice.onSelect || choice.key === composerFusionOption?.id) return choice;
+      ? nestEffortsUnderModels({
+          models: modelSection,
+          effortsFor: (choice) => {
+            if (choice.key === composerFusionOption?.id) return undefined;
             const modelId = modelValueForKey(choice.key);
             const levels =
               modelPickerKind === "codex"
                 ? codexEffortLevelsForModel(codexModelOptions, modelId)
                 : availableEfforts;
-            if (levels.length === 0) return choice;
-            const efforts = buildEffortSection(
+            if (levels.length === 0) return undefined;
+            return buildEffortSection(
               levels,
               choice.checked ? shownEffort : null,
               routingOn,
               choice.checked ? selectEffort : (effort) => selectModelWithEffort(modelId, effort),
             );
-            return {
-              ...choice,
-              // The row holds its name to one line, so its tooltip spells the name out.
-              title:
-                typeof choice.label === "string"
-                  ? [choice.label, choice.title].filter(Boolean).join(" · ")
-                  : choice.title,
-              hint: choice.checked ? (effortLabel ?? undefined) : undefined,
-              submenu: (
-                <HarnessPickerSubContent
-                  // Not the denser config menu: its rows share the height of the
-                  // model row it opens from.
-                  className="composer-agent-menu w-[13.75rem] max-w-[calc(100vw-2rem)] p-2"
-                  sideOffset={-4}
-                  data-testid="composer-agent-effort-menu"
-                >
-                  <ComposerConfigSections efforts={efforts} />
-                </HarnessPickerSubContent>
-              ),
-            };
-          }),
-        }
+          },
+          currentHint: effortLabel ?? undefined,
+          submenuTestId: "composer-agent-effort-menu",
+        })
       : undefined;
-  // Only when the current model's row carries the flyout; otherwise (no catalog, a
-  // current model outside it, or none known) the Effort section stays top-level.
-  const effortsNested =
-    nestedModelCandidate?.choices.some((choice) => choice.checked && choice.submenu) ?? false;
-  const nestedModelSection = effortsNested ? nestedModelCandidate : modelSection;
+  const effortsNested = nestedModelSection !== undefined;
   const fusionSections: readonly ComposerConfigSection[] | undefined =
     composerFusion !== undefined && fusionSelected && !routingOn
       ? buildFusionSections({
@@ -703,7 +687,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         </>
       )}
       <ComposerConfigSections
-        models={effortsNested ? nestedModelSection : modelSection}
+        models={nestedModelSection ?? modelSection}
         efforts={effortsNested || !listEfforts ? undefined : effortSection}
         extra={fusionSections}
       />
@@ -784,15 +768,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       }
       tooltipTestId="composer-config-gear-tooltip"
       testId="composer-agent-menu"
-      contentClassName={cn(
-        "flex flex-col overflow-y-hidden",
-        // A phone's menu holds effort, models and harness on one page, so it takes the
-        // room it has rather than 40% of a short screen.
-        isMobile && "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
-        // Wide enough that five equal Effort columns fit "Medium" at the phone's 14px text,
-        // down to a 360px screen, where the shared max width takes over.
-        isMobile && "w-[22.5rem]",
-      )}
+      contentClassName={modelMenuContentClassName(isMobile)}
     >
       {isMobile && harnessOpen && harnessLockedReason === null ? (
         <HarnessPickerConfigPage
@@ -811,18 +787,11 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           />
         </HarnessPickerConfigPage>
       ) : (
-        <>
-          {/* A phone sets effort in one tap from the top; the model list below it scrolls. */}
-          {isMobile && effortSection && <EffortSegments section={effortSection} />}
-          {/* Only the models scroll; the Harness row stays pinned below them. */}
-          <div
-            className="flex min-h-0 shrink flex-col overflow-y-auto"
-            data-testid="composer-agent-config-menu"
-          >
-            {renderConfigContent(!isMobile)}
-          </div>
-          <DropdownMenuSeparator className="shrink-0" />
-          {harnessLockedReason !== null ? (
+        <ModelMenuBody
+          effortSegments={isMobile ? effortSection : undefined}
+          listTestId="composer-agent-config-menu"
+          harnessRow={
+            harnessLockedReason !== null ? (
             <LockedHarnessRow
               currentLabel={harnessRowLabel}
               currentIcon={<ComposerAgentIcon agent={iconAgent} />}
@@ -852,8 +821,11 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
               currentLabel={harnessRowLabel}
               currentIcon={<ComposerAgentIcon agent={iconAgent} />}
             />
-          )}
-        </>
+          )
+          }
+        >
+          {renderConfigContent(!isMobile)}
+        </ModelMenuBody>
       )}
     </HarnessPicker>
   );
@@ -884,57 +856,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     </>
   );
 });
-
-/** The most effort levels a phone menu fits in one even row of 44px tap targets. */
-const EVEN_EFFORT_ROW_MAX = 5;
-
-/**
- * The effort levels as one segmented row, so a phone changes effort in a single tap. Each
- * segment is a menu radio item, so arrow keys reach it like any other row in the menu. Up to
- * five levels share one row evenly, as the shared segmented control's segments do; a longer
- * ladder (Pi's has seven) can't fit a phone menu in one row, so it wraps instead.
- */
-function EffortSegments({ section }: { section: ComposerConfigSection }) {
-  const label = typeof section.header === "string" ? section.header : "Effort";
-  const evenRow = section.choices.length <= EVEN_EFFORT_ROW_MAX;
-  return (
-    <div className="shrink-0 pb-1" data-testid={section.testId}>
-      <PickerSectionHeader>{section.header}</PickerSectionHeader>
-      <DropdownMenuPrimitive.RadioGroup
-        aria-label={label}
-        value={section.choices.find((choice) => choice.checked)?.key ?? ""}
-        className={cn(
-          "mx-1 gap-0.5 rounded-lg bg-muted p-0.5",
-          evenRow ? "grid auto-cols-fr grid-flow-col" : "flex flex-wrap",
-        )}
-      >
-        {section.choices.map((choice) => (
-          <DropdownMenuPrimitive.RadioItem
-            key={choice.key}
-            value={choice.key}
-            disabled={choice.disabled}
-            data-testid={choice.testId}
-            {...choice.data}
-            // Keep the menu open, and save even a level that is only checked as the model's
-            // default, as the desktop Effort list does.
-            onSelect={(event) => {
-              event.preventDefault();
-              choice.onSelect?.();
-            }}
-            className={cn(
-              "mobile-touch-target flex min-h-8 cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:text-foreground",
-              // Equal columns share the fixed width, so side padding would only squeeze the label.
-              evenRow ? "px-0" : "min-w-fit flex-1 px-1.5",
-              choice.checked && "bg-background text-foreground shadow-sm ring-1 ring-border",
-            )}
-          >
-            {choice.label}
-          </DropdownMenuPrimitive.RadioItem>
-        ))}
-      </DropdownMenuPrimitive.RadioGroup>
-    </div>
-  );
-}
 
 /** Harnesses the switch row offers, in the home composer's picker order. */
 const HARNESS_SWITCH_CHOICES = ["claude-native", "codex-native", "pi-native"]
@@ -1001,35 +922,23 @@ function HarnessSwitchRow({
   onSwitched: () => void;
 }) {
   return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger
-        className="mobile-touch-target min-h-8 text-13"
-        data-testid="composer-harness-row"
-        aria-label={`Harness: ${currentLabel}`}
-        textValue="Harness"
-      >
-        <span className="flex-1 text-muted-foreground">Harness</span>
-        <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-harness-current">
-          {currentIcon}
-          <span className="truncate">{currentLabel}</span>
-        </span>
-      </DropdownMenuSubTrigger>
-      <HarnessPickerSubContent
-        className="composer-agent-menu w-[15rem] max-w-[calc(100vw-2rem)] p-2"
-        sideOffset={-4}
-        data-testid="composer-harness-menu"
-      >
-        {/* Mounted only while open, so the catalog read and switch hook stay off the composer. */}
-        <HarnessSwitchChoices
-          sessionId={sessionId}
-          hostId={hostId}
-          current={current}
-          currentLabel={currentLabel}
-          currentIcon={currentIcon}
-          onSwitched={onSwitched}
-        />
-      </HarnessPickerSubContent>
-    </DropdownMenuSub>
+    <HarnessFlyoutRow
+      currentLabel={currentLabel}
+      currentIcon={currentIcon}
+      testId="composer-harness-row"
+      valueTestId="composer-harness-current"
+      menuTestId="composer-harness-menu"
+    >
+      {/* Mounted only while open, so the catalog read and switch hook stay off the composer. */}
+      <HarnessSwitchChoices
+        sessionId={sessionId}
+        hostId={hostId}
+        current={current}
+        currentLabel={currentLabel}
+        currentIcon={currentIcon}
+        onSwitched={onSwitched}
+      />
+    </HarnessFlyoutRow>
   );
 }
 

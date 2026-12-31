@@ -57,8 +57,15 @@ import {
   HarnessPicker,
   HarnessPickerEntry,
   HarnessPickerConfigPage,
+  HarnessPickerConfigRow,
   HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
+import {
+  HarnessFlyoutRow,
+  ModelMenuBody,
+  modelMenuContentClassName,
+  nestEffortsUnderModels,
+} from "@/components/composer/ModelEffortMenu";
 import {
   lazy,
   type ReactNode,
@@ -490,7 +497,7 @@ import { useNativeServerSwitcherForMainSurface } from "@/hooks/useNativeServerSw
 import type { WorkspaceFile } from "@/hooks/useWorkspaceChangedFiles";
 import type { Conversation, ProjectSummary } from "@/hooks/useConversations";
 import type { NativeModelOption } from "@/lib/types";
-import { codexEffortLevelsForModel } from "@/lib/codexNativeModels";
+import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import {
   currentFusionCombo,
   fusionModelLabel,
@@ -1509,6 +1516,8 @@ export function AgentHarnessPicker({
   modelCatalogAvailability,
   triggerIcon,
   selectedConfigContent,
+  modelsFirst: modelsFirstLayout = false,
+  effortSegments,
   isEntryConfigurable,
   entrySummaries,
   autoHarnessAvailable = false,
@@ -1589,6 +1598,11 @@ export function AgentHarnessPicker({
   triggerIcon?: ReactNode;
   /** Integrated configuration menu for the currently selected entry. */
   selectedConfigContent?: ReactNode;
+  /** Lays the menu out as the chat's model menu: the selected entry's models first, then
+   *  one Harness row holding the entry list. Without config to show, the list is the menu. */
+  modelsFirst?: boolean;
+  /** A phone's one-tap effort row above the models, in the models-first layout. */
+  effortSegments?: ComposerConfigSection;
   /** Whether an entry has model settings or a configurable agent harness. */
   isEntryConfigurable?: (agent: AvailableAgent) => boolean;
   entrySummaries?: Readonly<Record<string, string>>;
@@ -1742,7 +1756,10 @@ export function AgentHarnessPicker({
 
   const isMobile = useIsMobileViewport();
   const hasSelectedConfig = selectedConfigContent != null;
-  const [menuPage, setMenuPage] = useState<"more" | "custom" | "config" | null>(null);
+  const modelsFirst = modelsFirstLayout && hasSelectedConfig;
+  const [menuPage, setMenuPage] = useState<"more" | "custom" | "config" | "harness" | null>(
+    null,
+  );
   const [configAgentId, setConfigAgentId] = useState<string | null>(null);
   const [focusConfigAgentId, setFocusConfigAgentId] = useState<string | null>(null);
   const [inlineHarnessId, setInlineHarnessId] = useState(effectiveAgentId);
@@ -1777,7 +1794,8 @@ export function AgentHarnessPicker({
     if (disabled) return;
     pendingConfigAgentId.current = null;
     setFocusConfigAgentId(null);
-    if (effectiveAgentId && hasSelectedConfig) {
+    // The models-first menu already opens on the model list.
+    if (effectiveAgentId && hasSelectedConfig && !modelsFirst) {
       if (isMobile) {
         setConfigAgentId(effectiveAgentId);
         setMenuPage("config");
@@ -1790,7 +1808,16 @@ export function AgentHarnessPicker({
       }
     }
     changeOpen(true);
-  }, [openNonce, disabled, effectiveAgentId, hasSelectedConfig, isMobile, open, changeOpen]);
+  }, [
+    openNonce,
+    disabled,
+    effectiveAgentId,
+    hasSelectedConfig,
+    modelsFirst,
+    isMobile,
+    open,
+    changeOpen,
+  ]);
 
   const renderEntry = (agent: AvailableAgent): ReactNode => {
     const active = !autoHarnessActive && agent.id === effectiveAgentId;
@@ -1828,7 +1855,7 @@ export function AgentHarnessPicker({
           }
         }}
         onSelect={() => onSelectAgent(agent)}
-        configContent={active ? selectedConfigContent : null}
+        configContent={active && !modelsFirst ? selectedConfigContent : null}
         focusConfig={focusConfigAgentId === agent.id}
         onConfigFocused={() => {
           setFocusConfigAgentId((current) => (current === agent.id ? null : current));
@@ -1839,7 +1866,8 @@ export function AgentHarnessPicker({
         summary={summary}
         description={blurb}
         active={active}
-        editable={editable && !unavailable}
+        // The models-first menu shows the selected entry's config on its own page.
+        editable={editable && !unavailable && !modelsFirst}
         isMobile={isMobile}
         disabled={unavailable}
         tooltip={unavailable ? warningMessage : undefined}
@@ -2049,13 +2077,18 @@ export function AgentHarnessPicker({
   const showMore = isMobile && menuPage === "more" && moreHarnessEntries.length > 0;
   const showCustom = isMobile && menuPage === "custom" && hasCustomAgents;
   const showConfig = isMobile && menuPage === "config" && selectedConfigContent != null;
+  const showHarness = isMobile && menuPage === "harness" && modelsFirst;
+  // The list's drill-in pages lead back to the list, which in the models-first menu is the
+  // Harness page.
+  const listPage = modelsFirst && isMobile ? "harness" : null;
   // If the open page's group disappears (or the viewport grows to desktop),
   // fall back to the main list so a reopened menu never lands on an empty page.
   useEffect(() => {
     if (menuPage === "more" && !showMore) setMenuPage(null);
     if (menuPage === "custom" && !showCustom) setMenuPage(null);
     if (menuPage === "config" && !showConfig) setMenuPage(null);
-  }, [menuPage, showMore, showCustom, showConfig]);
+    if (menuPage === "harness" && !showHarness) setMenuPage(null);
+  }, [menuPage, showMore, showCustom, showConfig, showHarness]);
 
   // Structured rows (bold keys, like the session composer's pill) win over
   // prose; either renders as a real tooltip surface, never the unstyled
@@ -2091,159 +2124,7 @@ export function AgentHarnessPicker({
       : null,
   );
 
-  if (previewOnly && cachedPreview === null) {
-    return (
-      <NewChatPickerLoading
-        label="Loading session configuration"
-        testId="new-chat-landing-picker-loading"
-        className={appearance === "header" ? "size-11 justify-center" : undefined}
-      />
-    );
-  }
-
-  return (
-    <HarnessPicker
-      modal={dropdownModal}
-      cyclePreview={cyclePreview}
-      onDismissCyclePreview={onDismissCyclePreview}
-      open={open}
-      onOpenChange={changeOpen}
-      trigger={{
-        appearance,
-        disabled: triggerDisabled,
-        "aria-busy": loading || undefined,
-        label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
-        agent: disabledLabel === undefined ? visibleAgentText : undefined,
-        model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
-        effort:
-          disabledLabel === undefined
-            ? (visibleCachedPreview?.effort ?? triggerSecondaryText)
-            : undefined,
-        icon:
-          disabledLabel !== undefined ? (
-            appearance === "header" ? (
-              (triggerIcon ?? <WandSparklesIcon className="size-5" aria-hidden="true" />)
-            ) : undefined
-          ) : selectedUnavailable ? (
-            <span
-              className={cn(
-                "flex shrink-0 items-center justify-center text-amber-700 dark:text-amber-300",
-                appearance === "header" ? "size-5" : "size-4",
-              )}
-              data-testid="new-chat-landing-agent-warning"
-            >
-              <TriangleAlertIcon className="size-3.5" aria-hidden="true" />
-            </span>
-          ) : visibleCachedPreview ? (
-            <span
-              className={cn(
-                "flex shrink-0 items-center justify-center",
-                appearance === "header" ? "size-5" : "size-4",
-              )}
-              data-testid="new-chat-landing-agent-icon"
-            >
-              {visibleCachedPreview.smartRouting ? (
-                <WandSparklesIcon
-                  className={appearance === "header" ? "size-5" : "size-4"}
-                  aria-hidden="true"
-                />
-              ) : (
-                <ComposerAgentIcon
-                  agent={visibleCachedPreview.agent}
-                  className={appearance === "header" ? "size-5" : undefined}
-                />
-              )}
-            </span>
-          ) : (
-            triggerIcon
-          ),
-        className: cn(
-          triggerClassName,
-          (loading || disabledLabel !== undefined) && "disabled:opacity-100",
-        ),
-        labelClassName: triggerLabelClassName,
-        testIdPrefix: "new-chat-landing",
-        "data-testid": "new-chat-landing-agent-select",
-      }}
-      // The shortcut row joins the content only when there is a shortcut, so a picker
-      // with neither keeps no tooltip.
-      tooltip={
-        disabledLabel === undefined && shortcutKeys ? (
-          <>
-            {visibleCachedPreview?.label ?? triggerTooltipContent}
-            <span className="flex items-center gap-2 pt-1 text-muted-foreground">
-              Open model picker
-              <CompactShortcutKeys keys={shortcutKeys} />
-            </span>
-          </>
-        ) : (
-          (disabledLabel ?? visibleCachedPreview?.label ?? triggerTooltipContent)
-        )
-      }
-      tooltipTestId="new-chat-landing-agent-tooltip"
-      tooltipVariant="session-info"
-      contentAlign={contentAlign}
-      contentSide="bottom"
-      contentSideOffset={6}
-      contentClassName={cn(showConfig && "composer-agent-config-menu", contentClassName)}
-      configOpen={configAgentId !== null}
-      onInitialSelectionFocus={
-        focusConfigAgentId === null
-          ? undefined
-          : () => {
-              const agentId = pendingConfigAgentId.current;
-              if (!agentId) return;
-              pendingConfigAgentId.current = null;
-              setConfigAgentId(agentId);
-            }
-      }
-      // A top-level row, so creating an agent is never one level down, and pinned
-      // below the list so a long roster can't push it out of view. A managed
-      // sandbox has no create path, so it isn't offered there.
-      footer={showConfig || showMore || showCustom || curated ? null : createAgentItem}
-    >
-      {showConfig ? (
-        <HarnessPickerConfigPage
-          backTestId="new-chat-landing-page-back"
-          onBack={() => setMenuPage(null)}
-        >
-          {selectedConfigContent}
-        </HarnessPickerConfigPage>
-      ) : showMore ? (
-        // Mobile drill-in page for the remaining harnesses.
-        <div className="animate-in fade-in-0 slide-in-from-right-2 duration-150">
-          <DropdownMenuItem
-            data-testid="new-chat-landing-page-back"
-            onSelect={(e) => {
-              e.preventDefault();
-              setMenuPage(null);
-            }}
-            className="mobile-touch-target items-center font-medium"
-          >
-            <ChevronLeftIcon className="size-4 shrink-0 opacity-70" />
-            <span className="truncate">Other...</span>
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {moreHarnessEntries.map(renderEntry)}
-        </div>
-      ) : showCustom ? (
-        // Mobile drill-in page for custom agents.
-        <div className="animate-in fade-in-0 slide-in-from-right-2 duration-150">
-          <DropdownMenuItem
-            data-testid="new-chat-landing-page-back"
-            onSelect={(e) => {
-              e.preventDefault();
-              setMenuPage(null);
-            }}
-            className="mobile-touch-target items-center font-medium"
-          >
-            <ChevronLeftIcon className="size-4 shrink-0 opacity-70" />
-            <span className="truncate">Other</span>
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {customAgentsBody}
-        </div>
-      ) : curated ? (
+  const entryList = curated ? (
         // One flat list: the agents this deployment offers, in its order.
         <div data-testid="new-chat-landing-curated">
           {visibleCuratedEntries?.length === 0 ? (
@@ -2392,7 +2273,230 @@ export function AgentHarnessPicker({
                 </HarnessPickerSubContent>
               </DropdownMenuSub>
             ))}
-        </>
+        </>;
+  // A curated list offers no create row, as its own menu doesn't.
+  const pinnedCreateAgentItem =
+    createAgentItem && !curated ? (
+      <div className="shrink-0">
+        <DropdownMenuSeparator />
+        {createAgentItem}
+      </div>
+    ) : null;
+  const harnessRowLabel = autoHarnessActive ? SMART_ROUTING_LABEL : agentLabel;
+  const harnessRowIcon = autoHarnessActive ? (
+    <WandSparklesIcon className="size-4" aria-hidden="true" />
+  ) : selectedEntry ? (
+    <ComposerAgentIcon agent={selectedEntry} />
+  ) : null;
+  // The chat menu's one Harness row: the entry list, and creating an agent, sit behind it.
+  const harnessRow = isMobile ? (
+    <HarnessPickerConfigRow
+      label="Harness"
+      value={harnessRowLabel}
+      valueIcon={harnessRowIcon}
+      open={false}
+      onOpenChange={(next) => {
+        if (next) setMenuPage("harness");
+      }}
+      isMobile
+      testId="new-chat-landing-harness-row"
+      valueTestId="new-chat-landing-harness-current"
+      configTestId="new-chat-landing-harness-menu"
+    >
+      {null}
+    </HarnessPickerConfigRow>
+  ) : (
+    <HarnessFlyoutRow
+      currentLabel={harnessRowLabel}
+      currentIcon={harnessRowIcon}
+      testId="new-chat-landing-harness-row"
+      valueTestId="new-chat-landing-harness-current"
+      menuTestId="new-chat-landing-harness-menu"
+      // Sized as the list's own flyouts are; the create row stays pinned below the list.
+      menuClassName="flex max-h-[var(--radix-dropdown-menu-content-available-height)] w-[17.5rem] min-w-0 flex-col overflow-hidden"
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto">{entryList}</div>
+      {pinnedCreateAgentItem}
+    </HarnessFlyoutRow>
+  );
+
+  if (previewOnly && cachedPreview === null) {
+    return (
+      <NewChatPickerLoading
+        label="Loading session configuration"
+        testId="new-chat-landing-picker-loading"
+        className={appearance === "header" ? "size-11 justify-center" : undefined}
+      />
+    );
+  }
+
+  return (
+    <HarnessPicker
+      modal={dropdownModal}
+      cyclePreview={cyclePreview}
+      onDismissCyclePreview={onDismissCyclePreview}
+      open={open}
+      onOpenChange={changeOpen}
+      trigger={{
+        appearance,
+        disabled: triggerDisabled,
+        "aria-busy": loading || undefined,
+        label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
+        agent: disabledLabel === undefined ? visibleAgentText : undefined,
+        model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
+        effort:
+          disabledLabel === undefined
+            ? (visibleCachedPreview?.effort ?? triggerSecondaryText)
+            : undefined,
+        icon:
+          disabledLabel !== undefined ? (
+            appearance === "header" ? (
+              (triggerIcon ?? <WandSparklesIcon className="size-5" aria-hidden="true" />)
+            ) : undefined
+          ) : selectedUnavailable ? (
+            <span
+              className={cn(
+                "flex shrink-0 items-center justify-center text-amber-700 dark:text-amber-300",
+                appearance === "header" ? "size-5" : "size-4",
+              )}
+              data-testid="new-chat-landing-agent-warning"
+            >
+              <TriangleAlertIcon className="size-3.5" aria-hidden="true" />
+            </span>
+          ) : visibleCachedPreview ? (
+            <span
+              className={cn(
+                "flex shrink-0 items-center justify-center",
+                appearance === "header" ? "size-5" : "size-4",
+              )}
+              data-testid="new-chat-landing-agent-icon"
+            >
+              {visibleCachedPreview.smartRouting ? (
+                <WandSparklesIcon
+                  className={appearance === "header" ? "size-5" : "size-4"}
+                  aria-hidden="true"
+                />
+              ) : (
+                <ComposerAgentIcon
+                  agent={visibleCachedPreview.agent}
+                  className={appearance === "header" ? "size-5" : undefined}
+                />
+              )}
+            </span>
+          ) : (
+            triggerIcon
+          ),
+        className: cn(
+          triggerClassName,
+          (loading || disabledLabel !== undefined) && "disabled:opacity-100",
+        ),
+        labelClassName: triggerLabelClassName,
+        testIdPrefix: "new-chat-landing",
+        "data-testid": "new-chat-landing-agent-select",
+      }}
+      // The shortcut row joins the content only when there is a shortcut, so a picker
+      // with neither keeps no tooltip.
+      tooltip={
+        disabledLabel === undefined && shortcutKeys ? (
+          <>
+            {visibleCachedPreview?.label ?? triggerTooltipContent}
+            <span className="flex items-center gap-2 pt-1 text-muted-foreground">
+              Open model picker
+              <CompactShortcutKeys keys={shortcutKeys} />
+            </span>
+          </>
+        ) : (
+          (disabledLabel ?? visibleCachedPreview?.label ?? triggerTooltipContent)
+        )
+      }
+      tooltipTestId="new-chat-landing-agent-tooltip"
+      tooltipVariant="session-info"
+      contentAlign={contentAlign}
+      contentSide="bottom"
+      contentSideOffset={6}
+      contentClassName={cn(
+        showConfig && "composer-agent-config-menu",
+        contentClassName,
+        modelsFirst && modelMenuContentClassName(isMobile),
+      )}
+      configOpen={configAgentId !== null}
+      onInitialSelectionFocus={
+        focusConfigAgentId === null
+          ? undefined
+          : () => {
+              const agentId = pendingConfigAgentId.current;
+              if (!agentId) return;
+              pendingConfigAgentId.current = null;
+              setConfigAgentId(agentId);
+            }
+      }
+      // A top-level row, so creating an agent is never one level down, and pinned
+      // below the list so a long roster can't push it out of view. A managed
+      // sandbox has no create path, so it isn't offered there.
+      footer={
+        showConfig || showMore || showCustom || curated || modelsFirst ? null : createAgentItem
+      }
+    >
+      {showConfig ? (
+        <HarnessPickerConfigPage
+          backTestId="new-chat-landing-page-back"
+          onBack={() => setMenuPage(null)}
+        >
+          {selectedConfigContent}
+        </HarnessPickerConfigPage>
+      ) : showMore ? (
+        // Mobile drill-in page for the remaining harnesses.
+        <div className="min-h-0 overflow-y-auto animate-in fade-in-0 slide-in-from-right-2 duration-150">
+          <DropdownMenuItem
+            data-testid="new-chat-landing-page-back"
+            onSelect={(e) => {
+              e.preventDefault();
+              setMenuPage(listPage);
+            }}
+            className="mobile-touch-target items-center font-medium"
+          >
+            <ChevronLeftIcon className="size-4 shrink-0 opacity-70" />
+            <span className="truncate">Other...</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {moreHarnessEntries.map(renderEntry)}
+        </div>
+      ) : showCustom ? (
+        // Mobile drill-in page for custom agents.
+        <div className="min-h-0 overflow-y-auto animate-in fade-in-0 slide-in-from-right-2 duration-150">
+          <DropdownMenuItem
+            data-testid="new-chat-landing-page-back"
+            onSelect={(e) => {
+              e.preventDefault();
+              setMenuPage(listPage);
+            }}
+            className="mobile-touch-target items-center font-medium"
+          >
+            <ChevronLeftIcon className="size-4 shrink-0 opacity-70" />
+            <span className="truncate">Other</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {customAgentsBody}
+        </div>
+      ) : showHarness ? (
+        <HarnessPickerConfigPage
+          backTestId="new-chat-landing-page-back"
+          testId="new-chat-landing-harness-menu"
+          onBack={() => setMenuPage(null)}
+        >
+          {entryList}
+          {pinnedCreateAgentItem}
+        </HarnessPickerConfigPage>
+      ) : modelsFirst ? (
+        <ModelMenuBody
+          effortSegments={effortSegments}
+          listTestId="new-chat-landing-agent-config-menu"
+          harnessRow={harnessRow}
+        >
+          {selectedConfigContent}
+        </ModelMenuBody>
+      ) : (
+        entryList
       )}
     </HarnessPicker>
   );
@@ -5307,12 +5411,14 @@ function NewChatLandingContent({
   }, [pickerCacheKey, pickerLoading, permissionPreview]);
   const visiblePermissionRow =
     pickerLoading && !interactiveWhileLoading ? cachedPermission?.row : permissionConfigRow;
-  const pickerEffortOptions = sandboxDefaultModelsEnabled
-    ? sandboxEffortLevels(pickerModelOptions, pickedModel).map((value) => ({
-        value,
-        label: normalizeEffortLabel(value),
-      }))
-    : (nativeEffortOptions(selectedNativeHarness, pickerModelOptions, pickedModel) ?? []);
+  const effortOptionsForModel = (model: string) =>
+    sandboxDefaultModelsEnabled
+      ? sandboxEffortLevels(pickerModelOptions, model).map((value) => ({
+          value,
+          label: normalizeEffortLabel(value),
+        }))
+      : (nativeEffortOptions(selectedNativeHarness, pickerModelOptions, model) ?? []);
+  const pickerEffortOptions = effortOptionsForModel(pickedModel);
   const rememberPickerOptions = (harness: string, patch: HarnessOptions) => {
     const modelChoice = [...MODEL_CHOICE_KEYS].some((key) => patch[key] !== undefined);
     // The first pick saves the model and effort on screen with it, so picking only an effort
@@ -5354,7 +5460,8 @@ function NewChatLandingContent({
       setAgentComposerPickRevision((revision) => revision + 1);
     }
   };
-  const selectPickerModel = (model: string) => {
+  // An effort picked under a model's row lands with that model in one pick.
+  const selectPickerModel = (model: string, nextEffort?: string) => {
     const selectionHarness =
       selectedNativeHarness ?? (sandboxHasModelCatalog ? previewHarness : null);
     if (!selectionHarness) return;
@@ -5388,14 +5495,15 @@ function NewChatLandingContent({
       ? picked
       : picked || codexModelOptions.find((option) => option.isDefault)?.id;
     const effort =
-      (sandboxDefaultModelsEnabled || selectedNativeHarness === "codex-native") &&
+      nextEffort ??
+      ((sandboxDefaultModelsEnabled || selectedNativeHarness === "codex-native") &&
       !(
         sandboxDefaultModelsEnabled
           ? sandboxEffortLevels(pickerModelOptions, effortModel)
           : codexEffortLevelsForModel(codexModelOptions, effortModel)
       ).includes(pickedEffort)
         ? ""
-        : pickedEffort;
+        : pickedEffort);
     setPickedModel(picked);
     setPickedEffort(effort);
     setCostControlMode(null);
@@ -5532,30 +5640,60 @@ function NewChatLandingContent({
           ],
         }
       : undefined;
+  // The levels a model lists, as the chat's menu offers them; with none saved, the model's
+  // catalog default reads as the current level.
+  const buildPickerEffortSection = (
+    options: readonly { value: string; label: string }[],
+    model: string,
+    current: string | null,
+    onSelect: (effort: string) => void,
+  ): ComposerConfigSection => {
+    const catalogDefault =
+      current === ""
+        ? (
+            findNativeModelOption(pickerModelOptions, model) ??
+            (model === "" ? pickerModelOptions.find((option) => option.isDefault) : null)
+          )?.defaultReasoningEffort
+        : null;
+    const shown = current || catalogDefault;
+    return {
+      testId: "new-chat-landing-agent-efforts",
+      header: selectedNativeHarness === "pi-native" ? "Thinking level" : "Effort",
+      choices: options.map((option) => ({
+        key: option.value,
+        label: option.label,
+        checked: !routingOn && shown === option.value,
+        disabled: routingOn,
+        onSelect: () => onSelect(option.value),
+        testId: `new-chat-landing-agent-effort-${option.value}`,
+      })),
+    };
+  };
   const effortSection: ComposerConfigSection | undefined =
     pickerEffortOptions.length > 0
-      ? {
-          testId: "new-chat-landing-agent-efforts",
-          header: selectedNativeHarness === "pi-native" ? "Thinking level" : "Effort",
-          choices: [
-            {
-              key: "__default__",
-              label: "Default",
-              checked: !routingOn && pickedEffort === "",
-              disabled: routingOn,
-              onSelect: () => selectPickerEffort(EFFORT_SELECT_NONE),
-              testId: "new-chat-landing-agent-effort-default",
-            },
-            ...pickerEffortOptions.map((option) => ({
-              key: option.value,
-              label: option.label,
-              checked: !routingOn && pickedEffort === option.value,
-              disabled: routingOn,
-              onSelect: () => selectPickerEffort(option.value),
-              testId: `new-chat-landing-agent-effort-${option.value}`,
-            })),
-          ],
-        }
+      ? buildPickerEffortSection(pickerEffortOptions, pickedModel, pickedEffort, selectPickerEffort)
+      : undefined;
+  // Desktop: each model row opens its own Effort flyout, as in the chat's menu.
+  const nestedModelSection =
+    !isMobileViewport && modelSection && effortSection
+      ? nestEffortsUnderModels({
+          models: modelSection,
+          effortsFor: (choice) => {
+            const option = pickerModelOptions.find((model) => model.id === choice.key);
+            if (option === undefined || option.fusion !== undefined) return undefined;
+            const levels = effortOptionsForModel(option.id);
+            if (levels.length === 0) return undefined;
+            return choice.checked
+              ? buildPickerEffortSection(levels, option.id, pickedEffort, selectPickerEffort)
+              : buildPickerEffortSection(levels, option.id, null, (effort) =>
+                  selectPickerModel(option.isDefault ? MODEL_SELECT_DEFAULT : option.id, effort),
+                );
+          },
+          currentHint: pickerEffortOptions.find((option) =>
+            effortSection.choices.some((choice) => choice.checked && choice.key === option.value),
+          )?.label,
+          submenuTestId: "new-chat-landing-agent-effort-menu",
+        })
       : undefined;
   const fusionSections: readonly ComposerConfigSection[] | undefined =
     pickerFusion !== undefined && fusionSelected && !routingOn
@@ -5652,8 +5790,9 @@ function NewChatLandingContent({
                 }
               : undefined
           }
-          models={modelSection}
-          efforts={effortSection}
+          models={nestedModelSection ?? modelSection}
+          // A phone sets effort from the segments above the list.
+          efforts={nestedModelSection || isMobileViewport ? undefined : effortSection}
           extra={fusionSections}
         />
       </>
@@ -10482,6 +10621,8 @@ function NewChatLandingContent({
                             ) : null
                           }
                           selectedConfigContent={selectedConfigContent}
+                          modelsFirst
+                          effortSegments={isMobileViewport ? effortSection : undefined}
                           isEntryConfigurable={isEntryConfigurable}
                           entrySummaries={pickerEntrySummaries}
                           autoHarnessAvailable={smartRoutingHarnessAvailable}
