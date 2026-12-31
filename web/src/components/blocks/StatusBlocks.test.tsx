@@ -1994,6 +1994,34 @@ describe("TaskNotice", () => {
     );
   });
 
+  it("shows double-underscore names in an expanded result as written, keeping real bold", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TaskNotice
+          text="The cleanup task is done: __pycache__ folders are skipped…"
+          detail={[
+            "# __pycache__ folders are skipped.",
+            "",
+            "- Edited __init__.py and src/__pycache__/ in place.",
+            "- See [__my-module__](https://example.com/notes).",
+            "- Kept `__main__.py` as code, with **its own check** and __bold words__.",
+          ].join("\n")}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+
+    const detail = screen.getByTestId("task-notice-detail");
+    expect(detail).toHaveTextContent("__pycache__ folders are skipped.");
+    expect(detail).toHaveTextContent("Edited __init__.py and src/__pycache__/ in place.");
+    expect(detail.querySelector("h1")).toHaveTextContent(/^__pycache__ folders are skipped\.$/);
+    expect(detail.querySelector("a")).toHaveTextContent(/^__my-module__$/);
+    expect(detail.querySelector("code")).toHaveTextContent(/^__main__\.py$/);
+    expect(
+      [...detail.querySelectorAll('[data-streamdown="strong"]')].map((node) => node.textContent),
+    ).toEqual(["its own check", "bold words"]);
+  });
+
   it("keeps a stuck line whole while its result is expanded", () => {
     const text = "The import task is stuck: the copy is done: the check still fails.";
     render(<TaskNotice text={text} detail="The check fails on row 3." />);
