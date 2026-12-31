@@ -2773,6 +2773,39 @@ export function returnPendingInitialPrompt(
   ]);
 }
 
+/**
+ * Send the first messages still stashed for a session no page is showing. The page sends them
+ * only once the session loads, so leaving it sooner (say, to start the next agent) would strand
+ * them in this tab and the agent would never get its first message.
+ */
+export async function sendInitialPromptsNoPageTook(conversationId: string): Promise<void> {
+  const unclaimed = () =>
+    !initialPromptListeners.has(conversationId) && pendingInitialPrompts.has(conversationId);
+  if (!unclaimed()) return;
+  let agentId: string;
+  try {
+    agentId = (await withReadTimeout((signal) => getSessionSlim(conversationId, { signal })))
+      .agentId;
+  } catch {
+    // Kept for the page: opening the session again sends them.
+    return;
+  }
+  const { send, sendSlashCommand } = useChatStore.getState();
+  const sends: Promise<void>[] = [];
+  // Each send joins the session's send chain as it's called, so they go out in order.
+  while (unclaimed()) {
+    const prompt = consumePendingInitialPrompt(conversationId);
+    if (prompt === null) break;
+    const pinned = { pinnedConversationId: conversationId };
+    sends.push(
+      prompt.skill
+        ? sendSlashCommand(prompt.skill.name, prompt.skill.args, agentId, pinned)
+        : send(prompt.text, agentId, prompt.files ?? [], pinned),
+    );
+  }
+  await Promise.all(sends);
+}
+
 /** A launch note's bubble, built from the note each time it renders; the store never holds it. */
 export function launchNoteBubble(note: LaunchNote): PendingUserMessage {
   return initialDraftBubble(`note_${note.stableId}`, note.text, note.files);
