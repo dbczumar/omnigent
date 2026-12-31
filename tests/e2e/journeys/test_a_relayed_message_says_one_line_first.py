@@ -10,12 +10,21 @@ comes into the chat as a message of its own.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack, assistant_text, pin_app_model
+from tests.e2e.learning._stack import (
+    TURN_TIMEOUT_S,
+    AgentStack,
+    ModelGateway,
+    agent_stack,
+    assistant_text,
+    pin_app_model,
+)
 
 _OTHER_AGENT = "Research Notes"
 _ASK = (
@@ -30,6 +39,16 @@ _FEEDBACK = (
 _POLL_S = 10.0
 #: Past the first turn: the other agent's own turn, then the chat's turn passing it on.
 _ANSWER_WITHIN_S = TURN_TIMEOUT_S + 300.0
+
+
+@pytest.fixture
+def agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+    """The owner's own agent, not shared: a newly shared agent's one-time review of its
+    rules would add its own lines to the first reply this journey measures."""
+    with agent_stack(
+        tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys test agent"
+    ) as stack:
+        yield stack
 
 
 def _create_agent(agent: AgentStack, name: str, instructions: str) -> dict[str, Any]:
@@ -134,8 +153,11 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
         "the chat waited on the other agent's answer before telling the person anything: "
         f"{[items[at] for at in waits]}"
     )
-    lines = [line for line in first.text.splitlines() if line.strip()]
-    assert len(lines) <= 2, f"the first reply is more than one short line: {first.text!r}"
+    # Up to the first words after the send: a quick answer can come in as its own message
+    # before this turn is read back, and that later message isn't the first reply.
+    reply = assistant_text(items[: said + 1]) if said is not None else first.text
+    lines = [line for line in reply.splitlines() if line.strip()]
+    assert len(lines) <= 2, f"the first reply is more than one short line: {reply!r}"
 
     answer = _wait_later_answer(agent, chat, first_end)
     assert answer.strip(), "the answer came in with no text"
