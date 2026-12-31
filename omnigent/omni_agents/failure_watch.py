@@ -1245,6 +1245,10 @@ class FailureWatch:
             # Sending it again meets the same error: say what it is now, not after the wait.
             await self._flag_hand_off_failed(workspace, project, ticket, agent, cause, applies)
             return
+        if started is False and stuck is not None and stuck.startswith(flag_prefix):
+            # The second note is due a window after the first; the regular pass can reach
+            # this project minutes late.
+            self.note_hand_off(workspace, project.id)
         # Once flagged Stuck, the chat that handed it off decides whether to send it again.
         # An unreadable thread isn't sent again every few seconds; the regular pass tries it.
         if started is not True and not ours and self._resume_inputs is not None:
