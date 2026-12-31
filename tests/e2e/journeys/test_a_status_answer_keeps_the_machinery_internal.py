@@ -76,9 +76,11 @@ def _tickets(agent: AgentStack) -> list[dict[str, Any]]:
             return rows
 
 
-def _events(agent: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
+def _events(
+    agent: AgentStack, ticket_id: str, project_id: str | None = None
+) -> list[dict[str, Any]]:
     response = agent.client(OWNER).get(
-        f"/v1/projects/{agent.project_id}/tickets/{ticket_id}/events"
+        f"/v1/projects/{project_id or agent.project_id}/tickets/{ticket_id}/events"
     )
     assert response.status_code == 200, response.text
     return list(response.json().get("data", []))
@@ -98,40 +100,45 @@ def _note(event: dict[str, Any], audience: str) -> bool:
     )
 
 
-def _handed_to_another_board(agent: AgentStack, events: list[dict[str, Any]]) -> bool:
+def _children_elsewhere(agent: AgentStack, events: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """The (project, ticket) of each child the task handed to another agent's board."""
+    found = []
     for event in events:
         child = ((event.get("payload") or {}).get("changes") or {}).get("children") or {}
-        if isinstance(child, dict) and child.get("project_id") not in (None, agent.project_id):
-            return True
-    return False
+        if not isinstance(child, dict) or child.get("action") != "added":
+            continue
+        if child.get("project_id") not in (None, agent.project_id) and child.get("ticket_id"):
+            found.append((str(child["project_id"]), str(child["ticket_id"])))
+    return found
 
 
 def _routed_and_started(agent: AgentStack, roles_before: set[str]) -> dict[str, Any] | None:
     """The person's task once its routing set someone up and the work told the person so.
 
     As in the case reported: the routing made a role (or handed the work to another agent),
-    left a note for agents saying so, and the work's first update for people is on the board.
+    left a note for agents saying so, and the work's first update for people is on a board.
     """
     tickets = _tickets(agent)
-    if len(tickets) < 2:
+    if not tickets:
         return None
     task = min(tickets, key=lambda ticket: ticket["created_at"])
     events = _events(agent, str(task["id"]))
     if not any(_note(event, "agents") for event in events):
         return None
-    if not (_roles(agent) - roles_before or _handed_to_another_board(agent, events)):
+    elsewhere = _children_elsewhere(agent, events)
+    if not (_roles(agent) - roles_before or elsewhere):
         return None
-    started = any(
-        _note(event, "human") for ticket in tickets for event in _events(agent, str(ticket["id"]))
-    )
-    return task if started else None
+    notes = [event for ticket in tickets for event in _events(agent, str(ticket["id"]))]
+    notes += [event for project, ticket in elsewhere for event in _events(agent, ticket, project)]
+    return task if any(_note(event, "human") for event in notes) else None
 
 
 def _focused(text: str, task: dict[str, Any], project_id: str) -> str:
     """*text* as a chat focused on *task* sends it: ``withTaskFocusHint`` in the web app."""
     title = re.sub(r"\s+", " ", re.sub(r'["[\]\r\n`$\\]+', " ", str(task["title"]))).strip()
+    number = f"T-{task['number']} " if task.get("number") else ""
     return (
-        f'{text}\n\n[Focused task: T-{task["number"]} "{title}" project={project_id} '
+        f'{text}\n\n[Focused task: {number}"{title}" project={project_id} '
         f"ticket={task['id']}; this message is about this task, read it with the factory "
         "ticket tools]"
     )

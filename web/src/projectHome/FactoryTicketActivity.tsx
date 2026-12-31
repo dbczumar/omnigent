@@ -203,10 +203,11 @@ export function FactoryTicketActivity({
     for (const entry of entries) {
       // A task's progress already shows as its latest update and its sub-task count, and the
       // board's own bookkeeping and the agent's notes to its team aren't for the person
-      // reading an agent's task.
+      // reading an agent's task. A result another board sends back has no session, and stays.
       if (
         isTaskProgressPost(entry) ||
-        (boardAgent && (isWatchBookkeeping(entry) || isAgentNote(entry)))
+        (boardAgent &&
+          (isWatchBookkeeping(entry) || (isAgentNote(entry) && entry.session_id !== null)))
       ) {
         folded.add(entry.id);
         hiddenPositions.push(entry.position);
@@ -481,7 +482,10 @@ export function FactoryTicketActivity({
             />,
           ];
           if (Array.isArray(group)) {
-            if (isAgentNote(firstEvent)) {
+            if (isAgentNote(firstEvent) && boardAgent) {
+              // In a task's detail a result sent back reads as its other updates do, with no fold.
+              rows.push(...group.map((note) => renderEntry(note, undefined, `note:${note.id}`)));
+            } else if (isAgentNote(firstEvent)) {
               rows.push(
                 <AgentNotesFold
                   key={`group:${groupKey}`}
