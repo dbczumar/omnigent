@@ -56,9 +56,20 @@ jobs:
           harness: claude
 
       - name: Run payload cases
+        env:
+          CLAUDE_TOOL_PAYLOAD_DIR: ${{ runner.temp }}/payload-calls
         run: |
           uv run --no-sync pytest tests/e2e/test_claude_native_tool_payload_e2e.py \
             -v --tb=short -r a -p no:cacheprovider --junitxml=payload-junit.xml
+
+      - name: Upload captured calls
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: claude-tool-payload-calls
+          path: ${{ runner.temp }}/payload-calls
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Fail if no case ran
         run: |

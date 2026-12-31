@@ -43,7 +43,7 @@ pytestmark = [
 _REFUSED_BETAS = ("advanced-tool-use-2025-11-20",)
 _MCP_TOOL_COUNT = 40
 _MCP_TOOL_PREFIX = "mcp__payload__"
-_MODEL = "claude-sonnet-test"
+_MODEL = "claude-sonnet-4-6"
 
 _MCP_SERVER = """
 from mcp.server.fastmcp import FastMCP
@@ -226,6 +226,12 @@ def test_gateway_launch_defers_mcp_tools(
         argv, env = _launch(tmp_path, monkeypatch, gateway_url, use_gateway=use_gateway)
         result = _run(argv, env, tmp_path)
     summary = json.dumps(_summary(capture, result), indent=1)
+    dump_dir = os.environ.get("CLAUDE_TOOL_PAYLOAD_DIR")
+    if dump_dir:
+        # The raw calls, for replaying against a real gateway by hand.
+        dump = Path(dump_dir) / f"calls-{'gateway' if use_gateway else 'default'}.json"
+        dump.parent.mkdir(parents=True, exist_ok=True)
+        dump.write_text(json.dumps(capture.calls, indent=1))
     answered = capture.answered()
     assert result.returncode == 0 and answered, summary
     first = _summary(_Capture(answered[:1]), result)["calls"][0]
