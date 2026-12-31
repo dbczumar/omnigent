@@ -6,6 +6,7 @@ import {
   EyeIcon,
   ExternalLinkIcon,
   SquareIcon,
+  TriangleAlertIcon,
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -33,7 +34,12 @@ import {
   workerSessionsOf,
   workersToStop,
 } from "@/shell/agentTasks/agentActivity";
-import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import { lastRunSkippedForOfflineHost, type ScheduledTask } from "@/lib/scheduledTasksApi";
+import { describeRunFailure } from "@/lib/scheduleText";
+import {
+  automationNextRun,
+  automationScheduleSummary,
+} from "@/components/scheduled/automationSummary";
 import { useAgentWatchRuns } from "@/shell/agentTasks/useAgentWatchRuns";
 import { getSession, stopSession } from "@/lib/sessionsApi";
 import { useNavigate } from "@/lib/routing";
@@ -536,8 +542,7 @@ function AutomationChip({
         className="w-80 max-w-[calc(100vw-2rem)] break-words"
         align="end"
       >
-        <p className="text-sm font-medium">{automation.name}</p>
-        <p className="mt-1 text-xs text-muted-foreground">{lastCheckedLabel(automation, nowMs)}</p>
+        <AutomationHoverDetail automation={automation} nowMs={nowMs} navigate={navigate} />
       </HoverCardContent>
     </HoverCard>
   );
@@ -734,23 +739,35 @@ function WatchingMenu({
         {automations.map((automation) => {
           const { Icon, iconClassName } = automationIcon(automation);
           return (
-            <DropdownMenuItem
-              key={automation.id}
-              data-testid="agent-activity-menu-source"
-              title={automation.name}
-              className="mobile-touch-target"
-              onSelect={() => navigate(`/automations/${encodeURIComponent(automation.id)}`)}
-            >
-              {isAutomationRunning(automation) ? (
-                <RunningDot className="size-3" />
-              ) : (
-                <Icon className={cn("size-3 shrink-0", iconClassName)} aria-hidden />
-              )}
-              <span className="min-w-0 max-w-56 truncate">{automationChipLabel(automation)}</span>
-              <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
-                {lastCheckedLabel(automation, nowMs)}
-              </span>
-            </DropdownMenuItem>
+            <HoverCard key={automation.id} openDelay={250} closeDelay={100}>
+              <HoverCardTrigger asChild>
+                <DropdownMenuItem
+                  data-testid="agent-activity-menu-source"
+                  className="mobile-touch-target"
+                  onSelect={() => navigate(`/automations/${encodeURIComponent(automation.id)}`)}
+                >
+                  {isAutomationRunning(automation) ? (
+                    <RunningDot className="size-3" />
+                  ) : (
+                    <Icon className={cn("size-3 shrink-0", iconClassName)} aria-hidden />
+                  )}
+                  <span className="min-w-0 max-w-56 truncate">
+                    {automationChipLabel(automation)}
+                  </span>
+                  <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+                    {lastCheckedLabel(automation, nowMs)}
+                  </span>
+                </DropdownMenuItem>
+              </HoverCardTrigger>
+              <HoverCardContent
+                data-testid="agent-activity-watch-card"
+                side="left"
+                align="start"
+                className="w-80 max-w-[calc(100vw-2rem)] break-words"
+              >
+                <AutomationHoverDetail automation={automation} nowMs={nowMs} navigate={navigate} />
+              </HoverCardContent>
+            </HoverCard>
           );
         })}
         <DropdownMenuSeparator />
@@ -760,6 +777,76 @@ function WatchingMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/**
+ * An automation's hover card: its icon and full name, what it watches or when it runs, when it
+ * last checked and runs next, where a watch's matches go, why its last run failed, and a link
+ * to its page.
+ */
+function AutomationHoverDetail({
+  automation,
+  nowMs,
+  navigate,
+}: {
+  automation: ScheduledTask;
+  nowMs: number;
+  navigate: (to: string) => void;
+}) {
+  const running = isAutomationRunning(automation);
+  const { Icon, iconClassName } = automationIcon(automation);
+  const next = running ? null : automationNextRun(automation, new Date(nowMs));
+  const checked = lastCheckedLabel(automation, nowMs);
+  const status = running
+    ? checked
+    : next
+      ? `${checkedPhrase(checked)} · next run ${next}`
+      : checkedPhrase(checked);
+  const agentName = automation.omniAgent?.name;
+  const failed =
+    automation.lastRunStatus === "failed" || lastRunSkippedForOfflineHost(automation)
+      ? describeRunFailure(automation.lastRunErrorCode, automation.lastRunStatus ?? "failed").reason
+      : null;
+  return (
+    <>
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        {running ? (
+          <RunningDot className="size-3" />
+        ) : (
+          <Icon className={cn("size-3 shrink-0", iconClassName)} aria-hidden />
+        )}
+        <span className="min-w-0">{automation.name}</span>
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">{automationScheduleSummary(automation)}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{status}</p>
+      {isSourceWatch(automation) && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          New matches become tasks on {agentName ? `${agentName}'s` : "the agent's"} board
+        </p>
+      )}
+      {failed && (
+        <p className="mt-1 flex items-start gap-1 text-xs text-status-red">
+          <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+          <span>Last check failed: {failed}</span>
+        </p>
+      )}
+      <div className="mt-2 flex items-center gap-1">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => navigate(`/automations/${encodeURIComponent(automation.id)}`)}
+        >
+          <ExternalLinkIcon />
+          Open automation
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** "Last checked 2 min ago", or "Not checked yet" as is. */
+function checkedPhrase(label: string): string {
+  return label === "Not checked yet" ? label : `Last checked ${label}`;
 }
 
 /** "Checking now", "2 min ago", or "Not checked yet". */
