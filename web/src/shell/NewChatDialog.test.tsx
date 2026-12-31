@@ -12745,9 +12745,45 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
       return found as HTMLElement;
     });
     expect(card).toHaveTextContent("Couldn't start the chat");
+    expect(card).toHaveTextContent("bad request");
+    expect(screen.getAllByTestId("new-chat-landing-error")).toHaveLength(1);
     expect(screen.getByTestId("new-chat-landing-input")).toHaveValue("start a session");
-    fireEvent.click(within(card).getByRole("button", { name: /retry/i }));
+
+    // The landing a failed create lands back on still shows it.
+    cleanup();
+    renderLanding();
+    const kept = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.click(within(kept).getByRole("button", { name: /retry/i }));
     await waitFor(() => expect(creates).toBe(2));
+    await waitFor(() => expect(document.querySelector("[data-create-failed]")).toBeNull());
+  });
+
+  it("drops a failed send's card when Retry has nothing left to send", async () => {
+    authenticatedFetchMock.mockImplementation(async (url, init) => {
+      if (url === "/v1/sessions" && init?.method === "POST")
+        return Response.json({ detail: "bad request" }, { status: 400 });
+      return new Response(null, { status: 404 });
+    });
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveTextContent("repo"),
+    );
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "start a session" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    const card = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), { target: { value: "" } });
+    fireEvent.click(within(card).getByRole("button", { name: /retry/i }));
+    expect(document.querySelector("[data-create-failed]")).toBeNull();
   });
 
   it.each(["cursor", "antigravity", "opencode"])(

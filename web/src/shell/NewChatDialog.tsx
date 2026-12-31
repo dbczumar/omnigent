@@ -8076,6 +8076,8 @@ function NewChatLandingContent({
     // Captured before any await: a newer prompt link can replace the kept record
     // while an earlier submit is still waiting on a pre-create check.
     const submittedLinkedPrompt = keptLinkedRef.current;
+    // Every send, or Retry, replaces the last failure with what this one does.
+    setCreateFailure(null);
     // Mirror the Send button's disabled condition (canSubmit) so the Enter-key
     // and form-submit paths that call this directly can't create a session with
     // a blank message, host, agent, or workspace.
@@ -8863,13 +8865,15 @@ function NewChatLandingContent({
   // resolves the agent and can send, so it takes the same path as any agent's first message.
   const resolvedProjectName = resolvedProject?.name;
   const resolvedAgentId = resolvedProject?.omni_agent_id;
+  const messageRef = useRef(message);
+  messageRef.current = message;
   useEffect(() => {
     const pending = draftState.pendingNewAgentSend;
     if (pending === undefined) return;
     if (pending.project !== projectParam) return;
     if (Date.now() - pending.at > PENDING_NEW_AGENT_SEND_MS) {
       draftState.pendingNewAgentSend = undefined;
-      setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
+      if (message === pending.text) setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
       return;
     }
     // A draft edited since its send was queued waits for the person's own Send, and until
@@ -8886,7 +8890,8 @@ function NewChatLandingContent({
         () => {
           if (draftState.pendingNewAgentSend !== pending) return;
           draftState.pendingNewAgentSend = undefined;
-          setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
+          // An edited draft is the person's own to send; only the queued text is stuck.
+          if (messageRef.current === pending.text) setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
         },
         Math.max(0, pending.at + PENDING_NEW_AGENT_STUCK_MS - Date.now()),
       );
@@ -10825,7 +10830,7 @@ function NewChatLandingContent({
                 {createError}
               </p>
             )}
-            {createFailure && (
+            {createFailure && !createError && (
               <div data-testid="new-chat-landing-error" data-create-failed="">
                 <SpaceErrorNotice
                   title="Couldn't start the chat"
