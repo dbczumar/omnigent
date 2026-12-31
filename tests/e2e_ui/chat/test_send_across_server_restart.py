@@ -206,12 +206,22 @@ def test_a_message_sent_mid_reply_during_a_deploy_reaches_the_server_once(
         match=_LONG_REPLY_MARKER,
     )
     deploying = {"on": False}
+    # Stable ids of the held message's POSTs the server accepted. A mid-turn message stays
+    # pending on the server until the turn takes it, so acceptance is what "delivered" means.
+    accepted: list[str] = []
 
     def gateway(route: Route) -> None:
-        if deploying["on"] and route.request.method == "POST":
-            route.fulfill(status=502, body="Bad Gateway", content_type="text/plain")
-        else:
+        if route.request.method != "POST":
             route.continue_()
+            return
+        if deploying["on"]:
+            route.fulfill(status=502, body="Bad Gateway", content_type="text/plain")
+            return
+        response = route.fetch()
+        body = route.request.post_data or ""
+        if _MID_REPLY_MARKER in body and response.ok:
+            accepted.append(str(route.request.post_data_json["data"]["stable_id"]))
+        route.fulfill(response=response)
 
     page.route(f"**/v1/sessions/{session_id}/events", gateway)
     page.goto(f"{base_url}/c/{session_id}")
@@ -232,16 +242,19 @@ def test_a_message_sent_mid_reply_during_a_deploy_reaches_the_server_once(
 
     deploying["on"] = False
     back_at = time.monotonic()
-    poll_until(
-        lambda: _stored_user_turns(base_url, session_id, _MID_REPLY_MARKER) == 1,
-        timeout_s=_DELIVERED_WITHIN_S,
-    )
+    # Wait in the page, not in Python: route handlers only run while Playwright has control.
+    deadline = back_at + _DELIVERED_WITHIN_S
+    while not accepted and time.monotonic() < deadline:
+        page.wait_for_timeout(500)
+    assert accepted, f"not delivered within {_DELIVERED_WITHIN_S}s"
     assert time.monotonic() - back_at < _LONG_REPLY_DELAY_S, "it waited for the reply to end"
     expect(page.get_by_text(_WAITING_TITLE)).to_have_count(0, timeout=30_000)
     expect(page.get_by_text(_QUEUED_CHIP)).to_have_count(0)
     expect(page.get_by_test_id("composer-queued-strip")).to_have_count(0)
     _shot(page, viewport, "mid-reply-delivered")
-    assert _stored_user_turns(base_url, session_id, _MID_REPLY_MARKER) == 1
+    # Past another retry interval it has still gone out only once.
+    page.wait_for_timeout(5_000)
+    assert len(accepted) == 1, accepted
 
 
 def _assert_message_keeps_its_line(page: Page, text: str) -> None:

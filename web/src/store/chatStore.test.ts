@@ -19833,14 +19833,58 @@ describe("chatStore — a send across a server outage", () => {
     // The page last heard "running"; the restart cut its stream before the reply's end.
     useChatStore.setState({ sessionStatus: "running" });
 
+    // The host health poll answering in the meantime leaves it to the outage retry.
+    useChatStore.getState().releaseHostHeldMessages("conv_midturn");
+    expect(useChatStore.getState().queuedMessages).toMatchObject([{ waitingForHost: true }]);
+
     await vi.advanceTimersByTimeAsync(3_000);
     await vi.waitFor(() => expect(posts).toBe(2));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(6_000);
 
+    expect(posts).toBe(2);
     expect(new Set(stableIdsPosted("conv_midturn")).size).toBe(1);
     expect(useChatStore.getState().queuedMessages).toEqual([]);
     expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
     expect(useChatStore.getState().failedSendDraft).toBeNull();
+  });
+
+  it("leaves a held send the server refuses on its resend for the user's Retry", async () => {
+    conversationRegistry.acquire("conv_refused_resend");
+    useChatStore.setState({
+      conversationId: "conv_refused_resend",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      sessionStatus: "running",
+    });
+    let posts = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        String(input).endsWith("/v1/sessions/conv_refused_resend/events") &&
+        init?.method === "POST"
+      ) {
+        posts += 1;
+        if (posts === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse(
+          {
+            error: { code: "harness_check_timed_out", message: "The host didn't answer in time." },
+          },
+          { ok: false, status: 503 },
+        );
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("stop after the restart", "agent_xyz");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(posts).toBe(2);
+    const [left] = useChatStore.getState().queuedMessages;
+    expect(left).toMatchObject({ text: "stop after the restart", requiresRetry: true });
+    expect(left?.waitingForHost).toBeFalsy();
+    expect(left?.serverOutage).toBeUndefined();
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
   });
 
   it("gives a send refused by a host too busy to start the agent back to the composer", async () => {

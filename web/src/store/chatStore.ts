@@ -1544,8 +1544,14 @@ export interface ChatActions {
     conversationId?: string,
     opts?: { waitingForHost?: boolean; drainInStore?: boolean },
   ) => string | null;
-  /** Let a conversation's messages held for an offline host flush again. */
-  releaseHostHeldMessages: (conversationId: string) => void;
+  /**
+   * Let a conversation's messages held for an offline host flush again. Sends held across a
+   * server outage stay held unless *includeServerOutage*: their own retry resends them.
+   */
+  releaseHostHeldMessages: (
+    conversationId: string,
+    opts?: { includeServerOutage?: boolean },
+  ) => void;
   /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
   failHostHeldMessages: (conversationId: string, reason: string) => void;
   /** Move *from*'s host-held sends to *to*, released there, for a chat replaced by another. */
@@ -3046,14 +3052,16 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     }
   },
 
-  releaseHostHeldMessages: (conversationId) => {
+  releaseHostHeldMessages: (conversationId, opts) => {
+    const releases = (m: QueuedMessage) =>
+      m.conversationId === conversationId &&
+      m.waitingForHost &&
+      (m.serverOutage !== true || opts?.includeServerOutage === true);
     setActive((s) => {
-      if (!waitsForHost(s.queuedMessages, conversationId)) return {};
+      if (!s.queuedMessages.some(releases)) return {};
       return {
         queuedMessages: s.queuedMessages.map((m) =>
-          m.conversationId === conversationId && m.waitingForHost
-            ? { ...m, waitingForHost: false }
-            : m,
+          releases(m) ? { ...m, waitingForHost: false } : m,
         ),
       };
     });
@@ -5941,7 +5949,7 @@ function scheduleServerOutageRetry(conversationId: string): void {
       return;
     }
     if (resendServerHeldSends(conversationId)) return;
-    store.releaseHostHeldMessages(conversationId);
+    store.releaseHostHeldMessages(conversationId, { includeServerOutage: true });
     if (conversationId === store.conversationId) store.maybeFlushQueuedHead();
     else store.flushBackgroundQueues();
   }, SERVER_OUTAGE_RETRY_MS);
@@ -5971,13 +5979,16 @@ function resendServerHeldSends(conversationId: string): boolean {
   setActive((s) => ({
     queuedMessages: s.queuedMessages.filter((m) => !heldIds.has(m.queueId)),
   }));
-  for (const message of held) {
-    void store.send(
-      message.text,
-      (message.agentId ?? entry.boundAgentId)!,
-      message.files,
-      queuedSendOptions(message),
-    );
+  for (const { waitingForHost: _held, serverOutage: _outage, ...message } of held) {
+    // Another outage holds it again; any other failure leaves it for the user's Retry.
+    void store
+      .send(
+        message.text,
+        (message.agentId ?? entry.boundAgentId)!,
+        message.files,
+        queuedSendOptions(message),
+      )
+      .finally(() => settleServerOutage(conversationId));
   }
   return true;
 }
