@@ -401,12 +401,31 @@ def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
     # A watch's checks run unattended, so a post outside a job would go out unseen.
     assert_lives_in(
         "skill:omni-automations",
-        "Investigating is read-only",
-        "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message); inside a job the person gave you, follow the `omni-standing-jobs` "
-        "skill.",
+        "don't post or promise a post to an outside service as the person (a note, comment, "
+        "reply or message) "
+        "unless they asked for that post; inside a job the person gave you, follow the "
+        "`omni-standing-jobs` skill.",
         "If one would help, ask them one plain question first.",
     )
+
+
+def test_an_automation_holds_only_the_limits_the_person_gave() -> None:
+    # The run brief already keeps runs from posting unasked; a skill line saying "never
+    # post" got copied into prompts and replies as a rule the person never gave.
+    assert_lives_in(
+        "skill:omni-automations",
+        "The automation's prompt and your reply hold only what the person asked for",
+        "don't write in or promise a limit they didn't give",
+    )
+    for skill in ("omni-automations", "omni-new-agent"):
+        text = skill_text(skill)
+        assert "read-only" not in text.replace('"read-only"', "")
+        for copyable in (
+            "never promise or make a post",
+            "never writes",
+            "waits for the person's OK",
+        ):
+            assert copyable not in text
 
 
 def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
