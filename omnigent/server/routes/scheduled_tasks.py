@@ -359,7 +359,8 @@ class TriggerTemplateInput(BaseModel):
 
     source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar", "gmail"]
     event: str = Field(min_length=1, max_length=64)
-    scope: str = Field(max_length=2000)
+    # Left out for an event that watches everything sent to the person, such as Slack's dm_to_me.
+    scope: str | None = Field(default=None, max_length=2000)
     scope_operator: Literal["is", "in", "contains"] | None = None
     conditions: list[TriggerTemplateConditionInput] = Field(default_factory=list, max_length=20)
     # The event's inline value, e.g. the reviewer of a GitHub review request.
@@ -2525,18 +2526,6 @@ def create_scheduled_tasks_router(
             # The original error still reaches the client.
             _logger.exception("could not release the unused scheduled task ID %s", task_id)
 
-    async def _note_sweep_made(task: ScheduledTask) -> None:
-        """Mark an agent's board when a sweep is made on it; never fails the create."""
-        from omnigent.omni_agents.sweep import note_sweep_made
-
-        if project_store is None:
-            return
-        owner = _project_owner(task.user_id if task.user_id is not None else RESERVED_USER_LOCAL)
-        try:
-            await asyncio.to_thread(note_sweep_made, project_store, task, owner=owner)
-        except Exception:
-            _logger.exception("could not mark agent %s as having its sweep", task.project_id)
-
     async def _save_allocated_task(
         **fields: Any,
     ) -> tuple[ScheduledTask, asyncio.CancelledError | None]:
@@ -2544,7 +2533,6 @@ def create_scheduled_tasks_router(
         saving = asyncio.create_task(asyncio.to_thread(store.create, **fields))
         try:
             created = await asyncio.shield(saving)
-            await _note_sweep_made(created)
             return created, None
         except asyncio.CancelledError as cancelled:
             try:

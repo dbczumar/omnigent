@@ -17,7 +17,7 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClockIcon, Loader2Icon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import {
-  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_LIST_MAX_WIDTH,
   PAGE_COLUMN_PADDING,
   PageHeader,
   PageHeaderNewButton,
@@ -419,7 +419,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
 
   return (
     <PageScroll
-      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      maxWidthClassName={PAGE_LIST_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
       contentClassName={PAGE_COLUMN_PADDING}
     >

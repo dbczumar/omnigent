@@ -18,7 +18,8 @@ import {
   type OmniAgent,
   updateOmniAgent,
 } from "@/lib/omniAgentsApi";
-import { recordLaunchedHarness } from "@/lib/launchedHarness";
+import { recordLaunchedAgent, recordLaunchedHarness } from "@/lib/launchedHarness";
+import { seedNewAgentTasks } from "@/lib/globalTasksApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import {
@@ -264,7 +265,9 @@ import {
   hydrateLocalConversation,
   removeLocalConversation,
   setPendingInitialPrompt,
+  useChatStore,
 } from "@/store/chatStore";
+import { setLaunchNote } from "@/store/launchNotes";
 import { markSessionCreated } from "@/store/interactionTelemetry";
 import {
   beginSessionCreation,
@@ -2446,8 +2449,6 @@ export interface LandingDraftState {
 
 /** A pending new-agent send is honored only this soon after its agent was created. */
 const PENDING_NEW_AGENT_SEND_MS = 120_000;
-// How long a new agent's first send waits for the chat list before opening its chat.
-const FIRST_FRAME_LIST_WAIT_MS = 1_000;
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
@@ -7780,7 +7781,10 @@ function NewChatLandingContent({
     };
   };
 
-  /** Puts *agent* in the cached agent list as the server now has it, listed. */
+  /**
+   * Puts *agent*, a brand-new one, in the cached agent list as the server now has it, listed,
+   * with its Tasks empty, so its chat's header and panels open without a loading state.
+   */
   function showListedAgent(agent: OmniAgent) {
     queryClient.setQueryData<OmniAgent[]>(OMNI_AGENTS_QUERY_KEY, (cached) => {
       const listed = { ...agent, warm: false };
@@ -7789,6 +7793,8 @@ function NewChatLandingContent({
         ? cached.map((entry) => (entry.id === agent.id ? listed : entry))
         : [...cached, listed];
     });
+    seedNewAgentTasks(queryClient, agent.id);
+    if (agent.project_id !== agent.id) seedNewAgentTasks(queryClient, agent.project_id);
   }
 
   /**
@@ -7832,25 +7838,28 @@ function NewChatLandingContent({
       nativeCodingAgentForAvailableAgent(agentList.find((entry) => entry.id === launch.agentId))
         ?.harness;
     if (harness) recordLaunchedHarness(warmed.sessionId, harness);
+    recordLaunchedAgent(warmed.sessionId, claimed.id);
     void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    // Briefly awaited so the chat's first frame already knows whose thread it is; a slow
-    // list doesn't hold the chat back.
-    await Promise.race([
-      queryClient.refetchQueries({ queryKey: ["conversations"], type: "active" }),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, FIRST_FRAME_LIST_WAIT_MS);
-      }),
-    ]);
+    // Not awaited: the chat already names its agent from the pending-session store, so the
+    // list only fills in the sidebar row.
+    void queryClient.refetchQueries({ queryKey: ["conversations"], type: "active" });
     const prompt = outgoingPrompt();
     recordOptimisticTitle(warmed.sessionId, prompt);
     setPendingInitialPrompt(warmed.sessionId, { text: prompt, skill: null, files: [] });
+    // The sent message shows from the chat's first frame, held until its own copy takes over.
+    setLaunchNote(warmed.sessionId, { stableId: warmed.sessionId, text: prompt, files: [] });
     submittedRef.current = true;
     writeLandingDraft(draftState, null);
     storeLandingDraft(draftSlot, draftViewerRef.current, null);
     keptLinkedRef.current = null;
     forgetKeptLinkedPrompt(draftSlot, null);
     if (left()) return "sent";
+    // Switched before the route commits, so the first frame is this chat's, not a placeholder.
+    void useChatStore
+      .getState()
+      .switchTo(warmed.sessionId)
+      .catch(() => {});
     navigate(`/c/${warmed.sessionId}`, { replace: true });
     return "sent";
   }
@@ -7876,9 +7885,18 @@ function NewChatLandingContent({
         (await sendToWarmAgent(warmed, launch, createLocation)) !== "cold"
       )
         return;
+      // The harness picked in this composer is the agent's, so its settings and its chats
+      // start on it rather than on the default.
+      const pickedNative =
+        effectiveAgentId != null && effectiveAgentId !== PENDING_AGENT_ID
+          ? nativeCodingAgentForAvailableAgent(agentList.find((a) => a.id === effectiveAgentId))
+          : undefined;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+        ...(pickedNative && effectiveAgentId
+          ? { worker_harness: pickedNative.harness, chat_agent_id: effectiveAgentId }
+          : {}),
       });
       await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
       showListedAgent(agent);

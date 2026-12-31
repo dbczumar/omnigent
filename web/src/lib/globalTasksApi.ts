@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { apiErrorFromResponse } from "@/lib/apiError";
 import {
   approveTicketSignOff,
@@ -481,6 +482,16 @@ export function agentBoardScope(
   filter: AgentTaskFilter = "mine",
 ): TaskListScope {
   return { project: projectId, filter, doneDays: TASKS_DONE_DAYS };
+}
+
+/**
+ * Seeds a brand-new agent's Mine board as empty. Nothing has run on it yet, so its Tasks panel
+ * shows its empty state at once instead of loading; a board already cached is left alone.
+ */
+export function seedNewAgentTasks(queryClient: QueryClient, projectId: string): void {
+  const key = globalTaskKeys.scope(agentBoardScope(projectId, "mine"));
+  if (queryClient.getQueryData(key) !== undefined) return;
+  queryClient.setQueryData<GlobalTaskList>(key, { data: [], projects: [], truncated: false });
 }
 
 /**

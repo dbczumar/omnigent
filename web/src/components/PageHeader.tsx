@@ -7,6 +7,8 @@ import { PHONE_TAP_HEIGHT } from "@/pages/globalTasks/TaskFilterMenu";
 
 /** The column every top-level list page centers its content in, via PageScroll. */
 export const PAGE_COLUMN_MAX_WIDTH = "max-w-4xl";
+/** The wider column the list pages (Tasks, Automations, Workflows) share, for roomier rows. */
+export const PAGE_LIST_MAX_WIDTH = "max-w-5xl";
 export const PAGE_COLUMN_PADDING = "px-4 md:px-8";
 
 /**

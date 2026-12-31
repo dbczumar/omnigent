@@ -128,14 +128,15 @@ def task_project_id(ticket: Ticket) -> str | None:
 def check_label_edit(
     factory: FactoryRuntime,
     board_id: str,
-    ticket_id: str,
+    ticket_id: str | None,
     added: Sequence[Mapping[str, Any]],
 ) -> bool:
     """Refuse a label edit that would set the task's project link by hand.
 
     Setting it is allowed only to a project whose config names this very task, which
     only :func:`scale_up` writes. Call :func:`check_label_change` too, inside the write,
-    for the ticket's current labels.
+    for the ticket's current labels. A new ticket has no id yet, so pass ``None``: no
+    project names it, and a link set while filing is refused.
 
     :returns: Whether the edit sets a link checked this way.
     """

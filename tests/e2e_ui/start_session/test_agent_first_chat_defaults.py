@@ -37,16 +37,15 @@ _MOCK_GATEWAY_TIER_MODELS = {
 }
 
 
-@pytest.fixture
-def claude_host(
-    live_server: str, mock_llm_server_url: str, tmp_path: Path
-) -> Iterator[subprocess.Popen[str]]:
-    """A real ``omnigent host`` running Claude Code against the mock LLM.
+def start_claude_host(
+    live_server: str, mock_llm_server_url: str, tmp_path: Path, *, log_name: str = "host.log"
+) -> subprocess.Popen[str]:
+    """Start a real ``omnigent host`` running Claude Code against the mock LLM, once online.
 
-    :returns: The running host process (terminated on teardown).
+    Started again with the same *tmp_path*, it is the same host coming back.
     """
     claude_config = tmp_path / "claude-config"
-    claude_config.mkdir()
+    claude_config.mkdir(exist_ok=True)
     (claude_config / ".claude.json").write_text(
         json.dumps({"hasCompletedOnboarding": True, "theme": "dark"})
     )
@@ -87,7 +86,7 @@ def claude_host(
             ]
         ),
     }
-    log_path = tmp_path / "host.log"
+    log_path = tmp_path / log_name
     with open(log_path, "w") as handle:
         proc = subprocess.Popen(
             [
@@ -118,6 +117,18 @@ def claude_host(
     else:
         proc.terminate()
         raise RuntimeError(f"host never registered: {log_path.read_text()[-2000:]}")
+    return proc
+
+
+@pytest.fixture
+def claude_host(
+    live_server: str, mock_llm_server_url: str, tmp_path: Path
+) -> Iterator[subprocess.Popen[str]]:
+    """A real ``omnigent host`` running Claude Code against the mock LLM.
+
+    :returns: The running host process (terminated on teardown).
+    """
+    proc = start_claude_host(live_server, mock_llm_server_url, tmp_path)
     try:
         yield proc
     finally:

@@ -2372,6 +2372,7 @@ SandboxLaunchStage = Literal[
     "cloning",
     "starting",
     "connecting",
+    "reconnecting",
     "ready",
     "failed",
 ]
@@ -2393,7 +2394,8 @@ class SandboxStatus(BaseModel):
         (cloning the repository workspace; skipped when the session
         has none) → ``starting`` (starting the in-sandbox host) →
         ``connecting`` (launching the agent runner) → ``ready`` /
-        ``failed``.
+        ``failed``. ``reconnecting`` is a saved first message waiting for its
+        restarted host to start the runner again.
     :param provider: Sandbox provider being launched, or ``None`` when unknown.
     :param details: What the user needs to do when
         ``stage == "action_required"``, e.g. ``"Sign in on your laptop."``.

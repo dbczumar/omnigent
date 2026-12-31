@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
@@ -29,9 +29,11 @@ import { cn } from "@/lib/utils";
 import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
+import { TaskRowMenu } from "@/pages/globalTasks/TaskRowMenu";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
+import { type RowState, TaskStateIcon } from "@/pages/globalTasks/TaskStateIcon";
 import { rowSourceOf } from "@/pages/globalTasks/taskSource";
 import { TaskSourceMark } from "@/pages/globalTasks/TaskSourceMark";
 import {
@@ -90,82 +92,18 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, source, agent and date. Source, agent and date keep fixed widths at the
- * right edge, so they line up on every row; the category takes only its chip's width, up to
- * 132px, and gives the rest to the title. A narrow list moves category, source, agent and date
- * to a second line under the title.
+ * stretches), category, source, agent, date and the ⋯ menu. Source, agent, date and the menu
+ * keep fixed widths at the right edge, so they line up on every row; the category takes only its
+ * chip's width, up to 132px, and gives the rest to the title. A narrow list moves category,
+ * source, agent, date and the menu to a second line under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px_24px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
 /** Each sub-task level's extra indent. */
 export const SUBTASK_INDENT_PX = 22;
-
-type RowState = "needs-you" | "in-progress" | "to-do" | "done" | "canceled";
-
-/** A row's or group's colored state icon. */
-export function TaskStateIcon({
-  state,
-  className,
-  label,
-  decorative = false,
-}: {
-  state: RowState;
-  className?: string;
-  /** Read in place of the state's name, as "Finished" for a card's finished sub-task. */
-  label?: string;
-  /** Hidden from assistive tech, for a state the text beside it already names. */
-  decorative?: boolean;
-}) {
-  const icon = cn("size-[15px] shrink-0", className);
-  const named = (name: string) =>
-    decorative ? { "aria-hidden": true } : { "aria-label": name, role: "img" };
-  if (state === "needs-you")
-    return (
-      <svg viewBox="0 0 16 16" className={icon} {...named("Needs you")}>
-        <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
-        <circle cx="8" cy="8" r="3" fill="var(--primary)" />
-      </svg>
-    );
-  if (state === "in-progress")
-    return (
-      <svg viewBox="0 0 16 16" className={icon} {...named("In progress")}>
-        <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--status-blue)" strokeWidth="1.5" />
-        <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="var(--status-blue)" />
-      </svg>
-    );
-  if (state === "to-do")
-    // The board's own To do icon, so work nobody has picked up reads the same everywhere.
-    return <CircleDashedIcon className={cn(icon, "text-muted-foreground")} {...named("To do")} />;
-  if (state === "canceled")
-    return (
-      <svg viewBox="0 0 16 16" className={icon} {...named("Canceled")}>
-        <circle cx="8" cy="8" r="7" fill="var(--muted-foreground)" />
-        <path
-          d="m5.5 5.5 5 5m0-5-5 5"
-          fill="none"
-          stroke="var(--background)"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  return (
-    <svg viewBox="0 0 16 16" className={icon} {...named(label ?? "Done")}>
-      <circle cx="8" cy="8" r="7" fill="var(--status-green)" />
-      <path
-        d="m5 8.2 2 2 4-4.2"
-        fill="none"
-        stroke="#fff"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 /**
  * Grouped tasks, as every task list shows them: Needs you on top, then the active groups,
@@ -664,7 +602,7 @@ export function TaskRow({
       data-lit={lit || undefined}
       data-open={replyOpen || undefined}
       className={cn(
-        "group/task-row flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
+        "group/task-row flex min-w-0 cursor-pointer flex-col gap-1 border-b border-border-weak py-3 pr-2.5 transition-colors duration-700 hover:bg-muted",
         // The slow fade is for a lit row's highlight; opening shades the row at once.
         replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
@@ -771,6 +709,7 @@ export function TaskRow({
               </span>
             )}
           </span>
+          <TaskRowMenu task={task} viewerId={viewerId} />
         </span>
       </div>
       {question != null && (
@@ -825,7 +764,8 @@ export function TaskRow({
             size="xs"
             className={cn(
               // The theme's link pink, not its primary: white on primary is under 4.5:1.
-              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-link text-primary-foreground hover:bg-link/90",
+              // Under the time, not the ⋯ column: the menu and its gap are 34px wide.
+              "mobile-hit-area -mt-px ml-auto shrink-0 @min-[641px]:mr-[34px] @max-[640px]:mt-0 @max-[640px]:ml-0 bg-link text-primary-foreground hover:bg-link/90",
               // Pressed for as long as the reply is open.
               replyOpen && "translate-y-px bg-link ring-2 ring-link/30",
             )}

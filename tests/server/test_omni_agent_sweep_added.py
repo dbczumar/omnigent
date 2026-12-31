@@ -1,7 +1,7 @@
-"""An agent board that watches one source gets the sweep of every connected source, once.
+"""An agent board gets the sweep of every connected source only when it's asked for.
 
-Run against the real server's stores: a watch's finished run is recorded as the server
-records it, and the sweep shows in the same automation list the tray reads.
+Run against the real server's stores: an automation's finished run is recorded as the
+server records it, and the automations show in the same list the tray reads.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from omnigent.omni_agents.automations import (
     read_agent_project,
     resolve_run_outcome,
 )
-from omnigent.omni_agents.sweep import SWEEP_ADDED_KEY, SWEEP_RRULE, sweep_task_id
+from omnigent.omni_agents.sweep import SWEEP_PROMPT, SWEEP_RRULE
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER, UnifiedAuthProvider
@@ -179,24 +179,81 @@ def _finish_run(app: FastAPI, db_uri: str, task_id: str, reply: str) -> str:
 NOTHING_NEW = "OUTCOME: Nothing new."
 
 
-async def test_a_board_with_a_slack_watch_and_no_sweep_gets_one_sweep(
+async def make_sweep(client: httpx.AsyncClient, db_uri: str, agent_id: str) -> str:
+    """The sweep made as the skills make it when asked: its id."""
+    made = await client.post(
+        "/v1/scheduled-tasks",
+        json={
+            "name": SWEEP_AUTOMATION_NAME,
+            "prompt": SWEEP_PROMPT,
+            "rrule": SWEEP_RRULE,
+            "agent_id": _harness_agent(db_uri),
+            "timezone": "UTC",
+            "max_cost_usd": 1.0,
+            "session_mode": "new",
+            "omni_agent_id": agent_id,
+        },
+        headers=AS_ALICE,
+    )
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+async def _automation_names(client: httpx.AsyncClient, agent_id: str) -> list[str]:
+    listed = await client.get("/v1/scheduled-tasks", headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["scheduled_tasks"]
+    return sorted(row["name"] for row in rows if row["project_id"] == agent_id)
+
+
+async def test_a_local_schedules_first_run_adds_no_sweep(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id = _agent(db_uri)
+    made = await client.post(
+        "/v1/scheduled-tasks",
+        json={
+            "name": "Hourly questions.md answers",
+            "prompt": "Read questions.md in the scratch repo and answer what's new there.",
+            "rrule": "FREQ=HOURLY",
+            "agent_id": _harness_agent(db_uri),
+            "timezone": "America/Los_Angeles",
+            "omni_agent_id": agent_id,
+        },
+        headers=AS_ALICE,
+    )
+    assert made.status_code == 200, made.text
+
+    _finish_run(app, db_uri, made.json()["id"], "OUTCOME: Answered 2 questions.")
+
+    assert await _automation_names(client, agent_id) == ["Hourly questions.md answers"]
+
+
+async def test_a_watchs_runs_add_no_sweep_it_wasnt_asked_for(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:
     agent_id = _agent(db_uri)
     watch = await _watch(client, db_uri, agent_id)
-    assert await _sweeps(client, agent_id) == []
 
     _finish_run(app, db_uri, watch, NOTHING_NEW)
     _finish_run(app, db_uri, watch, NOTHING_NEW)
 
-    sweeps = await _sweeps(client, agent_id)
-    assert len(sweeps) == 1, sweeps
-    assert sweeps[0]["id"] == sweep_task_id(agent_id)
-    assert sweeps[0]["rrule"] == SWEEP_RRULE
-    assert sweeps[0]["session_mode"] == "new"
-    assert sweeps[0]["omni_agent_id"] == agent_id
-    stored = SqlAlchemyScheduledTaskStore(db_uri).get(sweeps[0]["id"])
-    assert stored is not None and stored.user_id == ALICE
+    assert await _automation_names(client, agent_id) == ["Weekday Slack watch"]
+
+
+async def test_a_sweep_asked_for_stays_the_boards_only_one(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id = _agent(db_uri)
+    await make_sweep(client, db_uri, agent_id)
+    watch = await _watch(client, db_uri, agent_id)
+
+    _finish_run(app, db_uri, watch, NOTHING_NEW)
+
+    (sweep,) = await _sweeps(client, agent_id)
+    assert sweep["rrule"] == SWEEP_RRULE and sweep["session_mode"] == "new", sweep
+    stored = SqlAlchemyScheduledTaskStore(db_uri).get(sweep["id"])
+    assert stored is not None and stored.user_id == ALICE and stored.max_cost_usd == 1.0
 
 
 async def test_a_deleted_sweep_stays_deleted(
@@ -204,19 +261,14 @@ async def test_a_deleted_sweep_stays_deleted(
 ) -> None:
     agent_id = _agent(db_uri)
     watch = await _watch(client, db_uri, agent_id)
-    _finish_run(app, db_uri, watch, NOTHING_NEW)
-    (sweep,) = await _sweeps(client, agent_id)
+    sweep_id = await make_sweep(client, db_uri, agent_id)
 
-    deleted = await client.delete(f"/v1/scheduled-tasks/{sweep['id']}", headers=AS_ALICE)
+    deleted = await client.delete(f"/v1/scheduled-tasks/{sweep_id}", headers=AS_ALICE)
     assert deleted.status_code == 200, deleted.text
-    # Even once the deleted row is purged, the board remembers it had its sweep.
-    tasks = SqlAlchemyScheduledTaskStore(db_uri)
-    tasks.purge_deleted_tasks()
+    SqlAlchemyScheduledTaskStore(db_uri).purge_deleted_tasks()
     _finish_run(app, db_uri, watch, NOTHING_NEW)
 
     assert await _sweeps(client, agent_id) == []
-    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
-    assert project is not None and project.config["omni_agent"][SWEEP_ADDED_KEY] > 0
 
 
 async def test_a_managers_watch_adds_no_sweep_as_the_owner(
@@ -237,10 +289,8 @@ async def test_a_github_or_calendar_item_from_the_sweep_runs_as_its_own_task(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:
     agent_id = _agent(db_uri)
-    watch = await _watch(client, db_uri, agent_id)
-    _finish_run(app, db_uri, watch, NOTHING_NEW)
-    (row,) = await _sweeps(client, agent_id)
-    sweep = app.state.scheduled_task_store.get(row["id"])
+    sweep = app.state.scheduled_task_store.get(await make_sweep(client, db_uri, agent_id))
+    assert sweep is not None
     assert SWEEP_LINE in agent_run_brief(sweep)
 
     reply = (
@@ -341,4 +391,4 @@ async def test_a_deleted_agent_gets_no_sweep(
         task_store=tasks,
     )
 
-    assert tasks.get(sweep_task_id(agent_id)) is None
+    assert await _sweeps(client, agent_id) == []

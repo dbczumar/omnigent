@@ -524,8 +524,8 @@ describe("GlobalTasksPage", () => {
   it("gives the list a page of reading width", async () => {
     renderPage();
     const list = await screen.findByTestId("global-tasks-list");
-    expect(list.parentElement).toHaveClass("max-w-4xl");
-    expect(list.parentElement).not.toHaveClass("max-w-6xl");
+    expect(list.parentElement).toHaveClass("max-w-5xl");
+    expect(list.parentElement).not.toHaveClass("max-w-4xl", "max-w-6xl");
   });
 
   it("names a long agent in full in its cell's tooltip, with no name on the row", async () => {

@@ -1920,3 +1920,51 @@ async def test_update_forwards_trigger_config_and_its_removal(
     )
     assert "trigger_config" in err["error"]
     assert not [call for call in older.calls if call[0] == "PATCH"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["dm_to_me", "mention"])
+@pytest.mark.parametrize("scope_args", [{}, {"scope": ""}], ids=["left-out", "empty"])
+async def test_create_forwards_a_hidden_scope_watch_without_a_scope(
+    event: str, scope_args: dict[str, object]
+) -> None:
+    template = {"source": "slack", "event": event, "instructions": "Answer them.", **scope_args}
+    client = _RecordingClient(_Resp(body={"id": "t1", "name": "to me"}))
+    out = await execute_tool(
+        tool_name="sys_scheduled_task_create",
+        arguments=json.dumps(
+            {
+                "name": "to me",
+                "permission_mode": None,
+                "agent_id": "ag_1",
+                "project_id": "proj_1",
+                "trigger_template": template,
+            }
+        ),
+        server_client=client,
+        conversation_id="conv_source",
+    )
+    verb, url, body = client.calls[-1]
+    assert (verb, url) == ("POST", "/v1/scheduled-tasks")
+    assert body["trigger_template"] == template
+    assert json.loads(out)["id"] == "t1"
+
+
+def test_create_schema_does_not_require_a_scope_on_a_watch_template() -> None:
+    from omnigent.tools.builtins.scheduled_tasks import SysScheduledTaskCreateTool
+
+    parameters = SysScheduledTaskCreateTool().get_schema()["function"]["parameters"]
+    template_schema = parameters["properties"]["trigger_template"]
+    assert "scope" not in template_schema["required"]
+    jsonschema.validate(
+        {
+            "name": "to me",
+            "permission_mode": None,
+            "trigger_template": {
+                "source": "slack",
+                "event": "dm_to_me",
+                "instructions": "Answer.",
+            },
+        },
+        parameters,
+    )

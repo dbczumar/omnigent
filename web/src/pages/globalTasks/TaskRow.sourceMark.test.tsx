@@ -128,7 +128,7 @@ it("keeps an empty source column for a task filed before sources were kept", () 
   // Same width as a marked row's, so the agents still line up.
   expect(cell).toHaveClass("size-[18px]");
   expect(screen.getByTestId("task-row-line-t-1").className).toContain(
-    "grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px]",
+    "grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px_24px]",
   );
 });
 

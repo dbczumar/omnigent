@@ -903,7 +903,10 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
     """Refuse a trigger_template the server would refuse, before anyone approves it."""
     template = args.get("trigger_template")
     if not isinstance(template, dict):
-        return "trigger_template must be an object with source, event, scope and instructions."
+        return (
+            "trigger_template must be an object with source, event and instructions, and a scope "
+            "unless its event takes none."
+        )
     clashing = sorted(
         field
         for field in ("prompt", "rrule", "trigger_config", "workflow_id", "workflow_details")
@@ -916,7 +919,10 @@ def _trigger_template_error(args: dict[str, object]) -> str | None:
     )
 
     if any(not isinstance(key, str) for key in template):
-        return "trigger_template must be an object with source, event, scope and instructions."
+        return (
+            "trigger_template must be an object with source, event and instructions, and a scope "
+            "unless its event takes none."
+        )
     leave_out = (
         f"Leave out {', '.join(clashing)} with trigger_template: the prompt and schedule "
         "come from the template."

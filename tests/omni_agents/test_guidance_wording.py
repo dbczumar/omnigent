@@ -263,9 +263,12 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     ) in text
     assert '("I checked your tasks")' in text and "I checked your board" not in text
     # People see tasks by their titles; numbers are the board's.
-    assert "naming a task by its title, never its number" in text
+    assert "Name a task by its title" in text
     assert "task numbers like T-4 are fine" not in text
-    assert "Replies never name tools, ids, labels, task numbers or other internals" in text
+    assert (
+        "Replies never name tools, ids, labels, task numbers, wake-up notices or other internals"
+        in text
+    )
     assert "a line or two" not in text
     # The voice is a default: a person's own preferences and the agent's rules win.
     assert "4. **Your defaults** come last, including how you talk." in CONFLICT_ORDER
@@ -275,6 +278,7 @@ def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
     text = flat(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE))
     voice = text[text.index("### How you talk") : text.index("### Pick a mode")]
     assert '"Fri, Jan 1 at 4 PM"' in voice and "never as ISO dates" in voice
+    assert "Replies never name tools, ids" in voice
     assert "never paste raw ids" in voice
     # The chat shows a made automation as a chip, so the reply needn't restate it.
     assert "shows it as a chip people can open and edit" in voice
@@ -504,9 +508,9 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
     )
 
 
-def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
+def test_a_new_agent_names_itself_right_after_its_opening_line() -> None:
     text = flat(NEW_AGENT_GUIDANCE)
-    assert "Before you reply, call `omni_agent_introduce` once" in text
+    assert "Right after your opening line, call `omni_agent_introduce` once" in text
     assert "its description says what each field takes." in text
     assert "already doing your job, without mentioning the naming." in text
     assert "title case" not in text and "Assistant" not in text

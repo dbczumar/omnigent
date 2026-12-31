@@ -45,9 +45,9 @@ def test_the_job_mode_names_the_real_mandate_automation_and_task_tools() -> None
         home,
         'take it on as "Standing jobs" says, below',
         f"`{AUTOMATION_CREATE_TOOL_NAME}`",
-        # Slack's real events need named channels or senders; a broad sweep is a schedule.
-        "a `trigger_template` only when the person names the channels or senders to watch",
-        "(`posted` in #channels, `dm` from @sender or `group_dm` with @people)",
+        # Real events need named or looked-up targets; a broad sweep is a schedule.
+        "a `trigger_template` only for what the person names or the lookup found",
+        "`posted` in #channels, `dm` from @sender or `group_dm` with @people, or the services",
         'set up its automations as "Automations for a job" says, below',
         "`FREQ=MINUTELY;INTERVAL=15`",
     )
@@ -75,7 +75,8 @@ def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -
         "and its workers do it",
         "Don't wait to be asked for each item.",
         "Report-only is for when the person asks for it",
-        "say so in that line and stop; don't do the job by hand",
+        "Then a short line as each step starts",
+        "if the automations can't be set up, stop there and don't do the job by hand",
     )
 
 
@@ -195,4 +196,25 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
         "skill:omni-hand-off",
         "if it hands you an ongoing job, take the job on (load the `omni-standing-jobs` skill) "
         "and record only its first concrete piece",
+    )
+
+
+def test_a_job_looks_the_person_up_in_its_source_before_asking_or_scoping() -> None:
+    """A job whose source has tools, such as on-call with PagerDuty, starts from who the
+    person is there instead of asking what the source already shows."""
+    home = "skill:omni-standing-jobs"
+    assert_lives_in(
+        home,
+        "First, look the person up in the job's own source when you have tools for it",
+        "not their items: open items come from the first pass",
+        "Look for that source's tools before deciding it isn't connected",
+        "Aim that source's watch at what you found; the other automations below stay as they are",
+        "set up the rest anyway and ask at most one question",
+        "never ask what the lookup shows",
+        "leading with what the lookup found when there was one",
+        "(`pagerduty` `triggered` with those services as `scope`)",
+    )
+    # A new agent made for incidents scopes its watch the same way.
+    assert_lives_in(
+        "skill:omni-new-agent", "scoped to the services a lookup of the owner there finds"
     )
