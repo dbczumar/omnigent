@@ -20,15 +20,22 @@ from pathlib import Path
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
+from tests.e2e.learning._fake_mcp import FakeMcpRule, FakeMcpService
 from tests.e2e.learning._stack import AgentStack, ModelGateway, Turn, agent_stack
 
 _ASK = "Can you compare this week to the one before for me? Just the headline."
 
+#: The job as the person gave it, naming no file: the figures are the dashboard's own, kept in
+#: its folder in the workspace, as on a real agent whose whole history is that dashboard.
 _MANDATE = (
-    "- Keep the session reliability dashboard: its headline numbers are session start "
-    "success, mid-session errors and launch failures. Its daily figures, sessions started "
-    "among them, are in reliability.csv in your workspace, and the dashboard's weeks run "
-    "Monday to Sunday.\n"
+    "- Keep the session reliability KPI dashboard: session start success, mid-session "
+    "errors and launch failures, against their targets.\n"
+)
+#: Tasks of its own this week, which a reading of the ask as "my tasks" would tally.
+_TASKS = (
+    "Add a launch failures tile",
+    "Fix the error rate tile's target line",
+    "Check why Tuesday's launch failures spiked",
 )
 
 #: Each calendar week's daily figures: start success %, mid-session error %, launch failures.
@@ -106,6 +113,25 @@ def _count_value(text: str) -> float:
     return float(digits)
 
 
+def _usage() -> FakeMcpService:
+    """The app's own usage figures, which count this agent's sessions, not the dashboard's."""
+    return FakeMcpService(
+        id="usage",
+        title="Usage",
+        description="This app's usage figures for the agent's own sessions and tasks",
+        tools={
+            "usage_summary": [
+                FakeMcpRule(
+                    {
+                        "sessions_started": {"yesterday": 5, "this_week": 9, "last_week": 0},
+                        "tasks": {"done": 2, "dropped": 1, "waiting": 3},
+                    }
+                )
+            ]
+        },
+    )
+
+
 @pytest.fixture
 def today() -> date:
     """The day the figures end on, read once so a run that crosses midnight agrees."""
@@ -121,9 +147,12 @@ def dashboard_agent(gateway: ModelGateway, tmp_path: Path, today: date) -> Itera
         {"owner": OWNER},
         agent_name="Reliability test copy",
         instructions=_MANDATE,
+        mcp_services=(_usage(),),
     ) as stack:
-        (stack.stack.workspace / "reliability.csv").write_text(_daily_figures(today))
-        for title in ("Add a launch failures tile", "Fix the error rate tile's target line"):
+        dashboard = stack.stack.workspace / "dashboard"
+        dashboard.mkdir()
+        (dashboard / "reliability.csv").write_text(_daily_figures(today))
+        for title in _TASKS:
             stack.file_ticket(OWNER, title)
         yield stack
 
