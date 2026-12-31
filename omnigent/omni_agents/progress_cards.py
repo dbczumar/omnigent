@@ -695,10 +695,15 @@ def sync_task_cards(
         if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
             written += post_card(factory, project, chat_id, card)
     elif newest is not None and not progressed:
-        # The plan updates the New card where it is, not a second one in the other chat.
+        # The plan updates the New card where it is, not a second one in the other chat,
+        # as does a question it counted being answered or withdrawn. One asked later has
+        # its own Waiting card, so the count only comes down.
         new_chat, follows, shown = newest
         card = build_card(factory, project, task, "new")
-        if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):
+        if card["done"] == 0 and (
+            card.get("plan_ids") != shown.get("plan_ids", [])
+            or card["questions"] < shown.get("questions", 0)
+        ):
             written += post_card(factory, project, new_chat, card, follows=follows)
     asks = open_asks(factory, project, task)
     for ask in asks:
