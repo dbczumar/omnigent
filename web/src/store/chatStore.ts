@@ -2207,7 +2207,9 @@ function rememberCancelledPendingIds(sessionId: string, ids: readonly string[]):
   for (const [key, entry] of cancelledPendingIdsBySession) {
     if (now - entry.at > CANCELLED_PENDING_IDS_TTL_MS) cancelledPendingIdsBySession.delete(key);
   }
-  cancelledPendingIdsBySession.set(sessionId, { ids: new Set(ids), at: now });
+  // A second Stop before an earlier send's POST reply must not forget the first Stop's ids.
+  const earlier = cancelledPendingIdsBySession.get(sessionId)?.ids ?? [];
+  cancelledPendingIdsBySession.set(sessionId, { ids: new Set([...earlier, ...ids]), at: now });
 }
 
 function wasCancelledByStop(sessionId: string, pendingId: string): boolean {
@@ -11099,9 +11101,17 @@ function recoverShellInputs(state: ChatState, blocks: AnyBlock[]) {
 /** Bound replay protection to the server's maximum pending queue size. */
 const MAX_SETTLED_SHELL_INPUTS = 64;
 
-/** A send whose POST has not settled and that no receipt has cleared yet. */
-function isInFlightBubble(bubble: PendingUserMessage | undefined): boolean {
-  return bubble !== undefined && !bubble.posted && !bubble.replayed;
+/**
+ * Whether a named receipt that matched no bubble leaves the head alone: the head is a send
+ * whose POST hasn't settled, with other content, so the receipt is for another send. A head
+ * with the receipt's own content is that send, and is promoted rather than shown twice.
+ */
+function keepsInFlightHead(
+  head: PendingUserMessage | undefined,
+  committed: MessageContentBlock[] | null,
+): boolean {
+  if (head === undefined || head.posted || head.replayed) return false;
+  return committed === null || contentKeyOf(head.content) !== contentKeyOf(committed);
 }
 
 function settledWithReceipt(settled: readonly string[], receiptId: string): string[] {
@@ -12041,9 +12051,9 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           }
           if (s.pendingUserMessages.length === 0 || s.pendingUserMessages[0]?.initialDraft)
             return {};
-          // A receipt that names no bubble is not for the in-flight head: keep the head, and
-          // remember the id so its POST reply clears its own bubble.
-          if (cleared && isInFlightBubble(s.pendingUserMessages[0])) {
+          // A receipt that names no bubble and not the in-flight head's content is another
+          // send's: keep the head, and remember the id so that send's POST reply clears it.
+          if (cleared && keepsInFlightHead(s.pendingUserMessages[0], eventContent)) {
             return { settledCommandIds: settledWithReceipt(s.settledCommandIds, cleared) };
           }
           return { pendingUserMessages: s.pendingUserMessages.slice(1) };
@@ -12089,9 +12099,10 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    `[System: …]` notice DOES have a pending entry, but the server
         //    drains it and names it via `clearedPendingId`, so it lands on
         //    branch 1 and never reaches this fallback.
-        // A named receipt that matched no bubble may be for an in-flight send whose POST reply
-        // is still pending; the head is that send's bubble to keep, not to pop.
-        const namedHeadInFlight = !!named && isInFlightBubble(s.pendingUserMessages[0]);
+        // A named receipt that matched no bubble may be for another send than the in-flight
+        // head; that head keeps its bubble until its own POST reply or receipt.
+        const namedHeadInFlight =
+          !!named && keepsInFlightHead(s.pendingUserMessages[0], eventContent);
         const head =
           settledShell ||
           ownsNoBubble ||

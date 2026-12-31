@@ -2297,22 +2297,15 @@ class ManagedStartupInputs:
             if state == "failed" or (not items and state != "pending"):
                 return []
         key = (current_workspace_id(), session_id)
-        interrupted = await to_thread_joined(
-            self.conversations.settle_pending_inputs, session_id, cancel=True
-        )
-        # Settling deletes unsent inputs and returns only the submitted ones it cancelled.
-        remaining = {
-            item.id
-            for item in await to_thread_joined(self.conversations.list_pending_inputs, session_id)
-        }
-        deleted = [item.id for item in items if item.id not in remaining]
+        cancellation = await to_thread_joined(self.conversations.cancel_pending_inputs, session_id)
+        interrupted = cancellation.submitted
         task = self._deliveries.get(key)
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         cancelled_pending_ids = [
             pending_inputs.make_pending_id(session_id, item_id)
-            for item_id in dict.fromkeys([*deleted, *interrupted])
+            for item_id in dict.fromkeys([*cancellation.deleted, *interrupted])
         ]
         for item_id in interrupted:
             pending_inputs.mark_interrupted(

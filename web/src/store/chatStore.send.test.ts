@@ -2625,6 +2625,10 @@ describe("chatStore — a receipt that names no bubble", () => {
       clearedPendingId: "pending_mine",
       data: { role: "user", content: [{ type: "input_text", text: "mine" }] },
     });
+    // Before the POST reply, the message shows once: the receipt promoted its bubble.
+    const early = useChatStore.getState();
+    expect(early.pendingUserMessages).toEqual([]);
+    expect(early.blocks.filter((b) => b.type === "user_message")).toHaveLength(1);
     events.open("message").answer({ queued: true, pending_id: "pending_mine" });
     await sent;
 
