@@ -167,6 +167,24 @@ function isCoveredHandOffNoticeBubble(bubble: Bubble): boolean {
   );
 }
 
+function isChangeOfPlanNoticeBubble(bubble: Bubble): boolean {
+  if (bubble.kind !== "user" || bubble.origin !== FAILURE_WATCH_ORIGIN) return false;
+  if (!bubble.content.every(isTextBlock)) return false;
+  const parsed = parseSystemMessage(extractUserText(bubble.content), { origin: bubble.origin });
+  return parsed?.kind === "watch_notice" && parsed.label === "Change of plan";
+}
+
+/**
+ * Whether *bubble* is only the agent's words, with no tool call, question or Needs you
+ * item: what an agent says back to a change of plan, which only repeats the card.
+ */
+function isPlainTextAssistantBubble(bubble: Bubble): boolean {
+  return (
+    bubble.kind === "assistant" &&
+    bubble.items.every((item) => item.kind === "text" || item.kind === "reasoning")
+  );
+}
+
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */
 function bubbleHasMarker(bubble: Bubble, markerId: string): boolean {
   const matches = (data: Record<string, unknown>) => {
@@ -288,9 +306,14 @@ export function visibleTranscriptBubbles(
   hideBackgroundWakes = true,
 ): Bubble[] {
   let visible: Bubble[] | null = null;
+  // Inside the turn a change of plan started: the card already says it, so the agent's plain
+  // reply stays stored but unshown. Any later user-side row starts another turn.
+  let inChangeOfPlanTurn = false;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
+    if (bubble.kind === "user") inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble);
     if (
+      (inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble)) ||
       isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||

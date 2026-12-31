@@ -978,3 +978,54 @@ it("leaves a change of plan to its card, not a second status line", () => {
 
   expect(visibleTranscriptBubbles([wake, typed, bubble])).toEqual([typed, bubble]);
 });
+
+it("keeps an agent's plain answer to a change of plan out of view, but not its tool calls", () => {
+  const notice = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    origin: "failure_watch",
+    content: [{ type: "input_text", text }],
+  });
+  const answer = (id: string, items: Extract<Bubble, { kind: "assistant" }>["items"]): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items,
+  });
+  const said = (id: string, text: string) =>
+    answer(id, [{ kind: "text", itemId: id, text, final: true }]);
+  const wake = notice(
+    "change-of-plan",
+    "[System: Change of plan]\nThe chat now shows the card below.",
+  );
+  const late = notice("late", "[System: Hand-off answered]\nNotes Helper replied.");
+  const filler = said("r-filler", "Anything else I can help with?");
+  const reply = said("r-late", "Notes Helper wrote back.");
+  const asks = answer("r-asks", [
+    { kind: "text", itemId: "t-asks", text: "One thing first:", final: false },
+    {
+      kind: "tool",
+      itemId: "fc_ask",
+      execution: {
+        name: "ask_user",
+        arguments: {},
+        argsSummary: "",
+        callId: "c_ask",
+        agentName: "omni",
+        executedBy: "server",
+        output: "ok",
+      },
+      output: "ok",
+      state: "output-available",
+      startedAt: null,
+      duration: undefined,
+    },
+  ]);
+
+  // The answer only repeats the card; the next wake's turn is its own and still shows.
+  expect(visibleTranscriptBubbles([wake, filler, late, reply])).toEqual([late, reply]);
+  // A turn that asks the person something, or does any work, shows whole.
+  expect(visibleTranscriptBubbles([wake, asks])).toEqual([asks]);
+});
