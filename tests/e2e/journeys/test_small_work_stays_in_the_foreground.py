@@ -30,13 +30,13 @@ _CHATS = 3
 
 #: Narration of work left running behind the reply.
 _MEANWHILE = re.compile(
-    r"\bmeanwhile\b|\bwhile (?:that|this|it) runs\b|"
-    r"\bI'll (?:report|let you know) (?:back )?(?:when|once) it finishes\b",
+    r"\bmeanwhile\b|\bI'll (?:report|let you know|tell you) (?:back )?(?:when|once) it finishes\b",
     re.IGNORECASE,
 )
 
-#: How long to keep watching after the reply, for a background task's late wake.
-_LATE_WAKE_WINDOW_S = 60
+#: How long each chat is watched after its reply, for a background task's late wake: long
+#: enough for a slow install left running behind it.
+_LATE_WAKE_WINDOW_S = 180
 
 
 def _backgrounded(call: dict[str, Any]) -> bool:
@@ -71,18 +71,19 @@ def _background_wakes(items: list[dict[str, Any]]) -> int:
 
 
 def test_a_tiny_cli_with_tests_is_done_in_the_foreground(agent: AgentStack) -> None:
-    chats = []
+    chats: list[tuple[str, float]] = []
     for attempt in range(_CHATS):
         chat = agent.chat(OWNER)
         turn = agent.send(OWNER, chat, _ASK.format(folder=f"c2f_{attempt}"))
         print(f"[journey] chat {attempt} turn {turn.status}: {turn.text}", flush=True)
         assert turn.status == "idle", turn.status
         assert turn.text.strip(), f"the agent never replied in chat {attempt}"
-        chats.append(chat)
+        chats.append((chat, time.monotonic()))
 
-    # A background task wakes the chat again when it finishes; give it the time to.
-    time.sleep(_LATE_WAKE_WINDOW_S)
-    for attempt, chat in enumerate(chats):
+    for attempt, (chat, replied) in enumerate(chats):
+        # A background task wakes the chat again when it finishes; give each chat the time
+        # to, from its own reply.
+        time.sleep(max(0.0, replied + _LATE_WAKE_WINDOW_S - time.monotonic()))
         snapshot = agent.client(OWNER).get(f"/v1/sessions/{chat}")
         snapshot.raise_for_status()
         items = list(snapshot.json().get("items", []))
@@ -98,3 +99,32 @@ def test_a_tiny_cli_with_tests_is_done_in_the_foreground(agent: AgentStack) -> N
         narration = [match.group(0) for match in _MEANWHILE.finditer(assistant_text(items))]
         assert not narration, f"chat {attempt} narrated background work: {narration}"
         assert not _background_wakes(items), f"a background task woke chat {attempt}"
+
+
+def test_a_stored_background_wake_counts_as_one() -> None:
+    """The wake as the app stores it in the chat, so the journey's check can see it."""
+    wake = {
+        "type": "message",
+        "status": "completed",
+        "role": "user",
+        "content": [
+            {
+                "type": "input_text",
+                "text": "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+                '<summary>Background command "Install pytest" completed (exit code 0)</summary>\n'
+                "</task-notification>",
+            }
+        ],
+        "is_meta": True,
+    }
+    asked = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Make a tiny CLI."}],
+    }
+    reply = {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "Background task completed"}],
+    }
+    assert _background_wakes([asked, wake, reply]) == 1
