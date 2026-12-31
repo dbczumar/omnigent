@@ -3048,6 +3048,13 @@ describe("system-injected user items", () => {
       items: [{ kind: "text", itemId: "a_quick_text", text: "Lima is the capital.", final: true }],
     },
     { kind: "user", itemId: "user_wake", content: [{ type: "input_text", text: peerWake }] },
+    // What the Claude bridge writes when output resumes after a stopped turn, e.g. the
+    // "I've added it to your tasks" line after a recorded task.
+    {
+      kind: "user",
+      itemId: "user_scheduled_wake",
+      content: [{ type: "input_text", text: "[System: scheduled prompt fired]" }],
+    },
     {
       kind: "subagent_activity",
       itemId: "sa_return",
@@ -3098,15 +3105,17 @@ describe("system-injected user items", () => {
     const hostLines = plain.container.querySelectorAll('[data-system-kind="host_note"]');
     expect(hostLines).toHaveLength(1);
     expect(hostLines[0]!.textContent).toBe("Interrupted by an update");
-    expect(plain.container.querySelector('[data-system-kind="generic"]')?.textContent).toBe(
-      "System: Message from another session",
-    );
+    expect(
+      [...plain.container.querySelectorAll('[data-system-kind="generic"]')].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["System: Message from another session", "System: scheduled prompt fired"]);
     expect(
       plain.container.querySelector('[data-testid="subagent-activity"]')?.textContent,
     ).toContain("Completed");
     plain.unmount();
 
-    // In an agent chat the peer wake and a late sub-agent return add nothing; the answer stays.
+    // In an agent chat the wakes and a late sub-agent return add nothing; the answer stays.
     const agent = renderChat(true);
     expect(agent.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
     expect(agent.container.querySelectorAll('[data-system-kind="host_note"]')).toHaveLength(1);
@@ -3212,8 +3221,8 @@ describe("system-injected user items", () => {
 
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {
     for (const status of ["failed", "stopped"]) {
-      const returned = bubbles[3]!;
-      if (returned.kind !== "subagent_activity") throw new Error("fixture changed");
+      const returned = bubbles.find((bubble) => bubble.kind === "subagent_activity");
+      if (returned?.kind !== "subagent_activity") throw new Error("fixture changed");
       const unfinished: Bubble = {
         ...returned,
         data: { ...returned.data, resource: { title: "Look up pricing", status } },

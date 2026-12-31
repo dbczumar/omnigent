@@ -117,6 +117,11 @@ const HOST_NOTE_CUT_RE = /^cut by a restart\b/;
 // omnigent/harnesses/claude_native/__init__.py. Agent chats hide it (see Transcript).
 export const PEER_MESSAGE_WAKE_TEXT = "[System: Message from another session]";
 
+// The turn boundary the Claude bridge writes when output resumes after a stopped turn; must
+// match _SCHEDULED_WAKE_MARKER_TEXT in omnigent/harnesses/claude_native/bridge.py. Agent chats
+// hide it like the peer wake: it's no message the person sent.
+export const SCHEDULED_WAKE_TEXT = "[System: scheduled prompt fired]";
+
 const TASK_KIND_LABEL: Record<string, string> = {
   tool: "Tool",
   sub_agent: "Sub-agent",
