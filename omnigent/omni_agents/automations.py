@@ -77,6 +77,10 @@ BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 # The run fails with one of these codes, and the owner hears once per automation a day.
 SOURCE_UNREACHABLE_ERROR_CODE = "source_unreachable"
 CHECK_STEP_FAILED_ERROR_CODE = "check_step_failed"
+# A continued session's turn that failed before answering its run, which was marked
+# succeeded when its prompt was delivered.
+TURN_FAILED_ERROR_CODE = "turn_failed"
+TURN_FAILED_REASON = "It stopped with an error before it answered, so it checked nothing."
 UNCHECKED_NOTICE_LABEL_PREFIX = "omni_agent.unchecked_notice:"
 # A run its automation's cost cap stopped. It fails with this code, saying what it filed,
 # and the owner hears once per automation a day.
@@ -2261,6 +2265,14 @@ def turn_ended_hook(
         # A run its agent reported ends its turn as failed, with the turn's own code.
         if run_status == "failed":
             if error_code != BUDGET_ERROR_CODE and not _agent_reported(run):
+                if run.status == "succeeded":
+                    _fail_failed_turn(
+                        run,
+                        get_task=get_task,
+                        conversation_store=conversation_store,
+                        factory=factory_getter(),
+                        task_store=task_store,
+                    )
                 return
         elif run.status != "succeeded" and not _agent_reported(run):
             return
@@ -2275,6 +2287,46 @@ def turn_ended_hook(
         )
 
     return on_turn_ended
+
+
+def _fail_failed_turn(
+    run: ScheduledTaskRun,
+    *,
+    get_task: Callable[[str], ScheduledTask | None],
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    task_store: ScheduledTaskStore | None,
+) -> None:
+    """Fail a continued run whose turn failed before it answered, saying so plainly.
+
+    It was marked succeeded when its prompt was delivered, and with no answer it has no
+    outcome to record. A person's own turn failing in the same session leaves it alone.
+    """
+    conversation_id = run.conversation_id
+    task = get_task(run.scheduled_task_id)
+    if conversation_id is None or task is None or task.project_id is None:
+        return
+    try:
+        if not is_agent_run_turn(conversation_store, conversation_id):
+            return
+        project = read_agent_project(factory, task.project_id, owner=task.user_id)
+        if project is None:
+            return
+        _fail_unchecked_run(
+            task=task,
+            run=run,
+            conversation_store=conversation_store,
+            task_store=task_store,
+            factory=factory,
+            project=project,
+            error_code=TURN_FAILED_ERROR_CODE,
+            reason=TURN_FAILED_REASON,
+        )
+        conversation_store.set_labels(
+            conversation_id, {OUTCOME_LABEL_PREFIX + run.id: TURN_FAILED_REASON}
+        )
+    except Exception:
+        _logger.exception("omni agent: couldn't fail run %s, whose turn failed", run.id)
 
 
 def _record_in_background(

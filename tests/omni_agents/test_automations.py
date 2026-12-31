@@ -21,6 +21,8 @@ from omnigent.omni_agents.automations import (
     AGENT_RUN_MATCH,
     MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
+    TURN_FAILED_ERROR_CODE,
+    TURN_FAILED_REASON,
     AgentOutcome,
     OutcomeSweep,
     agent_run_brief,
@@ -638,12 +640,39 @@ def test_a_person_turn_that_runs_out_of_budget_leaves_the_run_alone(
     assert _outcome(store, conversation_id, run.id) == {}
 
 
-def test_a_failure_that_isnt_the_budget_leaves_a_continued_run_unrecorded(
+def test_a_continued_run_whose_turn_failed_fails_with_a_plain_reason(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """Marked succeeded when its prompt was delivered, a run whose turn then failed never
+    answered, so it fails saying so rather than staying succeeded with no outcome."""
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "runner_disconnected")
+
+    assert tasks.updates == [(run.id, "failed", TURN_FAILED_ERROR_CODE, "succeeded")]
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: TURN_FAILED_REASON
+    }
+
+
+def test_a_persons_own_failed_turn_leaves_a_continued_run_unrecorded(
     db_uri: str, factory_app: Any, agent_project: Any
 ) -> None:
     store = SqlAlchemyConversationStore(db_uri)
     tasks = _BudgetTaskStore()
     conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "user", "What did you find?")
     run = _run(conversation_id)
     store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
     hook = turn_ended_hook(
