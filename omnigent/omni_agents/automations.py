@@ -728,6 +728,10 @@ def item_link(item: str | None) -> str | None:
     return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
 
 
+# A title the item quotes first, as in `<link> "Fix the retry", opened today on main`.
+_LEADING_QUOTED_TITLE = re.compile(r"^[\"“]([^\"“”]+)[\"”]")
+
+
 def item_words(item: str | None) -> str:
     """The item's words without the links it names, trimmed of the punctuation they leave."""
     words = " ".join(_ITEM_LINK.sub(" ", item or "").split())
@@ -735,7 +739,15 @@ def item_words(item: str | None) -> str:
 
 
 def item_title(item: str | None) -> str | None:
-    """The item's own title: its words without the link, or the link when it has no words."""
+    """The item's own title: its words without the link, or the link when it has no words.
+
+    When the words open with a quoted title, only the quote is the title: what follows
+    it describes the item (when and where it was opened), and isn't its name.
+    """
+    unquoted = " ".join(_ITEM_LINK.sub(" ", item or "").split()).lstrip(" -–—:|()[]<>*`.,")
+    quoted = _LEADING_QUOTED_TITLE.match(unquoted)
+    if quoted is not None and quoted.group(1).strip():
+        return quoted.group(1).strip()[:_TITLE_MAX_CHARS]
     words = item_words(item)
     if words:
         return words[:_TITLE_MAX_CHARS]

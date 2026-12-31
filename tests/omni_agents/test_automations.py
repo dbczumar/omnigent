@@ -1385,6 +1385,13 @@ def test_a_finding_titles_a_quick_one_by_the_item_and_keeps_the_line_as_its_resu
         ("<https://x.example.com/archives/C1/p2|the rollout thread>", "the rollout thread"),
         ("PR (https://github.com/o/r/pull/9).", "PR"),
         ("No link in this item", "No link in this item"),
+        (
+            'https://github.com/o/r/pull/9 "Journey: keep only the limits the person gave", '
+            "opened Dec 31 at 6:40 AM UTC on the branch o/journey",
+            "Journey: keep only the limits the person gave",
+        ),
+        ("https://github.com/o/r/pull/9 “Fix the retry” by someone", "Fix the retry"),
+        ('PR 9 fixes "flaky" tests https://github.com/o/r/pull/9', 'PR 9 fixes "flaky" tests'),
     ],
 )
 def test_an_item_title_is_its_own_words_without_the_link(item: str, title: str) -> None:
