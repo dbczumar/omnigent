@@ -20,10 +20,10 @@ import sqlalchemy as sa
 
 from omnigent.db.db_models import SqlConversationItem, SqlProjectTicket
 from omnigent.entities.conversation import MessageData, NewConversationItem
+from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
-from omnigent.omni_agents.hand_off_check_in import CHECK_IN_FIRST_SECONDS
 from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
@@ -47,6 +47,8 @@ from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
 
+#: The first check-in comes after this much quiet; kept here so the test also runs on base.
+_FIRST_CHECK_IN_S = 20 * 60
 _BLOCKER = "Blocked: the commit hooks fail on unrelated files, so the fix can't be committed."
 _TAKEN_OVER_LABELS = (
     HANDED_OFF_LABEL,
@@ -67,20 +69,23 @@ async def _until(read: Any, done: Any, timeout: float = 120) -> Any:
     return value
 
 
-def _text(item: dict[str, Any]) -> str:
-    return "".join(block.get("text") or "" for block in item.get("content") or [])
+def _text(item: Any) -> str:
+    content = getattr(item.data, "content", None) or []
+    return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
 
 
-async def _check_ins(client: httpx.AsyncClient, chat_id: str) -> list[dict[str, Any]]:
-    page = await client.get(
-        f"/v1/sessions/{chat_id}/items", headers=HEADERS, params={"limit": 100}
-    )
-    page.raise_for_status()
+def _check_ins(db_uri: str, chat_id: str) -> list[Any]:
+    """The chat's check-ins, delivered or saved as its next turn for its host to take."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    items = [
+        *conversations.list_items(chat_id, limit=100).data,
+        *conversations.list_pending_inputs(chat_id),
+    ]
     return [
         item
-        for item in page.json()["data"]
-        if item.get("type") == "message"
-        and item.get("origin") == "failure_watch"
+        for item in items
+        if item.type == "message"
+        and getattr(item.data, "origin", None) == "failure_watch"
         and _text(item).startswith("[System: Hand-off check-in after ")
     ]
 
@@ -112,9 +117,29 @@ def _worker(db_uri: str, board: str, ticket_id: str, agent_id: str) -> None:
     )
 
 
+def _roles_up(db_uri: str, agent_id: str, boards: list[str]) -> None:
+    """Each board's roles on a host, idle, as on the app: this server has none to start them."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    for board in boards:
+        for identity in identities.list_identities(board).items:
+            session_id = identity.active_session_id
+            if session_id is None:
+                session_id = conversations.create_conversation(
+                    title=identity.id,
+                    agent_id=identity.agent_id or agent_id,
+                    project_id=board,
+                    labels={PROJECT_IDENTITY_LABEL_KEY: identity.id},
+                ).id
+                SqlAlchemyPermissionStore(db_uri).grant(ALICE, session_id, LEVEL_OWNER)
+                assert identities.set_active_session(board, identity.id, session_id)
+            conversations.set_host_id(session_id, uuid.uuid4().hex, workspace="/work/role")
+            conversations.set_runner_id(session_id, token_bound_runner_id(uuid.uuid4().hex))
+
+
 def _went_quiet(db_uri: str, omni_id: str, chat_id: str, sender_ids: list[str]) -> None:
     """Move the hand-offs and everything the chat heard back before the first check-in."""
-    then = int(time.time()) - CHECK_IN_FIRST_SECONDS - 120
+    then = int(time.time()) - _FIRST_CHECK_IN_S - 120
     engine = sa.create_engine(db_uri)
     try:
         with engine.begin() as connection:
@@ -152,6 +177,8 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
     thread_id = picked["data"][0]["session_id"]
     conversations = SqlAlchemyConversationStore(db_uri)
     conversations.set_host_id(thread_id, uuid.uuid4().hex, workspace="/work/deploys")
+    # On a host, so the watch's notice is saved as the chat's next turn.
+    conversations.set_host_id(omni_chat_id, uuid.uuid4().hex, workspace="/work/omni")
     token = f"runner-{uuid.uuid4().hex}"
     conversations.set_runner_id(thread_id, token_bound_runner_id(token))
     thread = {
@@ -161,6 +188,7 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
     }
     office = _session(db_uri, deploys, ALICE, role=True)
     agent_id = conversations.get_conversation(omni_chat_id).agent_id
+    _roles_up(db_uri, agent_id, [omni_id, deploys])
 
     pairs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for name, title in (
@@ -234,7 +262,10 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
     _went_quiet(db_uri, omni_id, omni_chat_id, [sender["id"] for sender, _ in pairs.values()])
 
     # The watch checks once a minute.
-    check_ins = await _until(lambda: _check_ins(client, omni_chat_id), bool, timeout=200)
+    async def read_check_ins() -> list[Any]:
+        return _check_ins(db_uri, omni_chat_id)
+
+    check_ins = await _until(read_check_ins, bool, timeout=200)
     assert len(check_ins) == 1, check_ins
     first_line, _, body = _text(check_ins[0]).partition("\n")
     assert first_line.endswith(" min]"), first_line
@@ -249,7 +280,7 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
     # Two more passes: the same quiet stretch is checked in on once, and the finished and
     # taken-back tasks never are.
     await asyncio.sleep(130)
-    check_ins = await _check_ins(client, omni_chat_id)
+    check_ins = _check_ins(db_uri, omni_chat_id)
     assert len(check_ins) == 1, [_text(item) for item in check_ins]
     for name in ("finished", "taken"):
         assert pairs[name][0]["id"] not in _text(check_ins[0])
