@@ -524,6 +524,10 @@ def agent_run_brief(
         "reply, message, issue or pull request) only if the person asked for that post. "
         "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
         "your reply.\n"
+        # Runs use auto-running permission modes, so nothing else stops other writes.
+        "Beyond reading and reporting, act on an outside service (a rollback, a restart, a "
+        "ticket or flag change) only where the person asked for that work or gave you a job "
+        "that covers it. Otherwise ask the owner one plain question in your reply.\n"
         # MCP servers can still be connecting a minute or more into a run.
         "Before you conclude that a service has no tools here, search for them with tool search "
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
