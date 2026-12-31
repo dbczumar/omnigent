@@ -3,8 +3,8 @@
 Through the real server app: a person makes a new agent whose instructions name the owner's
 real Builder agent. When the copy holds a task and its back office picks Builder, the task
 asks its person instead, once, and nothing lands or asks on Builder's board. A person's
-Allow records the link, so the next pick passes with no ask; Don't allow refuses it. A Lead
-with no task to ask on is refused, unless a person named Builder in the turn's message.
+Allow records the link, so the next pick passes with no ask; Don't allow refuses it for good.
+A Lead with no task to ask on is refused, unless a person named Builder in the turn's message.
 """
 
 from __future__ import annotations
@@ -182,6 +182,10 @@ async def test_a_person_can_refuse_and_a_lead_with_no_task_is_refused(
         await _answer(client, copy_id, task["id"], DONT_ALLOW)
         failed, refused = await _call(client, office, AGENT_USE_TOOL_NAME, agent_id=builder_id)
         assert failed and refused == USE_DECLINED.format(name=BUILDER), refused
+        # The refusal holds: picking again doesn't ask the person again.
+        failed, refused = await _call(client, office, AGENT_USE_TOOL_NAME, agent_id=builder_id)
+        assert failed and refused == USE_DECLINED.format(name=BUILDER), refused
+        assert len(_asks(db_uri, copy_id, task["id"])) == 1
         assert _readers(db_uri, builder_id) == [omni_id]
 
         # A Lead has no task to ask on, even when it relays the name itself; a person

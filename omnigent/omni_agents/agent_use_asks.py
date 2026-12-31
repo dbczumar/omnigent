@@ -4,8 +4,11 @@ An agent made from another agent's instructions names that agent's real team, so
 one of those agents isn't left to the agent. Its back office asks on the task it works
 instead: one question per target, routed to the agent's owner and Managers, and nothing
 touches the target's board meanwhile. A person's "Allow" records the link, so the same pair
-never asks again; "Don't allow" ends it. The person must manage the target too, as picking
-it in their own turn would need.
+never asks again; "Don't allow" ends it for the task. The person must manage the target too,
+as picking it in their own turn would need, so only such people are asked.
+
+The answer is read from the events: the first person's comment that cleared the ask event
+naming the target. The marker label only shows which question is open.
 """
 
 from __future__ import annotations
@@ -25,8 +28,8 @@ if TYPE_CHECKING:
 AGENT_USE_ASK_LABEL = "agent-use-ask"
 ALLOW = "Allow"
 DONT_ALLOW = "Don't allow"
-#: Comments read back for the person's answer.
-_ANSWER_EVENTS_READ = 50
+#: Events read back for the ask and the person's answer.
+_ANSWER_EVENTS_READ = 200
 
 Answer = Literal["allow", "deny"]
 
@@ -75,6 +78,7 @@ def raise_ask(
                         ],
                         "question": question,
                         "options": [ALLOW, DONT_ALLOW],
+                        "target": target.id,
                     },
                 )
             ],
@@ -92,38 +96,46 @@ def raise_ask(
 def answer(
     factory: FactoryRuntime, board: Project, ticket_id: str, target: Project
 ) -> Answer | None:
-    """The answer a person who manages *target* gave to the task's ask about it, if any."""
-    ticket = factory.tickets.get_ticket(board.id, ticket_id)
-    if ticket is None:
-        return None
-    values = label_values(ticket.labels)
-    if values.get(AGENT_USE_ASK_LABEL) != target.id or NEEDS_HUMAN_LABEL in values:
-        return None
+    """The answer a person who manages *target* gave to the task's latest ask about it."""
     page = factory.tickets.list_events(
         board.id, ticket_id, newest_first=True, limit=_ANSWER_EVENTS_READ
     )
+    # Newest first: a comment counts for the ask before it, until another ask intervenes.
+    reply: str | None = None
     for event in page.items:
+        if event.kind == ASK_EVENT:
+            if event.payload.get("target") == target.id:
+                return _verdict(reply)
+            reply = None
+            continue
         if event.kind != "comment" or not event.payload.get("cleared_needs_human"):
             continue
         person = event.actor.user_id
         if event.actor.session_id is not None or person is None:
-            return None
+            continue
         if (factory.project_level(target, person) or 0) < LEVEL_MANAGE:
-            return None
-        text = str(event.payload.get("text") or "").strip().rstrip(".").casefold()
-        if text == ALLOW.casefold():
-            return "allow"
-        if text == DONT_ALLOW.casefold():
-            return "deny"
-        return None
+            continue
+        reply = str(event.payload.get("text") or "")
     return None
 
 
-def clear_ask(factory: FactoryRuntime, board: Project, ticket_id: str, session_id: str) -> None:
-    """Drop the task's marker once its answer was acted on."""
+def _verdict(reply: str | None) -> Answer | None:
+    text = (reply or "").strip().rstrip(".").casefold()
+    if text == ALLOW.casefold():
+        return "allow"
+    if text == DONT_ALLOW.casefold():
+        return "deny"
+    return None
+
+
+def clear_ask(
+    factory: FactoryRuntime, board: Project, ticket_id: str, target: Project, session_id: str
+) -> None:
+    """Drop the task's marker for *target* once its answer was acted on."""
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-        if AGENT_USE_ASK_LABEL not in label_values(locked.labels):
+        values = label_values(locked.labels)
+        if values.get(AGENT_USE_ASK_LABEL) != target.id or NEEDS_HUMAN_LABEL in values:
             return TicketChange()
         return TicketChange(
             labels=[label for label in locked.labels if label.get("key") != AGENT_USE_ASK_LABEL]

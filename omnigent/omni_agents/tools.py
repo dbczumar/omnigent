@@ -3041,17 +3041,23 @@ class OmniTaskTools:
             raise OmnigentError(USE_NOT_LINKED.format(name=name), code=ErrorCode.FORBIDDEN)
         said = agent_use_asks.answer(factory, board, ticket_id, agent.project)
         if said is not None:
-            agent_use_asks.clear_ask(factory, board, ticket_id, conversation.id)
+            agent_use_asks.clear_ask(factory, board, ticket_id, agent.project, conversation.id)
             if said == "deny":
                 raise OmnigentError(USE_DECLINED.format(name=name), code=ErrorCode.FORBIDDEN)
             return None
-        if not agent_use_asks.raise_ask(
+        # Only someone who manages both agents can answer it.
+        deciders = [
+            person
+            for person in dict.fromkeys([board.user_id, *_managers(factory, board)])
+            if person and (factory.project_level(agent.project, person) or 0) >= LEVEL_MANAGE
+        ]
+        if not deciders or not agent_use_asks.raise_ask(
             factory,
             board,
             ticket_id,
             agent.project,
             session_id=conversation.id,
-            responders=[board.user_id, *_managers(factory, board)],
+            responders=deciders,
         ):
             raise OmnigentError(USE_NOT_LINKED.format(name=name), code=ErrorCode.FORBIDDEN)
         return {
