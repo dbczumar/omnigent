@@ -12,6 +12,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { Link, MemoryRouter, useLocation, useSearchParams } from "react-router-dom";
+import { LEVEL_EDIT, LEVEL_MANAGE } from "@/lib/permissionsApi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { toast } from "sonner";
@@ -51,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   realFactoryProject: false,
   owner: true,
   factoryProjectId: null as string | null,
+  permissionLevel: null as number | null,
   canCreateSession: true,
   pending: false,
   error: null as Error | null,
@@ -79,7 +81,7 @@ vi.mock("./useFactoryProject", async (importOriginal) => {
             owner: mocks.owner,
             projectId: mocks.factoryProjectId,
             canEdit: false,
-            permissionLevel: null,
+            permissionLevel: mocks.permissionLevel,
             canCreateSession: mocks.canCreateSession,
             pending: mocks.pending,
             error: mocks.error,
@@ -87,6 +89,13 @@ vi.mock("./useFactoryProject", async (importOriginal) => {
           },
   };
 });
+
+// The chips fetch the team themselves; these tests only check where the heading places them.
+vi.mock("./ProjectTeamChips", () => ({
+  ProjectTeamChips: ({ projectId, canManage }: { projectId: string; canManage: boolean }) => (
+    <div data-testid="team-chips" data-project={projectId} data-manage={String(canManage)} />
+  ),
+}));
 
 vi.mock("@/hooks/useIsMobileViewport", async (importOriginal) => ({
   ...(await importOriginal<typeof MobileViewportModule>()),
@@ -338,6 +347,7 @@ beforeEach(() => {
   mocks.realFactoryProject = false;
   mocks.owner = true;
   mocks.factoryProjectId = null;
+  mocks.permissionLevel = null;
   mocks.canCreateSession = true;
   mocks.pending = false;
   mocks.error = null;
@@ -1814,6 +1824,32 @@ describe("ProjectHomeTitle", () => {
     );
     expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    { who: "an owner", owner: true, permissionLevel: LEVEL_EDIT, manage: "true" },
+    { who: "a Manager", owner: false, permissionLevel: LEVEL_MANAGE, manage: "true" },
+    { who: "an Editor", owner: false, permissionLevel: LEVEL_EDIT, manage: "false" },
+  ])("shows a ticket project's team on a phone, under its title, for $who", (access) => {
+    Object.assign(mocks, {
+      isMobile: true,
+      factoryProjectId: "project-1",
+      owner: access.owner,
+      permissionLevel: access.permissionLevel,
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CapabilitiesProvider info={FALLBACK_SERVER_INFO}>
+          <MemoryRouter initialEntries={["/projects/Payments"]}>
+            <ProjectPhoneHeading projectName="Payments" />
+          </MemoryRouter>
+        </CapabilitiesProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Payments" })).toBeVisible();
+    const chips = screen.getByTestId("team-chips");
+    expect(chips).toHaveAttribute("data-project", "project-1");
+    expect(chips).toHaveAttribute("data-manage", access.manage);
   });
 });
 

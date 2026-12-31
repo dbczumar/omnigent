@@ -44,6 +44,7 @@ from omnigent.omni_agents.automations import (
     turn_ended_hook,
 )
 from omnigent.omni_agents.notice import BUDGET_STOP_NOTICE_EVENT_TYPE
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgent
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
@@ -724,21 +725,29 @@ class _AlreadyEndedTaskStore(_BudgetTaskStore):
         return self.run if run_id == self.run.id else None
 
 
+_PAGERDUTY_NOTICE = (
+    "Check PagerDuty couldn't do its check: PagerDuty timed out. "
+    "Its run is marked failed; it tries again at its next run."
+)
+
+
 @pytest.mark.parametrize(
-    ("ended_code", "notices"),
+    ("ended_code", "recorded", "notices"),
     [
-        ("runner_disconnected", []),
-        (
-            "agent_reported_blocked",
-            [
-                "Check PagerDuty couldn't do its check: PagerDuty timed out. "
-                "Its run is marked failed; it tries again at its next run."
-            ],
-        ),
+        ("runner_disconnected", False, []),
+        ("agent_reported_blocked", True, [_PAGERDUTY_NOTICE]),
     ],
 )
+# A new session's turn ends as failed once its run is; a continued one's turn succeeded.
+@pytest.mark.parametrize("turn_status", ["failed", "succeeded"])
 def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
-    db_uri: str, factory_app: Any, agent_project: Any, ended_code: str, notices: list[str]
+    db_uri: str,
+    factory_app: Any,
+    agent_project: Any,
+    ended_code: str,
+    recorded: bool,
+    notices: list[str],
+    turn_status: str,
 ) -> None:
     store = SqlAlchemyConversationStore(db_uri)
     thread_id = _owner_thread(db_uri, agent_project)
@@ -747,16 +756,64 @@ def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
     _say(db_uri, conversation_id, "assistant", "NOT CHECKED: PagerDuty timed out")
     run = _run(conversation_id)
     store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    # The turn ends with the run already failed, as the store reads it then.
     ended = replace(run, status="failed", error_code=ended_code)
-    hook = _unchecked_hook(store, _AlreadyEndedTaskStore(ended), factory_app, task, {run.id: run})
+    hook = _unchecked_hook(
+        store, _AlreadyEndedTaskStore(ended), factory_app, task, {run.id: ended}
+    )
 
-    hook(conversation_id)
+    hook(conversation_id, turn_status, None)
     _join_outcomes(run.id)
 
-    assert _outcome(store, conversation_id, run.id) == {
-        outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"
-    }
+    expected = {outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"}
+    assert _outcome(store, conversation_id, run.id) == (expected if recorded else {})
     assert _budget_notices(db_uri, thread_id) == notices
+
+
+def test_the_sweep_records_a_run_its_agent_reported_it_couldnt_do_and_tells_the_owner(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """A run its agent reported never succeeds, so only the sweep can still record it."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    thread_id = _owner_thread(db_uri, agent_project)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Check PagerDuty",
+        "Check the queue.",
+        "FREQ=DAILY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+        project_id=agent_project.id,
+    )
+    now = int(time.time())
+
+    def failed_run(error_code: str) -> tuple[str, str]:
+        conversation_id = _conversation_with_reply(db_uri, "NOT CHECKED: PagerDuty timed out")
+        run_id = uuid.uuid4().hex
+        tasks.create_run(
+            run_id,
+            task.id,
+            "failed",
+            scheduled_at=now - 120,
+            conversation_id=conversation_id,
+            finished_at=now - 60,
+            error_code=error_code,
+        )
+        return conversation_id, run_id
+
+    reported = failed_run("agent_reported_blocked")
+    disconnected = failed_run("runner_disconnected")
+    store = SqlAlchemyConversationStore(db_uri)
+    sweep = {"task_store": tasks, "conversation_store": store}
+
+    assert sweep_unrecorded_outcomes(**sweep, factory=factory_app.state.factory, now=now) == 1
+
+    assert _outcome(store, *reported) == {
+        outcome_label_keys(reported[1])[0]: "Couldn't check: PagerDuty timed out"
+    }
+    assert _outcome(store, *disconnected) == {}
+    assert _budget_notices(db_uri, thread_id) == [_PAGERDUTY_NOTICE]
 
 
 def test_a_run_whose_journal_ended_a_step_failed_fails_even_when_its_reply_reads_done(
@@ -962,6 +1019,64 @@ def test_a_quick_answer_to_a_listed_item_files_a_task_linked_to_the_item(
         ticket.labels
     )
     assert {"key": "source", "value": "via PagerDuty · Triage incidents"} in ticket.labels
+
+
+def test_an_automations_task_records_its_service_item_and_automation_as_its_source(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Paged the database owner.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    check_run_id = "e" * 32
+    item = "https://pd.example.com/incidents/7 — Database replica lag over 5 minutes"
+    store.set_labels(conversation_id, {match_label_key(check_run_id, 0): item})
+    run = replace(
+        _run(conversation_id, trigger_key=match_trigger_key(conversation_id, check_run_id, 0)),
+        fired_at=1_767_000_000,
+    )
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+
+    assert resolve_run_outcome(
+        task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    ticket_id = run_outcome_fields(store, factory, run, agent_project.id)["agent_ticket"]["id"]
+    ticket = factory.tickets.get_ticket(agent_project.id, ticket_id)
+    assert ticket is not None
+    assert task_source(ticket.labels) == {
+        "kind": "pagerduty",
+        "name": "PagerDuty",
+        "where": None,
+        "who": None,
+        "when": 1_767_000_000,
+        "url": "https://pd.example.com/incidents/7",
+        "quote": "Database replica lag over 5 minutes",
+        "automation": {"id": task.id, "name": "Triage incidents"},
+    }
+
+
+def test_a_scheduled_automations_task_has_the_schedule_as_its_source(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "TASK: Rotate the leaked key")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    run = _run(conversation_id)
+    assert resolve_run_outcome(
+        task=_task(), run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    ticket_id = run_outcome_fields(store, factory, run, agent_project.id)["agent_ticket"]["id"]
+    ticket = factory.tickets.get_ticket(agent_project.id, ticket_id)
+    assert ticket is not None
+    source = task_source(ticket.labels)
+    assert source is not None
+    assert (source["kind"], source["name"], source["url"], source["quote"]) == (
+        "schedule",
+        "Schedule",
+        None,
+        None,
+    )
+    assert source["automation"] == {"id": "a" * 32, "name": "Triage incidents"}
+    assert isinstance(source["when"], int) and source["when"] > 0
 
 
 def test_a_quick_answer_to_an_omnigent_event_stays_in_its_run_history(

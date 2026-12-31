@@ -2454,10 +2454,15 @@ function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null)
   state.revision += 1;
 }
 
+// The onboarding runner is applied (or given up on) once per page: a project switch
+// remounts the composer for that project's draft, and must keep the user's later pick.
+let onboardingHostSettled = false;
+
 // Test-only: clears the preserved landing draft so each case starts from a
 // clean module state (the draft is module-scoped and survives unmount by
 // design, which would otherwise leak between tests).
 export function resetLandingDraft(): void {
+  onboardingHostSettled = false;
   landingDrafts.clear();
   submittedKeptPromptIds.clear();
   waitingDraftStores.clear();
@@ -3470,8 +3475,6 @@ function NewChatLandingContent({
   const [desktopHostAnswered, setDesktopHostAnswered] = useState(false);
   // The runner picked during desktop onboarding, preselected once it's online.
   const onboardingHost = useOnboardingRunnerHost(hosts);
-  // Applied (or given up) once, after the first prefill; later resets use the usual defaults.
-  const onboardingHostSettled = useRef(false);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
   // When the automatic pick first started waiting for a host on the server's build.
@@ -4070,9 +4073,9 @@ function NewChatLandingContent({
     if (!prefillSettled) return;
     // The panel waits to learn which host is this Mac before it picks any place.
     if (floating && panel.pending) return;
-    if (!onboardingHostSettled.current) {
+    if (!onboardingHostSettled) {
       if (onboardingHost.pending) return;
-      onboardingHostSettled.current = true;
+      onboardingHostSettled = true;
       const onboardingTarget = (hosts ?? []).find((h) => h.host_id === onboardingHost.hostId);
       if (
         onboardingHost.hostId &&

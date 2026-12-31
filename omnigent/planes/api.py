@@ -485,6 +485,7 @@ class TicketIntakeRequest(TicketWriteRequest):
     title: str
     description: str = ""
     priority: str | None = None
+    kind: Literal["review"] | None = None
 
 
 class TicketReceipt(BaseModel):

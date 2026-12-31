@@ -162,6 +162,7 @@ if TYPE_CHECKING:
     from omnigent.entities import Conversation, Project
     from omnigent.factory.access import FactoryCaller
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.omni_agents.task_source import TaskSource
     from omnigent.planes.project_records import ProjectIdentity, Ticket
     from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
     from omnigent.stores.permission_store import PermissionStore
@@ -297,6 +298,21 @@ class TaskRecord(BaseModel):
             "until then. When they say go, remove its `waiting` label with "
             "`omnigent_factory__ticket_update`; that starts it."
         ),
+    )
+    source_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="When a watched item prompted this, such as a message or issue: its link.",
+    )
+    source_author: str | None = Field(
+        default=None,
+        max_length=200,
+        description="That item's author or sender.",
+    )
+    source_quote: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="That item's opening words, as written.",
     )
 
     @field_validator("priority", mode="before")
@@ -811,8 +827,8 @@ def hand_off_ask(number: int | str) -> str:
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
         "its first concrete piece; each new item it finds then becomes its own task, which its "
         "workers do. Report-only only when the person asks. In a job, send in the person's name "
-        "yourself, except to a director, VP, Senior Staff or above, or anyone whose level you "
-        "can't confirm: draft those on the task. Outside a job, nothing is sent as the person. "
+        "yourself, unless their words, preferences or your mandate limit it. Outside a job, "
+        "nothing is sent as the person. "
         "Other outside writes wait for their OK unless they approved that write for the job. "
         "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
@@ -1225,9 +1241,8 @@ class OmniTaskTools:
                 return await self._take_over(
                     conversation, project, record.take_over, actor, request
                 )
-        if record.handed_to is None and await to_thread_joined(
-            self._in_agent_run, conversation.id
-        ):
+        in_run = await to_thread_joined(self._in_agent_run, conversation.id)
+        if record.handed_to is None and in_run:
             return _error(
                 "Nothing was filed: this is an automation run, and the server files its task "
                 "from your final reply. End it as the automation's instructions say: a line "
@@ -1237,6 +1252,7 @@ class OmniTaskTools:
             )
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
         details = record.details.strip()
+        asker: str | None = None
         if record.asked_by_session is not None:
             asker = await to_thread_joined(
                 self._asking_agent, record.asked_by_session, project.user_id
@@ -1277,6 +1293,8 @@ class OmniTaskTools:
             # What the Tasks list and the failure watch read to tell whether it has started.
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+        labels.extend(source.labels())
         # One chat's records are checked and filed one at a time, so two calls at once can't
         # both file a task, and a repeat sees how the first one's hand-off went.
         async with self._recording_lock(conversation.id):
@@ -1632,6 +1650,60 @@ class OmniTaskTools:
                 link_by_reference(self._factory, filed)
         except Exception:
             _logger.warning("Couldn't link a hand-off to the task filed for it", exc_info=True)
+
+    def _task_source(
+        self, conversation: Conversation, record: TaskRecord, asker: str | None, in_run: bool
+    ) -> TaskSource:
+        """Where the task *record* files came from: the automation whose run this turn
+        answers, the agent that asked for it, or the person chatting; the item it names fills
+        in more. A person's own turn in an automation's session is a chat like any other.
+        """
+        from omnigent.omni_agents.inline_jobs import _latest_person_message
+        from omnigent.omni_agents.task_source import (
+            agent_source,
+            automation_source,
+            chat_source,
+        )
+        from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
+
+        now = now_epoch()
+        source: TaskSource | None = None
+        store = self._factory.conversation_store
+        tasks = self._factory.scheduled_task_store
+        try:
+            task_id = (
+                store.get_labels(conversation.id, (SCHEDULED_TASK_ORIGIN_LABEL_KEY,)).get(
+                    SCHEDULED_TASK_ORIGIN_LABEL_KEY
+                )
+                if in_run and store is not None
+                else None
+            )
+            task = tasks.get(task_id) if task_id and tasks is not None else None
+            if task is not None:
+                source = automation_source(task, when=now)
+        except Exception:
+            _logger.warning("Couldn't read the automation a task came from", exc_info=True)
+        if source is None and record.asked_by_session is not None:
+            source = agent_source(asker, when=now)
+        if source is None:
+            try:
+                person = self._person(conversation)
+            except OmnigentError:
+                person = None
+            said = None
+            if store is not None:
+                try:
+                    said = _latest_person_message(store, conversation.id)
+                except Exception:
+                    _logger.warning("Couldn't read the message a task came from", exc_info=True)
+            source = chat_source(
+                person,
+                when=int(said[1]) if said is not None else now,
+                quote=said[0] if said is not None else None,
+            )
+        return source.with_item(
+            url=record.source_url, who=record.source_author, quote=record.source_quote
+        )
 
     def _asking_agent(self, session_id: str, owner: str) -> str | None:
         """The name of *owner*'s agent whose session *session_id* is, else ``None``.

@@ -1,5 +1,12 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { CheckIcon, CircleIcon, EyeIcon, ExternalLinkIcon, SquareIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CircleIcon,
+  ClockIcon,
+  EyeIcon,
+  ExternalLinkIcon,
+  SquareIcon,
+} from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { RunningDot } from "@/components/RunningDot";
@@ -11,12 +18,14 @@ import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import {
   checkedAgeLabel,
-  isWatchChecking,
+  isAutomationRunning,
+  isSourceWatch,
   runningTasksOf,
   runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
-  watchSourceLabel,
+  automationChipLabel,
+  scheduledWatchSourceCount,
   watchAccessibleName,
   watchCheckedAt,
   watchSourceOf,
@@ -79,8 +88,8 @@ const TRAY_ROW_CLASS =
   "max-md:min-h-11 max-md:mt-0 max-md:items-center max-md:bg-background max-md:py-0 max-md:after:pointer-events-none max-md:after:absolute max-md:after:inset-x-0 max-md:after:top-full max-md:after:h-[30px] max-md:after:bg-background max-md:after:content-['']";
 
 /**
- * The row above an agent chat's composer: its running tasks, the watches that check a source
- * for it, and the tasks its watches just filed. Nothing shows when none of those exist.
+ * The row above an agent chat's composer: its running tasks, the automations it has, and the
+ * tasks its watches just filed. Nothing shows when none of those exist.
  * `conversationId` is the chat the row sits in, which a task opened from it continues.
  */
 export function AgentActivityTray({
@@ -102,7 +111,7 @@ export function AgentActivityTray({
     if (result.isError) return null;
     return result.data?.data.find((row) => row.id === id) ?? null;
   };
-  const { watches, runsByWatch } = useAgentWatchRuns(boardId);
+  const { automations, runsByWatch } = useAgentWatchRuns(boardId);
   const nowMs = useNow().getTime();
   const filedIds = tasksFiledByWatches(runsByWatch, boardId, nowMs);
   const opened = useOpenedTaskIds();
@@ -117,7 +126,7 @@ export function AgentActivityTray({
       filedIds.has(row.id) &&
       !opened.has(row.id),
   );
-  if (running.length === 0 && watches.length === 0 && filed.length === 0) return null;
+  if (running.length === 0 && automations.length === 0 && filed.length === 0) return null;
 
   const trayTasks: TrayTask[] = [
     ...running.map((row) => ({
@@ -130,7 +139,7 @@ export function AgentActivityTray({
   return (
     <AgentActivityRow
       tasks={trayTasks}
-      watches={watches}
+      automations={automations}
       nowMs={nowMs}
       conversationId={conversationId}
       refreshRow={refreshRow}
@@ -153,14 +162,14 @@ interface TrayTask {
  */
 function AgentActivityRow({
   tasks,
-  watches,
+  automations,
   nowMs,
   conversationId,
   refreshRow,
   onOpen,
 }: {
   tasks: readonly TrayTask[];
-  watches: readonly ScheduledTask[];
+  automations: readonly ScheduledTask[];
   nowMs: number;
   conversationId: string | null;
   refreshRow: (id: string) => Promise<GlobalTask | null>;
@@ -226,7 +235,7 @@ function AgentActivityRow({
           )}
         </div>
       )}
-      {watches.length > 0 && (
+      {automations.length > 0 && (
         <div
           className={cn(
             "flex min-w-0 shrink items-center gap-1.5",
@@ -235,15 +244,26 @@ function AgentActivityRow({
           data-testid="agent-activity-sources"
         >
           {fit.sourcesMerged ? (
-            <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} setHold={setHold} />
+            <WatchingMenu
+              automations={automations}
+              nowMs={nowMs}
+              navigate={navigate}
+              setHold={setHold}
+            />
           ) : (
-            watches.map((watch) => (
-              <WatchChip key={watch.id} watch={watch} nowMs={nowMs} navigate={navigate} />
+            automations.map((automation) => (
+              <AutomationChip
+                key={automation.id}
+                automation={automation}
+                nowMs={nowMs}
+                navigate={navigate}
+                setHold={setHold}
+              />
             ))
           )}
         </div>
       )}
-      <TraySizers tasks={tasks} watches={watches} nowMs={nowMs} />
+      <TraySizers tasks={tasks} automations={automations} nowMs={nowMs} />
     </ComposerChipRow>
   );
 }
@@ -449,39 +469,77 @@ function TaskHoverDetail({
   );
 }
 
-/** A watch's chip; it opens the automation, whose page lists its runs. */
-function WatchChip({
-  watch,
+/**
+ * An automation's icon: its source's icon for a watch of one, else an eye for a trigger that names
+ * no source, else the clock the Automations page uses for a schedule, which a sweep of several
+ * sources keeps too.
+ */
+function automationIcon(task: ScheduledTask): {
+  Icon: ComponentType<{ className?: string }>;
+  iconClassName?: string;
+} {
+  if (scheduledWatchSourceCount(task) > 1) return { Icon: ClockIcon };
+  const source = watchSourceOf(task);
+  const fallback = isSourceWatch(task) ? EyeIcon : ClockIcon;
+  return { Icon: source?.icon ?? fallback, iconClassName: source?.iconClassName };
+}
+
+/**
+ * An automation's chip; it opens the automation, whose page lists its runs. Its hover card has
+ * the full name, which the chip cuts short.
+ */
+function AutomationChip({
+  automation,
   nowMs,
   navigate,
+  setHold,
 }: {
-  watch: ScheduledTask;
+  automation: ScheduledTask;
   nowMs: number;
   navigate: (to: string) => void;
+  setHold: (key: string, open: boolean) => void;
 }) {
-  const source = watchSourceOf(watch);
-  const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
+  const holdKey = `automation:${automation.id}`;
+  useReleaseHoldOnUnmount(holdKey, setHold);
+  const { Icon, iconClassName } = automationIcon(automation);
   // A check in progress shows its spinner, and no age until it finishes.
   // An empty age, from a timestamp that can't be read, shows nothing, as no age does.
-  const age = isWatchChecking(watch) ? null : checkedAgeLabel(watchCheckedAt(watch), nowMs) || null;
-  const accessibleName = watchAccessibleName(watch.name, age, isWatchChecking(watch));
+  const age = isAutomationRunning(automation)
+    ? null
+    : checkedAgeLabel(watchCheckedAt(automation), nowMs) || null;
+  const accessibleName = watchAccessibleName(automation.name, age, isAutomationRunning(automation));
   return (
-    <button
-      type="button"
-      data-testid="agent-activity-watch"
-      title={watch.name}
-      aria-label={accessibleName}
-      className={cn(WATCH_CHIP_CLASS, "cursor-pointer hover:text-foreground", TOUCH_TARGET_CLASS)}
-      onClick={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
-    >
-      {isWatchChecking(watch) ? (
-        <RunningDot className="size-3" />
-      ) : (
-        <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
-      )}
-      <span className="min-w-0 truncate">{watchSourceLabel(watch)}</span>
-      {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
-    </button>
+    <HoverCard openDelay={250} closeDelay={100} onOpenChange={(open) => setHold(holdKey, open)}>
+      <HoverCardTrigger asChild>
+        <button
+          type="button"
+          data-testid="agent-activity-watch"
+          aria-label={accessibleName}
+          className={cn(
+            WATCH_CHIP_CLASS,
+            "cursor-pointer hover:text-foreground",
+            TOUCH_TARGET_CLASS,
+          )}
+          onClick={() => navigate(`/automations/${encodeURIComponent(automation.id)}`)}
+        >
+          {isAutomationRunning(automation) ? (
+            <RunningDot className="size-3" />
+          ) : (
+            <Icon className={cn("size-3 shrink-0", iconClassName)} aria-hidden />
+          )}
+          <span className="min-w-0 truncate">{automationChipLabel(automation)}</span>
+          {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
+        </button>
+      </HoverCardTrigger>
+      <HoverCardContent
+        data-testid="agent-activity-watch-card"
+        className="w-80 max-w-[calc(100vw-2rem)] break-words"
+        align="end"
+      >
+        <p className="text-sm font-medium">{automation.name}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{lastCheckedLabel(automation, nowMs)}</p>
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
@@ -635,19 +693,19 @@ function WorkingOnMenu({
  * menu lists each source with when it was last checked, and links to Automations.
  */
 function WatchingMenu({
-  watches,
+  automations,
   nowMs,
   navigate,
   setHold,
 }: {
-  watches: readonly ScheduledTask[];
+  automations: readonly ScheduledTask[];
   nowMs: number;
   navigate: (to: string) => void;
   setHold: (key: string, open: boolean) => void;
 }) {
   useReleaseHoldOnUnmount("watching", setHold);
   const isMobile = useIsMobileViewport();
-  const checking = watches.some(isWatchChecking);
+  const checking = automations.some(isAutomationRunning);
   return (
     <DropdownMenu onOpenChange={(open) => setHold("watching", open)}>
       <DropdownMenuTrigger asChild>
@@ -655,7 +713,7 @@ function WatchingMenu({
           type="button"
           data-hit-kind="watching"
           data-testid="agent-activity-watching"
-          aria-label={`Watching ${watches.length} sources${checking ? ", checking" : ""}`}
+          aria-label={`Watching ${automations.length} sources${checking ? ", checking" : ""}`}
           className={MERGED_CHIP_CLASS}
         >
           {checking ? (
@@ -663,7 +721,7 @@ function WatchingMenu({
           ) : (
             <EyeIcon className="size-3 shrink-0" aria-hidden />
           )}
-          Watching {watches.length}
+          Watching {automations.length}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -672,26 +730,25 @@ function WatchingMenu({
         data-testid="agent-activity-watching-menu"
         className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}
       >
-        <DropdownMenuLabel>Watching {watches.length}</DropdownMenuLabel>
-        {watches.map((watch) => {
-          const source = watchSourceOf(watch);
-          const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
+        <DropdownMenuLabel>Watching {automations.length}</DropdownMenuLabel>
+        {automations.map((automation) => {
+          const { Icon, iconClassName } = automationIcon(automation);
           return (
             <DropdownMenuItem
-              key={watch.id}
+              key={automation.id}
               data-testid="agent-activity-menu-source"
-              title={watch.name}
+              title={automation.name}
               className="mobile-touch-target"
-              onSelect={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
+              onSelect={() => navigate(`/automations/${encodeURIComponent(automation.id)}`)}
             >
-              {isWatchChecking(watch) ? (
+              {isAutomationRunning(automation) ? (
                 <RunningDot className="size-3" />
               ) : (
-                <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
+                <Icon className={cn("size-3 shrink-0", iconClassName)} aria-hidden />
               )}
-              <span className="min-w-0 max-w-56 truncate">{watchSourceLabel(watch)}</span>
+              <span className="min-w-0 max-w-56 truncate">{automationChipLabel(automation)}</span>
               <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
-                {lastCheckedLabel(watch, nowMs)}
+                {lastCheckedLabel(automation, nowMs)}
               </span>
             </DropdownMenuItem>
           );
@@ -706,9 +763,9 @@ function WatchingMenu({
 }
 
 /** "Checking now", "2 min ago", or "Not checked yet". */
-function lastCheckedLabel(watch: ScheduledTask, nowMs: number): string {
-  if (isWatchChecking(watch)) return "Checking now";
-  const checkedAt = watchCheckedAt(watch);
+function lastCheckedLabel(automation: ScheduledTask, nowMs: number): string {
+  if (isAutomationRunning(automation)) return "Checking now";
+  const checkedAt = watchCheckedAt(automation);
   if (checkedAt == null) return "Not checked yet";
   return startedAgoLabel(checkedAt * 1000, nowMs);
 }
@@ -719,11 +776,11 @@ function lastCheckedLabel(watch: ScheduledTask, nowMs: number): string {
  */
 function TraySizers({
   tasks,
-  watches,
+  automations,
   nowMs,
 }: {
   tasks: readonly TrayTask[];
-  watches: readonly ScheduledTask[];
+  automations: readonly ScheduledTask[];
   nowMs: number;
 }) {
   return (
@@ -739,15 +796,19 @@ function TraySizers({
           {isNew && <span className="size-1.5 shrink-0" />}
         </span>
       ))}
-      {watches.map((watch) => {
-        const age = isWatchChecking(watch)
+      {automations.map((automation) => {
+        const age = isAutomationRunning(automation)
           ? null
-          : checkedAgeLabel(watchCheckedAt(watch), nowMs) || null;
+          : checkedAgeLabel(watchCheckedAt(automation), nowMs) || null;
         return (
-          <span key={`source-${watch.id}`} data-tray-size="source" className={WATCH_CHIP_CLASS}>
+          <span
+            key={`source-${automation.id}`}
+            data-tray-size="source"
+            className={WATCH_CHIP_CLASS}
+          >
             <span className="size-3 shrink-0" />
             <span className="min-w-0 truncate">
-              <SizerText text={watchSourceLabel(watch)} />
+              <SizerText text={automationChipLabel(automation)} />
             </span>
             {age !== null && (
               <span className="shrink-0 text-xs">
@@ -759,7 +820,7 @@ function TraySizers({
       })}
       <span data-tray-size="watching" className={MERGED_CHIP_CLASS}>
         <span className="size-3 shrink-0" />
-        <SizerText text={`Watching ${watches.length}`} />
+        <SizerText text={`Watching ${automations.length}`} />
       </span>
       <span data-tray-size="more" className={MERGED_CHIP_CLASS}>
         <span className="size-3 shrink-0" />
