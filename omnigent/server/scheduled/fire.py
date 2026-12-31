@@ -120,7 +120,11 @@ from omnigent.server.auth import (
 )
 from omnigent.server.bundles import agent_for_user
 from omnigent.server.feature_flags import Feature, deployment_gate_enabled
-from omnigent.server.host_placement import placement_candidates, rank_placement_hosts
+from omnigent.server.host_placement import (
+    host_runs_harness,
+    placement_candidates,
+    rank_placement_hosts,
+)
 from omnigent.server.host_registry import _canonical_host_id, host_owner_scope
 from omnigent.server.managed_hosts import (
     MANAGED_REPO_LABEL_KEYS,
@@ -2658,14 +2662,19 @@ async def _resolve_fire_target(deps: FireDeps, task: ScheduledTask) -> tuple[Sch
                 )
         return replace(task, host_id=None, workspace=None), False
 
+    # Chats skip hosts that can't run their harness, such as a signed-out Claude CLI; so do runs.
+    agent = await asyncio.to_thread(deps.agent_store.get, task.agent_id)
+    harness, _ = await _scheduled_agent_executor(agent, deps.agent_cache)
     placement = await _agent_placement(deps, task) if task.host_id is None else None
     if placement is None:
-        return await _resolve_connected_target(deps, task, agent_placed=False), False
+        target = await _resolve_connected_target(deps, task, agent_placed=False, harness=harness)
+        return target, False
     # Runs aimed at an agent go where its chat runs, so they see the chat's files.
     task = replace(task, host_id=placement[0], workspace=task.workspace or placement[1])
     try:
         await _authorize_pinned_host(deps, task.user_id, task.account_generation, task.host_id)
-        return await _resolve_connected_target(deps, task, agent_placed=True), True
+        target = await _resolve_connected_target(deps, task, agent_placed=True, harness=harness)
+        return target, True
     except _CannotLaunchScheduledFire as exc:
         if exc.error_code == "host_offline":
             exc.pinned_host = True
@@ -2673,14 +2682,24 @@ async def _resolve_fire_target(deps: FireDeps, task: ScheduledTask) -> tuple[Sch
 
 
 async def _resolve_connected_target(
-    deps: FireDeps, task: ScheduledTask, *, agent_placed: bool
+    deps: FireDeps, task: ScheduledTask, *, agent_placed: bool, harness: str | None = None
 ) -> ScheduledTask:
-    """Fill a connected-host fire's omitted host and workspace; see ``_resolve_fire_target``."""
-    host_id = await _await_host_reconnect(deps, task)
+    """Fill a connected-host fire's omitted host and workspace; see ``_resolve_fire_target``.
+
+    :param harness: The harness the run's agent uses, e.g. ``"claude-native"``, or ``None``
+        when unknown. A host that reports it can't run it is never used.
+    """
+    host_id = await _await_host_reconnect(deps, task, harness=harness)
     if host_id is None:
         host_id = task.host_id
         if host_id is None:
-            host_id = await _resolve_owner_host(deps, task)
+            host_id = await _resolve_owner_host(deps, task, harness=harness)
+    conn = deps.host_registry.get(host_id) if deps.host_registry is not None else None
+    if conn is not None and not host_runs_harness(conn.hello.configured_harnesses, harness):
+        if task.host_id is not None and not agent_placed:
+            # A host the owner can't use gets that refusal, not its readiness.
+            await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
+        raise _harness_unavailable(harness, host_id)
     if agent_placed and deps.host_registry is not None and deps.host_registry.get(host_id) is None:
         raise _CannotLaunchScheduledFire(
             f"the agent's host {host_id!r} is not online on this server",
@@ -2715,8 +2734,38 @@ async def _resolve_connected_target(
     return replace(task, host_id=host_id, workspace=workspace)
 
 
-def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
-    """Snapshot eligible live candidates, least busy first, on this replica."""
+def _harness_unavailable(harness: str | None, host_id: str | None) -> _CannotLaunchScheduledFire:
+    """The refusal for a run whose host, or every host it could use, can't run *harness*.
+
+    :param harness: The run's harness, e.g. ``"claude-native"``.
+    :param host_id: The host the run must use, or ``None`` when it could use any of the
+        owner's online hosts.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.harness_availability import SIGN_IN_REQUIRED_HARNESSES
+
+    where = f"host {host_id!r}" if host_id is not None else "any of your online hosts"
+    if (canonicalize_harness(harness) or harness) in SIGN_IN_REQUIRED_HARNESSES:
+        message = (
+            f"Claude Code isn't signed in on {where}. "
+            "Sign it in there, then run the automation again."
+        )
+    else:
+        message = (
+            f"Harness {harness!r} isn't ready on {where}. "
+            "Set it up there, then run the automation again."
+        )
+    return _CannotLaunchScheduledFire(message, error_code="harness_unavailable", host_id=host_id)
+
+
+def _online_owner_hosts(
+    deps: FireDeps, task: ScheduledTask, *, harness: str | None = None
+) -> list[str]:
+    """Snapshot eligible live candidates, least busy first, on this replica.
+
+    :param harness: Keep only hosts that can run it, as chat placement does; ``None``
+        keeps every host.
+    """
     registry = deps.host_registry
     if registry is None:
         return []
@@ -2730,12 +2779,16 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
         and not conn.registered_with_managed_token
     ]
     return rank_placement_hosts(
-        placement_candidates(eligible, conversations=deps.conversation_store)
+        placement_candidates(eligible, conversations=deps.conversation_store, harness=harness)
     )
 
 
 async def _await_host_reconnect(
-    deps: FireDeps, task: ScheduledTask, *, continues_session: bool = False
+    deps: FireDeps,
+    task: ScheduledTask,
+    *,
+    continues_session: bool = False,
+    harness: str | None = None,
 ) -> str | None:
     """Wait briefly for an eligible host and return its reusable selection.
 
@@ -2769,9 +2822,11 @@ async def _await_host_reconnect(
         if task.host_id is not None:
             return task.host_id if registry.get(task.host_id) is not None else None
         try:
-            return await _resolve_owner_host(deps, task)
+            return await _resolve_owner_host(deps, task, harness=harness)
         except _CannotLaunchScheduledFire as exc:
-            if exc.error_code != "no_online_host":
+            # A host that can run the harness may still reconnect; the caller's final
+            # resolution reports the refusal if none does.
+            if exc.error_code not in ("no_online_host", "harness_unavailable"):
                 raise
             return None
 
@@ -2819,7 +2874,9 @@ async def _await_host_reconnect(
     return host_id
 
 
-async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
+async def _resolve_owner_host(
+    deps: FireDeps, task: ScheduledTask, *, harness: str | None = None
+) -> str:
     """Pick the owner's least-busy online host for an unpinned task.
 
     Discovery uses this replica's live connections. Each candidate is checked
@@ -2840,15 +2897,28 @@ async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
     # A connected host the owner can't use is a fault to show, not an offline host. An
     # existing sandbox is never used, so it counts as no host.
     refused_connected_host = False
-    for host_id in await asyncio.to_thread(_online_owner_hosts, deps, task):
+    hosts = await asyncio.to_thread(_online_owner_hosts, deps, task)
+    runnable = (
+        set(await asyncio.to_thread(_online_owner_hosts, deps, task, harness=harness))
+        if harness
+        else set(hosts)
+    )
+    # Only a host the owner can use makes "can't run the harness" the reason.
+    harness_blocked = False
+    for host_id in hosts:
         try:
             await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
         except _CannotLaunchScheduledFire as exc:
             _logger.debug("scheduled fire: task %s skips host %s: %s", task.id, host_id, exc)
             refused_connected_host |= exc.error_code != "existing_sandbox_not_allowed"
             continue
+        if host_id not in runnable:
+            harness_blocked = True
+            continue
         if deps.host_registry.get(host_id) is not None:
             return host_id
+    if harness_blocked:
+        raise _harness_unavailable(harness, None)
     raise _CannotLaunchScheduledFire(
         "no online host is available for the scheduled task owner",
         error_code="no_online_host",
