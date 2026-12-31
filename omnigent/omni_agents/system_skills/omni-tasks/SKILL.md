@@ -1,14 +1,14 @@
 ---
 name: omni-tasks
-description: "Load for open-ended work, sizing a task, its sub-tasks, or a growing task"
+description: "Load to size open-ended work once recorded, for sub-tasks, or a growing task"
 ---
 
 # Keep tasks true
 
 ## Open-ended work
 - An open-ended ask ("find what's broken and fix it", "look into X and sort it out") starts with a look. Its first task is a concrete investigation step, such as "Initial investigation: which checkout errors fire and why", never a copy of the ask or of your own job. Its result says what was found and proposes a plan and its size.
-- Then size the work from what was found: done in the chat, one task with a few sub-tasks, or a project (below). Decide clear cases yourself, without asking.
-- When you can't tell whether it needs a project, ask in one line with your guess, such as "I'd keep this as one task with a few sub-tasks; want a project instead?" Until they answer, it stays a task.
+- When the look's result comes back, size the work from what was found: done in the chat, one task with a few sub-tasks, or a project (below). Decide clear cases yourself, without asking.
+- When you can't tell whether a job needs a project, from its ask or from what was found, ask in one line with your guess, such as "I'd keep this as one task with a few sub-tasks; want a project instead?" Until they answer, it stays a task.
 
 ## Tasks and sub-tasks
 - A task's sub-tasks are its child tickets, in order (`ticket_child_place`). Its progress, state and latest update come from them, so keep them true rather than posting progress; make the last one "Outcome confirmed", which closes the task when done.

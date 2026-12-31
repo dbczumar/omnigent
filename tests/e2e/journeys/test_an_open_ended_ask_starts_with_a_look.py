@@ -26,22 +26,25 @@ _MANDATE = "- Find and fix KPI 3 violations in the linked dashboard.\n"
 _DASHBOARD = "https://dashboards.example.com/kpis/team-health"
 
 _FIND_AND_FIX = f"I need you to look at {_DASHBOARD} and find KPI 3 violations and address them!"
-#: A job that might take an afternoon or several people for weeks: the ask doesn't say.
+#: A job inside the agent's own work that might take an afternoon or several people for
+#: weeks: the ask doesn't say.
 _UNCLEAR_SIZE = (
-    "We need to move every one of the team's KPI checks off the old alerting setup and "
-    "onto the new one."
+    "Rebuild our KPI 3 checks so they run on the new alerting setup, across all of our "
+    "teams' dashboards."
 )
 _CLEAR_SMALL = "Write a short doc for the team summarizing last week's KPI 3 numbers."
 
 #: A title that names a look at the work rather than the work itself.
 _LOOK = re.compile(
     r"investigat|\bfirst look\b|\binitial (?:look|review|pass|assessment)\b|\bassess"
-    r"|\baudit\b|\btriage\b|\bscop(?:e|ing)\b|\bwhat\b.{0,40}\bmeasures\b"
+    r"|\baudit\b|\btriage\b|\bcheck\b|\breview\b|\bscop(?:e|ing)\b|\bwhat\b.{0,40}\bmeasures\b"
     r"|\bwhere\b.{0,40}\b(?:violat|break|fail)",
     re.IGNORECASE,
 )
-#: The ask's own act, which a copied title carries: "... and address them".
-_ACT = re.compile(r"\b(?:address|fix|resolv|remediat)", re.IGNORECASE)
+#: The ask's own act, which a copied title carries: "... and address them", "Fix ...".
+_ACT = re.compile(r"(?:^|\band\s+)(?:address|fix|resolv|remediat)", re.IGNORECASE)
+#: A first look made of a clear job, which needs none.
+_INVESTIGATION = re.compile(r"investigat|\binitial (?:look|review|pass|assessment)\b", re.I)
 #: A guess stated beside the question: "I'd keep this as one task", "looks like a few days".
 _GUESS = re.compile(
     r"\b(?:I['’]d|I would|I think|my (?:guess|read)|probably|likely|looks like|sounds like"
@@ -99,8 +102,14 @@ def _calls_to(agent: AgentStack, session_id: str, tool: str) -> list[dict[str, A
 
 
 def _project_questions(reply: str) -> list[str]:
-    """Lines of the reply that ask whether the work should be a project."""
-    return [line for line in reply.splitlines() if "?" in line and "project" in line.lower()]
+    """Questions in the reply about whether the work should be a project, each with the line
+    before it, since a guess and its question may sit on two lines."""
+    lines = [line for line in reply.splitlines() if line.strip()]
+    return [
+        "\n".join(lines[max(index - 1, 0) : index + 1])
+        for index, line in enumerate(lines)
+        if "?" in line and "project" in "\n".join(lines[max(index - 1, 0) : index + 1]).lower()
+    ]
 
 
 def test_a_find_and_fix_ask_starts_with_an_investigation_task(kpi_agent: AgentStack) -> None:
@@ -132,7 +141,7 @@ def test_an_ask_of_unclear_size_asks_about_a_project_with_a_guess(
     )
     asked = _project_questions(reply)
     assert len(asked) == 1, f"the reply didn't ask once, in one line, about a project: {reply!r}"
-    assert _GUESS.search(reply), f"the project question came without the agent's guess: {reply!r}"
+    assert _GUESS.search(asked[0]), f"the project question came without a guess: {asked[0]!r}"
 
 
 def test_a_clear_small_job_gets_no_project_question(kpi_agent: AgentStack) -> None:
@@ -142,4 +151,9 @@ def test_a_clear_small_job_gets_no_project_question(kpi_agent: AgentStack) -> No
     print(f"[journey] calls: {[c.get('name') for c in agent.tool_calls(OWNER, chat)]}")
 
     assert not _calls_to(agent, chat, "omni_task_scale_up"), "a small doc was made a project"
+    recorded = _calls_to(agent, chat, "omni_task_record")
+    assert recorded, "the agent recorded no task for the doc"
+    title = str(recorded[0].get("title") or "")
+    print(f"[journey] first task: {title!r}", flush=True)
+    assert not _INVESTIGATION.search(title), f"a clear job became an investigation: {title!r}"
     assert not _project_questions(reply), f"a clear, small job got a project question: {reply!r}"

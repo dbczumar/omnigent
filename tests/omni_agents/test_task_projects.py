@@ -149,7 +149,7 @@ def test_an_open_ended_ask_is_recorded_as_its_first_look_and_sized_after() -> No
         "tool:omni_task_record",
         "is recorded as its first concrete look, never as the ask or your own job restated",
         "Its result says what was found and proposes a plan; load `omni-tasks`",
-        "When you can't tell whether a job you keep needs a project, don't scale it up",
+        "When you can't tell from the ask whether a job you keep needs a project",
         "ask in one line with your guess",
     )
     assert_lives_in(

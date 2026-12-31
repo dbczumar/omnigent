@@ -442,9 +442,9 @@ _SCHEMA = {
         "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
         "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
         "never count as people, and wanting more agents or parallel work never counts. "
-        "When you can't tell whether a job you keep needs a project, don't scale it up: "
-        "after `reply`, ask in one line with your guess (\"I'd keep this as one task with a "
-        'few sub-tasks; want a project instead?"). '
+        "When you can't tell from the ask whether a job you keep needs a project, don't scale "
+        "it up: after `reply`, ask in one line with your guess (\"I'd keep this as one task "
+        'with a few sub-tasks; want a project instead?"). '
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
