@@ -306,14 +306,9 @@ export function visibleTranscriptBubbles(
   hideBackgroundWakes = true,
 ): Bubble[] {
   let visible: Bubble[] | null = null;
-  // Inside the turn a change of plan started: the card already says it, so the agent's plain
-  // reply stays stored but unshown. Any later user-side row starts another turn.
-  let inChangeOfPlanTurn = false;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
-    if (bubble.kind === "user") inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble);
     if (
-      (inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble)) ||
       isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
@@ -328,6 +323,22 @@ export function visibleTranscriptBubbles(
     }
   }
   return visible ?? bubbles;
+}
+
+/**
+ * Stable ids of the agent's plain replies to a change of plan, which only repeat its card.
+ *
+ * They stay stored and in the stop lookup's bubbles; only the rendered rows drop them. The
+ * turn a change of plan starts ends at the next user-side row, such as another wake.
+ */
+export function changeOfPlanReplyIds(bubbles: readonly Bubble[]): Set<string> {
+  const ids = new Set<string>();
+  let inChangeOfPlanTurn = false;
+  for (const bubble of bubbles) {
+    if (bubble.kind === "user") inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble);
+    else if (inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble)) ids.add(bubble.stableId);
+  }
+  return ids;
 }
 
 /**
@@ -515,10 +526,14 @@ function TranscriptImpl({
       ),
     [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
   );
-  const streamBubbles = useMemo(
-    () => stopSourceBubbles.filter((bubble) => !isFinishedBackgroundWakeBubble(bubble)),
-    [stopSourceBubbles],
-  );
+  const streamBubbles = useMemo(() => {
+    const repeatsCard = changeOfPlanReplyIds(bubbles);
+    return stopSourceBubbles.filter(
+      (bubble) =>
+        !isFinishedBackgroundWakeBubble(bubble) &&
+        !(bubble.kind === "assistant" && repeatsCard.has(bubble.stableId)),
+    );
+  }, [bubbles, stopSourceBubbles]);
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
     for (const block of blocks) {

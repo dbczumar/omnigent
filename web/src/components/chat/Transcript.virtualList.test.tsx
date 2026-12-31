@@ -12,6 +12,7 @@ import {
   isNativeFindShortcut,
   type TranscriptGeometry,
   VirtualBubbleList,
+  changeOfPlanReplyIds,
   visibleTranscriptBubbles,
 } from "./Transcript";
 
@@ -1025,7 +1026,9 @@ it("keeps an agent's plain answer to a change of plan out of view, but not its t
   ]);
 
   // The answer only repeats the card; the next wake's turn is its own and still shows.
-  expect(visibleTranscriptBubbles([wake, filler, late, reply])).toEqual([late, reply]);
+  expect([...changeOfPlanReplyIds([wake, filler, late, reply])]).toEqual(["r-filler"]);
+  // The stop lookup still sees the reply, so a Stop on it isn't read against an older one.
+  expect(visibleTranscriptBubbles([wake, filler, late, reply])).toEqual([filler, late, reply]);
   // A turn that asks the person something, or does any work, shows whole.
-  expect(visibleTranscriptBubbles([wake, asks])).toEqual([asks]);
+  expect(changeOfPlanReplyIds([wake, asks]).size).toBe(0);
 });
