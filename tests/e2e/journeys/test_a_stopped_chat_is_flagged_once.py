@@ -25,12 +25,14 @@ from typing import Any
 from tests._helpers.native_session import create_native_session
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._key_relay import PLACEHOLDER_KEY
-from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack
+from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack, assistant_text
 
 _AGENT = "Journeys test agent"
 #: The watch's regular pass runs every minute; a few cover a slow first one.
 _FLAG_WITHIN_S = 240.0
 _QUIET_FOR_S = 90.0
+#: A refused turn ends within seconds; this covers a slow runner start.
+_TURN_ENDS_WITHIN_S = 300.0
 _POLL_S = 5.0
 #: What the model gateway answers once a model's budget is spent.
 _REFUSAL = {
@@ -94,6 +96,48 @@ def _agent_chat(stack: AgentStack) -> str:
     return chat_id
 
 
+def _own_turn(stack: AgentStack, chat: str, text: str) -> tuple[str, str]:
+    """Send *text* and wait for that turn's own end: its status and reply.
+
+    The chat still reads failed from the turn before, so the stack's wait would return at
+    once; this waits for a reply or error written after the send.
+    """
+    client = stack.client(OWNER)
+    before = len(_chat_items(client, chat))
+    sent = client.post(
+        f"/v1/sessions/{chat}/events",
+        json={
+            "type": "message",
+            "data": {"role": "user", "content": [{"type": "input_text", "text": text}]},
+        },
+    )
+    assert sent.status_code in (200, 202), sent.text
+    deadline = time.monotonic() + _TURN_ENDS_WITHIN_S
+    status = None
+    while time.monotonic() < deadline:
+        status = (
+            client.get(f"/v1/sessions/{chat}", params={"include_items": "false"})
+            .json()
+            .get("status")
+        )
+        after = _chat_items(client, chat)[before:]
+        reply = assistant_text(after)
+        ended = reply or any(item.get("type") == "error" for item in after)
+        if ended and status in ("failed", "idle"):
+            return str(status), reply
+        time.sleep(_POLL_S)
+    raise AssertionError(
+        f"the turn {text!r} never ended: the chat reads {status!r} with no reply or error "
+        f"after the send\n{stack.stack.log_tail()}"
+    )
+
+
+def _chat_items(client: Any, chat: str) -> list[dict[str, Any]]:
+    response = client.get(f"/v1/sessions/{chat}")
+    response.raise_for_status()
+    return list(response.json().get("items", []))
+
+
 def _needs_you(stack: AgentStack) -> list[str]:
     """The titles under Needs you on the owner's Tasks list for this agent."""
     listed = stack.client(OWNER).get("/v1/factory/tasks", params={"project": stack.project_id})
@@ -122,8 +166,8 @@ def test_a_chat_stopped_on_its_budget_reaches_the_owner_as_one_plain_flag(
 
             chat = _agent_chat(stack)
             for text in ("What's on my plate today?", "Are you there?"):
-                turn = stack.send(OWNER, chat, text)
-                print(f"[journey] turn: {turn.status} {turn.text[:200]!r}", flush=True)
+                status, reply = _own_turn(stack, chat, text)
+                print(f"[journey] turn: {status} {reply[:200]!r}", flush=True)
 
             deadline = time.monotonic() + _FLAG_WITHIN_S
             flags: list[str] = []
