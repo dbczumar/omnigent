@@ -343,8 +343,6 @@ function MemoryExcerpt({
     queryKey,
     queryFn: ({ signal }) => read(path, signal),
     staleTime: 60_000,
-    // One read per row, so a failing one isn't repeated for each.
-    retry: false,
   });
   const content = entry.data?.content;
   const text = (typeof content === "string" ? content : "")

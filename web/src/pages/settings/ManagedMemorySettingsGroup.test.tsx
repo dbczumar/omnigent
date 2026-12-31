@@ -741,16 +741,16 @@ it("says Deleted agent only for an agent the server no longer has, not while it 
         new Promise<Response>((resolve) => {
           finishSlow = resolve;
         }),
-      "agent-broken": () => new Response(null, { status: 500 }),
+      "agent-broken": () =>
+        Response.json({ error: { code: "forbidden", message: "No access" } }, { status: 403 }),
     },
   );
   mount(true, undefined, true);
   await searchMemories();
   expect(await screen.findByRole("button", { name: "Deleted agent › old-plan" })).toBeVisible();
   expect(await screen.findByRole("button", { name: "Loading agent… › draft" })).toBeVisible();
-  // A failed lookup retries twice, a second and then two apart, before it shows as unavailable.
   expect(
-    await screen.findByRole("button", { name: "Agent name unavailable › todo" }, { timeout: 8000 }),
+    await screen.findByRole("button", { name: "Agent name unavailable › todo" }),
   ).toBeVisible();
   expect(screen.getAllByText("Deleted agent")).toHaveLength(1);
 

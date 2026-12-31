@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/apiError";
+import { retryTransientErrors } from "@/lib/queryRetry";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
   getOmniAgent,
@@ -58,8 +59,8 @@ function useAgentName(agentId: string): AgentName {
     queryFn: ({ signal }) => getOmniAgent(agentId, signal),
     enabled: listsSettled && !listed && !archivedAgent,
     staleTime: AGENT_NAMES_STALE_MS,
-    retry: (failures, error) =>
-      !(error instanceof ApiError && error.status === 404) && failures < 2,
+    // A 404 or 403 answers at once; only a passing failure is tried again.
+    retry: retryTransientErrors,
   });
   if (listed) return { state: "known", name: listed.name, archived: false };
   if (archivedAgent) return { state: "known", name: archivedAgent.name, archived: true };
