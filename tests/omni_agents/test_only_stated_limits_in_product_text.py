@@ -99,4 +99,9 @@ def test_a_hand_off_states_no_review_step_the_person_never_asked_for() -> None:
         encoding="utf-8"
     )
     assert "The task's details and your reply carry only the steps the person asked for." in text
-    assert "may be offered as a question, never stated as the plan." in text
+    assert (
+        'may be offered as a question ("Want to see a few first?"), never stated as the plan.'
+        in text
+    )
+    assert '"I\'ll draft it for you to approve first"' in text
+    assert '"I\'ll do a few so you can check them"' in text
