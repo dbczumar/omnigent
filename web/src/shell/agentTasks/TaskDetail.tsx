@@ -25,15 +25,20 @@ export function TaskDetail({
   projectId,
   ticketId,
   onBack,
+  backLabel: backTo,
   onOpenTask,
 }: {
   projectId: string;
   ticketId: string;
-  /** Back to the task list. */
+  /** Back to the task this was opened from, or else to the task list. */
   onBack: () => void;
+  /** Where back goes: the task list, or the title of the task this was opened from. */
+  backLabel?: string;
   /** Opens a sub-task in this detail's place. */
   onOpenTask?: (task: FocusedTaskRef) => void;
 }) {
+  // A task saved without a title still needs a named way back.
+  const backLabel = backTo === undefined ? "Tasks" : backTo || "Back";
   const settings = useQuery({
     queryKey: factoryKeys.settings(projectId),
     queryFn: () => getFactorySettings(projectId),
@@ -81,7 +86,7 @@ export function TaskDetail({
           onClick={onBack}
         >
           <ChevronLeftIcon aria-hidden />
-          Tasks
+          <span className="max-w-48 truncate">{backLabel}</span>
         </Button>
         {settings.isError ? (
           <div role="alert" className="text-muted-foreground">
@@ -116,7 +121,7 @@ export function TaskDetail({
         expanded={false}
         onExpandedChange={NO_EXPANSION}
         onClose={onBack}
-        backLabel="Tasks"
+        backLabel={backLabel}
       />
     </div>
   );

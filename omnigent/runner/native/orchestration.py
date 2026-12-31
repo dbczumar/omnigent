@@ -12195,6 +12195,8 @@ async def _auto_create_claude_terminal(
     # Crash recovery for a blocked-but-never-replayed prompt is not wired here:
     # the pending record on disk is the seam if it ever is, and the recovery's
     # default readiness probe waits on a codex bridge thread.
+    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
+
     # Only an auto-harness session's spawns can be re-routed across harness
     # families, so only it needs the routed-spawn note and the pre-approval for
     # the three Omnigent tools that carry out the re-route. A pinned session's
@@ -12303,6 +12305,7 @@ async def _auto_create_claude_terminal(
         agent_spec,
         server_client,
         session_id,
+        CLAUDE_PASTE_DELIVERY_NOTE,
         routed_spawn_note,
         claude_memory_import,
         workspace=workspace,
@@ -14185,7 +14188,16 @@ def _rewrap_like(previous: object, spec: AgentSpec, workdir: Path | None) -> Any
     ``None`` — and re-widening that to the runner workspace is the leak. A spec
     that never carried bundle information stays bare so it keeps the workspace
     fallback ordinary top-level sessions rely on.
+
+    An unchanged entry is returned as is: the tool relay compares entries by
+    identity, and a fresh wrapper would make every turn rebuild it.
     """
+    if (
+        isinstance(previous, ResolvedSpec)
+        and previous.spec is spec
+        and previous.workdir == workdir
+    ):
+        return previous
     return ResolvedSpec(spec=spec, workdir=workdir) if isinstance(previous, ResolvedSpec) else spec
 
 

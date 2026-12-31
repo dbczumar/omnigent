@@ -176,9 +176,16 @@ async def test_a_ticket_worker_reaches_no_shared_or_other_ticket_memory(
     assert memory.read("/project/renewals")["text"] == SHARED
     assert memory.read("/project/new-entry") is None
 
-    # The role-wide checkpoint and another ticket's are refused, under any case, and kept.
+    # The role's checkpoint named in full is the worker's own ticket's; the role-wide one
+    # is never read or changed from here.
+    a_path = f"/identities/{role_id}/tickets/{first['id']}/working-state"
+    saved = await tools.call(worker_a, "memory_write", {"path": role_path, "text": "On A"}, None)
+    assert saved["result"]["output"] == f"Memory saved at {a_path}.", saved
+    read = await tools.call(worker_a, "memory_read", {"path": role_path}, None)
+    assert "On A" in read["result"]["output"] and LEGACY not in read["result"]["output"]
+
+    # Another ticket's checkpoint is refused, under any case, and kept.
     hidden = [
-        role_path,
         b_path,
         f"/identities/{role_id}/Tickets/{second['id']}/working-state",
         f"/identities/{role_id}/TICKETS/{second['id']}/working-state",

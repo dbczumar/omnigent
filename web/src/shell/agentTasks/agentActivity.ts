@@ -96,21 +96,41 @@ export function scheduledWatchSource(task: ScheduledTask): TriggerSource | null 
   return null;
 }
 
+/**
+ * How many sources a scheduled watch reads, across its name and prompt: a sweep of several
+ * reads more than one. Zero for an automation that isn't a scheduled watch.
+ */
+export function scheduledWatchSourceCount(task: ScheduledTask): number {
+  if (scheduledWatchSource(task) === null) return 0;
+  const text = `${task.name}\n${task.prompt}`;
+  return SOURCE_READS.filter(([, reads]) => reads.test(text)).length;
+}
+
 function isScheduledRunRunning(task: ScheduledTask): boolean {
   return task.lastRunStatus === "running" || task.lastRunStatus === "starting";
 }
 
+/** Whether an automation reads a source for its agent: a watch, trigger or scheduled. */
+export function isSourceWatch(task: ScheduledTask): boolean {
+  return isWatchAutomation(task) || scheduledWatchSource(task) !== null;
+}
+
 /**
- * The watches an agent's board files, from automations that may be the agent's or not: its
- * trigger automations, and the scheduled automations on its board that check a source.
+ * The automations an agent's board has, from the caller's list: its trigger automations, and the
+ * scheduled ones on its board that are armed or running, whether they watch a source or not.
  */
+export function automationsOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
+  return automations.filter((task) => {
+    if (isWatchAutomation(task)) return task.omniAgentId === boardId;
+    // A paused, finished or unscheduled one does nothing now, so it gets no chip.
+    if (task.nextRunAt == null && !isScheduledRunRunning(task)) return false;
+    return task.omniAgentId == null ? task.projectId === boardId : task.omniAgentId === boardId;
+  });
+}
+
+/** The watches an agent's board files: its automations that read a source. */
 export function watchesOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
-  return automations.filter((task) =>
-    isWatchAutomation(task)
-      ? task.omniAgentId === boardId
-      : (task.omniAgentId == null ? task.projectId === boardId : task.omniAgentId === boardId) &&
-        scheduledWatchSource(task) !== null,
-  );
+  return automationsOfAgent(boardId, automations).filter(isSourceWatch);
 }
 
 /** The source template a watch reads, or null for a prompt that names none. */
@@ -125,14 +145,22 @@ export function watchCheckedAt(task: ScheduledTask): number | null {
   return isWatchAutomation(task) ? null : task.lastRunAt;
 }
 
-/** Whether a watch is checking its source now: a scheduled watch is while its run runs. */
-export function isWatchChecking(task: ScheduledTask): boolean {
+/**
+ * Whether an automation's run is going: a trigger checks while the server says it does, and a
+ * scheduled one while its last run starts or runs. The tray's spinners and the sidebar's read it.
+ */
+export function isAutomationRunning(task: ScheduledTask): boolean {
   if (task.checking === true) return true;
   return !isWatchAutomation(task) && isScheduledRunRunning(task);
 }
 
 /** Most code points a watch chip's label shows, before it is cut short with an ellipsis. */
 const WATCH_LABEL_MAX = 24;
+
+/** An automation chip's label: the automation's own name, cut short to fit a chip. */
+export function automationChipLabel(task: ScheduledTask): string {
+  return truncateLabel(task.name, WATCH_LABEL_MAX);
+}
 
 /** Cuts text to at most `max` code points, ending with an ellipsis when it is cut. */
 export function truncateLabel(text: string, max: number): string {

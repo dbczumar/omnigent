@@ -14,6 +14,7 @@ from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
     LEAD_IDENTITY_UUID,
+    ProjectIdentity,
     identity_key,
     retired_identities,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "PROJECT_MANDATE_MAX_BYTES",
     "EventActor",
     "PendingNotification",
+    "ProjectIdentity",
     "Ticket",
     "TicketChange",
     "TicketEvent",

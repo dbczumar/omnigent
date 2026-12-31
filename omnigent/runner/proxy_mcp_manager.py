@@ -58,7 +58,7 @@ from omnigent.runner.mcp_execution_registry import (
 from omnigent.runner.mcp_manager import McpSchemasResult
 from omnigent.runner.tool_dispatch import MCP_PROXY_CALL_TIMEOUT_S
 from omnigent.runtime.ask_only_mcp import PI_ASK_MCP_PATH_SUFFIX, ask_only_mcp_path
-from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline
+from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline, pause_tool_call_deadline
 from omnigent.spec.types import AgentSpec
 from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
@@ -67,11 +67,14 @@ _logger = logging.getLogger(__name__)
 
 _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
-# Covers a just-reconnected tunnel whose catch-up hasn't announced the new server yet.
-_LIVE_TUNNEL_REATTACH_WAIT_S = 10.0
-# Total hold for a call the server reports detached: the server's own wait for a
-# reconnecting tunnel, so a tunnel that won't return doesn't stall the agent's turn.
-_DETACHED_REATTACH_BUDGET_S = 30.0
+# Total hold for a call the server reports detached, so a tunnel that won't return
+# doesn't stall the agent's turn. It covers an unsharded app rollout: the new
+# process serves calls while the old one keeps every tunnel until it recycles
+# them, which has taken over 30 s.
+_DETACHED_REATTACH_BUDGET_S = 75.0
+# A live tunnel the server can't see waits this long for a reconnect, then resends:
+# the call may simply have reached the process that no longer holds the tunnel.
+_LIVE_TUNNEL_RESEND_AFTER_S = 10.0
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -541,6 +544,9 @@ class ProxyMcpManager:
             headers["X-Omnigent-Session-Id"] = self._session_id
 
         def request_headers() -> dict[str, str]:
+            if not managed and tool_name == "sys_scheduled_task_run":
+                # The run route checks the bound origin, as an update does.
+                return {**headers, ORCHESTRATION_SOURCE_HEADER: self._session_id}
             if not managed and tool_name in (
                 "sys_scheduled_task_create",
                 "sys_scheduled_task_update",
@@ -799,19 +805,24 @@ class ProxyMcpManager:
                         quiet_since=started, server_has_no_tunnel=not_started
                     )
                     wait_s = detached_deadline - monotonic()
-                    if not reconnecting and not_started:
-                        # The tunnel looks healthy, so only a reconnect already under
-                        # way can help; don't hold the call for the full budget.
-                        wait_s = min(wait_s, _LIVE_TUNNEL_REATTACH_WAIT_S)
                     if wait_s <= 0:
                         return give_up
+                    # A live tunnel may sit on the old process until a rollout recycles
+                    # it, or the send reached the process that no longer holds it, so
+                    # wait in slices and resend a call that never ran.
+                    resend_after_slice = not reconnecting and not_started
+                    if resend_after_slice:
+                        wait_s = min(wait_s, _LIVE_TUNNEL_RESEND_AFTER_S)
                     try:
-                        await _wait_to_reattach(
-                            request_generation, response=resp, timeout_seconds=wait_s
-                        )
-                    except RuntimeError:
-                        # Its text names the session; the agent only needs the outcome.
-                        return give_up
+                        with pause_tool_call_deadline(wait_s):
+                            await _wait_to_reattach(
+                                request_generation, response=resp, timeout_seconds=wait_s
+                            )
+                    except RuntimeError as exc:
+                        if not (resend_after_slice and isinstance(exc.__cause__, TimeoutError)):
+                            # Its text names the session; the agent only needs the outcome.
+                            return give_up
+                        reattaching = True
                     request_id += 1
                     payload = cast("_JsonObject", {**payload, "id": request_id})
                     continue

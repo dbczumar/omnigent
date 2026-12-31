@@ -6,11 +6,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleDotIcon,
   CpuIcon,
+  GaugeIcon,
   LaptopIcon,
   ShieldCheckIcon,
   UserRoundIcon,
   UsersIcon,
 } from "lucide-react";
+import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { agentPeople } from "@/components/omniAgents/AgentEntry";
 import {
@@ -196,7 +198,7 @@ function useThreadSnapshot(conversationId: string | null): Session | null {
   return data ?? null;
 }
 
-/** The rows only a thread's snapshot can fill: its harness, model, mode and host. */
+/** The rows only a thread's snapshot can fill: its harness, model, effort, mode and host. */
 function ThreadDetailRows({ session }: { session: Session }) {
   const harnessLabels = useBrainHarnessLabels();
   const { data: hosts = [] } = useHosts();
@@ -205,25 +207,45 @@ function ThreadDetailRows({ session }: { session: Session }) {
     [hosts],
   );
   const wrapper = session.labels?.[WRAPPER_LABEL_KEY] ?? null;
+  const nativeAgent =
+    nativeCodingAgentForWrapper(wrapper) ?? nativeCodingAgentForHarness(session.harness);
   // The harness label as the composer names it: the native agent, else the harness's picker label.
   const harness =
-    nativeCodingAgentForWrapper(wrapper)?.displayName ??
-    nativeCodingAgentForHarness(session.harness)?.displayName ??
+    nativeAgent?.displayName ??
     (session.harness ? (harnessLabels[session.harness] ?? session.harness) : null);
+  // The icon the composer's model picker draws for this harness, from the same identity.
+  const harnessIcon = (
+    <ComposerAgentIcon
+      agent={{
+        name: nativeAgent?.agentName ?? session.agentName ?? session.subAgentName ?? "",
+        harness: nativeAgent?.harness ?? session.harness ?? null,
+      }}
+    />
+  );
   const modelId = session.modelOverride ?? session.llmModel ?? null;
   const model = formatStatusModelLabel(modelId, session.codexModelOptions ?? []);
   // With no catalog loaded the label is the raw id; a Claude id still reads as its name.
   const modelName = model === modelId && model ? (claudeModelNameFromId(model) ?? model) : model;
+  // A harness with no effort, or a session with no effort value, has no Effort row.
   const effort = formatStatusEffortLabel(session.reasoningEffort ?? null);
-  const modelLine = [harness, modelName, effort].filter(Boolean).join(" · ");
   const mode =
     claudePermissionModeLabel(claudePermissionModeFromSession(session)) ||
     codexApprovalModeLabel(codexApprovalModeFromSession(session));
   return (
     <>
-      {modelLine && (
-        <SessionCardDetail label="Model" icon={CpuIcon} testId="agent-card-model" wrap>
-          {modelLine}
+      {harness && (
+        <SessionCardDetail label="Harness" icon={harnessIcon} testId="agent-card-harness">
+          {harness}
+        </SessionCardDetail>
+      )}
+      {modelName && (
+        <SessionCardDetail label="Model" icon={CpuIcon} testId="agent-card-model">
+          {modelName}
+        </SessionCardDetail>
+      )}
+      {effort && (
+        <SessionCardDetail label="Effort" icon={GaugeIcon} testId="agent-card-effort">
+          {effort}
         </SessionCardDetail>
       )}
       {mode && (

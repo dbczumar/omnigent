@@ -187,6 +187,7 @@ from omnigent.server.session_mcp_selection import (
     MAX_SESSION_MCP_SERVICES,
     SessionMcpSelection,
     mcp_selection_for,
+    registry_service_ids,
     run_sandbox,
     session_mcp_services,
 )
@@ -1776,6 +1777,20 @@ def create_scheduled_tasks_router(
                 code=ErrorCode.FORBIDDEN,
             )
 
+    async def _without_deleted_agents(
+        request: Request, tasks: list[ScheduledTask]
+    ) -> list[ScheduledTask]:
+        """Leave out automations aimed at a deleted agent; restoring it lists them again."""
+
+        def live() -> list[ScheduledTask]:
+            return [
+                task
+                for task in tasks
+                if not omni_agent_automations.is_deleted_agent(_read_task_agent(request, task))
+            ]
+
+        return await asyncio.to_thread(live)
+
     async def _with_agent_fields(
         request: Request, responses: list[tuple[ScheduledTask, dict[str, Any]]]
     ) -> None:
@@ -2098,8 +2113,18 @@ def create_scheduled_tasks_router(
         execution_target: str,
         host_id: str | None = None,
     ) -> tuple[str, ...]:
-        """Check *services* with the selection of where the task's next run lands."""
+        """Check *services* with the selection of where the task's next run lands.
+
+        A connected host on a server with no MCP registry has only its own MCP servers,
+        which every run there starts with, so the names select nothing and are dropped.
+        """
         if not services:
+            return ()
+        if (
+            execution_target == "connected_host"
+            and getattr(request.app.state, "mcp_registry", None) is None
+        ):
+            registry_service_ids(services)
             return ()
         spec = None
         if agent_cache is not None:
@@ -2500,13 +2525,27 @@ def create_scheduled_tasks_router(
             # The original error still reaches the client.
             _logger.exception("could not release the unused scheduled task ID %s", task_id)
 
+    async def _note_sweep_made(task: ScheduledTask) -> None:
+        """Mark an agent's board when a sweep is made on it; never fails the create."""
+        from omnigent.omni_agents.sweep import note_sweep_made
+
+        if project_store is None:
+            return
+        owner = _project_owner(task.user_id if task.user_id is not None else RESERVED_USER_LOCAL)
+        try:
+            await asyncio.to_thread(note_sweep_made, project_store, task, owner=owner)
+        except Exception:
+            _logger.exception("could not mark agent %s as having its sweep", task.project_id)
+
     async def _save_allocated_task(
         **fields: Any,
     ) -> tuple[ScheduledTask, asyncio.CancelledError | None]:
         """Settle a save before its ID can be released, deferring cancellation to the caller."""
         saving = asyncio.create_task(asyncio.to_thread(store.create, **fields))
         try:
-            return await asyncio.shield(saving), None
+            created = await asyncio.shield(saving)
+            await _note_sweep_made(created)
+            return created, None
         except asyncio.CancelledError as cancelled:
             try:
                 await await_cleanup_task(saving)
@@ -3311,6 +3350,7 @@ def create_scheduled_tasks_router(
             )
             if paged or cursor is None:
                 break
+        tasks = await _without_deleted_agents(request, tasks)
         task_ids = [t.id for t in tasks]
         stale = await asyncio.to_thread(store.list_stale_running_runs_for_tasks, task_ids)
         # Force-fail stale orphans FIRST so the completion badge below reports a
@@ -3510,6 +3550,7 @@ def create_scheduled_tasks_router(
             and task.user_id != owner
             and not is_proactive_task(task)
         ]
+        tasks = await _without_deleted_agents(request, tasks)
         ids = [task.id for task in tasks]
         # Reads one run per automation; a stale running run fails when its history is read.
         latest_runs = await asyncio.to_thread(store.list_latest_runs_for_tasks, ids)
@@ -3915,10 +3956,50 @@ def create_scheduled_tasks_router(
         """
         owner, loaded = await _acting_owner(request, scheduled_task_id)
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
+        # Bind an agent's call to its source session first, as an update does.
+        await asyncio.to_thread(
+            require_agent_origin,
+            request,
+            action=_AGENT_AUTOMATION_ACTION,
+            extra_label_keys=AUTOMATION_SOURCE_LABEL_KEYS,
+            owner=owner,
+            auth_provider=auth_provider,
+            conversation_store=conversation_store,
+            permission_store=permission_store,
+        )
         task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id, loaded=loaded)
         _refuse_timer(task)
+        # A person paused the automation on purpose, so an agent may not restart it.
+        if (
+            task.state == "paused"
+            and (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip()
+        ):
+            raise OmnigentError(
+                "The automation is paused, so it wasn't run. The person can resume it to run it.",
+                code=ErrorCode.CONFLICT,
+            )
         await _require_agent_task_manager(request, task, _project_owner(_owner(request)), "run")
-        restricted = await require_automation_scope(request, task.session_id, task.project_id)
+        automation_project = await asyncio.to_thread(
+            request.app.state.agent_session_scope.automation_project, request
+        )
+        _remember_project(request, automation_project)
+        # The same editing check an update makes on the task as stored.
+        restricted = await require_automation_scope(
+            request,
+            task.session_id,
+            task.project_id,
+            rrule=task.rrule,
+            session_mode=task.session_mode,
+            agent_id=task.agent_id,
+            source_session_id=task.source_session_id,
+            automation_project=automation_project,
+            existing_target=True,
+            editing=True,
+            load_session=_automation_session_loader(
+                full_session_id=task.session_id if task.session_mode == "continue" else None
+            ),
+            cache={},
+        )
         await asyncio.to_thread(manager_mutation_guard, request, task, "run")
         authorized_session = task.session_id if restricted else None
         if getattr(request.app.state, "scheduled_task_dispatch_enabled", False):

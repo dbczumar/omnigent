@@ -38,7 +38,6 @@ import logging
 import re
 import weakref
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import (
@@ -57,6 +56,8 @@ from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id, identity_key
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
+from omnigent.factory.role_memory import copy_role_memory
+from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -85,6 +86,7 @@ from omnigent.omni_agents.guidance import (
     HAND_OFF_LINK_TOOL_NAME,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
+    PROGRESS_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     SOURCES_TOOL_NAME,
@@ -97,9 +99,15 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_REF_LABEL,
     HAND_OFF_SENT_AT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
+    TAKEN_OVER_AT_LABEL,
     hand_off_delivered,
+    hand_off_failure_reason,
     hand_off_held,
     hand_off_item_id,
+    hand_off_progress,
+    hand_off_stall_reason,
+    hand_off_still_stalled_reason,
     held_record,
     record_hold,
     same_chat_duplicate,
@@ -122,6 +130,14 @@ from omnigent.omni_agents.mandate_edits import (
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
+from omnigent.omni_agents.progress_cards import (
+    NEXT_MAX_CHARS,
+    TAKE_MAX_CHARS,
+    build_card,
+    last_card_done,
+    post_card,
+    post_new_card,
+)
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
     acting_for,
@@ -145,9 +161,9 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.access import FactoryCaller
-    from omnigent.factory.identity_store import ProjectIdentity
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.planes.project_records import Ticket
+    from omnigent.omni_agents.task_source import TaskSource
+    from omnigent.planes.project_records import ProjectIdentity, Ticket
     from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
     from omnigent.stores.permission_store import PermissionStore
 
@@ -269,6 +285,16 @@ class TaskRecord(BaseModel):
             '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
         ),
     )
+    take_over: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            'The id of this chat\'s hand-off that a "[System: Hand-off not started …]" or '
+            '"[System: Hand-off failed]" note names, to give that same task to your own '
+            "workers instead. Nothing new is filed."
+        ),
+    )
     wait_for_go: bool = Field(
         default=False,
         description=(
@@ -276,6 +302,21 @@ class TaskRecord(BaseModel):
             "until then. When they say go, remove its `waiting` label with "
             "`omnigent_factory__ticket_update`; that starts it."
         ),
+    )
+    source_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="When a watched item prompted this, such as a message or issue: its link.",
+    )
+    source_author: str | None = Field(
+        default=None,
+        max_length=200,
+        description="That item's author or sender.",
+    )
+    source_quote: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="That item's opening words, as written.",
     )
 
     @field_validator("priority", mode="before")
@@ -395,7 +436,9 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting standing rules, drawn only from what the person asked or clearly "
-            "implied: what you do, how, and what you never do, one rule per line. Only on "
+            'implied: what you do and how, one rule per line. A limit, such as a "never" '
+            'or a "without my OK", only when the person stated it, in their words: the '
+            "app's own approval rules apply without being written here. Only on "
             "your first naming. They're saved as bullets under a heading, unless you give "
             f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
@@ -413,7 +456,9 @@ def _introduce_schema() -> dict[str, Any]:
             "Set your own name, icon, one-line description and starting instructions. The "
             "person's header and Agents list show the name and icon at once. Only in a "
             "person's chat with you, for its owner or a Manager. Returns your new name and "
-            "icon. Only works in an Omni Agent's sessions."
+            "icon. If your purpose is ongoing and you have no watches yet, set them up now "
+            "(load the `omni-new-agent` skill). "
+            "Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }
@@ -486,8 +531,10 @@ class AgentCreate(BaseModel):
         default="",
         max_length=16_000,
         description=(
-            "Its starting mandate: what it does, how, and what it never does. With "
-            "from_role, leave it empty to start from the role's instructions."
+            "Its starting mandate: what it does and how, from what the person asked. A "
+            "limit only when the person stated it, in their words: the app's own approval "
+            "rules apply without being written here. With from_role, leave it empty to start "
+            "from the role's instructions."
         ),
     )
     kind: str | None = Field(
@@ -683,6 +730,40 @@ _HAND_OFF_LINK_SCHEMA = {
 }
 
 
+class TaskProgressPost(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(
+        pattern=_TASK_NUMBER_PATTERN,
+        description="The task's number on your board, as T- and its number.",
+    )
+    take: str = Field(
+        min_length=1,
+        max_length=TAKE_MAX_CHARS,
+        description=(
+            "Your take in a sentence or two of markdown: what the finished part means for "
+            "the person, linking any files it made."
+        ),
+    )
+    next: str | None = Field(
+        default=None,
+        max_length=NEXT_MAX_CHARS,
+        description="What happens next, when it isn't simply the next sub-task.",
+    )
+
+
+_PROGRESS_SCHEMA = {
+    "name": PROGRESS_TOOL_NAME,
+    "description": (
+        "Post one progress card in this chat for a task it recorded, after a sub-task of it "
+        "finished and that's news to the person. The server fills in the count, what "
+        "finished and what's next; one card can cover several finished parts. The New and "
+        "Done cards are posted for you."
+    ),
+    "inputSchema": TaskProgressPost.model_json_schema(),
+}
+
+
 class TaskScaleUp(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -753,13 +834,30 @@ def hand_off_ask(number: int | str) -> str:
         "File it on your board as one task and reply to this session with your task number "
         "only, not whether work has started. If it's an ongoing job rather than a piece of "
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
-        "its first concrete piece; later passes watch and report, and file or change "
-        "nothing without the person's OK. If it has "
+        "its first concrete piece; each new item it finds then becomes its own task, which its "
+        "workers do. Report-only only when the person asks. In a job, send in the person's name "
+        "yourself, unless their words, preferences or your mandate limit it. Outside a job, "
+        "nothing is sent as the person. "
+        "Other outside writes wait for their OK unless they approved that write for the job. "
+        "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
         "done or waiting."
     )
+
+
+def _start_stage_id(project: Project) -> str | None:
+    """The board's in-progress lane, where a task that starts now is filed; ``None`` when the
+    board has no such lane, so the task stays in the first stage as before."""
+    from omnigent.factory.stages import project_stages
+
+    for stage in project_stages(factory_settings(project.config)).stages:
+        if not stage.is_complete and (
+            stage.id == "in_progress" or stage.name.casefold() == "in progress"
+        ):
+            return stage.id
+    return None
 
 
 def hand_off_line(
@@ -788,8 +886,8 @@ def hand_off_line(
             return f"{recorded} It's paused for budget, so no work starts yet."
         if waits_for_go:
             return f"{recorded} It won't start until you say go."
-        # Recorded isn't started, so the line promises a report rather than progress.
-        return f"{recorded} It'll report back when it's done."
+        # Recorded isn't started; its cards in this chat say how it goes.
+        return f"{recorded} I'll post an update here as parts of it finish."
     if failure is not None:
         return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
     if held:
@@ -1015,6 +1113,7 @@ class OmniTaskTools:
             _SCALE_UP_SCHEMA,
             _SOURCES_SCHEMA,
             _HAND_OFF_LINK_SCHEMA,
+            _PROGRESS_SCHEMA,
             _introduce_schema(),
             _describe_schema(),
         ]
@@ -1137,6 +1236,8 @@ class OmniTaskTools:
             return await self._describe(conversation, arguments, actor, request)
         if name == HAND_OFF_LINK_TOOL_NAME:
             return await self._link_hand_off(conversation, arguments, actor)
+        if name == PROGRESS_TOOL_NAME:
+            return await to_thread_joined(self._post_progress, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -1163,9 +1264,18 @@ class OmniTaskTools:
         # An automation run's task is filed from its reply, which labels it with the
         # automation and links it from the run; a task filed here would have neither. Handing
         # work to another agent has no reply form, so it still goes through here.
-        if record.handed_to is None and await to_thread_joined(
-            self._in_agent_run, conversation.id
-        ):
+        if record.take_over is not None:
+            if record.handed_to or record.asked_by_session or record.wait_for_go:
+                return _error(
+                    "Nothing changed: take_over goes without handed_to, asked_by_session and "
+                    "wait_for_go"
+                )
+            async with self._recording_lock(conversation.id):
+                return await self._take_over(
+                    conversation, project, record.take_over, actor, request
+                )
+        in_run = await to_thread_joined(self._in_agent_run, conversation.id)
+        if record.handed_to is None and in_run:
             return _error(
                 "Nothing was filed: this is an automation run, and the server files its task "
                 "from your final reply. End it as the automation's instructions say: a line "
@@ -1175,6 +1285,7 @@ class OmniTaskTools:
             )
         labels = [{"key": TASK_LABEL_KEY, "value": ""}]
         details = record.details.strip()
+        asker: str | None = None
         if record.asked_by_session is not None:
             asker = await to_thread_joined(
                 self._asking_agent, record.asked_by_session, project.user_id
@@ -1215,12 +1326,135 @@ class OmniTaskTools:
             # What the Tasks list and the failure watch read to tell whether it has started.
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+        labels.extend(source.labels())
         # One chat's records are checked and filed one at a time, so two calls at once can't
         # both file a task, and a repeat sees how the first one's hand-off went.
         async with self._recording_lock(conversation.id):
             return await self._file_task(
                 conversation, project, record, title, details, labels, handed, actor, request
             )
+
+    async def _take_over(
+        self,
+        conversation: Conversation,
+        project: Project,
+        ticket_id: str,
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        """Give this chat's stalled hand-off to the agent's own workers, as the same task.
+
+        Its hand-off labels go, so a late reply in the other agent's thread can't count as a
+        start nor its ticket sync onto this one, and it's assigned like a task the chat kept
+        for its own workers. Written under the ticket's lock only while still unstarted.
+        """
+        del actor, request
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.sub_tasks import STUCK_LABEL
+        from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL, link_of
+        from omnigent.planes.project_records import EventActor, TicketChange
+
+        refused = _error(
+            "Nothing changed: take_over is only for this chat's open hand-off that a "
+            '"[System: Hand-off not started …]" or "[System: Hand-off failed]" note names'
+        )
+        stages = project_stages(factory_settings(project.config))
+        closed = {stage.id for stage in stages.stages if stage.is_complete}
+
+        def stalled_kind(ticket: Ticket | None) -> tuple[str, str, str] | None:
+            """(agent, thread, kind) while *ticket* is still this chat's unstarted hand-off."""
+            if ticket is None or not is_task(ticket) or ticket.stage_id in closed:
+                return None
+            values = label_values(ticket.labels)
+            agent, thread = values.get(VIA_LABEL_KEY), values.get(HAND_OFF_THREAD_LABEL)
+            stuck = values.get(STUCK_LABEL) or ""
+            if not agent or not thread or values.get(HAND_OFF_CHAT_LABEL) != conversation.id:
+                return None
+            if link_of(ticket) is not None:
+                # Linked to the agent's own ticket, so it has started since the flag.
+                return None
+            if stuck.startswith(hand_off_failure_reason(agent, "").rsplit(":", 1)[0]):
+                return agent, thread, "failed"
+            for reason in (hand_off_stall_reason, hand_off_still_stalled_reason):
+                if stuck.startswith(reason(agent, 0).rsplit(" after ", 1)[0]):
+                    return agent, thread, "stalled"
+            return None
+
+        ticket = await to_thread_joined(self._factory.tickets.get_ticket, project.id, ticket_id)
+        found = stalled_kind(ticket)
+        store = self._factory.conversation_store
+        if ticket is None or found is None or store is None:
+            return refused
+        started, _ = await to_thread_joined(hand_off_progress, store, ticket)
+        if started is not False:
+            return _error(
+                f"Nothing changed: {found[0]} has started it, or its thread can't be read"
+            )
+        if not await to_thread_joined(ensure_back_office, self._factory, project):
+            return _error("Nothing changed: this agent's own workers can't be set up right now")
+        start_stage = await to_thread_joined(_start_stage_id, project)
+        dropped = {
+            VIA_LABEL_KEY,
+            HAND_OFF_THREAD_LABEL,
+            HAND_OFF_SENT_AT_LABEL,
+            HAND_OFF_HELD_LABEL,
+            HAND_OFF_TASK_LABEL,
+            HAND_OFF_REF_LABEL,
+            STUCK_VIA_LABEL,
+            WAITING_LABEL,
+            STUCK_LABEL,
+            ASSIGNEE_LABEL,
+        }
+        at = now_epoch()
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Re-checked under the lock: a start or flag change since the read wins.
+            stuck = label_values(locked.labels).get(STUCK_LABEL)
+            if stalled_kind(locked) != found or stuck != label_values(ticket.labels)[STUCK_LABEL]:
+                return TicketChange()
+            kept = [label for label in locked.labels if label.get("key") not in dropped]
+            return TicketChange(
+                labels=[
+                    *kept,
+                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+                    {"key": TAKEN_OVER_AT_LABEL, "value": str(at)},
+                ],
+                stage_id=(
+                    start_stage
+                    if start_stage is not None and locked.stage_id == stages.initial.id
+                    else None
+                ),
+                payload={
+                    "text": f"Taken over from {found[0]}: this agent's own workers do it now."
+                },
+            )
+
+        written = await to_thread_joined(
+            self._factory.tickets.edit_ticket,
+            project.id,
+            ticket.id,
+            actor=EventActor(
+                user_id=ticket.requested_by or project.user_id, session_id=conversation.id
+            ),
+            edit=edit,
+            lock_project=True,
+        )
+        if written is None or not written[1]:
+            return _error(
+                f"Nothing changed: {found[0]}'s hand-off changed meanwhile; read it again"
+            )
+        self._factory.ticket_events_written(written[0], written[1])
+        verb = "couldn't start" if found[2] == "failed" else "didn't start"
+        receipt = {
+            "id": ticket.id,
+            "number": ticket.number,
+            "title": ticket.title,
+            "reference": f"T-{ticket.number}",
+            "taken_over_from": found[0],
+            "reply": f"{found[0]} {verb} it, so I've taken it on.",
+        }
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _file_task(
         self,
@@ -1267,6 +1501,14 @@ class OmniTaskTools:
         category = settled_category(record.category, in_use) if record.category else None
         if category is not None:
             labels.append({"key": CATEGORY_LABEL, "value": category})
+        # A task to start now goes straight to the in-progress lane, so it spins for its
+        # worker at once instead of sitting in To do until the worker's first move. Work held
+        # for the person's go stays where it's filed.
+        start_stage = (
+            await to_thread_joined(_start_stage_id, project)
+            if back_office and not record.wait_for_go
+            else None
+        )
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -1275,6 +1517,7 @@ class OmniTaskTools:
                 "description": details,
                 "labels": labels,
                 **({"priority": priority_level(record.priority)} if record.priority else {}),
+                **({"stage_id": start_stage} if start_stage is not None else {}),
             },
             actor,
             request=request,
@@ -1300,7 +1543,7 @@ class OmniTaskTools:
             )
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": ticket.get("id"),
             "number": ticket["number"],
             "title": recorded_title,
@@ -1375,6 +1618,13 @@ class OmniTaskTools:
         )
         if notice is not None:
             receipt["notice"] = notice
+        if handed is None and back_office and isinstance(receipt["id"], str):
+            # Every new task of its own gets its card at once, which the chat shows as the
+            # task's link.
+            card = await to_thread_joined(
+                post_new_card, self._factory, project, conversation.id, receipt["id"]
+            )
+            receipt["card_posted"] = card is not None
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     def _track_delivery(
@@ -1523,6 +1773,60 @@ class OmniTaskTools:
                 link_by_reference(self._factory, filed)
         except Exception:
             _logger.warning("Couldn't link a hand-off to the task filed for it", exc_info=True)
+
+    def _task_source(
+        self, conversation: Conversation, record: TaskRecord, asker: str | None, in_run: bool
+    ) -> TaskSource:
+        """Where the task *record* files came from: the automation whose run this turn
+        answers, the agent that asked for it, or the person chatting; the item it names fills
+        in more. A person's own turn in an automation's session is a chat like any other.
+        """
+        from omnigent.omni_agents.inline_jobs import _latest_person_message
+        from omnigent.omni_agents.task_source import (
+            agent_source,
+            automation_source,
+            chat_source,
+        )
+        from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
+
+        now = now_epoch()
+        source: TaskSource | None = None
+        store = self._factory.conversation_store
+        tasks = self._factory.scheduled_task_store
+        try:
+            task_id = (
+                store.get_labels(conversation.id, (SCHEDULED_TASK_ORIGIN_LABEL_KEY,)).get(
+                    SCHEDULED_TASK_ORIGIN_LABEL_KEY
+                )
+                if in_run and store is not None
+                else None
+            )
+            task = tasks.get(task_id) if task_id and tasks is not None else None
+            if task is not None:
+                source = automation_source(task, when=now)
+        except Exception:
+            _logger.warning("Couldn't read the automation a task came from", exc_info=True)
+        if source is None and record.asked_by_session is not None:
+            source = agent_source(asker, when=now)
+        if source is None:
+            try:
+                person = self._person(conversation)
+            except OmnigentError:
+                person = None
+            said = None
+            if store is not None:
+                try:
+                    said = _latest_person_message(store, conversation.id)
+                except Exception:
+                    _logger.warning("Couldn't read the message a task came from", exc_info=True)
+            source = chat_source(
+                person,
+                when=int(said[1]) if said is not None else now,
+                quote=said[0] if said is not None else None,
+            )
+        return source.with_item(
+            url=record.source_url, who=record.source_author, quote=record.source_quote
+        )
 
     def _asking_agent(self, session_id: str, owner: str) -> str | None:
         """The name of *owner*'s agent whose session *session_id* is, else ``None``.
@@ -2006,6 +2310,58 @@ class OmniTaskTools:
             return _error(exc.message)
         return {"result": {"output": json.dumps({"summary": summary})}, "isError": False}
 
+    def _post_progress(
+        self, conversation: Conversation, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Post a progress card for one of this chat's tasks, filled in from its board."""
+        try:
+            spec = TaskProgressPost.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        factory = self._factory
+        project = (
+            factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
+        store = factory.conversation_store
+        if project is None or agent_block(project.config) is None or store is None:
+            return _error(f"{PROGRESS_TOOL_NAME} only works in an Omni Agent's sessions")
+        ticket = factory.tickets.get_ticket_by_number(project.id, _task_number(spec.task))
+        from omnigent.factory.stages import project_stages
+
+        chat = next(
+            (
+                label.get("value")
+                for label in (ticket.labels if ticket is not None else [])
+                if label.get("key") == HAND_OFF_CHAT_LABEL
+            ),
+            None,
+        )
+        if ticket is None or chat != conversation.id:
+            return _error(f"{spec.task} isn't a task this chat recorded")
+        stages = project_stages(factory_settings(project.config))
+        stage = stages.get(ticket.stage_id)
+        if stage is not None and stage.is_complete:
+            return _error(f"{spec.task} is finished; its Done card is posted for it")
+        shown = last_card_done(store, conversation.id, ticket.id)
+        card = build_card(
+            factory,
+            project,
+            ticket,
+            "progress",
+            take=spec.take,
+            next_step=spec.next,
+            shown_done=shown,
+        )
+        # Only a completion is news: between them, a card would say nothing new.
+        if not card["finished"]:
+            return _error(f"Nothing of {spec.task} finished since its last card; post nothing")
+        if not post_card(factory, project, conversation.id, card):
+            return _error(f"{spec.task}'s card for these parts is already posted")
+        summary = {key: card[key] for key in ("done", "total", "finished", "next")}
+        return {"result": {"output": json.dumps({"posted": True, **summary})}, "isError": False}
+
     def _chat_person(self, conversation: Conversation) -> str | None:
         try:
             return self._person(conversation)
@@ -2361,7 +2717,7 @@ class OmniTaskTools:
                 changes={"board_readers": [creator.id]},
             )
             if role is not None:
-                copied = _copy_role_memory(factory, creator.id, role, project.id, person)
+                copied = copy_role_memory(factory, creator.id, role, project.id, person)
         except Exception:
             # A half-made agent would be unreachable by its creator, and a retry
             # would make a second one.
@@ -2371,7 +2727,7 @@ class OmniTaskTools:
             except Exception:
                 _logger.exception("Couldn't remove half-made agent %s", project.id)
             raise
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": agent.id,
             "name": project.name,
             "kind": spec.kind or specialty_kind(project.name),
@@ -2877,85 +3233,3 @@ def _pick_agents(
         if len(named) == 1:
             agent_id = named[0].id
     return agents, agent_id
-
-
-#: The most role-memory entries one conversion copies, read a page at a time.
-_ROLE_MEMORY_PAGES = 40
-
-
-def _copy_role_memory(
-    factory: FactoryRuntime,
-    board_id: str,
-    role: ProjectIdentity,
-    agent_id: str,
-    person: str | None,
-) -> tuple[int, int]:
-    """Carry role *role*'s memory on *board_id* into agent *agent_id*, by the shared rules.
-
-    The agent does only that role's kind of work, so what the role learned carries over.
-    An entry citing a source everyone can see is shared, recorded as from *person*, who
-    converted it. An uncited one, or one citing a task on the old board, goes to
-    *person*'s own memory for the agent, or is left behind without one. Checkpoints of
-    its sessions and tickets stay behind: they describe work on the old board.
-    Returns how many entries were shared and how many kept for *person*.
-    """
-    from omnigent.factory.beta.agent_memory import (
-        TASK_SOURCE_KINDS,
-        personal_path,
-        save_personal,
-    )
-    from omnigent.factory.beta.memory import MemoryList, ProjectMemory
-    from omnigent.factory.beta.store import BetaStoreError
-
-    prefix = f"/identities/{api_identity_id(role.id)}"
-    source = ProjectMemory(factory.beta, board_id)
-    paths: list[str] = []
-    token = None
-    try:
-        for _ in range(_ROLE_MEMORY_PAGES):
-            page = source.list_entries(MemoryList(path_prefix=prefix, page_token=token))
-            paths.extend(entry["path"] for entry in page["entries"])
-            token = page["next_page_token"]
-            if token is None:
-                break
-    except BetaStoreError:
-        # A board without memory has nothing to carry over.
-        return 0, 0
-    target = ProjectMemory(factory.beta, agent_id)
-    shared = kept = 0
-    today = datetime.now(UTC).date().isoformat()
-    for path in paths:
-        rest = path.removeprefix(prefix + "/")
-        if rest == "working-state" or rest.startswith("tickets/"):
-            continue
-        entry = source.read(path)
-        if entry is None:
-            continue
-        cited = entry.get("source") or {}
-        kind, ref = cited.get("kind"), cited.get("ref")
-        if not kind or not ref or kind in TASK_SOURCE_KINDS:
-            if person is None:
-                continue
-            try:
-                save_personal(factory, person, personal_path(agent_id, rest), entry["text"])
-            except Exception:
-                # Their own memory is off, or the entry doesn't fit there: it stays behind.
-                _logger.info("Left role memory %s behind for %s", rest, agent_id, exc_info=True)
-                continue
-            kept += 1
-            continue
-        record = {
-            "kind": kind,
-            "ref": ref,
-            "date": cited.get("date") or today,
-            "by": role.name,
-            "from": person,
-        }
-        try:
-            target.write(f"/project/{rest}", entry["text"], record)
-        except BetaStoreError as exc:
-            raise OmnigentError(
-                f"Couldn't copy the role's memory: {exc}", code=ErrorCode.INVALID_INPUT
-            ) from exc
-        shared += 1
-    return shared, kept

@@ -47,6 +47,7 @@ export function AutomationAgentPicker({
   open,
   onOpenChange,
   disabled,
+  triggerClassName = "inline-flex w-full sm:w-1/2",
   children,
 }: {
   agents: readonly AutomationAgent[];
@@ -55,6 +56,8 @@ export function AutomationAgentPicker({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   disabled?: boolean;
+  /** The trigger's wrapper; the New automation form sizes it to half its row. */
+  triggerClassName?: string;
   /** The trigger button. */
   children: ReactElement;
 }) {
@@ -103,7 +106,7 @@ export function AutomationAgentPicker({
   };
   return (
     <DropdownMenu open={open} onOpenChange={changeOpen}>
-      <span className="inline-flex w-full sm:w-1/2">
+      <span className={triggerClassName}>
         <DropdownMenuTrigger asChild disabled={disabled}>
           {children}
         </DropdownMenuTrigger>

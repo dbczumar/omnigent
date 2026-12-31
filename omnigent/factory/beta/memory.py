@@ -135,10 +135,12 @@ def working_state_guidance(
 def role_memory_guidance(
     runtime: FactoryRuntime,
     project: Project,
-    identity: ProjectIdentity,
+    identity: ProjectIdentity | None,
     ticket_id: str | None = None,
 ) -> RoleMemoryGuidance:
     """A role's checkpoint, then the project's shared memory index and its decisions.
+
+    A session without a role, such as a person's chat with an agent, gets only the index.
 
     The index and decisions are read once per refresh pass, from one page when it holds
     all of memory. The checkpoint comes from that page when it's there; later sessions in
@@ -152,6 +154,8 @@ def role_memory_guidance(
         ("project_memory_index", project.id),
         partial(_shared_memory_or_none, runtime, project, listed),
     )
+    if identity is None:
+        return RoleMemoryGuidance(None, "\n\n".join(b for b in (index, decisions) if b) or None)
     try:
         state = working_state_guidance(runtime, project, identity, ticket_id, listed=listed)
     except Exception as error:  # noqa: BLE001 - A failed checkpoint must not drop the index.

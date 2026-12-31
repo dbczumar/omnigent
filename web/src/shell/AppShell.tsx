@@ -88,6 +88,7 @@ import {
 import { useReportLocalTimezone } from "@/hooks/useReportLocalTimezone";
 import { readFilesPanelPreferences, writeFilesPanelPreferences } from "@/lib/filesPanelPreferences";
 import { useOptimisticTitle } from "@/lib/optimisticTitles";
+import { useLaunchedHarness } from "@/lib/launchedHarness";
 import {
   canReadLevel,
   derivePermissionLevel,
@@ -223,7 +224,7 @@ import type {
   ShowPullRequestsOptions,
 } from "./FileViewerContext";
 import { revealFolderInFilesPanel } from "./FilesPanel";
-import { selectPullRequestInPanel } from "./PullRequestPanel";
+import { selectPullRequestInPanel } from "./selectPullRequestInPanel";
 import type { ChangedSort } from "./FlatFileList";
 import { SubagentPanelOpenerContext } from "./subagentPanelOpener";
 import { isMobileViewport, Sidebar } from "./Sidebar";
@@ -1117,6 +1118,8 @@ function AppShellImpl() {
   const headerThreadAgent = useOmniAgent(
     header.isChildSession || isTempConvId(headerConversationId) ? null : header.agentThreadId,
   );
+  // A new agent's chat badges its launch harness until its session snapshot loads.
+  const launchedHarness = useLaunchedHarness(headerConversationId);
   const activeConv = useLoadedConversation(serverConversationId) ?? null;
   // What ⌘K commands act on. The level is only authoritative once this route's snapshot loads.
   const commandSession = useCommandSession(serverConversationId, activeConv);
@@ -4031,7 +4034,9 @@ function AppShellImpl() {
                         <FactoryLeadPortrait
                           name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}
-                          harness={header.activeSession?.harness}
+                          harness={
+                            header.activeSession ? header.activeSession.harness : launchedHarness
+                          }
                           round
                           avatar={
                             <AgentAvatar
@@ -4048,7 +4053,9 @@ function AppShellImpl() {
                           <FactoryLeadPortrait
                             name={header.leadName}
                             agentName={header.activeSession?.agentName}
-                            harness={header.activeSession?.harness}
+                            harness={
+                              header.activeSession ? header.activeSession.harness : launchedHarness
+                            }
                           />
                         )
                       )

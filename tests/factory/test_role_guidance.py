@@ -220,6 +220,7 @@ def test_every_role_asks_one_question_per_decision(text: str) -> None:
     )
     assert "If someone already asked about the same decision, don't ask it again" in flat
     assert "wait for that answer, or use it if it's already given" in flat
+    assert "The server refuses it while another rule-conflict question is open" in flat
 
 
 @ROLE_TEXTS
@@ -979,6 +980,25 @@ def test_a_session_with_no_role_gets_no_attribution_section() -> None:
         None, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
     )
     assert ATTRIBUTION_HEADING not in text
+
+
+@ROLE_TEXTS
+def test_no_guidance_asks_a_person_to_set_a_label_or_paste_a_sha(text: str) -> None:
+    """Guards that a sign-off is one app decision, never a label or SHA the person types."""
+    flat = _flat(text)
+    for forbidden in (
+        "set `approved`",
+        "set `gate-ok`",
+        "`approved` = <sha>",
+        "= <sha>",
+        "naming that SHA",
+        "naming the exact commit",
+    ):
+        assert forbidden not in flat
+    # The only mention of setting a label or giving a SHA is a rule against doing so.
+    for sentence in flat.split(". "):
+        if "set the label" in sentence or "give a commit SHA" in sentence:
+            assert "Never" in sentence or "never" in sentence
 
 
 def test_lead_names_each_blocker_assigns_new_tickets_and_proposes_stages() -> None:

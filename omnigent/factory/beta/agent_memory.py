@@ -43,7 +43,12 @@ from omnigent.omni_agents.memory import (
     personal_root,
     preferences_path,
 )
-from omnigent.omni_agents.scope import front_lead_scope, task_requester
+from omnigent.omni_agents.scope import (
+    cited_task_requester,
+    front_lead_scope,
+    is_task_worker,
+    task_requester,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MAX_CONTENT_BYTES, MemoryActor
 from omnigent.stores.memory_store import validate_path as validate_personal_path
@@ -62,8 +67,9 @@ NO_SOURCE = (
 )
 NO_ONES_TASK = (
     "This session's task isn't one person's, and only a task's requester and Managers "
-    "see it, so it can't be the `source` of shared memory. Cite a file, CI run, doc or "
-    "PR everyone can see. Nothing was saved."
+    "see it, so it can't be the `source` of shared memory. Keep it on the ticket, where "
+    "its audience can see it, or cite a file, CI run, doc or PR everyone with access can "
+    "see. Nothing was saved."
 )
 #: Sources only a task's requester and Managers can see.
 TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
@@ -168,6 +174,38 @@ def _ask(call: BetaToolCall, person: str, path: str, text: str) -> str:
     )
 
 
+CITED_ONLY_ADDS = (
+    "This session isn't on that task, so for its requester it only adds new entries to "
+    "their own memory. Their preferences and existing entries change only from their "
+    "chat or their task's worker. Use a new path. Nothing was saved."
+)
+
+
+def _own_notes(call: BetaToolCall, role: str, path: str, refusal: str) -> BetaStoreError:
+    """*refusal*, naming where the role's own notes would keep what *path* holds."""
+    from omnigent.factory.beta.tools import _worker_ticket
+
+    if not in_prefix(path, "/project"):
+        return BetaStoreError(refusal)
+    rest = path.removeprefix("/project")
+    ticket_id = _worker_ticket(call)
+    folder = f"/identities/{role}" + (f"/tickets/{ticket_id}" if ticket_id else "")
+    return BetaStoreError(
+        f"{refusal} To keep it in your role's own notes instead, write it to {folder}{rest} "
+        "with no `source`."
+    )
+
+
+def _on_a_ticket(call: BetaToolCall) -> bool:
+    """Whether *call*'s session works a ticket: linked to one, or labelled its worker."""
+    from omnigent.factory.beta.tools import _worker_ticket
+
+    return (
+        is_task_worker(call.runtime, call.project.id, call.conversation)
+        or _worker_ticket(call) is not None
+    )
+
+
 def agent_memory_change(
     call: BetaToolCall, options: MemoryWrite | MemoryRead, role: str | None
 ) -> str | None:
@@ -218,8 +256,27 @@ def agent_memory_change(
     assert isinstance(options, MemoryWrite)
     if options.source is None:
         if requester is None:
-            raise BetaStoreError(NO_SOURCE)
+            raise _own_notes(call, role, path, NO_SOURCE)
         return _save_for(call, requester, path, options.text, "No source cited")
+    # A session linked to no ticket (the Lead, say) acts for the person whose task it
+    # cites. It gets their say over what's shared, not their right to replace entries:
+    # anything in its context can name a ticket.
+    may_change_level, may_change_person = requester_level, requester
+    if requester is None and options.source.kind == "ticket" and not _on_a_ticket(call):
+        requester = cited_task_requester(factory, project.id, options.source.ref)
+        requester_level = factory.project_level(project, requester) if requester else None
+        if requester is not None and requester_level is None:
+            # They've left the agent: its content no longer goes to them.
+            requester = None
+        if requester is not None and not _manages(requester_level):
+            personal = personal_path(project.id, path)
+            if personal == preferences_path(project.id) or (
+                _personal_store(factory, requester).get(
+                    MemoryActor(ACTOR_TYPE_USER, requester), personal
+                )
+                is not None
+            ):
+                raise BetaStoreError(CITED_ONLY_ADDS)
     # A Manager's answer on their own task is shared at once; anyone else's stays theirs.
     if options.source.kind in TASK_SOURCE_KINDS and not _manages(requester_level):
         if requester is None:
@@ -234,7 +291,7 @@ def agent_memory_change(
         "by": role,
         "from": requester,
     }
-    _check_may_change(memory.read(path), requester_level, requester)
+    _check_may_change(memory.read(path), may_change_level, may_change_person)
     memory.write(path, options.text, source)
     return f"Memory saved for everyone, citing {options.source.kind} {options.source.ref}."
 

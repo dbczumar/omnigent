@@ -104,10 +104,13 @@ import {
   worktreePathTail,
   NewChatLandingScreen,
   resetLandingDraft,
+  SLOW_START_REASON_MS,
 } from "./NewChatDialog";
 import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
 import { writeProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { launchedHarness } from "@/lib/launchedHarness";
 import {
   useSandboxModelOptions,
   useSandboxUnsupportedAgents,
@@ -6645,6 +6648,33 @@ describe("NewChatLandingScreen", () => {
       git?: { branch_name: string };
     };
     expect(body.git?.branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
+  });
+
+  it("says why Start stays off when session configuration keeps loading", () => {
+    localStorage.setItem("omnigent:always-use-worktree", "true");
+    useHostWorktreesMock.mockImplementation((_host, path) => {
+      if (path === null) return DISABLED_QUERY_RESULT as ReturnType<typeof useHostWorktrees>;
+      return { ...PENDING_QUERY_STATE, data: undefined } as ReturnType<typeof useHostWorktrees>;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderLanding();
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "set up the project" },
+    });
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+    // A short load stays quiet; only one that hangs gets a note.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+
+    expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(
+      "Loading session configuration. This is taking longer than usual; reload the page if Start stays off.",
+    );
   });
 
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {
@@ -17213,6 +17243,62 @@ describe("NewChatLandingScreen new agent", () => {
       name: "Pager Pal",
       icon: "ducky",
     });
+  });
+
+  it("opens the chat on the picked name, icon and harness, before any refetch lands", async () => {
+    const named = { ...NEW_AGENT, name: "Pager Pal", icon: "ducky", warm: true };
+    const fallback = authenticatedFetchMock.getMockImplementation()!;
+    let claimed = false;
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}` && init?.method === "PATCH")
+        return Promise.resolve({ ok: true, json: async () => named } as Response);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}/claim-warm`) {
+        claimed = true;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ...named, warm: false }),
+        } as Response);
+      }
+      // After the send the list never answers, so the chat can only use what the send cached.
+      if (url === "/v1/omni-agents" && init?.method !== "POST" && claimed)
+        return new Promise<Response>(() => {});
+      return fallback(input, init);
+    }) as typeof authenticatedFetch);
+    const { client } = renderLanding({}, "/?new-agent=1");
+    // The nav already holds the warm start under its placeholder.
+    client.setQueryData(OMNI_AGENTS_QUERY_KEY, [{ ...NEW_AGENT, icon: "flamingo", warm: true }]);
+    let atOpen: { agent: unknown; harness: string | undefined } | null = null;
+    setPendingInitialPromptMock.mockImplementation((sessionId: string) => {
+      const agents = client.getQueryData<{ id: string }[]>(OMNI_AGENTS_QUERY_KEY) ?? [];
+      atOpen = {
+        agent: agents.find((agent) => agent.id === NEW_AGENT.id),
+        harness: launchedHarness(sessionId),
+      };
+    });
+
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const { body } = await readCreateBody();
+    await waitFor(() =>
+      expect(screen.getByTestId("landing-location")).toHaveTextContent("/c/conv_new"),
+    );
+    // What the chat's header, orb and nav row read on their first frame is what they end on.
+    expect(atOpen).toEqual({
+      agent: expect.objectContaining({ name: "Pager Pal", icon: "ducky", warm: false }),
+      harness: "claude-native",
+    });
+    expect(body.agent_id).toBe("a1");
   });
 
   it("keeps the placeholder when a rename is cancelled or left blank", async () => {

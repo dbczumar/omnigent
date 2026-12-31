@@ -40,6 +40,7 @@ from omnigent.omni_agents.hand_offs import (
     same_chat_duplicate,
     sent_hand_offs,
 )
+from omnigent.omni_agents.progress_cards import creating_thread, done_card
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
@@ -323,6 +324,13 @@ def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
     return note if note and note not in latest else None
 
 
+def task_result(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+) -> str:
+    """What *ticket* delivered, in full, for a report to whoever asked for it."""
+    return _final_update(factory, project, ticket, outcome, full=True)
+
+
 def _final_update(
     factory: FactoryRuntime,
     project: Project,
@@ -405,6 +413,20 @@ def _chat_for(
     return None
 
 
+def _filed_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> tuple[str, None] | None:
+    """The chat that filed a top-level task itself, when no chat recorded it.
+
+    Its Done card goes there, as a recorded task's does, resolved as the task's cards are.
+    """
+    family = factory.tickets.get_family(project.id, ticket.id)
+    if family is not None and family.parent is not None:
+        return None
+    chat_id = creating_thread(factory, project, ticket)
+    return (chat_id, None) if chat_id else None
+
+
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
     """Write the chat's line for *event*, if it ends or sticks a task a chat recorded.
 
@@ -444,6 +466,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
                 _logger.warning("Could not write a task's final update", exc_info=True)
         # A sub-task that's done is part of a recorded task's stream: it posts nothing.
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
+        if chat is None and outcome == "done":
+            chat = _filed_chat(factory, project, ticket)
         if chat is None:
             return
         reason = _final_update(factory, project, ticket, outcome)
@@ -496,6 +520,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_item_id(ticket.id, key),
         outcome=outcome,
         detail=detail,
+        # The task's last completion is its Done card, in place of a progress card.
+        card=done_card(factory, project, chat_id, ticket, reason)
+        if outcome == "done" and part_of is None
+        else None,
     )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
@@ -750,6 +778,7 @@ def _write_line(
     *,
     outcome: Outcome,
     detail: str = "",
+    card: dict[str, Any] | None = None,
 ) -> None:
     from omnigent.runtime import session_stream
 
@@ -770,6 +799,8 @@ def _write_line(
     if full and _flat(full) != _flat(text.split(": ", 1)[-1]):
         # The whole result, markdown and all, for the chat to expand under the line.
         item_data["resource"]["detail"] = full
+    if card is not None:
+        item_data["resource"]["card"] = card
     persisted = store.append(
         chat_id,
         [

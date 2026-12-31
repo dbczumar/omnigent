@@ -23,6 +23,7 @@ from omnigent.factory import identity_routes, notifications, project_settings
 from omnigent.factory.access import LEVEL_NAMES, FactoryCaller
 from omnigent.factory.identity_store import (
     EXTRA_REVIEWERS_SETTING,
+    IDENTITY_MAX_COUNT,
     LEAD_IDENTITY_UUID,
     OWNER_ONLY_OVERRIDE_KEYS,
     REVIEWER_IDENTITY_MAX,
@@ -682,6 +683,20 @@ async def test_a_rename_keeps_the_id_and_names_stay_unique(board: Any, db_uri: s
     )
     assert oversized.status_code == 400
     assert "project-specific instructions" in oversized.json()["error"]["message"]
+
+
+async def test_a_board_holds_30_roles_counting_the_lead(board: Any, db_uri: str) -> None:
+    client, _, project_id = board
+    store = SqlAlchemyProjectIdentityStore(db_uri)
+    page = store.list_identities(project_id, limit=IDENTITY_MAX_COUNT + 2)
+    existing = sum(1 for identity in page.items if identity.id != LEAD_IDENTITY_UUID)
+    assert IDENTITY_MAX_COUNT == 29
+    # The 29th role besides the Lead is still accepted.
+    for index in range(existing, IDENTITY_MAX_COUNT):
+        await _create(client, project_id, f"Role {index}")
+    full = await client.post(_url(project_id), json={"name": "One more"}, headers=AS_ALICE)
+    assert full.status_code == 400
+    assert "at most 30 roles" in full.json()["error"]["message"]
 
 
 async def test_owner_can_repair_incompatible_role_launch_settings(

@@ -17,6 +17,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.board_team import AGENT_BOARD_LEAD_TEAM_BULLET, LEAD_TEAM_BULLET
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
 from omnigent.factory.helper_limit import max_concurrent_helpers
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
@@ -160,6 +161,10 @@ covers it, follow it and don't ask.
 Before you add `needs-human`, read the ticket's open `ask` and its recent comments. If
 someone already asked about the same decision, don't ask it again: wait for that answer,
 or use it if it's already given, and keep working on whatever doesn't depend on it.
+A standing-rule conflict also gets the `rule-conflict` label with `needs-human`. The server
+refuses it while another rule-conflict question is open on the project and lists those
+asks: if yours is one of them, set `waiting` to `on T-<n>` for that ticket instead, with no
+needs-human. A different conflict is raised without `rule-conflict`.
 
 ### Messaging a person on Slack
 When the person asking says "ping me on Slack" or the like, send them a direct message
@@ -462,6 +467,7 @@ _AGENT_BOARD_HANDOFF_BULLET = """\
 def _agent_board_handoffs(text: str) -> str:
     """*text* with each message handoff replaced by assignment, which starts the worker."""
     for message, assign in (
+        (LEAD_TEAM_BULLET, AGENT_BOARD_LEAD_TEAM_BULLET),
         (_MESSAGE_HANDOFF_INTRO, _AGENT_BOARD_HANDOFF_INTRO),
         (_MESSAGE_HANDOFF, _AGENT_BOARD_HANDOFF),
         (_MESSAGE_HANDOFF_BULLET, _AGENT_BOARD_HANDOFF_BULLET),
@@ -564,8 +570,9 @@ Reviewer, each with its own instructions and exactly one live session.
 - Once you've created the role that reviews changes, mark it with
   `omnigent_factory__reviewer_set`. It works only from your own session and while the
   project has no reviewer; after that, the owner changes reviewers in the Team panel.
-
 """
+    + LEAD_TEAM_BULLET
+    + "\n"
     + _MESSAGE_HANDOFF
     + """For quick research and parallel help, follow **Helper sessions** below. Keep the ticket
 with its accountable role; the Lead continues coordinating rather than implementing it.
@@ -577,9 +584,9 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
-owner signs off in the app, which records the pull request's current head. Never ask a
-person to set the label or give a SHA. A newer commit needs a new review. If the worker
+Otherwise the project's current Reviewer records `approved` for that commit, or the owner
+signs off in the app, which records the pull request's current head. Never ask a person to
+set the label or give a SHA. A newer commit needs a new review. If the worker
 and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving

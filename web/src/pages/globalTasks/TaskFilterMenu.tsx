@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { cn } from "@/lib/utils";
+import { TaskSourceKindIcon } from "@/pages/globalTasks/TaskSourceMark";
 import {
   type FilterKey,
   type FilterOption,
@@ -29,6 +30,7 @@ export const FILTER_NAMES: Record<FilterKey, string> = {
   state: "State",
   requestedBy: "Requested by",
   category: "Category",
+  source: "Source",
   label: "Label",
 };
 
@@ -113,6 +115,9 @@ export function TaskFilterControls({
           >
             {key === "project" && option.value !== NO_PROJECT && (
               <FolderIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            )}
+            {key === "source" && (
+              <TaskSourceKindIcon kind={option.value} className="mt-0.5 size-4" />
             )}
             {/* A long name takes two lines at most, so its count stays in the column. */}
             <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere whitespace-normal">

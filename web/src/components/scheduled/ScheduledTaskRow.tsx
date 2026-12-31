@@ -53,9 +53,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { describeSchedule, formatNextRunAt } from "@/lib/scheduleText";
-import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
-import { isTriggerPrompt, triggerWatchSummary } from "./triggerTemplates";
+import { automationNextRun, automationScheduleSummary, runsOnMatches } from "./automationSummary";
 import { AutomationAgentSuffix } from "./automationAgents";
 import { automationOwnerName, isSharedWithViewer, OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 import { useOmnigentAnalytics } from "@/lib/analytics";
@@ -120,7 +118,7 @@ function ScheduledTaskRowContent({
   const navigate = useNavigate();
   const info = useServerInfo();
   const detailPageEnabled = isFeatureEnabled(info, "automations_v2");
-  const triggerMode = task.sessionMode === "continue" && isTriggerPrompt(task.prompt);
+  const triggerMode = runsOnMatches(task);
   const [menuOpen, setMenuOpen] = useState(false);
   const failureLabelId = useId();
   const failed = task.lastRunStatus === "failed";
@@ -131,15 +129,8 @@ function ScheduledTaskRowContent({
   // (active tasks only — a paused task has null nextRunAt). We only format the
   // delta from the server value against the ticking `now`; we never recompute
   // WHICH instant is next on the client.
-  // An event trigger runs on events; its rule is one the server keeps for older servers.
-  const scheduleSummary = useMemo(
-    () =>
-      task.triggerConfig
-        ? describeOmnigentEventTrigger(task.triggerConfig)
-        : describeSchedule(task.rrule, task.timezone),
-    [task.triggerConfig, task.rrule, task.timezone],
-  );
-  const nextRun = useMemo(() => formatNextRunAt(task.nextRunAt, now), [task.nextRunAt, now]);
+  const scheduleSummary = useMemo(() => automationScheduleSummary(task), [task]);
+  const nextRun = useMemo(() => automationNextRun(task, now), [task, now]);
 
   // Navigate to the task's detail page from the card BODY. The ⋯ menu (trigger
   // + portalled content) stops propagation so opening / using it never also
@@ -149,6 +140,11 @@ function ScheduledTaskRowContent({
   function handleNavigate() {
     navigate(`/automations/${task.id}`);
   }
+
+  const scheduleClass = cn(
+    "shrink-0 truncate",
+    task.omniAgent ? "max-w-[calc(100%-3rem)]" : "max-w-full",
+  );
 
   const body = (
     <>
@@ -184,30 +180,34 @@ function ScheduledTaskRowContent({
           </span>
         )}
       </span>
-      {/* Only the schedule text shortens on a narrow row, so the agent stays in view. */}
+      {/* On a narrow row "Next run…" goes first, then the owner, then the agent's name down
+          to a stub. The schedule is what the row is for, so it doesn't shrink; one longer
+          than the line ends in an ellipsis, short of the agent's stub. */}
       <span
-        className="flex min-w-0 items-center text-ui text-muted-foreground"
+        className="flex min-w-0 items-center overflow-hidden text-ui text-muted-foreground"
         data-testid="task-schedule-line"
       >
-        <span className="min-w-0 truncate" data-testid="task-schedule-text">
+        <span className="contents" data-testid="task-schedule-text">
           {readOnly && (
-            <>
-              <span data-testid="task-owner">Shared by {automationOwnerName(task)}</span>
-              {" · "}
-            </>
+            <span className="min-w-0 shrink-[100] truncate whitespace-pre" data-testid="task-owner">
+              Shared by {automationOwnerName(task)} ·{" "}
+            </span>
           )}
-          {triggerMode && !task.triggerConfig
-            ? (triggerWatchSummary(task.prompt) ?? "Runs when new items match")
-            : scheduleSummary}
-          {!triggerMode && !task.triggerConfig && nextRun && (
-            <>
+          <span
+            className={scheduleClass}
+            data-testid={triggerMode && !task.triggerConfig ? undefined : "task-schedule-summary"}
+          >
+            {scheduleSummary}
+          </span>
+          {nextRun && (
+            <span className="min-w-0 shrink-[1000] truncate whitespace-pre">
               {" · "}
               <span data-testid="task-next-run">Next run {nextRun}</span>
-            </>
+            </span>
           )}
         </span>
         {task.omniAgent && (
-          <span className="flex max-w-[60%] shrink-0 items-center whitespace-pre">
+          <span className="flex min-w-12 items-center overflow-hidden whitespace-pre">
             <AutomationAgentSuffix task={task} truncate />
           </span>
         )}

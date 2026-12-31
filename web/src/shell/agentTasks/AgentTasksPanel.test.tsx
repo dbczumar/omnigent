@@ -18,11 +18,29 @@ vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // The detail reads a ticket's full record from other endpoints and has its own tests; here it
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
-  TaskDetail: ({ ticketId, onBack }: { ticketId: string; onBack: () => void }) => (
+  TaskDetail: ({
+    projectId,
+    ticketId,
+    onBack,
+    backLabel,
+    onOpenTask,
+  }: {
+    projectId: string;
+    ticketId: string;
+    onBack: () => void;
+    backLabel?: string;
+    onOpenTask?: (task: { projectId: string; ticketId: string; title: string }) => void;
+  }) => (
     <div data-testid="task-detail">
       Detail of {ticketId}
       <button type="button" onClick={onBack}>
-        Tasks
+        {backLabel ?? "Tasks"}
+      </button>
+      <button
+        type="button"
+        onClick={() => onOpenTask?.({ projectId, ticketId: "t-related", title: "Related task" })}
+      >
+        Open related
       </button>
     </div>
   ),
@@ -790,6 +808,42 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
   });
 
+  it("lists each source in the Filter menu with its icon and count, and filters by it", async () => {
+    const from = (kind: string, name: string) => ({
+      kind,
+      name,
+      where: null,
+      who: null,
+      when: null,
+      url: null,
+      quote: null,
+      automation: null,
+    });
+    renderPanel([
+      task({ id: "t-s1", number: 21, title: "Answer the thread", source: from("slack", "Slack") }),
+      task({ id: "t-s2", number: 22, title: "Answer the other", source: from("slack", "Slack") }),
+      task({ id: "t-gh", number: 23, title: "Review the issue", source: from("github", "GitHub") }),
+      task({ id: "t-old", number: 24, title: "Filed long ago", source: null }),
+    ]);
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-source"));
+    expect(await screen.findByTestId("agent-tasks-filter-count-source-slack")).toHaveTextContent(
+      "2",
+    );
+    expect(screen.getByTestId("agent-tasks-filter-count-source-github")).toHaveTextContent("1");
+    // Only kinds present are listed: no task came from chat, and an unrecorded one is under none.
+    const choices = screen.getAllByRole("menuitemcheckbox");
+    expect(choices.map((choice) => choice.textContent)).toEqual(["Slack2", "GitHub1"]);
+    expect(choices[0].querySelector("[data-source-kind='slack'] svg")).not.toBeNull();
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: /Slack/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-gh")).toBeNull());
+    expect(screen.getByTestId("global-task-t-s1")).toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-s2")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-old")).toBeNull();
+    expect(screen.getByTestId("agent-tasks-chip-source")).toHaveTextContent(/Source is\s*Slack/);
+  });
+
   it("counts a category's Done tasks in the menu only while Done is open", async () => {
     renderPanel([
       task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),
@@ -952,6 +1006,19 @@ describe("AgentTasksPanel", () => {
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("goes back from a task opened from another task to that task, then to the list", async () => {
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    const workTitle = getFocusedTask("conv_1")!.title;
+    await userEvent.click(await screen.findByRole("button", { name: "Open related" }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-related");
+    await userEvent.click(screen.getByRole("button", { name: workTitle }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("global-task-t-work")).toBeVisible();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
   });
 
   it("opens a waiting question's task the same way", async () => {

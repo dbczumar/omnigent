@@ -43,7 +43,12 @@ _GITHUB_NAME = "GitHub"
 _GITHUB_LOOKS_FOR = "open pull requests waiting on your review"
 _MCP_SOURCES = (
     _ChatSource("slack", "Slack", "messages that ask something of you", ("slack",)),
-    _ChatSource("calendar", "Calendar", "meetings that need prep", ("calendar",)),
+    _ChatSource(
+        "calendar",
+        "Calendar",
+        "invites waiting on your reply and meetings that need prep",
+        ("calendar",),
+    ),
 )
 #: Where the person connects each kind of account, as the Settings nav names it.
 _GITHUB_SETTINGS = "Settings › Sandbox Integrations"

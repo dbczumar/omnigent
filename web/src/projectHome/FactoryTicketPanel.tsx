@@ -117,6 +117,7 @@ import {
 import type { ActivityData } from "./ticketActivityPages";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import { sourceFromLabels, TaskSourceDetail } from "@/pages/globalTasks/TaskSourceMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import {
   getTaskSubtasks,
@@ -305,9 +306,11 @@ function FactoryTicketPanelBody({
     else if (subtask.project_id === projectId)
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
+    else
+      navigate(
+        `/projects/${encodeURIComponent(subtask.project_id)}${projectTicketPanelSearch(subtask.ticket_id)}`,
+      );
   };
-  const canOpenSubtask = (subtask: AskingTicket) =>
-    Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
   const wasPaused = useRef(activityPaused);
@@ -587,6 +590,7 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
+  const source = sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -900,6 +904,7 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
+          {source && <TaskSourceDetail source={source} viewerId={viewerId} />}
           {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
           {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
@@ -945,7 +950,6 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           canEdit={canEdit}
           onOpen={openSubtask}
-          canOpen={canOpenSubtask}
         />
       </div>
       <div className="w-full empty:hidden">
@@ -978,6 +982,7 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           relatedIds={ticket.related_ids ?? NO_RELATED}
           stages={stages}
+          onOpen={openSubtask}
         />
       </div>
     </>
@@ -1082,7 +1087,6 @@ function FactoryTicketPanelBody({
                 ticketId={ticketId}
                 viewerId={viewerId}
                 onOpen={openSubtask}
-                canOpen={canOpenSubtask}
               />
             )}
             <FactoryTicketSignOffs
@@ -1280,7 +1284,6 @@ function SubtaskAskDecision({
   ticketId: string;
   viewerId: string | null;
   onOpen: (subtask: AskingTicket) => void;
-  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const client = useQueryClient();
   // The Sub-tasks section reads the same list, so this adds no request.
@@ -1337,14 +1340,12 @@ function SubtaskAsk({
   ask,
   viewerId,
   onOpen,
-  canOpen,
 }: {
   subtask: AskingTicket;
   askedOn: string;
   ask: TicketAsk;
   viewerId: string | null;
   onOpen: (subtask: AskingTicket) => void;
-  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
   // Answering is a comment on the sub-task's board, which needs Editor there.
@@ -1377,7 +1378,7 @@ function SubtaskAsk({
   );
   // Until the access is known, its answer controls would flash the wrong way.
   if (!settings.data) return null;
-  const open = canOpen(subtask) ? () => onOpen(subtask) : undefined;
+  const open = () => onOpen(subtask);
   return (
     <FactoryTicketDecision
       ask={ask}

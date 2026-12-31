@@ -344,6 +344,8 @@ class McpPolicyAdapter:
                 "identity_create",
                 "identity_update",
                 "identity_session",
+                "team_add",
+                "team_remove",
                 "artifact_save",
                 "link_save",
                 "link_update",

@@ -90,6 +90,48 @@ def require_reader(own: Project, target: Project, *, explain: bool = False) -> N
         raise not_found()
 
 
+def linked_ticket(
+    factory: FactoryRuntime, own: Project, target: Project, ticket_id: str | None
+) -> bool:
+    """Whether *ticket_id* on *target* is the task *own* was made from, or a sub-task beside it.
+
+    A task project's Lead takes over that task, so it may read it and its sub-tasks without
+    the agent's whole board being shared. Both ends must agree: the project names the task,
+    the task names the project, and the same person owns both boards.
+    """
+    from omnigent.omni_agents.task_projects import linked_task, task_project_id
+
+    link = linked_task(own)
+    if link is None or ticket_id is None or target.user_id != own.user_id:
+        return False
+    board_id, task_id = link
+    task = factory.tickets.get_ticket(board_id, task_id)
+    if task is None or task_project_id(task) != own.id:
+        return False
+    if target.id != board_id:
+        return False
+    if ticket_id == task.id:
+        return True
+    # Only sub-tasks on the agent's own board: another board's tickets need its owner's consent.
+    family = factory.tickets.get_family(board_id, task.id)
+    return family is not None and any(
+        ref.project_id == board_id and ref.ticket_id == ticket_id for ref in family.children
+    )
+
+
+def require_board_read(
+    factory: FactoryRuntime,
+    own: Project,
+    target: Project,
+    action: str | None,
+    ticket_id: str | None,
+) -> None:
+    """Require board_readers, or a get or comments read of *own*'s own linked task."""
+    if action in ("get", "comments") and linked_ticket(factory, own, target, parse_id(ticket_id)):
+        return
+    require_reader(own, target)
+
+
 def core_project(factory: FactoryRuntime, project_id: str | None) -> Project:
     """Check a core project row before opening any Factory or beta table."""
     require_open(factory)
@@ -172,6 +214,7 @@ def authorize_lead(
     reading: bool = True,
     filing: bool = False,
     projects: tuple[Project, Project] | None = None,
+    read: BoardRead | None = None,
 ) -> tuple[Project, Project, str | None]:
     """Check the live router for reads or the live Lead for writes, with current grants.
 
@@ -193,7 +236,10 @@ def authorize_lead(
         if (factory.project_level(project, own.user_id) or 0) < LEVEL_READ:
             raise not_found()
     # Both projects' access is checked above, so a filing can say what's missing.
-    require_reader(own, target, explain=not reading)
+    if reading and read is not None:
+        require_board_read(factory, own, target, read.action, read.ticket_id)
+    else:
+        require_reader(own, target, explain=not reading)
     factory.require_coordination(
         source.id,
         "Reading another project's board" if reading else "Filing in another project",
@@ -279,7 +325,9 @@ def read_board(
     arguments: BoardRead,
 ) -> dict[str, Any]:
     """Authorize, audit and return one allowlisted page of foreign board data."""
-    own, target, user_id = authorize_lead(factory, source, actor, arguments.project_id)
+    own, target, user_id = authorize_lead(
+        factory, source, actor, arguments.project_id, read=arguments
+    )
     from omnigent.factory.beta.store import BetaRateLimitError
 
     try:

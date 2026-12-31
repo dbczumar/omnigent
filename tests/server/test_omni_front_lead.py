@@ -53,7 +53,7 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
         assert kind in hand_off
     assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
     assert "only once its number is back" not in hand_off
-    assert "`reply`" in hand_off and "no progress updates in this chat" in hand_off
+    assert "`reply`" in hand_off and "progress only as cards" in hand_off
 
 
 def test_guidance_lets_the_person_override_the_mode() -> None:
@@ -80,7 +80,7 @@ def test_hand_off_line_is_one_line_naming_the_task() -> None:
     line = hand_off_line("Open a PR for the export fix.")
     assert (
         line == 'I\'ve added "Open a PR for the export fix" to your tasks. '
-        "It'll report back when it's done."
+        "I'll post an update here as parts of it finish."
     )
     assert "\n" not in line
 
@@ -157,7 +157,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
             'I\'ve added "Open a PR for the session export fix" to your tasks. '
-            "It'll report back when it's done."
+            "I'll post an update here as parts of it finish."
         )
         assert "\n" not in receipt["reply"]
     finally:
