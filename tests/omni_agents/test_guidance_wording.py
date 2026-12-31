@@ -417,7 +417,7 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     assert "Don't delete with a glob or a path held in a variable." in text
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
-    assert "keep it to one friendly line" in text
+    assert "say in one friendly line what you'll do" in text
     # Nothing goes out as the person without their OK, even when they asked for it.
     rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
     assert "stays a draft on its task for their OK. Never send it yourself." in rule
@@ -449,7 +449,7 @@ def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> N
     )
     hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
     assert "a change to work you handed off to any agent: load the" in hand_off
-    assert f"then `{TASK_TOOL_NAME}` as the first tool call" in hand_off
+    assert f"`{TASK_TOOL_NAME}` as the first tool call" in hand_off
     assert_lives_in(
         "skill:omni-agent-chats",
         "A change to a task you already handed to that agent is neither a new job nor feedback",

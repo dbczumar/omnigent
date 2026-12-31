@@ -333,8 +333,9 @@ _SCHEMA = {
         "`handed_to`, the task is "
         "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
-        "starting a turn there; `delivered` is false, and `reply` says why, when it "
-        "couldn't be, and the task is marked Stuck. "
+        "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
+        "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
+        "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
@@ -960,20 +961,19 @@ def description_refusal(
 
 def _delivery_failure(delivery: asyncio.Future[str | None]) -> str | None:
     """Why a finished hand-off delivery didn't reach its agent, or ``None`` when it did."""
-    if delivery.cancelled() or delivery.exception() is not None:
-        _logger.warning("A hand-off delivery raised")
+    if delivery.cancelled():
+        _logger.warning("A hand-off delivery was cancelled")
+        return HAND_OFF_NO_DELIVERY
+    if (error := delivery.exception()) is not None:
+        _logger.warning("A hand-off delivery raised", exc_info=error)
         return HAND_OFF_NO_DELIVERY
     return delivery.result()
 
 
 async def _settled_failure(delivery: asyncio.Future[str | None]) -> str | None:
     """Wait for *delivery*, then return why it failed, or ``None`` when it didn't."""
-    try:
-        await delivery
-    except Exception:
-        _logger.warning("A hand-off delivery raised", exc_info=True)
-        return HAND_OFF_NO_DELIVERY
-    return delivery.result()
+    await asyncio.wait({delivery})
+    return _delivery_failure(delivery)
 
 
 class OmniTaskTools:
@@ -999,6 +999,9 @@ class OmniTaskTools:
         )
         # Hand-off deliveries still settling after their record returned; held so they run.
         self._settling: set[asyncio.Task[None]] = set()
+        # Deliveries still in flight, per chat and ticket: a repeat record during one is the
+        # same task, so it isn't filed again or sent twice.
+        self._in_flight: dict[str, dict[str, asyncio.Future[str | None]]] = {}
 
     def tools(self) -> list[dict[str, Any]]:
         return [
@@ -1082,6 +1085,8 @@ class OmniTaskTools:
             )
             # A hand-off that never reached its agent is asked again, never reported as sent;
             # one the spend limit holds is sent once the limit allows.
+            if twin is not None and twin.id in self._in_flight.get(conversation.id, {}):
+                return twin
             if (
                 twin is not None
                 and handed
@@ -1327,7 +1332,15 @@ class OmniTaskTools:
                     request,
                 )
             )
-            done, _ = await asyncio.wait({delivery}, timeout=HAND_OFF_REPLY_WAIT_S)
+            self._track_delivery(conversation.id, ticket["id"], delivery)
+            try:
+                done, _ = await asyncio.wait({delivery}, timeout=HAND_OFF_REPLY_WAIT_S)
+            except asyncio.CancelledError:
+                # The record was cancelled, but the hand-off still goes out and must settle.
+                self._settle_in_background(
+                    delivery, project, conversation, ticket["id"], handed, actor, request
+                )
+                raise
             if delivery in done:
                 failure = _delivery_failure(delivery)
                 receipt["delivered"] = failure is None
@@ -1341,13 +1354,9 @@ class OmniTaskTools:
             else:
                 # Not yet delivered: the reply says it's handed on, and a failure later
                 # flags the task Stuck just as it would have here.
-                settling = asyncio.ensure_future(
-                    self._settle_hand_off(
-                        delivery, conversation, ticket["id"], handed, actor, request
-                    )
+                self._settle_in_background(
+                    delivery, project, conversation, ticket["id"], handed, actor, request
                 )
-                self._settling.add(settling)
-                settling.add_done_callback(self._settling.discard)
         if receipt.get("delivered", True) and isinstance(receipt["id"], str):
             # Said at once, rather than "started" until the failure watch notices the limit.
             doer = project if handed is None or held else handed["id"]
@@ -1368,21 +1377,62 @@ class OmniTaskTools:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
-    async def _settle_hand_off(
+    def _track_delivery(
+        self, conversation_id: str, ticket_id: str, delivery: asyncio.Future[str | None]
+    ) -> None:
+        """Remember *delivery* until it finishes; called under the chat's recording lock."""
+        pending = self._in_flight.setdefault(conversation_id, {})
+        pending[ticket_id] = delivery
+
+        def forget(_: object) -> None:
+            pending.pop(ticket_id, None)
+            if not pending and self._in_flight.get(conversation_id) is pending:
+                del self._in_flight[conversation_id]
+
+        delivery.add_done_callback(forget)
+
+    def _settle_in_background(
         self,
         delivery: asyncio.Future[str | None],
+        project: Project,
         conversation: Conversation,
         ticket_id: str,
         handed: dict[str, Any],
         actor: dict[str, str] | None,
         request: Request | None,
     ) -> None:
-        """Flag a hand-off Stuck once its late delivery fails; a delivered one needs nothing."""
-        failure = await _settled_failure(delivery)
-        if failure is not None:
-            await self._flag_hand_off_stuck(
-                conversation, ticket_id, handed, failure, actor, request
+        """Hold a delivery still running after its record returned, so it settles and flags."""
+        settling = asyncio.ensure_future(
+            self._settle_hand_off(
+                delivery, project, conversation, ticket_id, handed, actor, request
             )
+        )
+        self._settling.add(settling)
+        settling.add_done_callback(self._settling.discard)
+
+    async def _settle_hand_off(
+        self,
+        delivery: asyncio.Future[str | None],
+        project: Project,
+        conversation: Conversation,
+        ticket_id: str,
+        handed: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> None:
+        """Flag a hand-off Stuck once its late delivery fails; a delivered one needs nothing.
+
+        The failure watch flags it when there is one, as it does a held hand-off it can't send.
+        """
+        failure = await _settled_failure(delivery)
+        if failure is None:
+            return
+        app = getattr(request, "app", None)
+        watch = getattr(getattr(app, "state", None), "failure_watch", None)
+        if watch is not None:
+            await watch.flag_hand_off_failed(project, ticket_id, handed["name"], failure)
+            return
+        await self._flag_hand_off_stuck(conversation, ticket_id, handed, failure, actor, request)
 
     async def _flag_hand_off_stuck(
         self,
