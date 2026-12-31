@@ -3840,8 +3840,14 @@ class FailureWatch:
         withdrawn = f"{text} The question about it is withdrawn."
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            # Under the ticket's lock: a question raised since replaced the marked one.
-            if not has_label(locked, PROMPT_ASK_LABEL):
+            # Under the ticket's lock: a question raised since replaced the marked one, and a
+            # restarted worker doesn't take back the ask about the one before it.
+            marked = [
+                str(label.get("value") or "").rpartition(":")[0]
+                for label in locked.labels
+                if label.get("key") == PROMPT_ASK_LABEL
+            ]
+            if worker_id not in marked:
                 return TicketChange()
             kept = [label for label in locked.labels if not _prompt_ask_label(label)]
             if len(kept) == len(locked.labels) - 1:

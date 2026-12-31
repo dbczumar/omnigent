@@ -949,6 +949,30 @@ async def test_another_agents_approve_question_stands_when_the_worker_is_past_it
 
 
 @pytest.mark.asyncio
+async def test_a_worker_leaves_the_ask_marked_for_the_worker_before_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    watch = FailureWatch(ctx.factory, ctx.conversations, _RecordingDelivery())
+    question = "The worker is waiting on a permission prompt to push. Approve or decline it."
+    _raise_ask(ctx, question, session_id="d" * 32)
+
+    def mark(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+        return TicketChange(
+            labels=[*locked.labels, {"key": PROMPT_ASK_LABEL, "value": f"{'d' * 32}:4"}]
+        )
+
+    actor = EventActor(user_id=ALICE)
+    assert ctx.tickets.edit_ticket(ctx.project_id, ctx.ticket.id, actor=actor, edit=mark)
+    await watch.check_once()
+    labels = _labels(ctx)
+    assert labels[NEEDS_HUMAN_LABEL] == question
+    assert labels[PROMPT_ASK_LABEL] == f"{'d' * 32}:4"
+    assert not any("withdrawn" in text for text in _ticket_texts(ctx))
+
+
+@pytest.mark.asyncio
 async def test_a_question_open_before_the_prompt_stands_and_gets_no_prompt_ask(
     client_for: Any,  # noqa: F811
     db_uri: str,
