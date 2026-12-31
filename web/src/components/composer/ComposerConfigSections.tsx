@@ -165,6 +165,19 @@ function GroupHeading({ label, count }: { label: string; count: number }) {
 }
 
 /**
+ * Scrolls the list alone to a row. scrollIntoView would also scroll the menu, which on a
+ * short phone menu pushes the search box above the menu's top edge.
+ */
+function revealWithinList(list: HTMLElement, row: HTMLElement) {
+  const rowTop =
+    row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+  const rowBottom = rowTop + row.offsetHeight;
+  if (rowTop < list.scrollTop) list.scrollTop = rowTop;
+  else if (rowBottom > list.scrollTop + list.clientHeight)
+    list.scrollTop = rowBottom - list.clientHeight;
+}
+
+/**
  * Model rows with search and collapsible creator groups once the catalog is
  * long. The selected model's group starts expanded and scrolled into view; a
  * search shows every match regardless of collapse state. Same-named rows from
@@ -186,12 +199,13 @@ function ModelCatalogChoices({
   const revealedSelection = useRef(false);
   useLayoutEffect(() => {
     if (revealedSelection.current) return;
-    const selected = listRef.current?.querySelector<HTMLElement>(
+    const list = listRef.current;
+    const selected = list?.querySelector<HTMLElement>(
       '[aria-checked="true"], [data-active="true"]',
     );
-    if (!selected) return;
+    if (!list || !selected) return;
     revealedSelection.current = true;
-    const reveal = () => selected.scrollIntoView?.({ block: "nearest" });
+    const reveal = () => revealWithinList(list, selected);
     reveal();
     // The menu's height cap applies only once Radix has positioned it.
     requestAnimationFrame(() => requestAnimationFrame(reveal));
@@ -199,9 +213,11 @@ function ModelCatalogChoices({
   useLayoutEffect(() => {
     // A list scrolled while browsing could otherwise hide the first matches.
     if (!query.trim()) return;
-    listRef.current
-      ?.querySelector<HTMLElement>('[role^="menuitem"], [data-model-group-heading]')
-      ?.scrollIntoView?.({ block: "nearest" });
+    const list = listRef.current;
+    const first = list?.querySelector<HTMLElement>(
+      '[role^="menuitem"], [data-model-group-heading]',
+    );
+    if (list && first) revealWithinList(list, first);
   }, [query]);
   const displayed = withHostsForSharedLabels(choices);
   const rows = displayed.filter((choice): choice is ModelChoice => !!choice.modelOption);
@@ -253,7 +269,7 @@ function ModelCatalogChoices({
       <div
         ref={listRef}
         data-model-list=""
-        className="min-h-0 overflow-y-auto overscroll-contain"
+        className="min-h-0 overflow-y-auto"
         onKeyDownCapture={(event) => {
           if (event.key !== "ArrowUp" || event.target !== enabledMenuItems(listRef.current)[0])
             return;
@@ -321,6 +337,20 @@ function ModelCatalogChoices({
 }
 
 /**
+ * A models section that other sections share a menu with. A catalog keeps its heading,
+ * search and first rows (four 44px rows on phones, about three 32px rows on desktop's
+ * shorter menu) however the menu is squeezed, so its list scrolls instead of collapsing;
+ * a short list never shrinks, and the menu's scroller takes it.
+ */
+function modelSectionClassName(browsable: boolean, section: ComposerConfigSection) {
+  if (!browsable) return "shrink-0";
+  const modelRows = section.choices.filter((choice) => choice.modelOption).length;
+  return modelRows >= MODEL_CATALOG_BROWSE_MIN
+    ? "flex min-h-40 max-md:min-h-64 flex-col"
+    : "flex shrink-0 flex-col";
+}
+
+/**
  * The shared Models + Effort menu sections rendered inside both harness pickers
  * — the in-session composer (ChatPage) and the landing dialog (NewChatDialog).
  *
@@ -358,7 +388,7 @@ export function ComposerConfigSections({
           key={section.testId}
           data-testid={section.testId}
           data-model-section={section === models && browseModels ? "" : undefined}
-          className={section === models && browseModels ? "flex min-h-0 flex-col" : "shrink-0"}
+          className={modelSectionClassName(section === models && browseModels, section)}
         >
           {index > 0 && <DropdownMenuSeparator />}
           <PickerSectionHeader className="shrink-0">{section.header}</PickerSectionHeader>
