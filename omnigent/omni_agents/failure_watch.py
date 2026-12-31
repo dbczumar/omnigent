@@ -3027,7 +3027,7 @@ class FailureWatch:
             for role in back_office:
                 self._gave_up.discard((project.id, role))
                 self._no_host_asked.discard((project.id, role))
-                await self._clear_board_flag(project, role, "back office", open_work)
+                await self._clear_board_flag(project, role, "back office", page.items)
             back_office = []
         board_roles = [
             (roles.router, "coordinator"),
