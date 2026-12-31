@@ -12,6 +12,7 @@ app posts and what the chat shows of the agent's turn, never the model's wording
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -97,8 +98,21 @@ def _wait_wake_turn(agent: AgentStack, chat: str, woke: int) -> None:
     raise AssertionError(f"the chat's agent never took its turn\n{agent.stack.log_tail()}")
 
 
+#: Characters that show nothing, which a model may write as an "empty" reply.
+_INVISIBLE = re.compile(r"[\s\u200b-\u200d\u2060\ufeff]+")
+
 #: Items of a turn the chat shows beside the agent's words: the reply is then shown whole.
 _TALK_ONLY = frozenset({"message", "reasoning", "resource_event"})
+
+
+def _wake_turn(items: list[dict[str, Any]], woke: int) -> list[dict[str, Any]]:
+    """The items of the turn the wake at *woke* started, up to the next user-side message."""
+    turn: list[dict[str, Any]] = []
+    for item in items[woke + 1 :]:
+        if item.get("type") == "message" and _data(item).get("role", item.get("role")) == "user":
+            break
+        turn.append(item)
+    return turn
 
 
 def _shown_wake_reply(items: list[dict[str, Any]], woke: int) -> str:
@@ -107,14 +121,10 @@ def _shown_wake_reply(items: list[dict[str, Any]], woke: int) -> str:
     The turn runs until the next user-side message, such as another wake. Its words are
     hidden when they're all it wrote, and shown when it also did something.
     """
-    turn: list[dict[str, Any]] = []
-    for item in items[woke + 1 :]:
-        if item.get("type") == "message" and _data(item).get("role", item.get("role")) == "user":
-            break
-        turn.append(item)
+    turn = _wake_turn(items, woke)
     if all(item.get("type") in _TALK_ONLY for item in turn):
         return ""
-    return assistant_text(turn)
+    return _INVISIBLE.sub("", assistant_text(turn))
 
 
 def _labels(ticket: dict[str, Any]) -> dict[str, str]:
@@ -189,4 +199,5 @@ def test_a_change_of_plan_shows_one_card_and_no_reply_repeating_it(agent: AgentS
     assert "T-" not in cards[0][1], cards
     # Only the wake's own turn: a later wake, such as the first helper's late answer, is its own.
     said = _shown_wake_reply(items, woke)
-    assert not said.strip(), f"the chat shows the agent repeating the card:\n{said}"
+    kinds = [str(item.get("type")) for item in _wake_turn(items, woke)]
+    assert not said, f"the chat shows the agent repeating the card:\n{said!r}\nturn: {kinds}"
