@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from omnigent.factory.instructions import mandate_block
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
@@ -489,3 +490,12 @@ def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
     assert "its description says what each field takes." in text
     assert "already doing your job, without mentioning the naming." in text
     assert "title case" not in text and "Assistant" not in text
+
+
+def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> None:
+    # A scope line read as a limit makes the agent hold a direct ask on "just this once?".
+    text = flat(mandate_block("- I own KPI 1 only.", agent=True))
+    assert "one-time exception, and only to a rule that forbids something" in text
+    assert "is its standing work, not a limit on what people may ask" in text
+    assert "do a direct ask beyond it in full, routed as usual" in text
+    assert "you may ask once, without waiting, whether it should become standing work" in text
