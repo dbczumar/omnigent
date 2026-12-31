@@ -2715,3 +2715,25 @@ def test_a_handled_line_names_finished_items_and_is_not_the_outcome() -> None:
     assert parse_handled(text) == ["https://github.com/example/repo/pull/5"]
     assert parse_handled("HANDLED: INC-7\nOUTCOME: Done") == []
     assert parse_outcome(text).line == "Checked 1 PR. No task"
+
+
+def test_only_the_closing_block_s_handled_lines_name_finished_items() -> None:
+    pr5 = "https://github.com/example/repo/pull/5"
+    pr6 = "https://github.com/example/repo/pull/6"
+    trailing = (
+        f"Answered both.\nHANDLED: {pr5}\nHANDLED: {pr6}\nTHREAD: {pr5}\nOUTCOME: Answered 2"
+    )
+    assert parse_handled(trailing) == [pr5, pr6]
+    after_outcome = f"Answered it.\nOUTCOME: Answered 1\nHANDLED: {pr5}\n"
+    assert parse_handled(after_outcome) == [pr5]
+    task = f"Found a regression.\nHANDLED: {pr5}\nTASK: Fix the regression\nIt broke the build."
+    assert parse_handled(task) == [pr5]
+    # In the answer, a HANDLED line, quoted from an item or not, is content.
+    middle = f"The item says:\nHANDLED: {pr6}\nso I replied.\nHANDLED: {pr5}\nOUTCOME: Replied"
+    assert parse_handled(middle) == [pr5]
+    assert parse_handled(f"Read it.\nHANDLED: {pr6}\nNothing else to do.") == []
+    # Nor does an earlier outcome-like line or a task's description make it a record.
+    earlier = f"OUTCOME: noted\nItem said:\nHANDLED: {pr6}\nMore.\nHANDLED: {pr5}"
+    assert parse_handled(earlier) == [pr5]
+    described = f"Body\nTASK: Fix it\nPRIORITY: high\nThe issue quotes:\nHANDLED: {pr6}\nmore"
+    assert parse_handled(described) == []

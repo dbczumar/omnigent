@@ -611,6 +611,8 @@ export function agentRunAutomationName(text: string): string | null {
 const TRAILER_OUTCOME_RE = /^\s*OUTCOME:\s*(.+?)\s*$/i;
 const TRAILER_TASK_RE = /^\s*TASK:\s*(.+?)\s*$/i;
 const TRAILER_MATCH_RE = /^\s*MATCH:\s*(.+?)\s*$/i;
+// Item and thread records the server reads from the reply's closing block.
+const TRAILER_RECORD_RE = /^\s*(?:HANDLED|THREAD):\s*\S/i;
 
 function lastLineIndex(lines: string[], pattern: RegExp): number {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -619,14 +621,25 @@ function lastLineIndex(lines: string[], pattern: RegExp): number {
   return -1;
 }
 
+/** How many lines are left once blank and HANDLED/THREAD lines that end them are dropped. */
+function endBeforeRecords(lines: string[]): number {
+  let end = lines.length;
+  while (end > 0 && (lines[end - 1]!.trim() === "" || TRAILER_RECORD_RE.test(lines[end - 1]!))) {
+    end -= 1;
+  }
+  return end;
+}
+
 /**
  * A run's reply without the machine trailer the agent brief asked for. Mirrors
  * parse_outcome: the later of a TASK or OUTCOME line wins; a TASK trailer runs to the end,
- * and trailing MATCH lines from a trigger check are dropped. If nothing is left, the
- * outcome sentence (or "Made a task: …") stands in for the reply.
+ * and trailing MATCH, HANDLED and THREAD lines are dropped. A HANDLED line within the
+ * answer stays. If nothing is left, the outcome sentence (or "Made a task: …") stands in.
  */
 export function stripAgentRunTrailer(reply: string): string {
-  let lines = reply.split("\n");
+  const all = reply.split("\n");
+  let lines = all.slice(0, endBeforeRecords(all));
+  let dropped = lines.length < all.length;
   const task = lastLineIndex(lines, TRAILER_TASK_RE);
   // The brief asks for OUTCOME as the reply's last line; an earlier one is the agent's prose.
   const lastOutcome = lastLineIndex(lines, TRAILER_OUTCOME_RE);
@@ -645,14 +658,22 @@ export function stripAgentRunTrailer(reply: string): string {
   }
   const matches: string[] = [];
   let end = lines.length;
-  while (end > 0 && (lines[end - 1]!.trim() === "" || TRAILER_MATCH_RE.test(lines[end - 1]!))) {
+  while (
+    end > 0 &&
+    (lines[end - 1]!.trim() === "" ||
+      TRAILER_MATCH_RE.test(lines[end - 1]!) ||
+      TRAILER_RECORD_RE.test(lines[end - 1]!))
+  ) {
     const match = TRAILER_MATCH_RE.exec(lines[end - 1]!);
     if (match) matches.unshift(match[1]!);
+    else if (lines[end - 1]!.trim() !== "") dropped = true;
     end -= 1;
   }
-  const kept = (matches.length > 0 ? lines.slice(0, end) : lines).join("\n").trimEnd();
+  const kept = (matches.length > 0 || dropped ? lines.slice(0, end) : lines).join("\n").trimEnd();
   if (kept !== "") return kept;
   if (taskTitle !== null) return `Made a task: ${taskTitle}`;
   if (outcomeSentence !== null) return outcomeSentence;
-  return matches.join("\n");
+  if (matches.length > 0) return matches.join("\n");
+  // A reply of nothing but records keeps them, rather than showing nothing.
+  return reply;
 }

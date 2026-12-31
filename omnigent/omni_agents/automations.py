@@ -913,10 +913,45 @@ def parse_thread(text: str | None) -> str | None:
     return normalize_thread(found)
 
 
+def _is_trailer_line(line: str) -> bool:
+    return not line.strip() or any(
+        pattern.match(line) for pattern in (_HANDLED_LINE, _THREAD_LINE, _MATCH_LINE)
+    )
+
+
+def _closing_records(lines: list[str]) -> list[str]:
+    """The lines of a reply's closing block: the HANDLED, THREAD and MATCH lines that end
+    it, and those just above the outcome line it ends with or its last TASK line."""
+    end = len(lines)
+    while end > 0 and _is_trailer_line(lines[end - 1]):
+        end -= 1
+    closing = lines[end:]
+    anchor = None
+    if end > 0 and (
+        _OUTCOME_LINE.match(lines[end - 1]) or _NOT_CHECKED_LINE.match(lines[end - 1])
+    ):
+        anchor = end - 1
+    else:
+        # A TASK line's description follows it; a HANDLED line there is content.
+        for index in range(end - 1, -1, -1):
+            if _OUTCOME_LINE.match(lines[index]) or _NOT_CHECKED_LINE.match(lines[index]):
+                break
+            if _TASK_LINE.match(lines[index]):
+                anchor = index
+                break
+    if anchor is None:
+        return closing
+    start = anchor
+    while start > 0 and _is_trailer_line(lines[start - 1]):
+        start -= 1
+    return lines[start:anchor] + closing
+
+
 def parse_handled(text: str | None) -> list[str]:
-    """The item links a reply names on its HANDLED lines, in order, each once."""
+    """The item links a reply names on HANDLED lines in its closing block, in order, each
+    once. A HANDLED line within the answer, such as quoted item text, is content."""
     links: list[str] = []
-    for line in (text or "").splitlines():
+    for line in _closing_records((text or "").splitlines()):
         match = _HANDLED_LINE.match(line)
         link = item_link(match.group("text")) if match is not None else None
         if link is not None and link not in links:
