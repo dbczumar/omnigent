@@ -8,6 +8,7 @@ turn; what matters here is which session the watcher asks and what it says.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from dataclasses import replace
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from omnigent.db.db_models import current_workspace_id
@@ -88,6 +90,7 @@ from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.runner.session_message import execute_message_tool
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import (
     PENDING_INPUT_RESPONSE_ID,
@@ -1140,6 +1143,184 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     )
     listed = row()
     assert listed["hand_off"]["started"] is True and listed["stuck"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_quick_look_keeps_a_stalled_hand_off_on_the_quick_pass(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        factory = client._transport.app.state.factory
+        project_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        chat_id = _chat_headers(db_uri, project_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+        conversations = SqlAlchemyConversationStore(db_uri)
+        thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        ticket = tickets.create_ticket(
+            project_id,
+            title="Draft the release notes",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            requested_by=ALICE,
+            labels=[
+                {"key": TASK_LABEL_KEY, "value": ""},
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": WAITING_LABEL, "value": "on Builder, which does it"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        clock = [float(ticket.created_at)]
+        delivery = _RecordingDelivery()
+
+        async def resume_inputs(session_id: str) -> None:
+            pass
+
+        watch = FailureWatch(
+            factory, conversations, delivery, resume_inputs=resume_inputs, clock=lambda: clock[0]
+        )
+        key = (current_workspace_id(), project_id)
+        watch.note_hand_off(*key)
+        clock[0] = ticket.created_at + HAND_OFF_STALL_SECONDS + 1
+        await watch.check_hot_once()
+        assert len(delivery.sent) == 1
+        # One quick look fails on the task: the project must stay on the quick pass, or the
+        # second note waits for the regular pass.
+        clock[0] += 15
+        with patch(
+            "omnigent.omni_agents.failure_watch.hand_off_progress",
+            side_effect=RuntimeError("thread read failed"),
+        ):
+            await watch.check_hot_once()
+        assert key in watch._hot
+        clock[0] = ticket.created_at + 2 * HAND_OFF_STALL_SECONDS + 1
+        await watch.check_hot_once()
+        assert len(delivery.sent) == 2
+        flags = [
+            event.payload
+            for event in tickets.list_events(project_id, ticket.id, limit=100).items
+            if str(event.payload.get("text", "")).startswith("Flagged Stuck")
+        ]
+        # Each flag says which pass and replica wrote it, and why the project last left
+        # the quick pass, so a late note on a deployed app shows its cause.
+        assert [flag["watch"]["pass"] for flag in flags] == ["quick", "quick"]
+        assert flags[0]["watch"]["dropped"] is None
+        assert flags[1]["watch"]["dropped"].startswith("error RuntimeError at ")
+        assert flags[1]["watch"]["replica"]
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_hand_off_sent_again_gets_its_second_note_at_twice_the_window(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        factory = client._transport.app.state.factory
+        project_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        headers = _chat_headers(db_uri, project_id, ALICE)
+        chat_id = headers[ORCHESTRATION_SOURCE_HEADER]
+        conversations = SqlAlchemyConversationStore(db_uri)
+        # The receiving agent's thread sits on a host that's offline, so it never starts.
+        builder_id = _agent_project(db_uri, name="Builder", builtin=None)
+        thread_id = _chat_headers(db_uri, builder_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+        offline_host = uuid.uuid4().hex
+        hosts = HostStore(db_uri)
+        hosts.upsert_on_connect(offline_host, "laptop", ALICE)
+        hosts.set_offline(offline_host)
+        conversations.set_host_id(thread_id, offline_host, workspace="/work/builder")
+        thread = conversations.get_conversation(thread_id)
+        assert thread is not None
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        ticket = tickets.create_ticket(
+            project_id,
+            title="Draft the release notes",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            requested_by=ALICE,
+            labels=[
+                {"key": TASK_LABEL_KEY, "value": ""},
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": WAITING_LABEL, "value": "on Builder, which does it"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        clock = [float(ticket.created_at)]
+        delivery = _RecordingDelivery()
+
+        async def resume_inputs(session_id: str) -> None:
+            pass
+
+        watch = FailureWatch(
+            factory, conversations, delivery, resume_inputs=resume_inputs, clock=lambda: clock[0]
+        )
+        # Recording the hand-off puts its project on the quick pass.
+        watch.note_hand_off(current_workspace_id(), project_id)
+        notes: list[float] = []
+        resent = False
+        step = 0
+        while clock[0] < ticket.created_at + 2 * HAND_OFF_STALL_SECONDS + 15:
+            clock[0] += 15
+            step += 1
+            await watch.check_hot_once()
+            if step % 4 == 0:
+                await watch.check_once()
+            while len(notes) < len(delivery.sent):
+                notes.append(clock[0] - ticket.created_at)
+            if notes and not resent:
+                # Seconds after the first note, the chat sends it once more to the thread,
+                # through the same route its message tool calls.
+                clock[0] += 10
+                resent = True
+                async with httpx.AsyncClient(
+                    transport=client._transport,
+                    base_url=str(client.base_url),
+                    headers={
+                        key: value
+                        for key, value in headers.items()
+                        if key != ORCHESTRATION_SOURCE_HEADER
+                    },
+                ) as runner_client:
+                    sent = json.loads(
+                        await execute_message_tool(
+                            {
+                                "session_id": thread.id,
+                                "message": (
+                                    f"Please do T-{ticket.number}. Hand-off reference "
+                                    f"{project_id}:{ticket.id}."
+                                ),
+                            },
+                            runner_client,
+                            chat_id,
+                        )
+                    )
+                # The receiver's host is offline, so the send can't be confirmed, as deployed.
+                assert sent.get("delivery") in ("unconfirmed", "refused"), sent
+        assert [target for target, _ in delivery.sent] == [chat_id] * 2, notes
+        assert notes[0] <= HAND_OFF_STALL_SECONDS + 15
+        assert notes[1] <= 2 * HAND_OFF_STALL_SECONDS + 15, notes
+        assert delivery.sent[1][1].text.startswith(
+            "[System: Hand-off not started after 10 min]\nBuilder still "
+        )
+    finally:
+        for stop in unregister:
+            stop()
 
 
 @pytest.mark.asyncio

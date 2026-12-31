@@ -38,10 +38,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import logging
 import math
+import os
 import re
+import socket
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -190,6 +193,12 @@ _HOT_CHECK_SECONDS = 15
 HAND_OFF_RETRY_SECONDS = 20
 #: At most this many projects are watched closely at once; the regular pass covers the rest.
 _HOT_PROJECTS_MAX = 256
+#: Which pass is running, written on each hand-off flag so a late note shows its cause.
+_PASS: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "omni_failure_watch_pass", default="regular"
+)
+#: This server process, since each replica keeps its own quick-pass list.
+_REPLICA = f"{socket.gethostname()}:{os.getpid()}"
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
@@ -802,6 +811,8 @@ class FailureWatch:
         # Projects with a hand-off that hasn't started, until when to look at them closely.
         # The regular pass reaches a project only every few minutes once there are many.
         self._hot: dict[tuple[int, str], float] = {}
+        # Why a project last left the quick pass early, read back on its next hand-off flag.
+        self._hot_dropped: dict[tuple[int, str], str] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
 
@@ -810,8 +821,24 @@ class FailureWatch:
         key = (workspace, project_id)
         self._hot.pop(key, None)
         if len(self._hot) >= _HOT_PROJECTS_MAX:
-            self._hot.pop(next(iter(self._hot)))
+            evicted = next(iter(self._hot))
+            self._hot.pop(evicted)
+            self._note_dropped(evicted, "evicted")
         self._hot[key] = self._clock() + HAND_OFF_STALL_SECONDS + _CHECK_SECONDS
+
+    def _note_dropped(self, key: tuple[int, str], reason: str) -> None:
+        self._hot_dropped.pop(key, None)
+        if len(self._hot_dropped) >= _HOT_PROJECTS_MAX:
+            self._hot_dropped.pop(next(iter(self._hot_dropped)))
+        self._hot_dropped[key] = f"{reason} at {int(self._clock())}"
+
+    def _watch_trace(self, workspace: int, project_id: str) -> dict[str, Any]:
+        key = (workspace, project_id)
+        return {
+            "pass": _PASS.get(),
+            "replica": _REPLICA,
+            "dropped": self._hot_dropped.get(key),
+        }
 
     def start(self) -> None:
         async def run() -> None:
@@ -850,7 +877,14 @@ class FailureWatch:
                 self._hot.pop(key, None)
         if not self._hot:
             return
-        keys = list(self._hot)
+        token = _PASS.set("quick")
+        try:
+            await self._check_hot(dict(self._hot))
+        finally:
+            _PASS.reset(token)
+
+    async def _check_hot(self, deadlines: dict[tuple[int, str], float]) -> None:
+        keys = list(deadlines)
         owned = (
             set(await self._owned_projects([project_id for _, project_id in keys]))
             if self._owned_projects is not None
@@ -858,6 +892,7 @@ class FailureWatch:
         )
         for workspace, project_id in keys:
             if owned is not None and project_id not in owned:
+                self._note_dropped((workspace, project_id), "not owned here")
                 continue
             # Its hand-offs that still wait put it back.
             self._hot.pop((workspace, project_id), None)
@@ -872,7 +907,10 @@ class FailureWatch:
                     with scope:
                         if await asyncio.to_thread(self._factory.project_active, project):
                             await self._hand_offs(workspace, project)
-            except Exception:
+            except Exception as error:
+                # A failed look keeps it on the quick pass, or its next note waits minutes.
+                self._hot.setdefault((workspace, project_id), deadlines[(workspace, project_id)])
+                self._note_dropped((workspace, project_id), f"error {type(error).__name__}")
                 _logger.warning("Failure watch skipped a project's hand-offs", exc_info=True)
 
     async def check_once(self) -> None:
@@ -1181,7 +1219,13 @@ class FailureWatch:
                         await self._own_work(
                             workspace, project, ticket, open_stages, initial, budget
                         )
-                except Exception:
+                except Exception as error:
+                    if label_value(ticket, HANDED_OFF_LABEL) is not None:
+                        # Looked at again soon, not only by the next regular pass.
+                        self.note_hand_off(workspace, project.id)
+                        self._note_dropped(
+                            (workspace, project.id), f"error {type(error).__name__}"
+                        )
                     _logger.warning("Failure watch skipped a hand-off", exc_info=True)
             after = page.next_cursor
             if after is None:
@@ -1985,6 +2029,7 @@ class FailureWatch:
         *replaces* is ours too, and gives way to *reason*.
         """
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        trace = self._watch_trace(workspace, project.id)
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
             # Under the ticket's lock, so concurrent passes write it once.
@@ -2013,6 +2058,8 @@ class FailureWatch:
                     "text": f"Flagged Stuck: {reason}.",
                     "system_actor": SYSTEM_ACTOR_NAME,
                     MARKER_KEY: {"kind": marker[1]},
+                    # Readable on the task's activity: which pass and replica wrote the flag.
+                    "watch": trace,
                 },
             )
 
