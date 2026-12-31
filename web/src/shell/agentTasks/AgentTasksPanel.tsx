@@ -37,11 +37,13 @@ import {
 } from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
-  hideTaskDetail,
+  backFromTaskDetail,
   hostTaskDetailInPanel,
   openTask as focusTask,
+  openTaskFromTask,
   showTaskDetail,
   useFocusedTask,
+  useTaskBackTarget,
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { TaskDetail } from "./TaskDetail";
@@ -133,6 +135,7 @@ export function AgentTasksPanel({
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  const backTarget = useTaskBackTarget(conversationId);
   // The panel shows the detail itself while it is on screen, so the chat's tray dialog stands down.
   useEffect(
     () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
@@ -156,8 +159,9 @@ export function AgentTasksPanel({
           key={`${focused.projectId}:${focused.ticketId}`}
           projectId={focused.projectId}
           ticketId={focused.ticketId}
-          onBack={() => hideTaskDetail(conversationId)}
-          onOpenTask={(task) => focusTask(conversationId, task)}
+          onBack={() => backFromTaskDetail(conversationId)}
+          backLabel={backTarget?.title}
+          onOpenTask={(task) => openTaskFromTask(conversationId, task)}
         />
       </div>
     );
