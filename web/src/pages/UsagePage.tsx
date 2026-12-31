@@ -1,6 +1,6 @@
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { useMemo, useState } from "react";
-import { CalendarIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
+import { CalendarIcon, ChartNoAxesColumnIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { PAGE_COLUMN_MAX_WIDTH, PAGE_COLUMN_PADDING, PageHeader } from "@/components/PageHeader";
 import { type FilterTabOption, FilterTabs } from "@/components/FilterTabs";
@@ -12,6 +12,8 @@ import { useUsageReport } from "@/hooks/useUsageReport";
 import { formatSessionCostUsd } from "@/lib/formatCost";
 import type { DailyCost, SessionUsage } from "@/lib/usageApi";
 
+const USAGE_EMPTY_TEXT = "No usage in this date range";
+
 type RangeKey = "7d" | "30d" | "90d" | "all" | "custom";
 
 // One short label set so all five fit one row at 390px, on a phone and on desktop alike.
@@ -22,6 +24,10 @@ const RANGE_PRESETS: FilterTabOption<RangeKey>[] = [
   { value: "all", label: "All" },
   { value: "custom", label: "Custom" },
 ];
+
+// A phone gets a 44px touch target at 16px, the size at which iOS doesn't zoom into the field.
+const DATE_INPUT_CLASS =
+  "rounded-md border border-border bg-background px-2 py-1 text-sm max-md:min-h-11 max-md:text-base";
 
 function daysAgoIso(days: number): string {
   const d = new Date();
@@ -103,6 +109,9 @@ export function UsagePage() {
     return filteredSessions.reduce((sum, s) => sum + s.costUsd, 0);
   }, [filteredCosts, filteredSessions]);
 
+  // Nothing to chart: one short line in place of the cards, charts and table.
+  const hasUsage = filteredSessions.length > 0 || filteredCosts.some((d) => d.costUsd > 0);
+
   return (
     <PageScroll
       maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
@@ -135,7 +144,7 @@ export function UsagePage() {
               setCustomStart(v);
               if (v > customEnd) setCustomEnd(v);
             }}
-            className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+            className={DATE_INPUT_CLASS}
           />
           <span className="text-muted-foreground">to</span>
           <input
@@ -148,7 +157,7 @@ export function UsagePage() {
               setCustomEnd(v);
               if (v < customStart) setCustomStart(v);
             }}
-            className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+            className={DATE_INPUT_CLASS}
           />
         </div>
       )}
@@ -176,7 +185,17 @@ export function UsagePage() {
         </div>
       )}
 
-      {data && (
+      {data && !hasUsage && (
+        <div
+          data-testid="usage-empty"
+          className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card px-4 py-6 text-sm text-muted-foreground"
+        >
+          <ChartNoAxesColumnIcon className="h-4 w-4 shrink-0" aria-hidden />
+          <p>{USAGE_EMPTY_TEXT}</p>
+        </div>
+      )}
+
+      {data && hasUsage && (
         <div className="flex flex-col gap-8">
           <div className="rounded-lg border border-border bg-card p-4">
             <p className="text-xs text-muted-foreground">Total cost</p>
