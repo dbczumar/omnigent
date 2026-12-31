@@ -1098,6 +1098,11 @@ describe("SettingsPage", () => {
     expect(row).toHaveClass("max-md:hidden");
     expect(row).not.toHaveClass("hidden");
     expect(row).not.toHaveClass("md:hidden");
+    // The divider below it only shows when the row does.
+    const divider = screen.getByTestId("always-steer-toggle").closest("[data-settings-item]")
+      ?.parentElement;
+    expect(divider).toHaveClass("md:mt-4", "md:border-t", "md:pt-4");
+    expect(divider).not.toHaveClass("border-t");
     expect(toggle).toBeChecked();
     expect(setItem).not.toHaveBeenCalledWith(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, expect.anything());
     expect(removeItem).not.toHaveBeenCalledWith(COMPOSER_SEND_SHORTCUT_STORAGE_KEY);

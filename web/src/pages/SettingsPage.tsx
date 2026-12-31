@@ -2622,7 +2622,8 @@ function GeneralSection() {
       <div className="flex flex-col gap-6">
         <SettingsGroup title="Composer" testId="settings-group-composer">
           <ComposerSendShortcutControl />
-          <div className="mt-4 border-t border-border pt-4">
+          {/* Phones hide the shortcut row above, so this divider is desktop-only too. */}
+          <div className="border-border md:mt-4 md:border-t md:pt-4">
             <AlwaysSteerControl />
           </div>
         </SettingsGroup>
