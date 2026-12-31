@@ -116,9 +116,10 @@ def test_a_matching_email_starts_one_run_as_the_agent(
         assert len(runs) == 2, runs
         by_outcome = {run["agent_outcome"]: run for run in runs}
         check = by_outcome["Found 1 item; it runs on its own."]
-        handled = by_outcome["Drafted a reply about the overdue invoice. No task"]
-        assert handled["id"] != check["id"]
-        assert handled["agent_ticket"] is None, handled
+        # The item was finished in one line, so it leaves its own task, already Done.
+        (handled,) = [run for run in runs if run["id"] != check["id"]]
+        assert handled["agent_outcome"].startswith("Made a task: "), handled
+        assert handled["agent_ticket"] is not None, handled
 
         # The check ran as the agent with the Gmail search, and the email's run was told to
         # handle only that email, named by its ID and subject.

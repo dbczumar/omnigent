@@ -655,10 +655,15 @@ def item_link(item: str | None) -> str | None:
     return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
 
 
+def item_words(item: str | None) -> str:
+    """The item's words without the links it names, trimmed of the punctuation they leave."""
+    words = " ".join(_ITEM_LINK.sub(" ", item or "").split())
+    return words.strip(" -–—:|()[]<>*`'\".,").strip()
+
+
 def item_title(item: str | None) -> str | None:
     """The item's own title: its words without the link, or the link when it has no words."""
-    words = " ".join(_ITEM_LINK.sub(" ", item or "").split())
-    words = words.strip(" -–—:|()[]<>*`'\".,").strip()
+    words = item_words(item)
     if words:
         return words[:_TITLE_MAX_CHARS]
     return item_link(item)
@@ -977,7 +982,7 @@ def _file_task(
         labels.append({"key": SOURCE_LINK_TICKET_LABEL_KEY, "value": link})
     when = (run.fired_at or run.scheduled_at) if run is not None else None
     # The item's words, without the link it opens with, which the source keeps on its own.
-    quote = (item or "").replace(link, " ").strip(" -–—:|") if link else item
+    quote = item_words(item) if link else item
     labels.extend(
         automation_source(task, when=when or int(time.time()), url=link, quote=quote).labels()
     )
@@ -1415,8 +1420,9 @@ def _find_open_task(
     *,
     include_closed: bool = False,
 ) -> Ticket | None:
-    """The open task a repeat of *thread*, or of a threadless *title*, adds to; a failed
-    read files a new one instead."""
+    """The open task a repeat of *thread*, or of a threadless *title*, adds to. A failed
+    read files a new one instead, except for an item (*include_closed*), which has one task
+    and so is recorded again later rather than filed twice."""
     if factory is None or (thread is None and title is None):
         return None
     try:
@@ -1424,6 +1430,8 @@ def _find_open_task(
             factory, project, task, thread, title=title, include_closed=include_closed
         )
     except Exception:
+        if include_closed:
+            raise
         _logger.warning(
             "omni agent: couldn't look for task %s's open task", task.id, exc_info=True
         )
