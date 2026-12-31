@@ -147,8 +147,13 @@ vi.mock("@/pages/settings/HarnessFixDialog", () => ({
 import { ComposerAddMenu } from "@/components/composer/ComposerAddMenu";
 import { SHELL_MENTION_REFUSAL } from "@/components/composer/composerHighlight";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
-import type { ServerInfo } from "@/lib/capabilities";
-import { SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
+import {
+  getCachedServerInfo,
+  resolveServerInfo,
+  SERVER_INFO_READ_TIMEOUT_MS,
+  type ServerInfo,
+} from "@/lib/capabilities";
+import { followServerInfo, SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
 import { authenticatedFetch, getCurrentUserId, resolveIdentity } from "@/lib/identity";
 import { sandboxSessionCatalogKey, writeModelCatalogCache } from "@/lib/modelCatalogCache";
 import { BACKGROUND_SESSION_TITLES_STORAGE_KEY } from "@/lib/backgroundSessionTitlesPreferences";
@@ -1202,6 +1207,20 @@ describe("describeCreateError", () => {
   it("uses FastAPI's detail string", async () => {
     const res = fakeResponse(400, async () => ({ detail: "host is offline" }));
     expect(await describeCreateError(res)).toBe("host is offline");
+  });
+
+  it("never shows a routing refusal's header detail", async () => {
+    const res = fakeResponse(400, async () => ({
+      error: {
+        code: "wrong_replica",
+        message:
+          "host 'laptop' is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: h1",
+        slice_key: "h1",
+      },
+    }));
+    expect(await describeCreateError(res)).toBe(
+      "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.",
+    );
   });
 
   it("uses a top-level message string", async () => {
@@ -2317,6 +2336,66 @@ describe("NewChatLandingScreen initial picker loading", () => {
       expect(text).toContain("Fable 5.1");
       expect(text).toContain("Max");
     }
+  });
+
+  it("readies the composer by itself once a hung server-info read is retried", async () => {
+    // The boot read hangs, as one sent to a pod that rolled away mid-request; the next answers.
+    let infoReads = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/v1/info")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) } as Response);
+      }
+      infoReads += 1;
+      if (infoReads === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => landingInfo({}),
+      } as Response);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      random.mockRestore();
+      vi.unstubAllGlobals();
+    });
+    localStorage.setItem(
+      HARNESS_OPTIONS_KEY,
+      JSON.stringify({ "claude-native": { model: "fable", effort: "max" } }),
+    );
+    mockModelQueries(() => preferredModels);
+    expect(getCachedServerInfo()).toBeNull();
+    // What the page shows once the boot read outlasts its grace period; then it
+    // follows the read the way the app root does.
+    const view = renderLanding(SERVER_INFO_OFFLINE_FALLBACK);
+    const stopFollowing = followServerInfo(resolveServerInfo(), (info) => view.rerenderWith(info));
+    onTestFinished(stopFollowing);
+    editDraft("Start once the configuration loads");
+    expectLoading();
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice.textContent).not.toMatch(/reload/i);
+
+    // The hung read is given up on and retried after the first backoff step.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SERVER_INFO_READ_TIMEOUT_MS - SLOW_START_REASON_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(infoReads).toBe(2);
+    expect(expectReadyPicker()).toHaveTextContent("Fable 5.1");
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled();
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).toBeNull();
   });
 
   it("keeps ready cached selections visible during background refetches", () => {
@@ -6674,9 +6753,10 @@ describe("NewChatLandingScreen", () => {
       vi.advanceTimersByTime(SLOW_START_REASON_MS);
     });
 
-    expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(
-      "Loading session configuration. This is taking longer than usual; reload the page if Start stays off.",
-    );
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    // The page keeps trying by itself, so the note never sends anyone to reload.
+    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice.textContent).not.toMatch(/reload/i);
   });
 
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {

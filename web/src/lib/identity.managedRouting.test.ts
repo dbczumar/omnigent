@@ -17,6 +17,21 @@ function wrongReplica(sliceKey?: string | null): Response {
   return Response.json({ error }, { status: 400 });
 }
 
+function replaySafeWrongReplica(sliceKey: string | null): Response {
+  return Response.json(
+    { error: { code: "wrong_replica", slice_key: sliceKey, replay_safe: true } },
+    { status: 400 },
+  );
+}
+
+function createInit(): RequestInit {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_id: "a1", host_id: "host-1", workspace: "/w" }),
+  };
+}
+
 function requestHeaders(index: number): Headers {
   return new Headers((fetchMock.mock.calls[index][1] as RequestInit).headers);
 }
@@ -753,6 +768,39 @@ describe("a host tunnel moving between replicas", () => {
       .mockResolvedValueOnce(wrongReplica(null))
       .mockResolvedValueOnce(wrongReplica("host-1"));
     const { sent } = await send(undefined, { method: "GET" });
+
+    expect((await sent).status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("resends a create that each refusal certifies wrote nothing", async () => {
+    fetchMock
+      .mockResolvedValueOnce(replaySafeWrongReplica(null))
+      .mockResolvedValueOnce(replaySafeWrongReplica("host-1"))
+      .mockResolvedValueOnce(Response.json({ id: "s1" }));
+    const { authenticatedFetch } = await setup();
+    vi.useFakeTimers();
+    const sent = authenticatedFetch("/v1/sessions", createInit());
+
+    await vi.advanceTimersByTimeAsync(500);
+    const response = await sent;
+
+    expect(response.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(requestHeaders(0).get(SLICE_KEY)).toBe("host-1");
+    expect(requestHeaders(1).has(SLICE_KEY)).toBe(false);
+    expect(requestHeaders(2).get(SLICE_KEY)).toBe("host-1");
+  });
+
+  it("leaves a create to the single keyless resend when its refusal may follow a write", async () => {
+    fetchMock
+      .mockResolvedValueOnce(wrongReplica(null))
+      .mockResolvedValueOnce(wrongReplica("host-1"));
+    const { authenticatedFetch } = await setup();
+    vi.useFakeTimers();
+    const sent = authenticatedFetch("/v1/sessions", createInit());
+
+    await vi.advanceTimersByTimeAsync(5_000);
 
     expect((await sent).status).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(2);
