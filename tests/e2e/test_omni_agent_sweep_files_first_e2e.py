@@ -169,7 +169,8 @@ def _sweep_run(http_client: httpx.Client, sweep_id: str) -> dict[str, Any]:
 def _assert_three_linked_tasks(http_client: httpx.Client, agent_id: str) -> None:
     board = _board(http_client, agent_id)
     assert sorted(ticket["title"] for ticket in board) == sorted(
-        ["review requested: Fix the retry", "review requested: Add metrics", _INVITE]
+        # No such pull requests on GitHub, so each is named by its words as a sentence.
+        ["Review requested: Fix the retry", "Review requested: Add metrics", _INVITE]
     ), board
     assert not any("http" in ticket["title"] for ticket in board), board
     links = {

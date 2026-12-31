@@ -816,3 +816,119 @@ async def test_unreadable_pr_files_say_why_and_only_inaccessible_is_cached() -> 
         URL, scope="user:c", fetch=slow, deadline_s=0.01
     )
     assert late == {"url": URL, "availability": "unavailable", "reason": "timeout"}
+
+
+async def test_a_pr_title_is_read_from_its_pull_request() -> None:
+    calls, fetch = _reader({PR_PATH: _pr(title="  Use only a leading\nquoted title  ")})
+    assert await github_pr_status.pull_request_title(URL, fetch) == (
+        "Use only a leading quoted title"
+    )
+    assert calls == [PR_PATH]
+    # Not a pull request, unreadable, or untitled: no title.
+    assert await github_pr_status.pull_request_title("https://example.com/x", fetch) is None
+    assert calls == [PR_PATH]
+    _, unreadable = _reader({})
+    assert await github_pr_status.pull_request_title(URL, unreadable) is None
+    _, untitled = _reader({PR_PATH: _pr(title="   ")})
+    assert await github_pr_status.pull_request_title(URL, untitled) is None
+
+
+async def test_pr_titles_read_are_cached_and_the_unread_left_out() -> None:
+    other = "https://github.com/example/repo/pull/8"
+    calls, fetch = _reader({PR_PATH: _pr(title="Fix the retry")})
+    clock = [100.0]
+    urls = [URL, other, "https://example.com/x"]
+    titles = await github_pr_status.pull_request_titles(
+        urls, scope=PUBLIC, fetch=fetch, now=lambda: clock[0]
+    )
+    assert titles == {URL: "Fix the retry"}
+    assert sorted(calls) == [PR_PATH, "repos/example/repo/pulls/8"]
+    # The title read is reused; the one that failed is read again.
+    calls.clear()
+    again = await github_pr_status.pull_request_titles(
+        urls, scope=PUBLIC, fetch=fetch, now=lambda: clock[0]
+    )
+    assert again == titles and calls == ["repos/example/repo/pulls/8"]
+    clock[0] += github_pr_status.TITLE_CACHE_TTL_S + 1
+    calls.clear()
+    await github_pr_status.pull_request_titles(
+        [URL], scope=PUBLIC, fetch=fetch, now=lambda: clock[0]
+    )
+    assert calls == [PR_PATH]
+
+
+async def test_pr_titles_still_unread_at_the_deadline_are_left_out() -> None:
+    async def slow(path: str) -> Any:
+        await asyncio.sleep(10)
+        return _pr(title="Too late")
+
+    titles = await github_pr_status.pull_request_titles(
+        [URL], scope=PUBLIC, fetch=slow, deadline_s=0.01
+    )
+    assert titles == {}
+
+
+async def test_reading_pr_titles_on_a_worker_thread_falls_back_to_none_on_any_failure(
+    pull_request_title_reads: None,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/example/repo/pulls/7":
+            return httpx.Response(200, json=_pr(title="Fix the retry"))
+        if request.url.path == "/repos/example/repo/pulls/8":
+            return httpx.Response(404, json={"message": "Not Found"})
+        raise httpx.ConnectError("no network")
+
+    no_github = SimpleNamespace(github_store=None)
+    urls = [
+        URL,
+        f"{URL}/files",
+        f"{URL}#issuecomment-1",
+        "https://github.com/example/repo/pull/8",
+        "https://github.com/example/repo/pull/9",
+        "https://github.com/example/repo/issues/7",
+    ]
+    titles = await asyncio.to_thread(
+        github_pr_status.read_pull_request_titles,
+        no_github,
+        urls,
+        "alice",
+        transport=httpx.MockTransport(handler),
+    )
+    # A pull request's tabs read as the pull request, keyed as the item linked them.
+    assert titles == {
+        URL: "Fix the retry",
+        f"{URL}/files": "Fix the retry",
+        f"{URL}#issuecomment-1": "Fix the retry",
+    }
+
+    class BrokenStore:
+        def get(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("the connections database is down")
+
+    github_pr_status.clear_cache()
+    broken = SimpleNamespace(github_store=BrokenStore())
+    assert (
+        await asyncio.to_thread(
+            github_pr_status.read_pull_request_titles,
+            broken,
+            [URL],
+            "alice",
+            transport=httpx.MockTransport(handler),
+        )
+        == {}
+    )
+
+
+async def test_reading_pr_titles_on_an_event_loop_reads_nothing(
+    pull_request_title_reads: None,
+) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json=_pr(title="Fix the retry"))
+
+    titles = github_pr_status.read_pull_request_titles(
+        SimpleNamespace(github_store=None), [URL], None, transport=httpx.MockTransport(handler)
+    )
+    assert titles == {} and calls == []
