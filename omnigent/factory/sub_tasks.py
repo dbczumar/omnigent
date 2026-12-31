@@ -49,6 +49,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_projects import linked_task
 from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
@@ -78,6 +79,8 @@ class SubTask:
         task's project or one of the agents that project created.
     :param hidden: Whether the reader can't see it: it's on another agent's board they
         can't read, so only its status shows.
+    :param realized: Whether it's on the project the task scaled up into, which the same
+        person owns; a step moved there keeps its title.
     """
 
     ref: TicketRef
@@ -88,6 +91,13 @@ class SubTask:
     editable: bool
     project: Project | None = None
     hidden: bool = False
+    realized: bool = False
+
+    @property
+    def named(self) -> bool:
+        """Whether its title may be shown: on the task's own boards or the project it
+        realized, never another agent's board."""
+        return self.editable or self.realized
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -227,6 +237,7 @@ def read_sub_tasks(
                 continue
             ticket, stages, project, ask = entry
             internal = _internal(task_project, project)
+            realized = linked_task(project) == (task_project.id, task_id)
             rows.append(
                 SubTask(
                     ref,
@@ -237,6 +248,7 @@ def read_sub_tasks(
                     internal,
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
+                    realized=realized,
                 )
             )
         sub_tasks[task_id] = rows
@@ -308,7 +320,7 @@ def _title(sub_task: SubTask) -> str:
     assert sub_task.ticket is not None
     # Everyone reading the task reads its brief; another agent's ticket isn't theirs
     # to name.
-    if not sub_task.editable:
+    if not sub_task.named:
         return "a sub-task on another board"
     return f"“{sub_task.ticket.title}”"
 

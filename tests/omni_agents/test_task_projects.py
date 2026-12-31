@@ -133,3 +133,14 @@ def test_a_scaled_up_task_hands_its_lead_the_ask_and_later_asks() -> None:
     assert_lives_in(
         f"tool:{SCALE_UP_TOOL_NAME}", "how a later ask about the task reaches the lead"
     )
+
+
+def test_a_moved_copy_points_back_without_the_originals_comments() -> None:
+    """The copy's description is its own text and a pointer; the comments stay on the original."""
+    from omnigent.omni_agents.task_projects import _history
+
+    board = SimpleNamespace(name="Ann")
+    own = SimpleNamespace(number=12, description="Draft the plan.")
+    assert _history(board, own) == "Draft the plan.\n\nMoved from Ann's board, where it was T-12."
+    bare = SimpleNamespace(number=13, description="")
+    assert _history(board, bare) == "Moved from Ann's board, where it was T-13."

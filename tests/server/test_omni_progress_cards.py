@@ -956,3 +956,22 @@ async def test_an_execution_event_that_clears_a_question_is_heard() -> None:
     briefs._heard(change("merged", {"text": "Merged.", "cleared_by": "merge"}))
     await asyncio.sleep(0)
     assert scheduled == ["merged"]
+
+
+def test_a_moved_step_shows_its_title_and_another_agents_step_does_not() -> None:
+    """A step moved to the project the task scaled up into keeps its title on the card;
+    a step on another agent's board stays a placeholder."""
+    from types import SimpleNamespace
+
+    from omnigent.factory.sub_tasks import SubTask, _title
+    from omnigent.factory.ticket_store import TicketRef
+    from omnigent.omni_agents.progress_cards import sub_task_title
+
+    ticket = SimpleNamespace(title="Draft the plan")
+    ref = TicketRef("p1", "t1")
+    moved = SubTask(ref, ticket, None, False, None, editable=False, realized=True)
+    other = SubTask(ref, ticket, None, False, None, editable=False, hidden=True)
+    assert sub_task_title(moved) == "Draft the plan"
+    assert _title(moved) == "“Draft the plan”"
+    assert sub_task_title(other) == "A sub-task on another board"
+    assert _title(other) == "a sub-task on another board"
