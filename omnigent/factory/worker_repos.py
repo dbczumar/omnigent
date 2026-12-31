@@ -1,10 +1,16 @@
 """The repo a ticket's worker on an agent's board works in, cloned once per host.
 
-An agent's own folder is a plain folder, so a worker started there can't commit. A
-worker instead gets a fresh worktree of a repo: the one its task names, else the
-agent's default repo (the project's saved ``repository``). The host keeps one clone of
-each repo, made the first time a worker needs it, and every later worker branches
-from that clone. With no repo named anywhere, the worker asks on its task for one.
+A worker gets a fresh worktree of a repo when one is named: the one its task names, else
+the agent's default repo (the project's saved ``repository``). The host keeps one clone
+of each repo, made the first time a worker needs it, and every later worker branches
+from that clone. With no repo named anywhere, the worker starts in the agent's own
+folder with no question: much work needs no repo, and a new one is made there. A worker
+that finds it needs an existing repo's code picks one with :func:`repository_candidates`
+and attaches it with :func:`attach_repository`, asking only when it still can't tell.
+
+A task only asks before its worker starts when the repo it names won't do. Any answer
+to that ask starts the worker: a repo link, a folder inside the agent's own folder, or
+none, from a person or an agent alike.
 """
 
 from __future__ import annotations
@@ -113,14 +119,14 @@ def _label(labels: Iterable[Mapping[str, Any]]) -> str | None:
     return None
 
 
-def _from_person(event: TicketEvent) -> bool:
-    actor = event.actor
-    return (
-        actor.user_id is not None
-        and actor.session_id is None
-        and actor.agent_id is None
-        and not event.payload.get("system_actor")
-    )
+def _answers(event: TicketEvent) -> bool:
+    """Whether *event*, a comment, can answer the repo ask: anyone's but the server's own.
+
+    A board's Lead or another agent clears an ask as a person does, so its reply counts.
+    """
+    from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
+
+    return event.actor.agent_id != WORKER_REPO_AGENT_ID and not event.payload.get("system_actor")
 
 
 def repository_asked_at(asks: Sequence[TicketEvent]) -> int | None:
@@ -138,11 +144,47 @@ def repository_asked_at(asks: Sequence[TicketEvent]) -> int | None:
 
 
 def replied_since(comments: Sequence[TicketEvent], asked_at: int | None) -> bool:
-    """Whether a person commented on the task after the ask at *asked_at*, or it was never
+    """Whether someone answered on the task after the ask at *asked_at*, or it was never
     asked, so asking (again) is due."""
     return asked_at is None or any(
-        _from_person(event) and event.position > asked_at for event in comments
+        _answers(event) and event.position > asked_at for event in comments
     )
+
+
+def repository_ask_answered(
+    labels: Iterable[Mapping[str, Any]], comments: Sequence[TicketEvent], asked_at: int | None
+) -> bool:
+    """Whether the repo ask at *asked_at* was answered: by a reply after it, or by being
+    cleared, as a Lead clears an ask with a note. Never, when it wasn't asked."""
+    return asked_at is not None and (
+        replied_since(comments, asked_at) or not waits_for_repository(labels)
+    )
+
+
+def _local_path_candidates(text: str) -> list[str]:
+    """The words of *text* shaped like a local folder: ``/abs``, ``~/home``, ``./rel``."""
+    found = []
+    for word in text.split():
+        word = word.strip(_TRAILING).lstrip("(<[`'\"")
+        if word.startswith(("/", "~/", "./", "../")) and not word.startswith("//"):
+            found.append(word)
+    return found
+
+
+def replied_folder(comments: Sequence[TicketEvent], asked_at: int | None) -> str | None:
+    """The local folder the newest answer to the repo ask at *asked_at* names, if any.
+
+    Checked against the agent's own folder only on the host, by
+    :func:`resolve_local_folder`.
+    """
+    if asked_at is None:
+        return None
+    for event in comments:
+        if event.position <= asked_at or not _answers(event):
+            continue
+        for word in _local_path_candidates(str(event.payload.get("text") or "")):
+            return word
+    return None
 
 
 def task_repository(
@@ -150,8 +192,8 @@ def task_repository(
 ) -> tuple[RepoWorkspace | None, str | None]:
     """The repo *ticket* names, and why a named one can't be used.
 
-    Its ``repository`` label first; else a repo link in a person's reply to the ask at
-    *asked_at*, newest first; else the one repo link its description names.
+    Its ``repository`` label first; else a repo link in a reply to the ask at *asked_at*,
+    newest first; else the one repo link its description names.
     *comments* are newest first. A label that can't be used gives way to the others, so
     a reply to the ask it raised is what's used; why it can't is returned only when
     nothing else names one.
@@ -164,7 +206,7 @@ def task_repository(
         unusable = f"its repository label: {reason}"
     if asked_at is not None:
         for event in comments:
-            if event.position <= asked_at or not _from_person(event):
+            if event.position <= asked_at or not _answers(event):
                 continue
             for word in _clone_url_candidates(str(event.payload.get("text") or "")):
                 if (repo := _parse(word)[0]) is not None:
@@ -413,6 +455,218 @@ def clear_repository_ask(factory: FactoryRuntime, project: Project, ticket_id: s
         )
     except Exception:
         _logger.warning("Couldn't close ticket %s's repo question", ticket_id, exc_info=True)
+        return
+    if written is not None and written[1]:
+        factory.ticket_events_written(written[0], written[1])
+
+
+def _inside(path: str, root: str) -> bool:
+    root = root.rstrip("/") or "/"
+    return path == root or path.startswith(root if root == "/" else f"{root}/")
+
+
+async def resolve_local_folder(*, host_registry: Any, host_conn: Any, root: str, path: str) -> str:
+    """The absolute path on the host of *path*, a folder inside *root*, the agent's own
+    folder, made there when it's missing.
+
+    *path* is relative to *root*, or absolute, or under ``~``. It must stay inside *root*
+    as the host resolves it, so no ``..`` and no symlink out of it.
+
+    :raises ValueError: When it won't do, with why in plain words.
+    """
+    import posixpath
+
+    from fastapi import HTTPException
+
+    from omnigent.server.routes.hosts import _proxy_create_dir
+
+    if not path or any(ch.isspace() or not ch.isprintable() for ch in path):
+        raise ValueError("it has spaces or control characters")
+    if ".." in path.split("/"):
+        raise ValueError("it uses .., which may leave the agent's folder")
+    if path.startswith("~") and not (path == "~" or path.startswith("~/")):
+        raise ValueError("it names another account's home")
+    if path.startswith(("/", "~")):
+        target = path
+    else:
+        target = posixpath.join(root, path.removeprefix("./"))
+    target = target.rstrip("/") or "/"
+    root_stat = await _local_stat(host_registry, host_conn, root)
+    home = root_stat.get("canonical_path")
+    if root_stat.get("type") != "directory" or not isinstance(home, str):
+        raise ValueError(f"the agent's folder {root} isn't a folder on the host")
+    probe, missing = target, []
+    while True:
+        stat = await _local_stat(host_registry, host_conn, probe)
+        if stat.get("exists"):
+            break
+        parent = posixpath.dirname(probe)
+        if parent in (probe, ""):
+            raise ValueError("none of it exists on the host")
+        missing.insert(0, posixpath.basename(probe))
+        probe = parent
+    canonical = stat.get("canonical_path")
+    if stat.get("type") != "directory" or not isinstance(canonical, str):
+        raise ValueError("it isn't a folder")
+    if not _inside(canonical, home):
+        raise ValueError("it isn't inside the agent's own folder")
+    if not missing:
+        return canonical
+    made = posixpath.join(canonical, *missing)
+    try:
+        await _proxy_create_dir(host_registry=host_registry, host_conn=host_conn, path=made)
+    except HTTPException as exc:
+        raise ValueError(f"couldn't make it: {exc.detail}") from exc
+    stat = await _local_stat(host_registry, host_conn, made)
+    canonical = stat.get("canonical_path")
+    if stat.get("type") != "directory" or not isinstance(canonical, str):
+        raise ValueError("couldn't make it")
+    if not _inside(canonical, home):
+        raise ValueError("it isn't inside the agent's own folder")
+    return canonical
+
+
+async def _local_stat(host_registry: Any, host_conn: Any, path: str) -> dict[str, Any]:
+    from omnigent.server.routes._workspace_validation import (
+        WorkspaceValidationError,
+        _ask_host_stat,
+    )
+
+    try:
+        return await _ask_host_stat(host_registry=host_registry, host_conn=host_conn, path=path)
+    except WorkspaceValidationError as exc:
+        raise ValueError(f"couldn't check it on the host: {exc}") from exc
+
+
+#: Most recent tickets read for the repos earlier work used.
+_PAST_TICKETS_READ = 100
+#: Most repos offered to a worker picking one.
+_CANDIDATES_MAX = 10
+
+
+def _spec(repo: RepoWorkspace) -> str:
+    return f"{repo.url}#{repo.branch}" if repo.branch else repo.url
+
+
+def repository_candidates(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> list[dict[str, Any]]:
+    """The repos a worker on *ticket* may mean, most likely first: the task's own, the
+    agent's default, links in the agent's instructions, then earlier tasks' repos."""
+    from omnigent.planes.project_records import factory_settings
+
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(repo: RepoWorkspace | None, source: str) -> None:
+        if repo is not None and repo.url not in found and len(found) < _CANDIDATES_MAX:
+            found[repo.url] = {"repository": _spec(repo), "from": source}
+
+    add(task_repository(ticket, [])[0], "this task")
+    add(agent_repository(project), "the agent's default repo")
+    mandate = factory_settings(project.config).get("mandate")
+    for word in _clone_url_candidates(mandate if isinstance(mandate, str) else ""):
+        add(_parse(word)[0], "the agent's instructions")
+    try:
+        earlier = factory.tickets.list_tickets(project.id, limit=_PAST_TICKETS_READ).items
+    except Exception:
+        _logger.warning("Couldn't read %s's earlier tickets", project.id, exc_info=True)
+        earlier = []
+    for past in earlier:
+        if past.id != ticket.id and (labeled := _label(past.labels)) is not None:
+            add(_parse(labeled)[0], f"T-{past.number}")
+    return list(found.values())
+
+
+async def cloned_on_host(host_registry: Any, host_conn: Any, spec: str) -> bool | None:
+    """Whether the host already keeps a clone of the repo *spec* names; ``None`` when
+    that can't be told."""
+    repo = _parse(spec)[0]
+    if repo is None:
+        return None
+    try:
+        stat = await _local_stat(host_registry, host_conn, cache_folder(repo))
+    except ValueError:
+        return None
+    return bool(stat.get("exists"))
+
+
+async def attach_repository(
+    *,
+    host_registry: Any,
+    host_conn: Any,
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    spec: str,
+    root: str,
+) -> dict[str, Any]:
+    """Give *ticket*'s running worker the repo *spec* names, mid-task.
+
+    A repo link gets a fresh worktree of the host's clone on a branch of its own, and
+    becomes the task's ``repository``, so later work finds it. A folder inside *root*, the
+    worker's own folder, is made if it's missing, for a new repo, with no clone.
+
+    :raises ValueError: When *spec* won't do, with why in plain words.
+    """
+    from omnigent.factory.ticket_workers import ticket_branch_name
+    from omnigent.server.routes._host_worktree import (
+        WorktreeHostUnavailableError,
+        WorktreeProxyError,
+        create_worktree_on_host,
+    )
+
+    spec = spec.strip()
+    if not _clone_url_candidates(spec):
+        folder = await resolve_local_folder(
+            host_registry=host_registry, host_conn=host_conn, root=root, path=spec
+        )
+        clear_repository_ask(factory, project, ticket.id)
+        return {"path": folder, "branch": None, "repository": None}
+    repo, reason = _parse(spec)
+    if repo is None:
+        raise ValueError(f"won't use that repo: {reason}")
+    clone, current = await cached_clone(
+        host_registry=host_registry, host_conn=host_conn, repo=repo
+    )
+    try:
+        made = await create_worktree_on_host(
+            host_registry=host_registry,
+            host_conn=host_conn,
+            repo_path=clone,
+            branch_name=ticket_branch_name(ticket.number),
+            base_branch=f"origin/{repo.branch}" if repo.branch else "origin/HEAD",
+        )
+    except (WorktreeHostUnavailableError, WorktreeProxyError) as exc:
+        raise ValueError(f"couldn't make a worktree of {repo.url}: {exc}") from exc
+    _label_repository(factory, project, ticket.id, _spec(repo))
+    clear_repository_ask(factory, project, ticket.id)
+    return {
+        "path": made.worktree_path,
+        "branch": made.branch,
+        "repository": _spec(repo),
+        **({"note": stale_clone_note(repo)} if not current else {}),
+    }
+
+
+def _label_repository(
+    factory: FactoryRuntime, project: Project, ticket_id: str, spec: str
+) -> None:
+    """Set *ticket_id*'s ``repository`` label to *spec*, as the server's own write."""
+    from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
+    from omnigent.factory.ticket_store import EventActor, TicketChange
+
+    def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+        if _label(locked.labels) == spec:
+            return TicketChange()
+        kept = [label for label in locked.labels if label.get("key") != REPOSITORY_LABEL]
+        return TicketChange(labels=[*kept, {"key": REPOSITORY_LABEL, "value": spec}])
+
+    try:
+        written = factory.tickets.edit_ticket(
+            project.id, ticket_id, actor=EventActor(agent_id=WORKER_REPO_AGENT_ID), edit=edit
+        )
+    except Exception:
+        _logger.warning("Couldn't label ticket %s's repo", ticket_id, exc_info=True)
         return
     if written is not None and written[1]:
         factory.ticket_events_written(written[0], written[1])

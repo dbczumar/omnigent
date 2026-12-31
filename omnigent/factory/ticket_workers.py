@@ -51,7 +51,8 @@ from omnigent.factory.worker_repos import (
     agent_repository,
     ask_for_repository,
     clear_repository_ask,
-    replied_since,
+    replied_folder,
+    repository_ask_answered,
     repository_asked_at,
     task_repository,
 )
@@ -723,6 +724,20 @@ def _role_placement(
     return placement
 
 
+def role_start_placement(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str
+) -> tuple[str, str | None] | None:
+    """Where a board role's session started outside its tickets, as by its Lead, runs when
+    neither it nor its board saves a host: where the board's tasks do.
+
+    :raises NoConnectedHostForRole: when none of the owner's connected hosts can run it.
+    """
+    harness = _role_harness(factory, project, role_id)
+    if _no_connected_host_for_role(app, factory, project, role_id, harness):
+        raise NoConnectedHostForRole(role_id)
+    return _role_placement(app, factory, project, role_id, harness)
+
+
 def _no_connected_host_for_role(
     app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
 ) -> bool:
@@ -830,11 +845,13 @@ def kickoff_text(
     *,
     priority: int = PRIORITY_NONE,
     shared_folder: bool = False,
+    own_folder: bool = False,
     categories: list[str] | None = None,
     ships_prs: bool = False,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
-    own *branch* when it has one, or, in a *shared_folder*, that it has none.
+    own *branch* when it has one, or, in a *shared_folder*, that it has none. In its
+    *own_folder*, with no repo named, it's told how to make or find one when it needs one.
 
     *categories*, the board's, is given only for a ticket with no category of its own: the
     worker names one, since whoever filed the ticket may not have. *ships_prs*: its
@@ -857,6 +874,8 @@ def kickoff_text(
             from omnigent.factory.worker_shipping import kickoff_note
 
             text += f"\n{kickoff_note(branch)}"
+    elif shared_folder and own_folder:
+        text += f"\n{NO_REPOSITORY_KICKOFF}"
     elif shared_folder:
         text += f"\n{NO_WORKTREE_KICKOFF}"
     if categories is not None:
@@ -870,6 +889,12 @@ NO_WORKTREE_KICKOFF = (
     "sessions share. The ticket already says so. Don't commit, rebase or switch branches "
     "here; make your own branch in a worktree of your own first, or report on the ticket "
     "that you can't."
+)
+#: What a worker whose task names no repo is told: it starts in the agent's own folder.
+NO_REPOSITORY_KICKOFF = (
+    "No repo was named, so you started in the agent's own folder; work that needs none "
+    "goes on here. For a new repo, `git init` a new folder here. If you need an existing "
+    "repo's code, call worker_repo to pick one from past work and attach it."
 )
 NO_WORKTREE_COMMENT = (
     "This worker has no git worktree of its own: none could be made for it, so it started "
@@ -1675,18 +1700,28 @@ class TicketWorkers:
                     await self._mark_unplaced(project, ticket.id, unplaced=True, reason=reason)
                     return None
         ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
-        repository, ask, comments, asked_at = None, False, [], None
+        repository, folder, ask, comments, asked_at = None, None, False, [], None
+        # Asking is due when nothing was asked yet, or the last ask was answered.
+        due = True
         if not review and not office and _runs_on_owned_hosts(project):
             comments, asked_at = await asyncio.to_thread(self._repo_activity, project, ticket)
+            answered = repository_ask_answered(ticket.labels, comments, asked_at)
+            due = asked_at is None or answered
             repository, unusable = task_repository(ticket, comments, asked_at)
-            if repository is None and (repository := agent_repository(project)) is not None:
-                # The agent's default stands in for a repo label that won't do.
+            if repository is None and answered:
+                folder = replied_folder(comments, asked_at)
+            if (
+                repository is None
+                and folder is None
+                and (repository := agent_repository(project)) is not None
+            ) or answered:
+                # The agent's default, or the answer, stands in for a label that won't do.
                 unusable = None
-            # A new worker waits for a repo rather than start where it can't commit; a
-            # moved one keeps how it moves.
+            # A new worker with no repo named starts in the agent's own folder, with no
+            # question; a moved one keeps how it moves.
             ask = placement_override is None
-            if ask and repository is None and not replied_since(comments, asked_at):
-                # Asked already, and no reply yet: it keeps waiting.
+            if ask and not due:
+                # Asked already, and not answered yet: it keeps waiting.
                 return None
             if ask and unusable is not None:
                 await asyncio.to_thread(
@@ -1711,7 +1746,8 @@ class TicketWorkers:
                     permission_ceiling=ceiling,
                     require_worktree=require_worktree,
                     repository=repository,
-                    needs_repository=ask,
+                    needs_repository=ask and repository is not None,
+                    folder=folder if ask else None,
                 ),
             )
         except NoWorktreeForWorker as exc:
@@ -1722,17 +1758,15 @@ class TicketWorkers:
                 # A host that isn't connected is no reason to ask for another repo; the
                 # start is tried again once it's back.
                 return None
-            if replied_since(comments, asked_at):
+            if due:
+                # One follow-up per answer that won't do, saying why.
                 await asyncio.to_thread(
-                    ask_for_repository,
-                    self._factory,
-                    project,
-                    ticket,
-                    # Why only when a repo was named: with none, the ask says it all.
-                    exc.cause if repository is not None else None,
+                    ask_for_repository, self._factory, project, ticket, exc.cause
                 )
             return None
         session_id = started["session_id"]
+        # No repo named and none asked for: the agent's own folder is where this one works.
+        own_folder = ask and repository is None
         if ask and asked_at is not None:
             # Started from a reply: the question is answered, whoever answered it.
             await asyncio.to_thread(clear_repository_ask, self._factory, project, ticket.id)
@@ -1760,6 +1794,7 @@ class TicketWorkers:
                 branch,
                 priority=ticket.priority,
                 shared_folder=shared_folder,
+                own_folder=own_folder,
                 ships_prs=project_ships_prs(factory_settings(project.config)),
                 categories=(
                     await asyncio.to_thread(self._board_categories, project)
@@ -1775,7 +1810,7 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
-        if shared_folder:
+        if shared_folder and not own_folder:
             await asyncio.to_thread(
                 self._say_no_worktree,
                 project,

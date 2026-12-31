@@ -3,8 +3,8 @@
 A real ``omnigent server`` with Factory on, a real host daemon, and Claude Code on a real
 model. Tasks are filed and answered through the app's routes. The task names a repo, or
 the agent has a default repo, and the worker commits on its own branch in a worktree of
-the host's cached clone. With neither, the task asks its requester for a repo, and the
-worker starts once they answer through Reply.
+the host's cached clone. With neither, the worker starts in the agent's own folder; the
+journeys under ``tests/e2e/journeys`` cover that.
 
 The repo URL is a placeholder the host's git maps to a local repo, so no network or
 account is needed beyond the model. The agent is pinned to Opus 5.5 at medium effort.
@@ -27,7 +27,7 @@ from typing import Any
 import httpx
 import pytest
 
-from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, cache_folder
+from omnigent.factory.worker_repos import cache_folder
 from omnigent.onboarding.sandboxes.types import RepoWorkspace
 from tests._helpers.host import Host, isolated_host
 from tests._helpers.live_server import isolated_local_server
@@ -213,21 +213,6 @@ def _worker_commit(agent: _Agent) -> str:
     return found[0]
 
 
-def _asked(agent: _Agent, ticket_id: str) -> dict[str, Any]:
-    """The task's open question, once it asks for a repo."""
-    seen: list[dict[str, Any]] = []
-
-    def asked() -> bool:
-        ask = agent.ticket(ticket_id).get("ask")
-        if isinstance(ask, dict) and str(ask.get("question", "")).startswith(NO_REPOSITORY_ASK):
-            seen.append(ask)
-            return True
-        return False
-
-    poll_until(asked, timeout_s=_TIMEOUT_S / 3, interval_s=5.0)
-    return seen[0]
-
-
 @pytest.mark.timeout(1800)
 def test_a_worker_commits_in_a_worktree_of_the_repo_its_task_names(agent: _Agent) -> None:
     agent.file_task(f"Repo: {_APP_URL}\n\n{_TASK}")
@@ -239,16 +224,3 @@ def test_a_worker_commits_in_a_worktree_of_the_agents_default_repo(agent: _Agent
     agent.set_config(repository={"url": _APP_URL})
     agent.file_task(_TASK)
     assert _worker_commit(agent) not in ("main", "HEAD")
-
-
-@pytest.mark.timeout(1800)
-def test_a_worker_with_no_repo_asks_its_requester_and_starts_once_they_reply(
-    agent: _Agent,
-) -> None:
-    ticket_id = agent.file_task(_TASK)
-    ask = _asked(agent, ticket_id)
-    assert ask["responders"], ask
-    assert not _clone(agent).exists()
-    agent.reply(ticket_id, f"Use {_APP_URL}")
-    assert _worker_commit(agent) not in ("main", "HEAD")
-    assert agent.ticket(ticket_id).get("ask") is None
