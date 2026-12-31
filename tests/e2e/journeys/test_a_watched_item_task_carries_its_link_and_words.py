@@ -57,38 +57,34 @@ def _slack_service(now: float) -> tuple[FakeMcpService, str]:
         "text": f"Could you send me the {_MARKER} rollout notes today?",
         "permalink": link,
     }
+    dms = {
+        "ok": True,
+        "channels": [{"id": _CHANNEL, "is_im": True, "user": _SENDER}],
+        "response_metadata": {"next_cursor": ""},
+    }
+    answers = {
+        "users.conversations": dms,
+        "conversations.list": dms,
+        "conversations.history": {"ok": True, "messages": [message], "has_more": False},
+        "search.messages": {"ok": True, "messages": {"matches": []}},
+        "auth.test": {
+            "ok": True,
+            "url": _WORKSPACE_URL,
+            "user_id": "U0JOURNEYS00",
+            "team_id": "T0JOURNEYS03",
+        },
+    }
+    # The tool's schema is open, so agents name the Web API method as either key.
+    rules = [
+        FakeMcpRule(result, {key: method})
+        for method, result in answers.items()
+        for key in ("endpoint", "method")
+    ]
     service = FakeMcpService(
         id="slack",
         title="Slack",
         description="Canned Slack workspace for the journeys suite",
-        tools={
-            "slack_read_api_call": [
-                FakeMcpRule(
-                    {
-                        "ok": True,
-                        "channels": [{"id": _CHANNEL, "is_im": True, "user": _SENDER}],
-                        "response_metadata": {"next_cursor": ""},
-                    },
-                    {"endpoint": "users.conversations"},
-                ),
-                FakeMcpRule(
-                    {"ok": True, "messages": [message], "has_more": False},
-                    {"endpoint": "conversations.history"},
-                ),
-                FakeMcpRule(
-                    {"ok": True, "messages": {"matches": []}}, {"endpoint": "search.messages"}
-                ),
-                FakeMcpRule(
-                    {
-                        "ok": True,
-                        "url": _WORKSPACE_URL,
-                        "user_id": "U0JOURNEYS00",
-                        "team_id": "T0JOURNEYS03",
-                    },
-                    {"endpoint": "auth.test"},
-                ),
-            ]
-        },
+        tools={"slack_read_api_call": rules},
     )
     return service, link
 
