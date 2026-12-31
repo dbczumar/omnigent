@@ -1444,6 +1444,7 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       ticketId: taskNotice.ticketId,
       detail: taskNotice.detail,
       card: taskNotice.card,
+      recording: taskNotice.recording,
       itemId,
       responseId,
     } satisfies TaskNoticeEvent;

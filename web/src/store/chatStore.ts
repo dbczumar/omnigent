@@ -1542,6 +1542,8 @@ export interface ChatActions {
   ) => string | null;
   /** Let a conversation's messages held for an offline host flush again. */
   releaseHostHeldMessages: (conversationId: string) => void;
+  /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
+  failHostHeldMessages: (conversationId: string, reason: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -2982,6 +2984,25 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         ),
       };
     });
+  },
+
+  failHostHeldMessages: (conversationId, reason) => {
+    if (!waitsForHost(get().queuedMessages, conversationId)) return;
+    setActive((s) => {
+      return {
+        queuedMessages: s.queuedMessages.map((m) => {
+          if (m.conversationId !== conversationId || !m.waitingForHost) return m;
+          const { waitingForHost: _held, ...rest } = m;
+          return { ...rest, requiresRetry: true };
+        }),
+      };
+    });
+    setterFor(conversationId)((s) => ({
+      blocks: [
+        ...s.blocks,
+        { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
+      ],
+    }));
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {

@@ -156,7 +156,7 @@ export interface TaskApproval {
    * but can't open the worker's session, which runs as the agent.
    */
   through_agent?: boolean;
-  /** Whether Approve or Deny answers it, with nothing to fill in. */
+  /** Whether Approve or Reject answers it, with nothing to fill in. */
   yes_no?: boolean;
   /** A native harness's delivery attempt, sent back with the answer as the card sends it. */
   native_delivery_attempt?: string | null;
@@ -168,7 +168,7 @@ export interface TaskApproval {
   remember_fingerprint?: string | null;
 }
 
-/** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
+/** Approve or reject a task's prompt through its agent, for someone who can't open the worker. */
 export async function answerTaskPrompt(
   approval: TaskApproval,
   action: "accept" | "decline",
