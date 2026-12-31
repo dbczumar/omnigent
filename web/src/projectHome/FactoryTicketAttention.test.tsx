@@ -708,9 +708,7 @@ it("renders structured choices even when the question lists different choices", 
   expect(within(detail).queryByTestId("factory-ticket-recommendation")).toBeNull();
   expect(screen.queryByRole("button", { name: "A. Compact" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
-  await waitFor(() =>
-    expect(post).toHaveBeenCalledWith("Keep current", expect.anything()),
-  );
+  await waitFor(() => expect(post).toHaveBeenCalledWith("Keep current", expect.anything()));
 });
 
 it("starts the when-line with the time when no one is named", () => {

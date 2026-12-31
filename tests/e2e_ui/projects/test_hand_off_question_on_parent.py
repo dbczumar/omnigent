@@ -183,6 +183,6 @@ def test_a_hand_off_question_is_answered_from_the_handed_off_task(
 
     card.get_by_role("button", name=_CHOICE, exact=True).click()
     expect(page.get_by_test_id("factory-ticket-decision")).to_have_count(0, timeout=30_000)
-    assert f"Decision: {_CHOICE}" in _comments(base_url, str(other), str(receiver_id))
-    assert f"Decision: {_CHOICE}" not in _comments(base_url, str(home), str(seeded["task_id"]))
+    assert _CHOICE in _comments(base_url, str(other), str(receiver_id))
+    assert _CHOICE not in _comments(base_url, str(home), str(seeded["task_id"]))
     assert _ticket(base_url, str(other), str(receiver_id))["ask"] is None
