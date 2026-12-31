@@ -119,6 +119,10 @@ class CreateOmniAgentRequest(BaseModel):
     worker_harness: str | None = Field(default=None, min_length=1, max_length=64)
     #: The agent picked for that harness, which the agent's chats start on.
     chat_agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The model picked for the agent before it was made; its chats and workers start on it.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort picked the same way.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
@@ -395,6 +399,14 @@ def create_omni_agents_router(
     @router.post("/omni-agents")
     async def create_omni_agent(request: Request, body: CreateOmniAgentRequest) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        if body.model is not None or body.effort is not None:
+            if request_from_agent(request):
+                raise OmnigentError(
+                    "Only a person can set an agent's model or effort", code=ErrorCode.FORBIDDEN
+                )
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
+            )
         agent = await asyncio.to_thread(
             lambda: service.create(
                 user_id,
@@ -407,6 +419,8 @@ def create_omni_agents_router(
                 warm_at=int(time.time()) if body.warm else None,
                 worker_harness=body.worker_harness,
                 chat_agent_id=body.chat_agent_id,
+                model=body.model,
+                effort=body.effort,
             )
         )
         announce_projects_changed(user_id)

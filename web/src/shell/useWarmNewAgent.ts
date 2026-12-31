@@ -34,6 +34,8 @@ export interface WarmLaunch {
   terminalLaunchArgs?: string[];
   model?: string;
   effort?: string;
+  /** The person chose the model or effort, so the agent keeps them for later chats. */
+  modelChosen?: boolean;
   costControl?: string;
   chosenName?: string;
   icon?: string;
@@ -66,6 +68,8 @@ async function startWarm(launch: WarmLaunch, onAgent: (agentId: string) => void)
     ...(launch.workerHarness
       ? { worker_harness: launch.workerHarness, chat_agent_id: launch.agentId }
       : {}),
+    ...(launch.modelChosen && launch.model ? { model: launch.model } : {}),
+    ...(launch.modelChosen && launch.effort ? { effort: launch.effort } : {}),
     warm: true,
   });
   onAgent(agent.id);

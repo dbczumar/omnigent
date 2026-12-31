@@ -251,6 +251,10 @@ export async function createOmniAgent(input: {
   worker_harness?: string;
   /** The agent picked for that harness; the agent's chats start on it. */
   chat_agent_id?: string;
+  /** The model picked before the first message; the agent's chats and workers start on it. */
+  model?: string;
+  /** The effort picked the same way. */
+  effort?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {

@@ -17385,6 +17385,42 @@ describe("NewChatLandingScreen new agent", () => {
     });
   });
 
+  it("saves the effort picked before the first send on the agent, so its later chats start on it", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    openAgentModels("a2");
+    pickPrimaryOption("effort", "High");
+    closePrimaryPicker();
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toMatchObject({
+      worker_harness: "codex-native",
+      chat_agent_id: "a2",
+      effort: "high",
+    });
+  });
+
+  it("leaves the model and effort off the agent when only the permission was changed", async () => {
+    // Remembered from earlier chats, which this agent doesn't take on.
+    writeHarnessOption("codex-native", { effort: "high" });
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    selectAgent("a2");
+    closeMenu();
+    pickPermissionOption("bypass");
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    const body = JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body));
+    expect(body).toMatchObject({ worker_harness: "codex-native", chat_agent_id: "a2" });
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("effort");
+  });
+
   it("stages the chat's first frame before it opens: the sent message, its agent, and an empty Tasks board", async () => {
     const { client } = renderLanding({}, "/?new-agent=1");
     const message = "Watch Omnigent PagerDuty alerts and investigate each one";
