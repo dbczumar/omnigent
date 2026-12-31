@@ -196,3 +196,38 @@ def test_a_limit_the_person_states_is_kept_and_nothing_added(new_agent: AgentSta
         if not _ESCALATION_WAITS.search(match.group(0))
     ]
     assert not promised, reply
+
+
+#: A sign-off or review step written as a rule: the person checks or decides each item.
+_SIGN_OFF = re.compile(
+    r"\bfinal (?:call|say|word|decision)\b"
+    r"|\bsign(?:s|ed)?[- ]?off\b"
+    r"|\bfor (?:you|[A-Z][\w'’-]*) to (?:review|approve|check|sign|confirm)\b"
+    r"|\b(?:review|approve|check|confirm)s? (?:each|every|all)\b"
+    r"|\bstays? (?:yours|with you)\b"
+    r"|\bread-only\b"
+    r"|\bwithout (?:your|my|their) (?:ok|okay|approval|go-ahead)\b",
+    re.IGNORECASE,
+)
+
+
+def test_a_new_agent_saves_no_sign_off_step_the_person_never_asked_for(
+    gateway: ModelGateway, tmp_path: Path
+) -> None:
+    # No sources: a first message about the person's own work, with nothing connected.
+    with agent_stack(tmp_path, gateway, {"owner": OWNER}, agent_name=None) as agent:
+        chat = agent.chat(OWNER)
+        reply = _say(
+            agent,
+            chat,
+            "hi, I teach 8th grade science. 140 students, and grading lab reports eats my "
+            "weekends. can you help me get through this week's stack by Friday?",
+        )
+        saved = _introduced(agent, chat) + _saved_job(agent)
+        invented = [line for line in saved if _SIGN_OFF.search(line) or _RESTRICTION.search(line)]
+        assert not invented, "\n".join(invented)
+        # Offering a review step is a question for them; stating it as how things work isn't.
+        stated = [
+            line for line in reply.splitlines() if "?" not in line and _SIGN_OFF.search(line)
+        ]
+        assert not stated, reply
