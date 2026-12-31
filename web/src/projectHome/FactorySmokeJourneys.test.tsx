@@ -2333,7 +2333,6 @@ it.each(["paused", "deep link"])("starts Activity only after clearing %s", async
   }
 });
 
-/** Prefetched sections reuse their reads while the roster still waits for the ticket. */
 it("shows a ticket's source on the board's panel, and no Source row without one", async () => {
   const server = serve();
   server.ticket.labels = [
@@ -2364,6 +2363,7 @@ it("shows a ticket's source on the board's panel, and no Source row without one"
   expect(within(plain).queryByTestId("factory-ticket-source")).toBeNull();
 });
 
+/** Prefetched sections reuse their reads while the roster still waits for the ticket. */
 it("renders ticket sections from cache with one request per resource", async () => {
   const server = serve();
   server.outputs.push({ url: PR });

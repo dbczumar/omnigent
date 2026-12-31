@@ -137,9 +137,14 @@ export function sourceOpenLabel(kind: string): string {
   }
 }
 
-/** Only web links open; any other scheme isn't a link at all. */
-function webUrl(source: GlobalTaskSource): string | null {
-  return source.url && /^https?:\/\//i.test(source.url) ? source.url : null;
+/** Only web links open; any other scheme, or a link that doesn't parse, isn't a link at all. */
+function webUrl(source: GlobalTaskSource): URL | null {
+  if (!source.url || !/^https?:\/\//i.test(source.url)) return null;
+  try {
+    return new URL(source.url);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -193,11 +198,20 @@ function SourceOpen({ source, testId }: { source: GlobalTaskSource; testId: stri
   const url = webUrl(source);
   if (url == null) return null;
   return (
-    <Button asChild variant="outline" size="sm" className="self-start">
-      <a href={url} target="_blank" rel="noopener noreferrer" data-testid={testId}>
-        {sourceOpenLabel(source.kind)}
-      </a>
-    </Button>
+    <div className="flex min-w-0 items-center gap-2">
+      <Button asChild variant="outline" size="sm" className="shrink-0">
+        <a href={url.href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
+          {sourceOpenLabel(source.kind)}
+        </a>
+      </Button>
+      {/* Any agent can set this link, so say where it goes. */}
+      <span
+        className="min-w-0 truncate text-xs text-muted-foreground"
+        data-testid={`${testId}-host`}
+      >
+        {url.host}
+      </span>
+    </div>
   );
 }
 
@@ -259,9 +273,11 @@ export function TaskSourceMark({
         <span
           role="img"
           aria-label={sourceLabel(source)}
+          // Focus opens the card, so a keyboard reaches its link from the list too.
+          tabIndex={0}
           // An empty title keeps the row's own hover from showing over the card.
           title=""
-          className="flex size-[18px] items-center justify-center"
+          className="flex size-[18px] items-center justify-center rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
           data-testid={`task-row-source-icon-${taskId}`}
         >
           <TaskSourceKindIcon kind={source.kind} />

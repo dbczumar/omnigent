@@ -32,11 +32,6 @@ export const SLACK_THREAD_LABEL = "omni-slack-thread";
 export const STUCK_LABEL = "stuck";
 /** On a task realized through a project: the project's id. */
 export const TASK_PROJECT_LABEL = "project";
-/**
- * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
- * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
- * them; the label editor still edits them. Person-facing labels, such as `category` and `needs-human`, aren't here.
- */
 /** Where a task came from, recorded when it was filed; its detail shows it as a Source row. */
 export const TASK_SOURCE_LABEL = "task-source";
 export const TASK_SOURCE_META_LABEL = "task-source-meta";
@@ -48,6 +43,11 @@ export const TASK_SOURCE_LABELS: ReadonlySet<string> = new Set([
   TASK_SOURCE_URL_LABEL,
   TASK_SOURCE_QUOTE_LABEL,
 ]);
+/**
+ * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
+ * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
+ * them; the label editor still edits them. Person-facing labels, such as `category` and `needs-human`, aren't here.
+ */
 export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-task",
   "omni-task-notice",

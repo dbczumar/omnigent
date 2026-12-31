@@ -178,6 +178,31 @@ it("leaves out the parts a source doesn't record, and has no button without a li
 it("never links a source whose url isn't a web link", () => {
   renderRow(task({ source: source({ url: "javascript:alert(1)" }) }));
   expect(within(hoverMark()).queryByRole("link")).toBeNull();
+  cleanup();
+  renderRow(task({ source: source({ url: "https://" }) }));
+  expect(within(hoverMark()).queryByRole("link")).toBeNull();
+});
+
+it("says which site the source's link opens", () => {
+  renderRow(task({ source: source() }));
+  expect(within(hoverMark()).getByTestId("task-row-source-card-t-1-open-host")).toHaveTextContent(
+    /^chat\.example\.com$/,
+  );
+});
+
+it("opens the card when the mark takes keyboard focus", () => {
+  renderRow(task({ source: source() }));
+  vi.useFakeTimers();
+  const mark = screen.getByTestId("task-row-source-icon-t-1");
+  expect(mark).toHaveAttribute("tabindex", "0");
+  act(() => {
+    mark.focus();
+  });
+  act(() => {
+    vi.advanceTimersByTime(250);
+  });
+  vi.useRealTimers();
+  expect(screen.getByTestId("task-row-source-card-t-1")).toBeInTheDocument();
 });
 
 it("names a person's own task as added by them, and a shared one as a person's", () => {
