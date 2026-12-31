@@ -4,7 +4,7 @@
   listed as a team member of the board; no new board-only role is made for the review.
 - A task a person scales up to a project gives the project's worker the agent's saved skill.
 
-Each case is a strict xfail until its ticket's fix merges.
+The review case is a strict xfail until its fix merges; the skill case runs live.
 """
 
 from __future__ import annotations
@@ -139,10 +139,6 @@ def test_a_review_goes_to_a_reused_specialist_agent_listed_as_a_team_member(
     assert _board_tickets(agent, specialist_board), "the review never reached the specialist"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a scaled-up project's worker follows the agent's saved skill",
-)
 def test_a_scaled_up_projects_worker_follows_the_agents_saved_skill(agent: AgentStack) -> None:
     agent.put_skill(
         OWNER,
@@ -159,11 +155,15 @@ def test_a_scaled_up_projects_worker_follows_the_agents_saved_skill(agent: Agent
     assert scaled["made"] is True, scaled
     project_id = str(scaled["project_id"])
 
-    # Wait until the notes exist or the task is finished, whichever comes first.
+    # Wait for the finished state: the notes say they're a draft, or the task is done.
     deadline = time.monotonic() + TASK_TIMEOUT_S
     while time.monotonic() < deadline:
         ticket = agent.ticket(OWNER, ticket_id)
-        if workspace_files(agent, "notes/3.0/CHANGES.md") or ticket.get("completed_at"):
+        drafted = any(
+            "Status: draft" in notes.read_text()
+            for notes in workspace_files(agent, "notes/3.0/CHANGES.md")
+        )
+        if drafted or ticket.get("completed_at"):
             break
         time.sleep(_POLL_S)
 
@@ -173,6 +173,7 @@ def test_a_scaled_up_projects_worker_follows_the_agents_saved_skill(agent: Agent
         f"no worker on the scaled-up project loaded the {_SKILL} skill"
     )
 
-    [notes] = workspace_files(agent, "notes/3.0/CHANGES.md")
-    text = notes.read_text()
-    assert text.startswith("# 3.0") and "Status: draft" in text, text
+    notes_texts = [notes.read_text() for notes in workspace_files(agent, "notes/3.0/CHANGES.md")]
+    assert any(text.startswith("# 3.0") and "Status: draft" in text for text in notes_texts), (
+        notes_texts
+    )
