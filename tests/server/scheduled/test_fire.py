@@ -668,6 +668,8 @@ class FakeHostRegistry:
         self.online = online or set()
         self.hosts = {}
         self.frame_times = {}
+        # Each host's reported harness readiness; an absent host reports none.
+        self.harnesses: dict[str, dict[str, object]] = {}
         # Hosts whose live connection authenticated with a managed launch token.
         self.sandbox_hosts = sandbox_hosts or set()
 
@@ -679,6 +681,7 @@ class FakeHostRegistry:
                 host=host,
             )
             conn.last_frame_at = self.frame_times.get(host_id, 0)
+            conn.hello.configured_harnesses = self.harnesses.get(host_id)
             return conn
         return None
 
@@ -2285,6 +2288,126 @@ async def test_unset_host_resolves_owner_online_host_and_runs() -> None:
     assert len(store.runs) == 1
     assert store.runs[0]["status"] == "running"
     assert store._rows["task_1"].host_id is None
+
+
+def _signed_in_and_out_deps(
+    store: FakeScheduledTaskStore, conv_store: FakeConversationStore, *, signed_in: bool
+) -> FireDeps:
+    """A Claude agent's deps with a signed-out host, plus a signed-in one if *signed_in*.
+
+    The signed-out host was seen last, so placement would pick it without the harness gate.
+    """
+    hosts = {"host_out": _FakeHost("host_out", "alice@example.com")}
+    readiness: dict[str, dict[str, object]] = {"host_out": {"claude-native": "needs-auth"}}
+    if signed_in:
+        hosts["host_in"] = _FakeHost("host_in", "alice@example.com")
+        readiness["host_in"] = {"claude-native": True}
+    registry = FakeHostRegistry(online=set(hosts))
+    registry.frame_times = {"host_out": 2, "host_in": 1}
+    registry.harnesses = readiness
+    return _deps(
+        store,
+        conversation_store=conv_store,
+        agent_store=FakeAgentStore({"ag_1": _FakeAgent("ag_1", bundle_location="ag_1/hash")}),
+        agent_cache=FakeAgentCache(harness="claude-native"),
+        host_store=FakeHostStore(hosts),
+        host_registry=registry,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_skips_a_host_whose_claude_cli_is_signed_out() -> None:
+    """A Claude run goes to the signed-in host, as a chat would."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=None, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=True)
+    on_fire = build_on_fire(deps, launch_dispatch=_launch)
+    await on_fire(0, "task_1")
+    await _drain()
+
+    assert [created["host_id"] for created in conv_store.created] == ["host_in"]
+    assert launched == ["host_in"]
+    assert [run["status"] for run in store.runs] == ["running"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host_id", "where"), [(None, "any of your online hosts"), ("host_out", "host 'host_out'")]
+)
+async def test_a_run_with_only_a_signed_out_host_fails_with_the_reason(
+    host_id: str | None, where: str
+) -> None:
+    """With no signed-in host, the run fails saying why, and nothing starts."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=host_id, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=False)
+    on_fire = build_on_fire(deps, launch_dispatch=_launch)
+    await on_fire(0, "task_1")
+    await _drain()
+
+    assert conv_store.created == []
+    assert launched == []
+    assert len(store.runs) == 1
+    assert store.runs[0]["status"] == "failed"
+    assert store.runs[0]["error_code"] == "harness_unavailable"
+    assert store.runs[0]["error"] == (
+        f"Claude Code isn't signed in on {where}. Sign it in there, then run the automation again."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_waits_for_a_signed_in_host_to_reconnect() -> None:
+    """After a restart, a signed-out host back first doesn't fail a run another host can take."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=None, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=True)
+    deps.host_registry.online.discard("host_in")
+    deps = replace(deps, host_reconnect_grace_s=180, server_started_at=time.time() - 10)
+    await build_on_fire(deps, launch_dispatch=_launch)(0, "task_1")
+    await asyncio.sleep(1.5)
+    assert launched == []
+    deps.host_registry.online.add("host_in")
+    await asyncio.wait_for(_drain(), timeout=30)
+
+    assert launched == ["host_in"]
+    assert [run["status"] for run in store.runs] == ["running"]
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_host_the_owner_cant_use_is_refused_as_that() -> None:
+    """A pinned host of someone else's says so, not that its Claude isn't signed in."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="bob@example.com", host_id="host_out", workspace="/repo")}
+    )
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=False)
+    await build_on_fire(deps)(0, "task_1")
+    await _drain()
+
+    assert conv_store.created == []
+    assert [run["status"] for run in store.runs] == ["failed"]
+    assert store.runs[0]["error_code"] == "host_not_owned"
 
 
 # A repeating task's scheduled run is skipped while its host is offline; a one-time
