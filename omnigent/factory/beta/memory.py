@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from omnigent.db.beta_factory_models import BETA_FACTORY_DOC_PAYLOAD_MAX_STORED_BYTES
+from omnigent.errors import OmnigentError
 from omnigent.factory.beta.store import (
     BetaCapError,
     BetaRevisionConflictError,
@@ -520,8 +521,12 @@ class ProjectMemory:
         source: Mapping[str, str | None] | None = None,
         *,
         decision: Mapping[str, str] | None = None,
+        check: Callable[[dict[str, Any] | None], None] | None = None,
     ) -> dict[str, Any]:
         """Save *text* at *path*, replacing any entry there.
+
+        :param check: Raises to refuse the write, given the entry it replaces (``None``
+            when there's none), as the save reads it under the entry's lock.
 
         :param source: What the entry cites and who it came from; stored with the
             text and returned by reads and listings.
@@ -543,7 +548,10 @@ class ProjectMemory:
                 payload["source"] = dict(source)
             if decision is not None:
                 payload["decision"] = dict(decision)
-            saved = self.store.put_doc(self.project_id, "memory", memory_key(path), payload)
+            if check is None:
+                saved = self.store.put_doc(self.project_id, "memory", memory_key(path), payload)
+            else:
+                saved = self._checked_put(path, payload, check)
         except BetaValueTooLargeError as exc:
             # The stored envelope also has a limit, including encryption overhead.
             raise MemorySizeError(
@@ -552,6 +560,31 @@ class ProjectMemory:
         if not saved:
             raise BetaStoreError("Memory is unavailable for this project")
         return {key: value for key, value in payload.items() if key != "v"}
+
+    def _checked_put(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        check: Callable[[dict[str, Any] | None], None],
+    ) -> bool:
+        check(None)
+        key = memory_key(path)
+        refusal: list[OmnigentError | BetaStoreError] = []
+
+        def change(current: dict[str, Any]) -> dict[str, Any] | None:
+            try:
+                check(_payload_entry(key, current))
+            except (OmnigentError, BetaStoreError) as error:  # Raised below, outside the lock.
+                refusal.append(error)
+                return None
+            return payload
+
+        saved = self.store.update_doc(
+            self.project_id, "memory", key, change, create=payload, return_payload=True
+        )
+        if refusal:
+            raise refusal[-1]
+        return saved is not None
 
     def edit(
         self,
