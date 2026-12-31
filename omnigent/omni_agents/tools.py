@@ -497,7 +497,7 @@ class AgentIntroduce(BaseModel):
             "or a step where they review or make the final call, only when the person "
             "stated it, in their words: the app's own approval rules apply without being "
             "written here, and a step you'd only suggest is never saved here: you may offer it "
-            "in your reply. Write each job as "
+            "in your reply as a question, never state it as how you'll work. Write each job as "
             'one line with the limits given for that job on the same line ("- Each weekday '
             "at 9, summarize new incidents; don't page anyone after 10pm\"), not on a line "
             "of their own, so they cover only that job. A rule given for all your work gets "
@@ -599,7 +599,8 @@ class AgentCreate(BaseModel):
             "limit, or a step where they review or make the final call, only when the "
             "person stated it, in their words: the app's own approval rules apply without "
             "being written here, and a step you'd only suggest is never saved here: you may "
-            "offer it in your reply. Write each job as one line with the "
+            "offer it in your reply as a question, never state it as how you'll work. "
+            "Write each job as one line with the "
             'limits given for that job on the same line ("- Each weekday at 9, summarize new '
             "incidents; don't page anyone after 10pm\"), not on a line of their own, so they "
             "cover only that job. A rule given for all its work gets its own line. With "

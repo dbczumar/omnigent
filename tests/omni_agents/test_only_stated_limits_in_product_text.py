@@ -75,6 +75,8 @@ def test_starting_rules_keep_a_stated_limit_and_add_none(model: type) -> None:
     # A review or final-call step it picked itself was saved as the person's rule.
     assert "a step where they review or make the final call" in help_text
     assert "a step you'd only suggest is never saved here: you may offer it" in help_text
+    # Offered only in the reply, it was still stated as fact: "You'll make the final call".
+    assert "in your reply as a question, never state it as how you'll work" in help_text
 
 
 def test_a_standing_job_saves_only_what_the_person_said() -> None:
@@ -83,5 +85,8 @@ def test_a_standing_job_saves_only_what_the_person_said() -> None:
     assert "a limit only when they stated it, in their words" in text
     assert 'Never add a "never …" or "without their OK" rule of your own' in text
     assert "or a step where they review, approve or make the final call" in text
-    assert "(you may offer one in the chat, never save it)" in text
+    assert (
+        "(you may offer one in the chat as a question; never save it or state it as how "
+        "you'll work)" in text
+    )
     assert "Don't promise such a limit in the chat either." in text
