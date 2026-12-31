@@ -304,7 +304,13 @@ class _WorkerRepo(_Arguments):
     )
     ask: bool = Field(
         default=False,
-        description="Ask the task's person which repo, when none listed is clearly it.",
+        description="Ask the task's person which repo, when neither the list nor your own "
+        "search finds it.",
+    )
+    searched: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Required with ask: where you looked first, so the question says so.",
     )
 
 
@@ -963,6 +969,17 @@ async def _start(call: _Call, arguments: BaseModel) -> dict[str, Any]:
 
 #: Why worker_repo refuses a session that isn't a ticket's running worker.
 WORKER_REPO_REFUSAL = "Only a ticket's own worker on an agent's board can pick its repo"
+#: Where a worker looks for its repo before it may ask the task's person.
+WORKER_REPO_SEARCH = (
+    "Search for it first: the person's GitHub repos and recent pull requests, repos "
+    "cloned on this host, and connected sources. If one is likely, attach it by its link "
+    "(a clone's origin) or, inside your own folder, its path, and say which you picked."
+)
+#: Why worker_repo won't ask before the worker has searched.
+WORKER_REPO_SEARCH_FIRST = (
+    f"Not asked yet. {WORKER_REPO_SEARCH} Only if none fits, or the task says to ask, call "
+    "again with ask=true and searched saying where you looked, or that the task said to ask"
+)
 
 
 async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
@@ -988,10 +1005,15 @@ async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
     if ticket is None or call.request is None:
         raise OmnigentError(WORKER_REPO_REFUSAL, code=ErrorCode.FORBIDDEN)
     if arguments.ask:
+        searched = (arguments.searched or "").strip()
+        if not searched:
+            raise OmnigentError(WORKER_REPO_SEARCH_FIRST, code=ErrorCode.INVALID_INPUT)
         asked = await to_thread_joined(
-            worker_repos.ask_for_repository, call.factory, project, ticket
+            worker_repos.ask_for_repository, call.factory, project, ticket, searched=searched
         )
-        return {"asked": asked, "question": worker_repos.NO_REPOSITORY_ASK}
+        if not asked:
+            return {"asked": False, "note": "The task already waits on an open question."}
+        return {"asked": True, "question": worker_repos.repository_question(None, searched)}
     registry = getattr(call.request.app.state, "host_registry", None)
     conn = (
         registry.get(conversation.host_id)
@@ -1007,13 +1029,16 @@ async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
                 cloned = await worker_repos.cloned_on_host(registry, conn, candidate["repository"])
                 if cloned is not None:
                     candidate["cloned_on_host"] = cloned
-        return {
-            "candidates": found,
-            "next": "Attach the one the task means with repository; if none clearly is, "
-            "call again with ask=true and wait for the answer."
-            if found
-            else "None found: call again with ask=true and wait for the answer.",
-        }
+        then_ask = "Only if none fits, call again with ask=true and searched, and wait."
+        if len(found) == 1:
+            hint = "Unless the task clearly means another, attach this one with repository "
+            hint += f"and say which you picked. If it does: {WORKER_REPO_SEARCH} {then_ask}"
+        elif found:
+            hint = "Attach the one the task means with repository and say which. If none "
+            hint += f"clearly is: {WORKER_REPO_SEARCH} {then_ask}"
+        else:
+            hint = f"None listed. {WORKER_REPO_SEARCH} {then_ask}"
+        return {"candidates": found, "next": hint}
     if conn is None or not conversation.workspace:
         raise OmnigentError(
             "Your host isn't connected, so no repo can be attached now; try again",
@@ -1482,9 +1507,9 @@ TOOLS: tuple[_Tool, ...] = (
         "For a ticket's worker that started with no repo and finds it needs an existing "
         "repo's code: list the likely repos from this task, the agent's default and "
         "instructions, and earlier tasks; attach one, which makes a worktree of it on a "
-        "branch of your own and returns its path to work in; or, only when none is clearly "
-        "it, ask the task's person once. A new repo needs none of this: git init a folder "
-        "in your own." + _SCOPE,
+        "branch of your own and returns its path to work in; or, only when neither the list "
+        "nor your own search finds it, ask the task's person once, saying where you looked. "
+        "A new repo needs none of this: git init a folder in your own." + _SCOPE,
         _WorkerRepo,
         _worker_repo,
     ),

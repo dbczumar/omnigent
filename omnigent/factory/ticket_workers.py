@@ -995,7 +995,7 @@ NO_WORKTREE_KICKOFF = (
 NO_REPOSITORY_KICKOFF = (
     "No repo was named, so you started in the agent's own folder; work that needs none "
     "goes on here. For a new repo, `git init` a new folder here. If you need an existing "
-    "repo's code, call worker_repo to pick one from past work and attach it."
+    "repo's code, call worker_repo to find one and attach it."
 )
 NO_WORKTREE_COMMENT = (
     "This worker has no git worktree of its own: none could be made for it, so it started "

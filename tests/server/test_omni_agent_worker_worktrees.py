@@ -25,7 +25,11 @@ from omnigent.factory import tickets
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.ticket_store import EventActor
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
-from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, stale_clone_note
+from omnigent.factory.worker_repos import (
+    NO_REPOSITORY_ASK,
+    stale_clone_note,
+    waits_for_repository,
+)
 from omnigent.host.frames import (
     HOST_CAPABILITIES,
     HostCloneRepositoryFrame,
@@ -1313,6 +1317,8 @@ async def test_a_worker_needing_code_finds_the_repo_from_past_work_and_attaches_
             assert candidate["repository"] == _APP_URL
             assert candidate["from"] == f"T-{earlier['number']}"
             assert candidate["cloned_on_host"] is True
+            # The only likely one: the worker goes ahead in it rather than asks.
+            assert listed["next"].startswith("Unless the task clearly means another, attach")
             # Picked from past work: nothing was asked.
             events = factory.tickets.list_events(project_id, later["id"]).items
             assert _repo_asks(events) == []
@@ -1418,6 +1424,43 @@ async def _running_worker(
             }
         finally:
             await workers.stop()
+
+
+async def test_worker_repo_wont_ask_the_person_until_the_worker_says_where_it_searched(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    async with _running_worker(client_for("factory"), db_uri, tmp_path) as run:
+        factory, project_id, ticket = run["factory"], run["project_id"], run["ticket"]
+        client, runner = run["client"], run["runner"]
+
+        failed, listed = await _call(client, runner, "worker_repo")
+        assert not failed, listed
+        assert listed["candidates"] == []
+        assert "GitHub repos" in listed["next"] and "searched" in listed["next"]
+
+        for searched in (None, "   "):
+            failed, said = await _call(client, runner, "worker_repo", ask=True, searched=searched)
+            assert failed, said
+            assert "Not asked yet" in said and "GitHub repos" in said
+        events = factory.tickets.list_events(project_id, ticket["id"]).items
+        assert _repo_asks(events) == []
+        labels = factory.tickets.get_ticket(project_id, ticket["id"]).labels
+        assert not any(label["key"] == "needs-human" for label in labels)
+
+        searched = "the person's GitHub repos, their recent pull requests and this host's clones"
+        failed, asked = await _call(client, runner, "worker_repo", ask=True, searched=searched)
+        assert not failed, asked
+        assert asked["asked"] is True
+        # Asking still works once nothing is found, and says where it looked.
+        [ask] = _repo_asks(factory.tickets.list_events(project_id, ticket["id"]).items)
+        assert f"(Where I looked: {searched}.)" in ask.payload["question"]
+        assert asked["question"] == ask.payload["question"]
+        labels = factory.tickets.get_ticket(project_id, ticket["id"]).labels
+        assert waits_for_repository(labels)
 
 
 #: Another repo the host can clone, for a task that names one.

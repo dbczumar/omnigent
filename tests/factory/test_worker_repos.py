@@ -15,8 +15,10 @@ from omnigent.factory.worker_repos import (
     answering_sessions,
     replied_since,
     repository_ask_answered,
+    repository_question,
     task_repository,
     unsafe_url_reason,
+    waits_for_repository,
 )
 
 
@@ -351,3 +353,14 @@ def test_a_later_label_edit_doesnt_hide_who_cleared_the_repo_ask() -> None:
     # Asked again and cleared again: the last clear is the one that counts.
     reasked = [edit(9, [], worker), edit(7, asking, server), edit(6, [], person)]
     assert not repository_ask_answered([], [], 3, (), reasked)
+
+
+def test_the_repo_question_says_where_the_worker_looked_and_still_reads_as_the_repo_ask() -> None:
+    question = repository_question(None, "  the person's GitHub repos and this host's clones. ")
+
+    assert question.startswith(NO_REPOSITORY_ASK)
+    assert question.endswith("(Where I looked: the person's GitHub repos and this host's clones.)")
+    assert waits_for_repository([{"key": NEEDS_HUMAN_LABEL, "value": question[:200]}])
+    # Asked before any search, as when a named repo won't do, it's as before.
+    assert repository_question() == NO_REPOSITORY_ASK
+    assert repository_question("no such repo").startswith(f"{NO_REPOSITORY_ASK} (The one named")
