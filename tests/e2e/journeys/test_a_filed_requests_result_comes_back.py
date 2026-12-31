@@ -147,22 +147,27 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
         _REPORT_S,
         f"no report reached the requesting task\n{agent.task_text(OWNER, task)}",
     )
-    assert len(reports) == 1, reports
-    assert _SPECIALIST in str(reports[0]["text"]), reports[0]
-    assert _MARK in str(reports[0]["text"]), reports[0]
-
     agent.wait_done(OWNER, task)
     time.sleep(_SETTLE_S)
     # As the person reads the task: a server copy the agent's own final replaced is hidden.
+    # Every miss is collected, so one run shows all of what the person would see wrong.
     comments = agent.comments(OWNER, task)
     finals = [comment for comment in comments if comment.get("final") is True]
-    assert len(finals) == 1, finals
-    final = finals[0]
-    text = str(final.get("text") or "").strip()
-    assert comments[-1] is final, ("a note came after the final update", comments[-1])
-    # The first letter, past any markdown a structured update opens with.
-    first = re.search(r"[A-Za-z]", text)
-    assert first is not None and first.group().isupper(), text
-    assert text.rstrip(_CLOSERS).endswith("."), text
-    # The specialist's substance, not a promise to share it.
-    assert _MARK in text, text
+    text = str(finals[-1].get("text") or "").strip() if finals else ""
+    first = re.search(r"[A-Za-z]", text)  # The first letter, past any opening markdown.
+    misses = [
+        miss
+        for failed, miss in (
+            (len(finals) != 1, f"{len(finals)} final updates, not 1"),
+            (bool(finals) and comments[-1] is not finals[-1], "a comment came after the final"),
+            (first is None or not first.group().isupper(), "the final doesn't open capitalised"),
+            (not text.rstrip(_CLOSERS).endswith("."), "the final doesn't end with a period"),
+            # The specialist's substance, not a promise to share it.
+            (_MARK not in text, f"the final doesn't carry the specialist's {_MARK}"),
+            (len(reports) != 1, f"{len(reports)} filed-result reports, not 1"),
+            (_SPECIALIST not in str(reports[0]["text"]), "the report doesn't name the specialist"),
+            (_MARK not in str(reports[0]["text"]), f"the report doesn't carry {_MARK}"),
+        )
+        if failed
+    ]
+    assert not misses, (misses, [comment.get("text") for comment in finals], comments[-1:])
