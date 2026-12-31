@@ -10071,6 +10071,7 @@ async def _persist_native_terminal_failure(
     *,
     created_by: str | None,
     failure_context: FailureContext | None = None,
+    cleared_pending_id: str | None = None,
 ) -> str:
     """
     Persist a consumed user message and terminal-start error.
@@ -10102,6 +10103,8 @@ async def _persist_native_terminal_failure(
     :param created_by: Authenticated posting actor, e.g.
         ``"alice@example.com"``; ``None`` in single-user mode.
     :param failure_context: Normalized cause metadata from the runner's ensure response.
+    :param cleared_pending_id: The pending-input entry this message had, so clients
+        drop its optimistic bubble for the stored message.
     :returns: Store-assigned id of the consumed user message item.
     """
     turn_id = generate_task_id()
@@ -10128,7 +10131,7 @@ async def _persist_native_terminal_failure(
         ),
     )
     consumed = persisted_items[0]
-    _publish_input_consumed(session_id, consumed)
+    _publish_input_consumed(session_id, consumed, cleared_pending_id)
     if error_persist_result == "persisted":
         _publish_error_event(session_id, error)
     _publish_terminal_pending(session_id, False)
@@ -12136,6 +12139,145 @@ def _mark_dispatch_in_flight(conversation_id: str) -> contextlib.AbstractContext
     return _count_in_flight(_dispatch_in_flight, conversation_id)
 
 
+# The latest background native send per session. Each waits for the one before
+# it, so a later message never reaches the pane ahead of an earlier one.
+_native_background_sends: WorkspaceScopedCache[str, asyncio.Task[None]] = WorkspaceScopedCache()
+
+
+def _native_send_in_background(conversation_id: str) -> bool:
+    """Whether an earlier message to *conversation_id* is still being delivered in the background.
+
+    :param conversation_id: Session/conversation identifier.
+    """
+    task = _native_background_sends.get(conversation_id)
+    return task is not None and not task.done()
+
+
+def _schedule_native_background_send(
+    conversation_id: str,
+    send: Callable[[], Awaitable[object]],
+    on_failure: Callable[[Exception], Awaitable[None]],
+) -> asyncio.Task[None]:
+    """
+    Deliver a native message after the earlier ones for its session, off the request.
+
+    :param conversation_id: Session/conversation identifier.
+    :param send: Readies the runner and forwards the message.
+    :param on_failure: Records a failure of *send* on the session.
+    :returns: The delivery task.
+    """
+    previous = _native_background_sends.get(conversation_id)
+
+    async def _run() -> None:
+        if previous is not None and not previous.done():
+            # wait() leaves the earlier delivery running if this one is cancelled.
+            await asyncio.wait({previous})
+        with _mark_dispatch_in_flight(conversation_id):
+            try:
+                await send()
+            except Exception as exc:  # noqa: BLE001 - every failure is recorded on the session.
+                _logger.warning(
+                    "Background delivery of a native message failed for session=%s",
+                    conversation_id,
+                    exc_info=True,
+                    extra={"session_id": conversation_id},
+                )
+                try:
+                    await on_failure(exc)
+                except Exception:  # noqa: BLE001 - nothing awaits this task to raise to.
+                    _logger.exception(
+                        "Could not record the failed native message for session=%s",
+                        conversation_id,
+                        extra={"session_id": conversation_id},
+                    )
+
+    task = asyncio.create_task(_run(), name=f"native-send:{conversation_id}")
+    _native_background_sends[conversation_id] = task
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        if _native_background_sends.get(conversation_id) is done:
+            _native_background_sends.pop(conversation_id, None)
+
+    task.add_done_callback(_forget)
+    return task
+
+
+def _native_message_queues_pending(native_harness: str | None, body: SessionEventInput) -> bool:
+    """
+    Whether a native message gets a pending-input entry until its mirror arrives.
+
+    :param native_harness: The pane's harness, e.g. ``"claude-native"``.
+    :param body: The user message event.
+    """
+    content = body.data.get("content")
+    # A codex /side command never reaches the main thread — the executor
+    # forks it into a side chat — so the transcript forwarder never mirrors
+    # it back and this bubble would sit in the parent chat forever.
+    if _opens_codex_side_chat(native_harness, body):
+        return False
+    # A Claude /btw answers in a TUI overlay that never enters the transcript, so nothing
+    # mirrors it back to drain an entry (the web clears its own bubble). With an attachment
+    # pasted ahead of the text it is an ordinary prompt, so only text-only content counts.
+    is_btw = (
+        native_harness == "claude-native"
+        and isinstance(content, list)
+        and all(isinstance(block, dict) and block.get("type") == "input_text" for block in content)
+        and bool(re.match(r"\s*/btw(\s|$)", _extract_user_text_for_routing(body)))
+    )
+    return isinstance(content, list) and bool(content) and not is_btw
+
+
+def _native_message_stable_id(body: SessionEventInput) -> str | None:
+    """The web client's well-formed stable id for this message, if it sent one."""
+    raw_stable_id = body.data.get("stable_id")
+    return (
+        raw_stable_id
+        if isinstance(raw_stable_id, str) and re.fullmatch(r"[0-9a-f]{32}", raw_stable_id)
+        else None
+    )
+
+
+def _record_native_pending_input(
+    session_id: str,
+    body: SessionEventInput,
+    *,
+    created_by: str | None,
+    background_titles_enabled: bool,
+    startup: bool = False,
+) -> str:
+    """
+    Record a native message's optimistic bubble so the snapshot replays it.
+
+    :param session_id: Session/conversation identifier.
+    :param body: The user message event.
+    :param created_by: Authenticated posting actor, e.g. ``"alice@example.com"``.
+    :param background_titles_enabled: Whether the mirror may seed a background title.
+    :param startup: Whether a saved startup input is being delivered.
+    :returns: The pending-input id.
+    """
+    content = body.data.get("content")
+    # What sent the message when no human typed it (a /loop run), restored onto
+    # the mirror the transcript sends back, as created_by is.
+    raw_origin = body.data.get("origin")
+    return pending_inputs.record(
+        session_id,
+        content if isinstance(content, list) else [],
+        created_by=created_by,
+        stable_id=_native_message_stable_id(body),
+        background_titles_enabled=background_titles_enabled,
+        origin=raw_origin if isinstance(raw_origin, str) else None,
+        # A hidden instruction is stored as meta, so its mirror must be too.
+        is_meta=body.data.get("is_meta") is True,
+        state_at_submit=(
+            "startup"
+            if startup
+            else "turn_running"
+            if _session_active_response_cache.get(session_id)
+            else "idle"
+        ),
+    )
+
+
 def _mark_session_moving(conversation_id: str) -> contextlib.AbstractContextManager[None]:
     """
     Hold *conversation_id* as moving to another session until the block exits.
@@ -12318,6 +12460,7 @@ async def _dispatch_session_event_to_runner_impl(
     factory_project: Project | None = None,
     runs_genie: bool = False,
     connection_delivery: dict[str, str] | None = None,
+    reserved_pending_id: str | None = None,
 ) -> _SessionEventDispatchResult:
     """
     Forward an item-event to the runner with harness-aware dispatch.
@@ -12398,6 +12541,9 @@ async def _dispatch_session_event_to_runner_impl(
     :param native_terminal: The caller's per-request native-terminal check, so
         a message whose session it already resolved is not resolved again.
         ``None`` resolves it here.
+    :param reserved_pending_id: The pending-input entry the caller already
+        recorded for this native message when it answered before delivering it.
+        The entry is used instead of recording one, and its owner clears it.
     :returns: A :class:`_SessionEventDispatchResult` carrying the
         persisted item id (non-native) or the pending-input id
         (claude-native message bypass).
@@ -12484,6 +12630,8 @@ async def _dispatch_session_event_to_runner_impl(
         if ensure_outcome.error is not None:
             if startup_input is not None:
                 raise OmnigentError(str(ensure_outcome.error), code=ErrorCode.RUNNER_UNAVAILABLE)
+            if reserved_pending_id is not None:
+                pending_inputs.resolve(session_id, reserved_pending_id)
             item_id = await _persist_native_terminal_failure(
                 session_id,
                 conv,
@@ -12493,6 +12641,7 @@ async def _dispatch_session_event_to_runner_impl(
                 runner_router,
                 created_by=created_by,
                 failure_context=ensure_outcome.failure_context,
+                cleared_pending_id=reserved_pending_id,
             )
             return _SessionEventDispatchResult(
                 item_id=item_id,
@@ -12512,20 +12661,7 @@ async def _dispatch_session_event_to_runner_impl(
         # server-side immediately (replayed into the snapshot). Roll it
         # back on any failure/cancellation so a message the TUI never
         # received doesn't replay as a ghost.
-        content = body.data.get("content")
-        # What sent the message when no human typed it (a /loop run), restored onto
-        # the mirror the transcript sends back, as created_by is.
-        raw_origin = body.data.get("origin")
-        message_origin = raw_origin if isinstance(raw_origin, str) else None
-        raw_stable_id = body.data.get("stable_id")
-        web_stable_id = (
-            raw_stable_id
-            if isinstance(raw_stable_id, str) and re.fullmatch(r"[0-9a-f]{32}", raw_stable_id)
-            else None
-        )
-        # A codex /side command never reaches the main thread — the executor
-        # forks it into a side chat — so the transcript forwarder never mirrors
-        # it back and this bubble would sit in the parent chat forever.
+        web_stable_id = _native_message_stable_id(body)
         opens_side_chat = _opens_codex_side_chat(native_harness, body)
         # An older host forwards `/side` to Codex as a plain prompt (no fork), so
         # the web side chat opens and hangs and the question lands on the main
@@ -12541,21 +12677,8 @@ async def _dispatch_session_event_to_runner_impl(
                 "omnigent on the host (>= 0.15.0) and reconnect it, then try again.",
                 code=ErrorCode.INVALID_INPUT,
             )
-        # A Claude /btw answers in a TUI overlay that never enters the transcript, so nothing
-        # mirrors it back to drain an entry (the web clears its own bubble). With an attachment
-        # pasted ahead of the text it is an ordinary prompt, so only text-only content counts.
-        is_btw = (
-            native_harness == "claude-native"
-            and isinstance(content, list)
-            and all(
-                isinstance(block, dict) and block.get("type") == "input_text" for block in content
-            )
-            and bool(re.match(r"\s*/btw(\s|$)", _extract_user_text_for_routing(body)))
-        )
-        queues_message = (
-            isinstance(content, list) and bool(content) and not opens_side_chat and not is_btw
-        )
-        if queues_message and web_stable_id is not None:
+        queues_message = _native_message_queues_pending(native_harness, body)
+        if queues_message and web_stable_id is not None and reserved_pending_id is None:
             repeated_pending_id = pending_inputs.pending_id_for_stable_id(
                 session_id, web_stable_id
             )
@@ -12588,22 +12711,14 @@ async def _dispatch_session_event_to_runner_impl(
             and (startup_input is None or startup_input.user_authored)
         )
         pending_id: str | None = (
-            pending_inputs.record(
+            reserved_pending_id
+            if reserved_pending_id is not None
+            else _record_native_pending_input(
                 session_id,
-                content,
+                body,
                 created_by=created_by,
-                stable_id=web_stable_id,
                 background_titles_enabled=background_titles_enabled,
-                origin=message_origin,
-                # A hidden instruction is stored as meta, so its mirror must be too.
-                is_meta=body.data.get("is_meta") is True,
-                state_at_submit=(
-                    "startup"
-                    if startup_input is not None
-                    else "turn_running"
-                    if _session_active_response_cache.get(session_id)
-                    else "idle"
-                ),
+                startup=startup_input is not None,
             )
             if queues_message
             else None
@@ -12853,7 +12968,7 @@ async def _dispatch_session_event_to_runner_impl(
             )
             raise
         finally:
-            if not forwarded and pending_id is not None:
+            if not forwarded and pending_id is not None and reserved_pending_id is None:
                 pending_inputs.resolve(session_id, pending_id)
         # Emit the routing chip AFTER forwarding the message to the
         # terminal so the live SSE stream delivers the user bubble
