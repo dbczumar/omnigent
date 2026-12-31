@@ -799,3 +799,83 @@ def test_caller_settings_timeout_is_retryable_busy_host_not_missing_harness() ->
     )
     assert busy.code is ErrorCode.HARNESS_CHECK_TIMED_OUT
     assert unavailable.code is ErrorCode.HARNESS_NOT_CONFIGURED
+
+
+@pytest.fixture(autouse=True)
+def remembered_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[tuple[object, ...], tuple[str, ...]]:
+    probes: dict[tuple[object, ...], tuple[str, ...]] = {}
+    monkeypatch.setattr(validation, "_PROBED_DOCTOR_IDENTITIES", probes)
+    return probes
+
+
+@pytest.mark.asyncio
+async def test_validator_probes_a_cli_build_once_and_still_checks_every_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    remembered_probes: dict[tuple[object, ...], tuple[str, ...]],
+) -> None:
+    """Later launches run only the caller's document; a changed build is probed again."""
+    captured = _CAPTURED_DOCTORS[sorted(_CAPTURED_DOCTORS)[-1]]
+    instance = _instance(tmp_path)
+    executable = tmp_path / "bin" / "claude"
+    executable.parent.mkdir()
+    executable.write_text("#!/bin/sh\n")
+    executable.chmod(0o755)
+    instance.command = str(executable)
+    settings = {"attribution": False}
+    bad_settings = {"attribution": "not-a-boolean"}
+    runs: list[str] = []
+    build = {"commit": captured["provenance"]["cli_commit"]}
+
+    async def doctor(command, args, *, cwd, env):
+        if "--help" in args:
+            runs.append("help")
+            return captured["runs"]["help"]["stdout"], ""
+        candidate = Path(args[args.index("--settings") + 1])
+        document = json.loads(candidate.read_text())
+        name = {"{}": "empty", '{"hooks": {"PreToolUse": [null]}}': "invalid"}.get(
+            json.dumps(document), "invalid" if document == bad_settings else "full"
+        )
+        runs.append("caller" if name == "full" or document == bad_settings else name)
+        transcript = captured["runs"][name]
+        placeholder = captured["settings_placeholder"]
+        body = transcript["stdout"].replace(placeholder, str(candidate))
+        body = body.replace(captured["provenance"]["cli_commit"], build["commit"])
+        return body, transcript["stderr"].replace(placeholder, str(candidate))
+
+    monkeypatch.setattr(validation, "_run_doctor", doctor)
+
+    async def validate(document: dict[str, object]) -> None:
+        await validation.validate_caller_settings(
+            instance, document, wrapper_prefix=[], selected_command=instance.command
+        )
+
+    await validate(settings)
+    assert runs == ["help", "empty", "invalid", "caller"]
+    assert len(remembered_probes) == 1
+
+    runs.clear()
+    await validate(settings)
+    assert runs == ["caller"]
+
+    # The remembered probes never wave through a document Claude rejects.
+    runs.clear()
+    with pytest.raises(validation.CallerSettingsError) as rejected:
+        await validate(bad_settings)
+    assert rejected.value.reason is validation.CallerSettingsErrorReason.INVALID_SETTINGS
+    assert runs == ["caller"]
+
+    # A build that answers differently is probed again before its answer counts.
+    runs.clear()
+    build["commit"] = "updated-build"
+    await validate(settings)
+    assert runs == ["caller", "help", "empty", "invalid", "caller"]
+
+    # Replacing the executable file forgets the probes even before it answers.
+    runs.clear()
+    executable.write_text("#!/bin/sh\n# replaced\n")
+    await validate(settings)
+    assert runs == ["help", "empty", "invalid", "caller"]
+    assert instance.args == ["original-argument"]
