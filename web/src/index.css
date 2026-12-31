@@ -599,14 +599,6 @@
   flex-shrink: 0;
 }
 
-/* Keep at least one model reachable when a harness adds extra configuration sections. */
-.composer-agent-menu [data-model-section]:has(> [data-model-list]:not(:empty)) {
-  min-height: 3.75rem;
-}
-.composer-agent-menu [data-model-section]:has(> [data-model-list]):has(input) {
-  min-height: 6.5rem;
-}
-
 /* Density rules above are unlayered, so opted-in app targets need the same cascade priority. */
 :is(.composer-add-menu, .composer-host-menu, .composer-agent-menu) .mobile-touch-target {
   @apply mobile-touch-target;

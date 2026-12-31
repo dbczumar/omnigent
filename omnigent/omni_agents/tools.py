@@ -129,7 +129,12 @@ from omnigent.omni_agents.mandate_edits import (
     worker_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
-from omnigent.omni_agents.notice import record_first_task_notice
+from omnigent.omni_agents.notice import (
+    post_recording_notice,
+    post_recording_settled,
+    record_first_task_notice,
+    recording_line,
+)
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.progress_cards import (
     NEXT_MAX_CHARS,
@@ -171,6 +176,17 @@ if TYPE_CHECKING:
 _DESCRIPTION_MAX_CHARS = 2800
 
 _logger = logging.getLogger(__name__)
+
+
+def _receipt_id(result: dict[str, Any]) -> str | None:
+    """The task id in a record call's receipt, or ``None`` when it has none."""
+    output = result.get("result", {}).get("output")
+    try:
+        receipt = json.loads(output) if isinstance(output, str) else None
+    except ValueError:
+        return None
+    task_id = receipt.get("id") if isinstance(receipt, dict) else None
+    return task_id if isinstance(task_id, str) else None
 
 
 class _RecordStages:
@@ -1365,11 +1381,26 @@ class OmniTaskTools:
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
             stages.mark("hand_off_target")
-        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
-        labels.extend(source.labels())
-        stages.mark("source")
+        # Said before the slow part, since the agent's own reply waits for the whole call.
+        store = self._factory.conversation_store
+        recording_id = (
+            await to_thread_joined(
+                post_recording_notice,
+                store,
+                conversation.id,
+                recording_line(title, handed["name"] if handed else None),
+            )
+            if store is not None
+            else None
+        )
+        stages.mark("acknowledged")
         outcome = "error"
+        filed_id: str | None = None
+        # Everything after the line is inside, so whatever ends the call settles it.
         try:
+            source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+            labels.extend(source.labels())
+            stages.mark("source")
             # One chat's records are checked and filed one at a time, so two calls at once
             # can't both file a task, and a repeat sees how the first one's hand-off went.
             async with self._recording_lock(conversation.id):
@@ -1387,9 +1418,15 @@ class OmniTaskTools:
                     stages=stages,
                 )
             outcome = "failed" if result.get("isError") else "filed"
+            if outcome == "filed":
+                filed_id = _receipt_id(result)
             return result
         finally:
             stages.log(conversation.id, outcome)
+            if store is not None and recording_id is not None:
+                await to_thread_joined(
+                    post_recording_settled, store, conversation.id, recording_id, filed_id
+                )
 
     async def _take_over(
         self,

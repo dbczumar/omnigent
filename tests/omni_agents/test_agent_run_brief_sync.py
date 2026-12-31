@@ -50,6 +50,10 @@ PREVIOUS = [
     "What it reported is already reported: don't report it again as new. Report only "
     "what changed since it started, or what it couldn't check.\n",
 ]
+PREVIOUS_HANDLED = (
+    "Items its earlier runs finished, which are not new: skip them, closed or answered ones "
+    "included, and don't list them again:\n"
+)
 SWEEP = (
     "This is your sweep of every source your owner connected, whatever this automation's "
     "instructions name. First call omni_sources_check, then check each source it lists as "
@@ -85,6 +89,11 @@ CLOSING = [
     "after the wait), one line instead, and no task:\n",
     "  NOT CHECKED: <which service, and what failed>\n",
     "In journal notes and these lines, say what you did or found, not that a session started.\n",
+    "If this check went through items that can come up again (a pull request, a ticket, a "
+    "message), name each one it finished on a line of its own, closed or answered ones "
+    "included, with its link:\n",
+    "  HANDLED: <its link>\n",
+    "Later runs skip the items named this way.\n",
     "If what you handled belongs to something that can come up again (an incident, a "
     "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
     "line:\n",
@@ -130,7 +139,15 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
 
     # The web source joins its string literals with `+`; compare against the joined text.
     web_source = re.sub(r'"\s*\+\s*"', "", WEB_SYSTEM_MESSAGE.read_text())
-    for line in INTRO + GUARDS + PREVIOUS + [SWEEP] + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
+    for line in (
+        INTRO
+        + GUARDS
+        + PREVIOUS
+        + [PREVIOUS_HANDLED, SWEEP]
+        + TRIGGER_SCOPE
+        + MATCH_SCOPE
+        + CLOSING
+    ):
         assert line.replace("\n", "\\n") in web_source, line
 
 

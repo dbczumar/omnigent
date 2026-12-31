@@ -18,9 +18,9 @@ export const OMNI_STARTERS: readonly AgentStarter[] = [
   {
     title: "Find work for me",
     description:
-      "Each weekday morning, look through your connected sources for anything waiting on you and add it to your Tasks. Small things get handled for you.",
+      "Every 15 minutes, look through your connected sources for anything waiting on you and add it to your Tasks. Small things get handled for you.",
     prompt:
-      "Every weekday at 9am, look through my connected sources for anything that needs me and add each item to my Tasks list. Handle the quick ones yourself. Set this up as an automation, then run it once now.",
+      'Every 15 minutes, look through my connected sources for anything that needs me and add each item to my Tasks list. Handle the quick ones yourself. Set this up as an automation named "Find work from connected sources", then run it once now.',
     icon: RadarIcon,
     featured: true,
   },

@@ -868,6 +868,9 @@ NO_WORKTREE_COMMENT = (
     "in its host's shared folder and won't commit there until it has a branch of its own."
 )
 
+#: How the note that a worker with a branch was kept rather than moved begins.
+NOT_MOVED_COMMENT_START = "Kept this worker on host"
+
 
 def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn the back office gets for a ticket: route it, don't work it."""
@@ -1439,7 +1442,8 @@ class TicketWorkers:
         ):
             return None
         host = await asyncio.to_thread(hosts.get_host, old_host)
-        if host is not None and host_is_live(host) and not restarted:
+        old_host_live = host is not None and host_is_live(host)
+        if old_host_live and not restarted:
             return None
         # The same lock reconcile takes, so a reconcile can't start a second worker mid-move.
         key = (project.id, ticket.id)
@@ -1447,7 +1451,7 @@ class TicketWorkers:
         try:
             async with lock:
                 return await self._move_worker_locked(
-                    project, ticket, role_id, worker, old_host, set(moved_from)
+                    project, ticket, role_id, worker, old_host, set(moved_from), old_host_live
                 )
         finally:
             if not lock.locked() and self._locks.get(key) is lock:
@@ -1461,7 +1465,9 @@ class TicketWorkers:
         worker: Conversation,
         old_host: str,
         moved_from: set[str],
+        old_host_live: bool = False,
     ) -> tuple[str, str | None, str] | None:
+        from omnigent.factory.identity_sessions import NoWorktreeForWorker
         from omnigent.factory.session_overlay import uses_sandbox_placement
         from omnigent.omni_agents.folders import chat_folder
         from omnigent.server.performance_metrics import (
@@ -1512,9 +1518,22 @@ class TicketWorkers:
         )
         try:
             await self._archive(project, ticket, worker, involvement, ended=_MOVED)
+            # A worker with its own branch on a live host is kept, to restart there, rather
+            # than replaced by one that can't commit in the new host's shared folder. One on a
+            # dead host could only restart there until flagged Stuck, so it moves regardless.
             session_id = await self._start(
-                project, ticket, role_id, placement_override=(target, chat_folder(project))
+                project,
+                ticket,
+                role_id,
+                placement_override=(target, chat_folder(project)),
+                require_worktree=worker.git_branch is not None and old_host_live,
             )
+        except NoWorktreeForWorker as exc:
+            await self._restore_worker(project, ticket, worker, involvement)
+            await asyncio.to_thread(
+                self._say_not_moved, project, ticket, worker, target, exc.cause
+            )
+            return None
         except Exception:
             # Put the worker back as it was, so the restart that follows has a session to revive.
             _logger.warning("Could not move a ticket worker; keeping it", exc_info=True)
@@ -1527,6 +1546,40 @@ class TicketWorkers:
         self.record_placement(target)
         record_worker_replacement()
         return session_id, old_host, target
+
+    def _say_not_moved(
+        self, project: Project, ticket: Ticket, worker: Conversation, target: str, cause: str
+    ) -> None:
+        """Say on *ticket*, as its *worker*, why it wasn't moved to *target*.
+
+        Once per worker: each restart try that declines the move again doesn't repeat it.
+        """
+        from omnigent.factory.access import agent_caller
+        from omnigent.factory.tickets import comment_on_ticket
+
+        text = (
+            f"{NOT_MOVED_COMMENT_START} {worker.host_id} rather than move it to host {target}: "
+            f"no git worktree of its own could be made there, since {cause}. It restarts "
+            f"where its branch `{worker.git_branch}` is."
+        )
+        try:
+            said = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            if any(
+                event.actor.session_id == worker.id
+                and str(event.payload.get("text") or "").startswith(NOT_MOVED_COMMENT_START)
+                for event in said
+            ):
+                return
+            caller = agent_caller(
+                self._factory, project, worker.id, None, credential_owner=project.user_id
+            )
+            comment_on_ticket(self._factory, caller, ticket.id, text=text, audience="human")
+        except Exception:
+            _logger.warning(
+                "Couldn't note T-%s's worker wasn't moved", ticket.number, exc_info=True
+            )
 
     async def _note_placement(self, session_id: str, host_id: str) -> None:
         """Count a fresh start toward its host, once it really landed there.
@@ -1575,7 +1628,13 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
+        require_worktree: bool = False,
     ) -> str | None:
+        """Start *ticket*'s worker, or reviewer with *review*; ``None`` when it isn't placed.
+
+        :raises NoWorktreeForWorker: With *require_worktree*, when the worker would have no
+            git worktree of its own where it starts.
+        """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.omni_agents.scope import is_task
@@ -1619,6 +1678,7 @@ class TicketWorkers:
                 chat_host_id=placement[0] if placement is not None else None,
                 chat_workspace=placement[1] if placement is not None else None,
                 permission_ceiling=ceiling,
+                require_worktree=require_worktree,
             ),
         )
         session_id = started["session_id"]
@@ -1662,7 +1722,13 @@ class TicketWorkers:
             involvement=_REVIEWING if review else _WORKING,
         )
         if shared_folder:
-            await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
+            await asyncio.to_thread(
+                self._say_no_worktree,
+                project,
+                ticket,
+                session_id,
+                started.get("no_worktree_cause"),
+            )
         self._refresh_agent_sessions(project)
         return session_id
 
@@ -1674,8 +1740,11 @@ class TicketWorkers:
             _logger.warning("Couldn't read the categories on %s", project.id, exc_info=True)
             return []
 
-    def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
-        """Comment on *ticket*, as its worker, that the worker has no worktree of its own.
+    def _say_no_worktree(
+        self, project: Project, ticket: Ticket, session_id: str, cause: str | None = None
+    ) -> None:
+        """Comment on *ticket*, as its worker, that the worker has no worktree of its own,
+        and the *cause* when the start knows it, so the board shows why without logs.
 
         Once per worker: a retried start that joins the same session doesn't say it again.
         """
@@ -1688,16 +1757,15 @@ class TicketWorkers:
             ).items
             if any(
                 event.actor.session_id == session_id
-                and event.payload.get("text") == NO_WORKTREE_COMMENT
+                and str(event.payload.get("text") or "").startswith(NO_WORKTREE_COMMENT)
                 for event in said
             ):
                 return
             caller = agent_caller(
                 self._factory, project, session_id, None, credential_owner=project.user_id
             )
-            comment_on_ticket(
-                self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
-            )
+            text = NO_WORKTREE_COMMENT + (f" Why: {cause}." if cause else "")
+            comment_on_ticket(self._factory, caller, ticket.id, text=text, audience="human")
         except Exception:
             _logger.warning(
                 "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True

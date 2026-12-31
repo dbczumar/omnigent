@@ -198,6 +198,7 @@ import {
 import { SidebarHeaderActions, SidebarSearchButton } from "./SidebarHeaderActions";
 import { type AgentOrderDragData, AgentsSection, agentOrderDragId } from "./AgentsSection";
 import { useOmniLink } from "./useOmniLink";
+import { withoutTaskChats } from "./sidebarTaskChats";
 import omnigentWordmark from "@/assets/omnigent-wordmark.svg";
 import { Button } from "@/components/ui/button";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
@@ -3707,7 +3708,10 @@ function ConversationList({
     // also present in the paginated list, and merging both would render it twice.
     return dedupeConversationsById([...allConversations, ...pinnedConversations]);
   }, [allConversations, pinnedConversations]);
-  const allWithPinned = useSidebarTeamSessions(mergedRows, viewerId);
+  const teamRows = useSidebarTeamSessions(mergedRows, viewerId);
+  // A chat about one task opens from the task, never from a row, even before the
+  // agents' projects load.
+  const allWithPinned = useMemo(() => withoutTaskChats(teamRows), [teamRows]);
   const loadedSections = useMemo(() => {
     const notArchived = allWithPinned.filter((c) => c.archived !== true);
     // An archived open session lists on the live views too, wherever its row

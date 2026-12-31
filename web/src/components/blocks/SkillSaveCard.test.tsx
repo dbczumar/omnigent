@@ -76,6 +76,25 @@ describe("SkillSaveCard", () => {
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
   });
 
+  it("shows the sentence once when the description repeats the body", async () => {
+    const sentence = "Check the changelog before tagging a release.";
+    fetchMock.mockResolvedValueOnce(
+      response({ ...PENDING, description: sentence, instructions: `${sentence}\n` }),
+    );
+    renderBlock();
+    // Only the mono preview: the plain line would say the same thing twice.
+    const shown = await screen.findAllByText(sentence);
+    expect(shown).toHaveLength(1);
+    expect(shown[0].tagName).toBe("PRE");
+  });
+
+  it("keeps a description that differs from the body above the preview", async () => {
+    fetchMock.mockResolvedValueOnce(response(PENDING));
+    renderBlock();
+    expect((await screen.findByText("Steps before tagging a release")).tagName).toBe("P");
+    expect(screen.getByText("1. Changelog updated.").tagName).toBe("PRE");
+  });
+
   it("discards it", async () => {
     fetchMock.mockResolvedValueOnce(response(PENDING));
     renderBlock();

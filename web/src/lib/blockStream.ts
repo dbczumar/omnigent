@@ -861,6 +861,7 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         ticketId: event.ticketId,
         detail: event.detail,
         card: event.card,
+        recording: event.recording,
       } satisfies TaskNoticeBlock;
       return;
     }
