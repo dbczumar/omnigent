@@ -2,13 +2,16 @@
 
 The agent's task needs a specialist's answer, so the agent files a request on that
 specialist's board. Once the specialist finishes the request, the requesting task gets a
-comment with the specialist's result, without the person or the agent asking for it.
+comment with the specialist's result, without the person or the agent asking for it. The
+person then sees one final update on the task, last, written as a finished sentence and
+carrying what the specialist found.
 
 The person made the specialist, so the agent has no link to it: the task asks its person
 once before the agent reaches the specialist, and the person allows it.
 
-It runs the real server, host and Claude Code on a real model, and asserts the comment
-the app posts on the requesting task, never the model's wording.
+It runs the real server, host and Claude Code on a real model, and asserts the comments
+on the requesting task as a person reads them, never the model's wording beyond the
+specialist's mark word.
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ _REPORT_S = 300.0
 _REPORT_SHAPE = "finished the request filed for this task"
 _AGENT_USE_ASK = "agent-use-ask"
 _NEEDS_HUMAN = "needs-human"
+#: Long enough for the agent's own rewrite of the result, and any note after it, to land.
+_SETTLE_S = 120.0
+#: What may close a finished sentence after its period.
+_CLOSERS = "\"')*_`"
 
 
 def _specialist(agent: AgentStack) -> dict[str, Any]:
@@ -96,7 +103,8 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
         "Find out why the export tool starts slowly",
         f"File a request on {_SPECIALIST}'s board (a ticket on its board, not a hand-off "
         "to its chat) asking why a tool that reads a 2 GB folder at startup takes 10 s to "
-        "start. Then wait for its answer and finish this task with it.",
+        "start. Then wait for its answer and finish this task with it, keeping the word "
+        f"{_MARK} it ends with.",
     )
 
     asked: list[bool] = []
@@ -141,3 +149,17 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
     assert len(reports) == 1, reports
     assert _SPECIALIST in str(reports[0]["text"]), reports[0]
     assert _MARK in str(reports[0]["text"]), reports[0]
+
+    agent.wait_done(OWNER, task)
+    time.sleep(_SETTLE_S)
+    # As the person reads the task: a server copy the agent's own final replaced is hidden.
+    comments = agent.comments(OWNER, task)
+    finals = [comment for comment in comments if comment.get("final") is True]
+    assert len(finals) == 1, finals
+    final = finals[0]
+    text = str(final.get("text") or "").strip()
+    assert comments[-1] is final, ("a note came after the final update", comments[-1])
+    assert text[:1].isupper(), text
+    assert text.rstrip(_CLOSERS).endswith("."), text
+    # The specialist's substance, not a promise to share it.
+    assert _MARK in text, text
