@@ -53,6 +53,8 @@ _logger = logging.getLogger(__name__)
 # Per-run session labels; a run id is 32 hex characters, well inside the 128-char key.
 OUTCOME_LABEL_PREFIX = "omni_agent.outcome:"
 TICKET_LABEL_PREFIX = "omni_agent.ticket:"
+# One label per item a run finished, keyed by run, so runs sharing a conversation stay apart.
+HANDLED_LABEL_PREFIX = "omni_agent.handled:"
 # Claimed before filing, so two completion edges can't both file. A claim older than
 # RESOLVING_CLAIM_STALE_S is taken over; a restart between filing and recording can then
 # file the task twice.
@@ -707,8 +709,10 @@ def earlier_handled_items(
     for run in runs:  # newest first
         if run.id == current_run_id or run.status != "succeeded" or run.conversation_id is None:
             continue
-        for link in parse_handled(_final_reply(conversation_store, run.conversation_id)):
-            if link not in handled:
+        labels = conversation_store.get_labels(run.conversation_id, handled_label_keys(run.id))
+        for key in handled_label_keys(run.id):
+            link = labels.get(key)
+            if link is not None and link not in handled:
                 handled.append(link)
     return handled
 
@@ -839,6 +843,34 @@ def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
         TICKET_LABEL_PREFIX + run_id,
         RESOLVING_LABEL_PREFIX + run_id,
     )
+
+
+def handled_label_keys(run_id: str) -> tuple[str, ...]:
+    return tuple(f"{HANDLED_LABEL_PREFIX}{run_id}:{index}" for index in range(_HANDLED_ITEMS_MAX))
+
+
+def _record_handled_items(
+    conversation_store: ConversationStore,
+    run_id: str,
+    conversation_id: str,
+    reply: str | None,
+    source: MatchSource | None,
+) -> None:
+    """Keep the items a finished run dealt with, so a later run can skip them.
+
+    The reply's HANDLED lines are the record. A match run also finished the one item its
+    check listed, whether or not its reply names it.
+    """
+    links = parse_handled(reply)
+    if source is not None:
+        item = item_link(_item_text(conversation_store, source))
+        if item is not None and item not in links:
+            links.insert(0, item)
+    if links:
+        conversation_store.set_labels(
+            conversation_id,
+            dict(zip(handled_label_keys(run_id), links, strict=False)),
+        )
 
 
 def _item_text(conversation_store: ConversationStore, source: MatchSource) -> str | None:
@@ -1173,9 +1205,17 @@ def _record_run_outcome(
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
         source = match_source(run.trigger_key)
+        _record_handled_items(conversation_store, run.id, conversation_id, reply, source)
         matches = parse_matches(reply) if lists_items(task) and source is None else []
         if matches and task_store is not None:
-            handled = set(earlier_handled_items(task_store, conversation_store, task, run.id))
+            try:
+                handled = set(earlier_handled_items(task_store, conversation_store, task, run.id))
+            except Exception:
+                # With the record unreadable, a new item is run rather than dropped.
+                _logger.warning(
+                    "omni agent: couldn't read task %s's finished items", task.id, exc_info=True
+                )
+                handled = set()
             fresh = [match for match in matches if item_link(match) not in handled]
             if not fresh:
                 count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
