@@ -100,7 +100,7 @@ def _latest_person_message(
         if (
             isinstance(data, MessageData)
             and data.role == "user"
-            and data.user_authored
+            and (data.user_authored or data.sent_by_person)
             and data.origin is None
             and not data.is_meta
         ):

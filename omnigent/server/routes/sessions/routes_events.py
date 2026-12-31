@@ -6105,6 +6105,8 @@ def register_events_routes(
                 body,
                 created_by=created_by,
                 background_titles_enabled=background_session_titles_enabled(request.headers),
+                # Only a person's own send gets here, as the dispatch counts one.
+                user_authored=created_by is not None,
             )
             progress = NativeDeliveryProgress()
 
