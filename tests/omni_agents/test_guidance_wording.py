@@ -599,8 +599,9 @@ def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
     # checkout and stop/start caveats, which a person using the app can't act on.
     assert (
         "the machine's own notes on what its checkouts keep or what survives a stop are for "
-        "whoever runs the machine, and people using the app can't act on them: unless someone "
-        "asks, don't pass them on or offer to move work because of them."
+        "whoever runs the machine, even where they say to tell people: the app keeps your "
+        "working folder and tells people itself how long their files last. Unless someone "
+        "asks, don't pass the notes on or offer to move work because of them."
     ) in mandate_block("Rules.", agent=True)
     assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
     assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
