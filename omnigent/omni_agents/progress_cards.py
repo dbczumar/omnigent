@@ -140,6 +140,13 @@ class FiledChats:
 
 def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> list[str] | None:
     """The sub-tasks done when the chat's last card for the task was posted, or ``None``."""
+    card = _last_progress_card(store, chat_id, ticket_id)
+    return None if card is None else [str(value) for value in card["done_ids"]]
+
+
+def _last_progress_card(
+    store: ConversationStore, chat_id: str, ticket_id: str
+) -> dict[str, Any] | None:
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     for item in page.data:
         data = item.data
@@ -154,7 +161,7 @@ def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> li
             and card.get("state") in _PROGRESS_STATES
             and isinstance(card.get("done_ids"), list)
         ):
-            return [str(value) for value in card["done_ids"]]
+            return card
     return None
 
 
@@ -179,6 +186,11 @@ def build_card(
     counted = [sub_task for sub_task in sub_tasks if sub_task.counted]
     done = [sub_task for sub_task in counted if sub_task.status == "done"]
     seen = set(shown_done or ())
+    listed = (
+        []
+        if state in ("new", "waiting")
+        else [sub_task for sub_task in done if sub_task.ref.ticket_id not in seen]
+    )
     open_ones = [sub_task for sub_task in counted if sub_task.status != "done"]
     questions = sum(sub_task.status == "waiting" for sub_task in counted)
     if task_ask(factory, project, ticket) is not None:
@@ -199,9 +211,8 @@ def build_card(
         "state": state,
         "done": len(done),
         "total": len(counted),
-        "finished": []
-        if state in ("new", "waiting")
-        else [sub_task_title(sub_task) for sub_task in done if sub_task.ref.ticket_id not in seen],
+        "finished": [sub_task_title(sub_task) for sub_task in listed],
+        "finished_ids": sorted(sub_task.ref.ticket_id for sub_task in listed),
         "planned": [sub_task_title(sub_task) for sub_task in open_ones] if state == "new" else [],
         "take": (short_take(take) if state == "done" else _clip(take, TAKE_MAX_CHARS))
         if take
@@ -257,21 +268,41 @@ def post_card(
     :param follows: For a New card that updates the plan, the chat item it follows, so a
         plan that goes back to an earlier one still updates the card.
     """
+    return _write_card(factory, project, chat_id, card, follows=follows) == "written"
+
+
+_CardWrite = Literal["written", "duplicate", "refused", "failed"]
+
+
+def _write_card(
+    factory: FactoryRuntime,
+    project: Project,
+    chat_id: str,
+    card: dict[str, Any],
+    *,
+    follows: str = "",
+) -> _CardWrite:
+    """Write *card* into *chat_id* once: ``refused`` when the chat can never take it, and
+    ``failed`` when it could later."""
     from omnigent.runtime import session_stream
 
     store = factory.conversation_store
     if store is None:
-        return False
+        return "failed"
     chat = store.get_conversation(chat_id)
     # The label is writable from the board, so only a chat in this project takes a card.
     if chat is None or chat.project_id != project.id:
-        return False
+        return "refused"
     if card["state"] in _ASK_STATES:
         # One card per question and state, however the task's count moves between reads.
         seed = f"{card['ticket_id']}:{card['state']}:{card['ask']['key']}"
     elif card["state"] == "new":
         # The New card follows the plan until the first part finishes.
         seed = f"{card['ticket_id']}:new:{follows}:{','.join(card.get('plan_ids', []))}"
+    elif card["state"] == "progress":
+        # What it lists too: a part whose result lands after another's card still gets one.
+        listed = ",".join(card.get("finished_ids", []))
+        seed = f"{card['ticket_id']}:progress:{','.join(card['done_ids'])}:{listed}"
     else:
         seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}"
     stable_id = hashlib.sha256(f"progress:{seed}".encode()).hexdigest()[:32]
@@ -294,8 +325,10 @@ def post_card(
             )
         ],
     )
-    if not persisted or persisted[0].deduplicated:
-        return False
+    if not persisted:
+        return "failed"
+    if persisted[0].deduplicated:
+        return "duplicate"
     session_stream.publish(
         chat_id,
         {
@@ -309,7 +342,7 @@ def post_card(
             },
         },
     )
-    return True
+    return "written"
 
 
 def post_new_card(
@@ -345,22 +378,35 @@ def done_card(
 
 
 def post_completion_card(
-    factory: FactoryRuntime, project: Project, task: Ticket, told: Collection[str]
+    factory: FactoryRuntime, project: Project, task: Ticket, parts: Collection[str]
 ) -> bool:
-    """Post the progress card for the parts of *task* the chat hasn't been told of, in the
-    chat that recorded it, from the board alone.
+    """Post the progress card for *parts*, done sub-tasks of *task* the chat hasn't been
+    told of, in the chat that recorded it, from the board alone.
 
-    *told* are the done sub-tasks' ids the chat already heard of, so the card lists only the
-    rest. No model writes it and no turn starts, so the chat says nothing else about the part.
-    Returns whether a card was written now.
+    No model writes it and no turn starts, so the chat says nothing else about the parts.
+    Returns whether the chat is done with them: the card is there now, or never can be.
     """
     chat_id = recording_chat(task)
+    if not chat_id:
+        return True
     store = factory.conversation_store
-    if not chat_id or store is None:
+    if store is None:
         return False
-    shown = set(last_card_done(store, chat_id, task.id) or ()) | set(told)
-    card = build_card(factory, project, task, "progress", shown_done=sorted(shown))
-    return bool(card["finished"]) and post_card(factory, project, chat_id, card)
+    last = _last_progress_card(store, chat_id, task.id)
+    # Ones the last card already listed, say from the agent's own progress call.
+    listing = set(parts) - set((last or {}).get("finished_ids") or ())
+    if not listing:
+        return True
+    _derived, sub_tasks = task_progress(factory, project, task)
+    done = {
+        sub_task.ref.ticket_id
+        for sub_task in sub_tasks
+        if sub_task.counted and sub_task.status == "done"
+    }
+    card = build_card(factory, project, task, "progress", shown_done=sorted(done - listing))
+    if not card["finished"]:
+        return True
+    return _write_card(factory, project, chat_id, card) != "failed"
 
 
 def _ask_view(project: Project, ticket: Ticket, ask: Ask, title: str) -> dict[str, Any]:

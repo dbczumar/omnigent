@@ -666,6 +666,52 @@ async def test_each_completed_part_posts_one_card_and_no_turn_starts(
             remove()
 
 
+async def test_a_part_whose_result_lands_after_a_later_parts_card_still_gets_its_own(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a part moved to done before its result was written isn't folded into
+    another part's card: once its result lands, it gets a card of its own."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        tag = await _sub_task(client, office, board, task, "Tag the release")
+        await _sub_task(client, office, board, task, "Announce it")
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+        # Done on the board, but with no result yet.
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=notes, stage_id="done"
+        )
+        assert not failed, moved
+        await briefs.heard(board, notes)
+        await _finish(client, office, tag, _CHECKED)
+        await briefs.heard(board, tag)
+        failed, result = await _call(
+            client, office, "ticket_update", ticket_id=notes, comment=_FINAL, final=True
+        )
+        assert not failed, result
+        await briefs.heard(board, notes)
+        await briefs.heard(board, notes)
+        completions = [
+            entry["card"]
+            for entry in _cards(db_uri, chat[ORCHESTRATION_SOURCE_HEADER])
+            if entry["card"]["state"] == "progress"
+        ]
+        assert [card["finished"] for card in completions] == [
+            ["Tag the release"],
+            ["Write the notes"],
+        ]
+        assert delivery.sent == []
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_a_question_whose_label_is_only_edited_off_is_no_longer_needed(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -1007,7 +1053,7 @@ async def test_an_answer_given_while_a_part_runs_is_not_still_needed_on_the_next
     db_uri: str,
 ) -> None:
     """Guards that a question answered while another part runs is stated as answered, with
-    its answer, on its card and in the wake for the next finished part, and that neither
+    its answer, on its card and on the next finished part's card, and that neither
     says it still waits on the person or names the answered part as what's next."""
     client = client_for("factory")
     unregister = _register(client)

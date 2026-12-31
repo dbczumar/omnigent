@@ -706,8 +706,9 @@ class TaskBriefs:
             chat_id = recording_chat(task)
             if chat_id is None:
                 return
-            told = set(_done_ids(sub_tasks)) - set(to_wake)
-            post_completion_card(factory, project, task, told)
+            # A card that couldn't be written leaves its parts for the next read.
+            if not post_completion_card(factory, project, task, to_wake):
+                return
             wakes.append(
                 (chat_id, None, sorted((woken & set(_done_ids(sub_tasks))) | set(to_wake)))
             )
