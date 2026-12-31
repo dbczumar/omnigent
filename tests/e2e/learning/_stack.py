@@ -641,7 +641,7 @@ def agent_stack(
     gateway: ModelGateway,
     people: Mapping[str, str],
     *,
-    agent_name: str = "Learning test agent",
+    agent_name: str | None = "Learning test agent",
     instructions: str = "",
     mcp_services: Sequence[FakeMcpService] = (),
 ) -> Iterator[AgentStack]:
@@ -651,7 +651,8 @@ def agent_stack(
     :param gateway: The real model to run on.
     :param people: Role name to throwaway email, the owner first, e.g.
         ``{"manager": "manager@example.com", "editor": "editor@example.com"}``.
-    :param agent_name: The agent's name.
+    :param agent_name: The agent's name, or None for a new agent made from the person's
+        first message, which names itself.
     :param instructions: The agent's starting mandate.
     :param mcp_services: Outside accounts to fake in the operator's MCP catalog, such as
         Slack, so a run can reach them with no real account (see :mod:`._fake_mcp`).
@@ -688,9 +689,10 @@ def agent_stack(
             _resources=resources,
             mcp=mcp,
         )
-        created = clients[owner].post(
-            "/v1/omni-agents", json={"name": agent_name, "instructions": instructions}
-        )
+        body: dict[str, str] = {"instructions": instructions}
+        if agent_name is not None:
+            body["name"] = agent_name
+        created = clients[owner].post("/v1/omni-agents", json=body)
         assert created.status_code == 200, created.text
         built.agent_id = str(created.json()["id"])
         built.project_id = str(created.json()["project_id"])
