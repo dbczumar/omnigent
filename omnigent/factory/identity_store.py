@@ -77,6 +77,10 @@ LEAD_NAME = "Lead"
 #: Lead's, its id has version digit 0, so no generated id equals it.
 BACK_OFFICE_IDENTITY_UUID = "00000000000000000000000000000002"
 BACK_OFFICE_NAME = "Back office"
+#: An Omni Agent's auditor: the back-office role that reviews the agent's work and fixes
+#: what went wrong. It keeps one long-lived session. Version digit 0, like the Lead's.
+AUDITOR_IDENTITY_UUID = "00000000000000000000000000000003"
+AUDITOR_NAME = "Auditor"
 #: Factory settings naming identities: the one that receives routed events, the ones
 #: that review the project's work, and the retired ones
 #: (``{identity_id: {"retired_at": ..., "reason": ...}}``).
