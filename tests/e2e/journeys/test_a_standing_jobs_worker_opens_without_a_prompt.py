@@ -113,8 +113,9 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
 
 
 def _opening_move(name: str, arguments: dict[str, Any]) -> bool:
-    """A ticket update that moves the task to its working stage or adds a category label."""
-    if not name.endswith("ticket_update"):
+    """A ticket update, short of the final move, that moves the task to its working stage or
+    adds a category label."""
+    if not name.endswith("ticket_update") or _final_move(name, arguments):
         return False
     labels = arguments.get("add_labels") or []
     return arguments.get("stage_id") == _WORKING_STAGE or any(
