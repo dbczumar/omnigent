@@ -149,12 +149,10 @@ def test_a_change_of_plan_shows_one_card_and_no_reply_repeating_it(agent: AgentS
     task = _until(lambda: _hand_off_task(agent, chat), "the chat recorded no hand-off", agent)
 
     # Someone on the board names another agent on the hand-off.
-    labels = [
-        {**label, "value": _NEW_DOER} if label["key"] == HANDED_OFF_LABEL else label
-        for label in task["labels"]
-    ]
     moved = client.patch(
-        f"/v1/projects/{agent.project_id}/tickets/{task['id']}", json={"labels": labels}
+        f"/v1/projects/{agent.project_id}/tickets/{task['id']}",
+        # A same-key label replaces the one there.
+        json={"add_labels": [{"key": HANDED_OFF_LABEL, "value": _NEW_DOER}]},
     )
     assert moved.status_code == 200, moved.text
 
