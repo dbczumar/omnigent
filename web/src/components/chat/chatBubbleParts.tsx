@@ -486,6 +486,7 @@ function RateLimitedSendNotice({ send }: { send: RateLimitedSend }) {
 export function buildUndeliveredBubbles(
   failedInputs: PendingInput[],
   selfAuthor: string | null,
+  cancelledIds: ReadonlySet<string> = new Set(),
 ): Bubble[] {
   return failedInputs.map((input) => {
     const author = input.createdBy ?? selfAuthor;
@@ -494,7 +495,7 @@ export function buildUndeliveredBubbles(
       itemId: input.pendingId,
       // No transcript item exists, so there is nothing to link to.
       pending: true,
-      undelivered: true,
+      ...(cancelledIds.has(input.pendingId) ? { cancelled: true } : { undelivered: true }),
       content: input.content,
       ...(author !== null ? { createdBy: author } : {}),
     };
@@ -590,15 +591,25 @@ function undeliveredIndex(
   return 0;
 }
 
-/** Place undelivered messages where they were sent, in submission order. */
+/**
+ * Place undelivered messages, and those a Stop cancelled, where they were sent, in
+ * submission order.
+ */
 export function placeUndeliveredBubbles(
   committed: Bubble[],
-  failedInputs: PendingInput[],
+  undelivered: PendingInput[],
   selfAuthor: string | null,
   loadedItemIds?: string[],
+  cancelledInputs: PendingInput[] = [],
 ): Bubble[] {
+  const failedInputs =
+    cancelledInputs.length === 0 ? undelivered : [...undelivered, ...cancelledInputs];
   if (failedInputs.length === 0) return committed;
-  const bubbles = buildUndeliveredBubbles(failedInputs, selfAuthor);
+  const bubbles = buildUndeliveredBubbles(
+    failedInputs,
+    selfAuthor,
+    new Set(cancelledInputs.map((input) => input.pendingId)),
+  );
   const spans = bubbleSpansByItemId(committed);
   const orderedIds = withoutDerivedItemIds(loadedItemIds ?? [...spans.keys()]);
   const itemIndexes = new Map(orderedIds.map((id, index) => [id, index]));
@@ -643,6 +654,7 @@ function sendsAfter(earlier: PendingUserMessage, later: PendingUserMessage): boo
  * @param selfAuthor - The viewer's attribution id, or null.
  * @param failedUploads - Sends whose upload failed before posting, shown in send order.
  * @param loadedItemIds - Ordered loaded items, including invisible ones.
+ * @param cancelledInputs - Saved messages a Stop cancelled before the agent took them.
  */
 export function withUncommittedUserBubbles(
   committed: Bubble[],
@@ -651,12 +663,14 @@ export function withUncommittedUserBubbles(
   selfAuthor: string | null,
   failedUploads: PendingUserMessage[] = [],
   loadedItemIds?: string[],
+  cancelledInputs: PendingInput[] = [],
 ): Bubble[] {
   const withUndelivered = placeUndeliveredBubbles(
     committed,
     failedInputs,
     selfAuthor,
     loadedItemIds,
+    cancelledInputs,
   );
   // Pending sends keep their own order; each parked upload goes where its send time falls.
   const uncommitted = [...withoutFailedInputs(pendingUserMessages, failedInputs)];
@@ -1084,7 +1098,13 @@ export function isEmptyAssistantBubble(bubble: Bubble): boolean {
 
 export function replyHandoff(bubbles: readonly Bubble[]): ReplyHandoff {
   const tail = bubbles.findLast((bubble) => !isEmptyAssistantBubble(bubble));
-  if (tail?.kind === "user" && !tail.undelivered && !tail.uploadFailure && !tail.rateLimited) {
+  if (
+    tail?.kind === "user" &&
+    !tail.undelivered &&
+    !tail.cancelled &&
+    !tail.uploadFailure &&
+    !tail.rateLimited
+  ) {
     return "awaiting";
   }
   if (tail?.kind !== "assistant" || tail.items.length !== 1 || tail.continued) return;
@@ -1566,6 +1586,15 @@ function UserBubble({
       )}
       {bubble.undelivered && (
         <UndeliveredMessageNotice sessionId={sessionId} text={text} content={bubble.content} />
+      )}
+      {bubble.cancelled && (
+        <p
+          className="flex items-center justify-end gap-1 pt-1 text-sm text-muted-foreground"
+          data-testid="message-cancelled"
+        >
+          <XIcon className="size-3" aria-hidden="true" />
+          <span>Interrupted</span>
+        </p>
       )}
       {bubble.rateLimited !== undefined && <RateLimitedSendNotice send={bubble.rateLimited} />}
       {bubble.pending && bubble.stillSending && (

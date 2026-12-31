@@ -5372,10 +5372,15 @@ class SessionInterruptedPayload(BaseModel):
     :param response_id: Id of the turn the Stop targeted, when the server
         knew it, e.g. ``"resp_abc123"`` or ``"codex_turn_abc123"``. Clients
         ignore the event for display when it names a different active turn.
+    :param cancelled_pending_ids: The saved inputs this Stop cancelled, when no
+        agent was running to take them, e.g. ``["pending_a1b2c3"]``. Clients
+        keep the other saved sends, which wait for the agent. Absent, every
+        saved send the agent had not taken was cancelled.
     """
 
     requested_at: int
     response_id: str | None = None
+    cancelled_pending_ids: list[str] | None = None
 
     model_config = ConfigDict(extra="ignore")
 

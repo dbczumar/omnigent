@@ -880,6 +880,11 @@ export interface SessionInterruptedEvent {
    * response means this is a late ack for an older turn; see `isStaleInterrupt`.
    */
   responseId?: string;
+  /**
+   * Saved sends the Stop cancelled, when no agent was running to take them;
+   * the others still wait for it. Absent, every untaken saved send was cancelled.
+   */
+  cancelledPendingIds?: string[];
 }
 
 /**

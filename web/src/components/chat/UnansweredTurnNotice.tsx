@@ -21,6 +21,7 @@ export function isCommittedUserTurn(bubble: Bubble | null): bubble is UserBubble
     !bubble.accepted &&
     !bubble.waiting &&
     !bubble.undelivered &&
+    !bubble.cancelled &&
     !bubble.rateLimited &&
     !bubble.uploadFailure &&
     // A `!command` runs in the terminal and never gets a reply.

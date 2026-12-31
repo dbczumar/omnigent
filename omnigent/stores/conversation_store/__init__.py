@@ -1119,11 +1119,17 @@ class ConversationStore(ABC):
         """
         raise NotImplementedError
 
-    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+    def cancel_pending_inputs(
+        self, conversation_id: str, *, turn_only: bool = False
+    ) -> PendingInputCancellation:
         """Cancel saved inputs as :meth:`settle_pending_inputs` does with ``cancel=True``.
 
         Also reports the unsent inputs it deleted, read in the same transaction, so an
         input saved just before the cancel is reported if and only if it was deleted.
+
+        :param turn_only: Cancel only the turn: while no input has been submitted, the
+            first unsent one. The rest stay saved for delivery, as an interrupt leaves
+            messages queued behind a running turn.
         """
         raise NotImplementedError
 

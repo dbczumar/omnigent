@@ -899,10 +899,16 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
     const inner = data.data;
     if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
     const p = inner as Record<string, unknown>;
+    const cancelled = p.cancelled_pending_ids;
     return {
       type: "session_interrupted",
       requestedAt: Number(p.requested_at ?? 0),
       responseId: typeof p.response_id === "string" ? p.response_id : undefined,
+      ...(Array.isArray(cancelled)
+        ? {
+            cancelledPendingIds: cancelled.filter((id): id is string => typeof id === "string"),
+          }
+        : {}),
     } satisfies SessionInterruptedEvent;
   }
   if (eventType === "session.created") {

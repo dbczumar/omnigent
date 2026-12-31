@@ -7,7 +7,11 @@ import type { MessageContentBlock } from "@/lib/blocks";
 import type { Bubble } from "@/lib/renderItems";
 import { AUTOMATION_CONTEXT_NOTE } from "@/lib/systemMessage";
 import { FileViewerContext } from "@/shell/FileViewerContext";
-import { buildRateLimitedBubbles, SessionSharedContext } from "@/components/chat/chatBubbleParts";
+import {
+  buildRateLimitedBubbles,
+  SessionSharedContext,
+  withUncommittedUserBubbles,
+} from "@/components/chat/chatBubbleParts";
 import type { QueuedMessage } from "@/store/chatStore";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EditSentMessageContext, type SentMessage } from "@/components/chat/editSentMessage";
@@ -312,6 +316,40 @@ describe("UserBubble system messages", () => {
       "[System: Hand-off not started after 7 min]",
     );
     expect(screen.getByTestId("message-waiting")).toBeInTheDocument();
+  });
+
+  it("shows a message a Stop cancelled during startup as interrupted, above what was sent after it", () => {
+    const later = {
+      tempId: "pend_hi",
+      pendingId: "pending_hi",
+      posted: true,
+      outlivedTurn: true,
+      content: [{ type: "input_text" as const, text: "Just say hi" }],
+    };
+    const bubbles = withUncommittedUserBubbles(
+      [],
+      [later],
+      [],
+      null,
+      [],
+      [],
+      [
+        {
+          pendingId: "pending_count",
+          content: [{ type: "input_text", text: "Count slowly to 60" }],
+          precedingItemIds: [],
+        },
+      ],
+    );
+    expect(bubbles.map((bubble) => bubble.kind === "user" && bubble.itemId)).toEqual([
+      "pending_count",
+      "pend_hi",
+    ]);
+
+    renderBubble(bubbles[0]!);
+    expect(screen.getByTestId("message-bubble")).toHaveTextContent("Count slowly to 60");
+    expect(screen.getByTestId("message-cancelled")).toHaveTextContent(/^Interrupted$/);
+    expect(screen.queryByTestId("message-waiting")).toBeNull();
   });
 
   it("renders a steering interrupt as a Stopped line and its uploads as their own bubble", () => {

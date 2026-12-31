@@ -7461,7 +7461,11 @@ def _publish_changed_files_invalidated(session_id: str, environment_id: str = "d
     )
 
 
-def _publish_interrupted(session_id: str, response_id: str | None = None) -> None:
+def _publish_interrupted(
+    session_id: str,
+    response_id: str | None = None,
+    cancelled_pending_ids: list[str] | None = None,
+) -> None:
     """
     Publish a ``session.interrupted`` event to the live stream.
 
@@ -7475,19 +7479,24 @@ def _publish_interrupted(session_id: str, response_id: str | None = None) -> Non
         stream should receive the event, e.g. ``"conv_abc123"``.
     :param response_id: Optional response id for terminal-backed
         interrupted turns, e.g. ``"codex_turn_abc123"``.
+    :param cancelled_pending_ids: The saved inputs the Stop cancelled, when it
+        settled them itself, e.g. ``["pending_a1b2c3"]``. Omitted, clients drop
+        every saved send.
     """
     event = SessionInterruptedEvent(
         type="session.interrupted",
         data=SessionInterruptedPayload(
             requested_at=int(time.time()),
             response_id=response_id,
+            cancelled_pending_ids=cancelled_pending_ids,
         ),
     )
     payload = event.model_dump()
-    if response_id is None:
-        data = payload.get("data")
-        if isinstance(data, dict):
-            data.pop("response_id", None)
+    data = payload.get("data")
+    if isinstance(data, dict):
+        for key in ("response_id", "cancelled_pending_ids"):
+            if data.get(key) is None:
+                data.pop(key, None)
     session_stream.publish(session_id, payload)
 
 

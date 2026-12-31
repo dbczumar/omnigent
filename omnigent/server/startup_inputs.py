@@ -2393,8 +2393,12 @@ class ManagedStartupInputs:
                 )
         return PendingInputRetryResult(changed=changed, waiting=waiting or changed)
 
-    async def cancel(self, session_id: str) -> list[str]:
-        """Cancel the session's queued inputs; return the pending ids cancelled."""
+    async def cancel(self, session_id: str, *, turn_only: bool = False) -> list[str]:
+        """Cancel the session's queued inputs; return the pending ids cancelled.
+
+        :param turn_only: Cancel only the turn that would start, as an interrupt does,
+            keeping the inputs sent after it for delivery.
+        """
         items = await asyncio.to_thread(self.conversations.list_pending_inputs, session_id)
         # Skip an idle queue. Settlement rechecks the state under lock before
         # changing any inputs, even if a failure committed after this read.
@@ -2406,7 +2410,9 @@ class ManagedStartupInputs:
             if state == "failed" or (not items and state != "pending"):
                 return []
         key = (current_workspace_id(), session_id)
-        cancellation = await to_thread_joined(self.conversations.cancel_pending_inputs, session_id)
+        cancellation = await to_thread_joined(
+            self.conversations.cancel_pending_inputs, session_id, turn_only=turn_only
+        )
         interrupted = cancellation.submitted
         task = self._deliveries.get(key)
         if task is not None:

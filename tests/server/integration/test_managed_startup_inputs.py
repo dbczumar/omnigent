@@ -41,7 +41,7 @@ from omnigent.server.app import create_app
 from omnigent.server.feature_flags import resolve_feature_flags
 from omnigent.server.managed_hosts import new_move_claim, parse_sandbox_config
 from omnigent.server.routes._sessions.helpers import _HostLaunchAttempt
-from omnigent.server.routes.sessions import routes_core
+from omnigent.server.routes.sessions import routes_core, session_stream
 from omnigent.server.scheduled.telemetry import scheduled_run_scope
 from omnigent.server.schemas import SessionEventInput
 from omnigent.server.startup_inputs import (
@@ -50,6 +50,7 @@ from omnigent.server.startup_inputs import (
     ManagedStartupInputs,
     StartupInputContext,
     automatic_kind,
+    input_content,
     restore_pending_inputs,
     wake_startup_worker,
 )
@@ -1484,7 +1485,7 @@ async def test_cancelled_worker_leaves_unsent_input_for_restart(startup_env: _En
     assert env.conv_store.list_pending_inputs(session_id)[0].status == "in_progress"
 
 
-@pytest.mark.parametrize("control", ["interrupt", "stop_session"])
+@pytest.mark.parametrize("control", ["stop_session"])
 async def test_stop_before_host_ready_cancels_all_saved_inputs(
     startup_env: _Env, control: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1496,16 +1497,9 @@ async def test_stop_before_host_ready_cancels_all_saved_inputs(
         assert followup.status_code == 202, followup.text
     assert len(env.conv_store.list_pending_inputs(session_id)) == 3
     entry = env.conv_store.list_pending_inputs(session_id)[0]
-    saved_ids = [
-        pending_inputs.make_pending_id(session_id, item.id)
-        for item in env.conv_store.list_pending_inputs(session_id)
-    ]
     response = await env.client.post(f"/v1/sessions/{session_id}/events", json={"type": control})
     assert response.status_code == 202, response.text
     assert env.conv_store.list_pending_inputs(session_id) == []
-    if control == "interrupt":
-        # The client clears exactly these bubbles.
-        assert sorted(response.json()["cancelled_pending_ids"]) == sorted(saved_ids)
     # SDK startup/reconnect loads this endpoint and resumes a trailing user item.
     history = await env.client.get(f"/v1/sessions/{session_id}/items")
     assert history.status_code == 200, history.text
@@ -1517,6 +1511,77 @@ async def test_stop_before_host_ready_cancels_all_saved_inputs(
     finally:
         await runner.aclose()
     assert forwarded == []
+
+
+async def test_create_names_the_saved_first_input_for_its_sender(startup_env: _Env) -> None:
+    """The create's answer carries the first input's pending id, so Stop can clear its bubble."""
+    env = startup_env
+    agent = await create_test_agent(env.client, name="startup-probe")
+    response = await env.client.post(
+        "/v1/sessions",
+        json={"agent_id": agent["id"], "host_type": "managed", "initial_input": _INPUT},
+    )
+    assert response.status_code == 201, response.text
+    session_id = response.json()["id"]
+    [saved] = env.conv_store.list_pending_inputs(session_id)
+    assert [item["pending_id"] for item in response.json()["pending_inputs"]] == [
+        pending_inputs.make_pending_id(session_id, saved.id)
+    ]
+
+
+async def test_interrupt_before_host_ready_cancels_the_waiting_turn_and_delivers_later_sends(
+    startup_env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupt during a cold start stops the turn that would start, not what was sent after it.
+
+    The first message is cancelled; one sent after it, just before the Interrupt, is
+    delivered once the host is ready, as a message queued behind a running turn would be.
+    """
+    env = startup_env
+    session_id = await _create(env)
+    [turn] = env.conv_store.list_pending_inputs(session_id)
+    followup = await env.client.post(
+        f"/v1/sessions/{session_id}/events",
+        json={
+            "type": "message",
+            "data": {"role": "user", "content": [{"type": "input_text", "text": "Just say hi"}]},
+        },
+    )
+    assert followup.status_code == 202, followup.text
+    published: list[dict[str, Any]] = []
+    publish = session_stream.publish
+
+    def record(key: str, event: dict[str, Any]) -> None:
+        published.append(event)
+        publish(key, event)
+
+    monkeypatch.setattr(session_stream, "publish", record)
+
+    response = await env.client.post(
+        f"/v1/sessions/{session_id}/events", json={"type": "interrupt"}
+    )
+    assert response.status_code == 202, response.text
+    # The sender and every other viewer clear only the cancelled turn's bubble.
+    turn_pending_id = pending_inputs.make_pending_id(session_id, turn.id)
+    assert response.json()["cancelled_pending_ids"] == [turn_pending_id]
+    assert [
+        event["data"].get("cancelled_pending_ids")
+        for event in published
+        if event.get("type") == "session.interrupted"
+    ] == [[turn_pending_id]]
+    [kept] = env.conv_store.list_pending_inputs(session_id)
+    assert kept.status == "in_progress"
+    assert input_content(kept) == [{"type": "input_text", "text": "Just say hi"}]
+
+    forwarded: list[dict[str, Any]] = []
+    runner = _stub_runner(monkeypatch, forwarded)
+    try:
+        await env.app.state.startup_inputs._deliver(env.app, session_id, kept)
+    finally:
+        await runner.aclose()
+    assert [body["content"] for body in forwarded] == [
+        [{"type": "input_text", "text": "Just say hi"}]
+    ]
 
 
 @pytest.mark.parametrize("recover_during_settlement", [False, True])
@@ -1550,10 +1615,10 @@ async def test_stop_cancels_local_dispatch_and_clears_saved_input(
     settlement_entered, release_settlement = threading.Event(), threading.Event()
     cancel_inputs = env.conv_store.cancel_pending_inputs
 
-    def held_settlement(session: str) -> PendingInputCancellation:
+    def held_settlement(session: str, **options: Any) -> PendingInputCancellation:
         settlement_entered.set()
         assert release_settlement.wait(10)
-        return cancel_inputs(session)
+        return cancel_inputs(session, **options)
 
     if recover_during_settlement:
         monkeypatch.setattr(env.conv_store, "cancel_pending_inputs", held_settlement)
@@ -1663,7 +1728,7 @@ async def test_stop_rechecks_a_claim_that_committed_after_its_initial_snapshot(
     cancel_inputs = env.conv_store.cancel_pending_inputs
     late_inputs: list[str] = []
 
-    def claim_before_cleanup(session: str) -> PendingInputCancellation:
+    def claim_before_cleanup(session: str, **options: Any) -> PendingInputCancellation:
         assert env.conv_store.transition_pending_input(
             session, entry.id, expected="in_progress", status="incomplete"
         )
@@ -1682,7 +1747,7 @@ async def test_stop_rechecks_a_claim_that_committed_after_its_initial_snapshot(
             ],
         )[0]
         late_inputs.append(late.id)
-        return cancel_inputs(session)
+        return cancel_inputs(session, **options)
 
     monkeypatch.setattr(env.conv_store, "cancel_pending_inputs", claim_before_cleanup)
     startup = env.app.state.startup_inputs

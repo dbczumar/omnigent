@@ -233,6 +233,8 @@ export type Bubble =
       waiting?: boolean;
       /** Saved startup message the server never delivered (the launch failed). */
       undelivered?: boolean;
+      /** Saved message a Stop cancelled before the agent took it. */
+      cancelled?: boolean;
       content: MessageContentBlock[];
       /** Shell input is literal command text, not Markdown or attachment markers. */
       shellCommand?: string;
@@ -2328,6 +2330,7 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
       Boolean(a.accepted) !== Boolean(b.accepted) ||
       Boolean(a.waiting) !== Boolean(b.waiting) ||
       Boolean(a.undelivered) !== Boolean(b.undelivered) ||
+      Boolean(a.cancelled) !== Boolean(b.cancelled) ||
       a.createdBy !== b.createdBy ||
       a.createdAtS !== b.createdAtS ||
       a.stableKey !== b.stableKey ||

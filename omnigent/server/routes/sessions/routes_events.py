@@ -3500,7 +3500,9 @@ def register_events_routes(
                 await asyncio.to_thread(recoverer.stop_recovery, conv)
             startup = session_inputs(request.app)
             if startup is not None:
-                cancelled_pending_ids = await startup.cancel(session_id)
+                cancelled_pending_ids = await startup.cancel(
+                    session_id, turn_only=body.type == _INTERRUPT_TYPE
+                )
         stop_codex_side_chat = (
             body.type == _STOP_SESSION_TYPE
             and _is_codex_native_subagent(conv)
@@ -3678,7 +3680,13 @@ def register_events_routes(
                 # newer turn is active, since the session-wide event would
                 # finalize that turn's display.
                 if not superseded:
-                    _publish_interrupted(session_id, response_id=stopped_turn_id)
+                    _publish_interrupted(
+                        session_id,
+                        response_id=stopped_turn_id,
+                        # A cold start's Interrupt keeps the later saved sends, so
+                        # viewers must clear only what it cancelled.
+                        cancelled_pending_ids=cancelled_pending_ids or None,
+                    )
             elif not codex_child and not superseded:
                 # Fence left as is: it was set for this Stop (the stopped turn's own end
                 # may have lifted it while its hook's verdict landed).

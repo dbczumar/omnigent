@@ -369,6 +369,7 @@ function TranscriptImpl({
   const pendingUserMessages = useChatStore((s) => s.pendingUserMessages);
   const failedUploads = useChatStore((s) => s.failedUploads);
   const failedInputs = useChatStore((s) => s.failedInputs);
+  const cancelledInputs = useChatStore((s) => s.cancelledInputs);
   const queuedMessages = useChatStore((s) => s.queuedMessages);
   const steerMessage = useChatStore((s) => s.steerMessage);
   const dequeueMessage = useChatStore((s) => s.dequeueMessage);
@@ -443,7 +444,10 @@ function TranscriptImpl({
         failedInputs,
         author,
         failedUploads,
-        failedInputs.length > 0 ? orderedTranscriptItemIds(loadedItemIds, blocks) : [],
+        failedInputs.length > 0 || cancelledInputs.length > 0
+          ? orderedTranscriptItemIds(loadedItemIds, blocks)
+          : [],
+        cancelledInputs,
       ),
       // Sends a rate limit refused wait to go again where they were sent, after the rest.
       ...buildRateLimitedBubbles(
@@ -463,6 +467,7 @@ function TranscriptImpl({
     noteBubble,
     failedUploads,
     failedInputs,
+    cancelledInputs,
     queuedMessages,
     conversationId,
     steerMessage,
@@ -1393,7 +1398,9 @@ export function VirtualBubbleList({
   // cannot identify the first historical row.
   // A filed-task line is not history, so a line landing above the first row is not a prepend.
   const firstHistoricalIndex = bubbles.findIndex(
-    (bubble) => bubble.kind !== "filed_task" && (bubble.kind !== "user" || !bubble.undelivered),
+    (bubble) =>
+      bubble.kind !== "filed_task" &&
+      (bubble.kind !== "user" || (!bubble.undelivered && !bubble.cancelled)),
   );
   const firstBubbleKey =
     firstHistoricalIndex < 0 ? undefined : bubbleKey(bubbles[firstHistoricalIndex]!);
@@ -1755,7 +1762,8 @@ export function VirtualBubbleList({
   const snapshotRows = (undelivered: boolean) =>
     virtualizer.getVirtualItems().flatMap((item) => {
       const bubble = bubbles[item.index];
-      const isUndelivered = bubble?.kind === "user" && bubble.undelivered === true;
+      const isUndelivered =
+        bubble?.kind === "user" && (bubble.undelivered === true || bubble.cancelled === true);
       if (isUndelivered !== undelivered || typeof item.key !== "string") return [];
       return [{ key: item.key, start: item.start, end: item.end }];
     });

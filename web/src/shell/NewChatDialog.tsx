@@ -263,6 +263,7 @@ import {
   beginLocalConversation,
   hasPendingLocalMessage,
   hydrateLocalConversation,
+  noteAcceptedFirstInputPendingId,
   removeLocalConversation,
   setPendingInitialPrompt,
   useChatStore,
@@ -8176,6 +8177,8 @@ function NewChatLandingContent({
               data: { role: "user", content: [{ type: "input_text", text: initialPrompt }] },
             };
       let data: { id: string };
+      // The id the create saved the first message under, once its answer arrives.
+      let firstInputPendingId: Promise<string | undefined> = Promise.resolve(undefined);
       // The agent the create ran; a custom agent's id comes back from its create.
       let launchedAgentId = effectiveAgentId;
 
@@ -8448,7 +8451,9 @@ function NewChatLandingContent({
         const pushedRow = sandboxSelected
           ? Promise.resolve(null)
           : nextPushedSession(matchOwnCreate, abortPush.signal);
-        const confirmed = (async (): Promise<{ id: string } | { error: string }> => {
+        const confirmed = (async (): Promise<
+          { id: string; pendingId?: string } | { error: string }
+        > => {
           const response = await createRequest;
           if (!response.ok) {
             if (sandboxSelected) {
@@ -8469,14 +8474,20 @@ function NewChatLandingContent({
           const created = (await response.json()) as {
             id: string;
             labels?: Record<string, string>;
+            pending_inputs?: { pending_id?: unknown }[];
           };
           // Route the new session's first requests by its chosen host id
           // before any snapshot of it loads. Only seeds: a null here would
           // erase a host the session's snapshot already recorded.
           const requestedHostId = sessionRoutingHostId(null, created.labels);
           if (requestedHostId !== null) setSessionHost(created.id, requestedHostId);
-          return { id: created.id };
+          const pendingId = created.pending_inputs?.[0]?.pending_id;
+          return { id: created.id, ...(typeof pendingId === "string" ? { pendingId } : {}) };
         })();
+        firstInputPendingId = confirmed.then(
+          (result) => ("pendingId" in result ? result.pendingId : undefined),
+          () => undefined,
+        );
         // Once the create answers, its id is authoritative — stop listening.
         void confirmed.finally(() => abortPush.abort()).catch(() => {});
         const created = await new Promise<{ id: string } | { error: string }>((resolve, reject) => {
@@ -8648,6 +8659,14 @@ function NewChatLandingContent({
           localProject,
           serverOwnsInitialInput,
         );
+        if (serverOwnsInitialInput) {
+          const realId = data.id;
+          const bubbleId = localConv.pendingMsgTempId;
+          void firstInputPendingId.then((pendingId) => {
+            if (pendingId !== undefined)
+              noteAcceptedFirstInputPendingId(realId, bubbleId, pendingId);
+          });
+        }
         void queryClient.refetchQueries({ queryKey: ["conversations"] });
       } else {
         // Server-first: a pending custom agent (or no client cache in tests).

@@ -222,6 +222,15 @@ describe("session.interrupted (NESTED envelope)", () => {
     expect(ev.responseId).toBe("codex_turn_123");
   });
 
+  it("carries the saved sends a startup Stop cancelled", () => {
+    const out = parse("session.interrupted", {
+      type: "session.interrupted",
+      data: { requested_at: 1704067200, cancelled_pending_ids: ["pending_count"] },
+    });
+    const ev = out[0] as SessionInterruptedEvent;
+    expect(ev.cancelledPendingIds).toEqual(["pending_count"]);
+  });
+
   it("defaults requested_at to 0 when missing", () => {
     const out = parse("session.interrupted", {
       type: "session.interrupted",

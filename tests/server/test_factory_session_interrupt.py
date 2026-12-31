@@ -386,8 +386,8 @@ async def test_lead_interrupt_matches_a_persons_stop(
                 # Keep the owner's independent write out of the receiver's SQL capture.
                 owner_context = contextvars.copy_context()
 
-                def settle_and_rebind(session_id):
-                    cancellation = cancel_inputs(session_id)
+                def settle_and_rebind(session_id, **options):
+                    cancellation = cancel_inputs(session_id, **options)
                     owner_context.run(
                         store.replace_runner_id,
                         session_id,
