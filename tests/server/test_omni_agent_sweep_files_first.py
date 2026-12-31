@@ -1,0 +1,460 @@
+"""A sweep files a task for each item it lists, and a run its cost budget stopped fails.
+
+Run against the real server's stores: the sweep is made through the scheduled-tasks API,
+as the skills make it, and each sweep run is recorded as the server records it. A source's items reach the
+sweep as the lines its reply lists them on; no real source is read.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from omnigent.entities import MessageData, NewConversationItem
+from omnigent.omni_agents.automations import (
+    AGENT_RUN_BRIEF_MARKER,
+    SOURCE_LINK_TICKET_LABEL_KEY,
+    agent_run_brief,
+    install_match_run_requester,
+    match_source,
+    match_trigger_key,
+    outcome_label_keys,
+    previous_run_note,
+    read_agent_project,
+    resolve_run_outcome,
+)
+from omnigent.server.auth import LEVEL_OWNER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
+from tests.server import test_omni_agent_sweep_added as sweep_added
+from tests.server.test_omni_agent_sweep_added import (
+    ALICE,
+    AS_ALICE,
+    _agent,
+    make_sweep,
+)
+
+pytestmark = pytest.mark.asyncio
+
+# The same real server and client as the sweep's own tests.
+app = sweep_added.app
+client = sweep_added.client
+
+# The run history names this failure by its code (web/src/lib/scheduleText.ts).
+COST_CAP_ERROR_CODE = "cost_budget_reached"
+
+REVIEW_ONE = "https://github.com/example-org/widgets/pull/4417 review requested: Fix the retry"
+REVIEW_TWO = "https://github.com/example-org/widgets/pull/4420 review requested: Add metrics"
+INVITE = "Uploader design review invite on Friday, waiting on your reply"
+LISTED = f"Three new items.\nMATCH: {REVIEW_ONE}\nMATCH: {REVIEW_TWO}\nMATCH: {INVITE}"
+# What the cost-budget policy has the agent relay once a run's spend reaches its cap.
+BUDGET_LINE = (
+    "You've hit the $1.00 cost budget. High-cost models (opus) are blocked over budget — "
+    "switch to a cheaper model to continue."
+)
+
+
+async def _sweep(app: FastAPI, client: httpx.AsyncClient, db_uri: str) -> tuple[str, Any]:
+    """A new agent board with its sweep: the agent's id and the sweep."""
+    agent_id = _agent(db_uri)
+    sweep = app.state.scheduled_task_store.get(await make_sweep(client, db_uri, agent_id))
+    assert sweep is not None and sweep.max_cost_usd == 1.0
+    return agent_id, sweep
+
+
+def _run_turn(
+    db_uri: str,
+    sweep: Any,
+    reply: str,
+    *,
+    conversation_id: str | None = None,
+    match: str | None = None,
+) -> tuple[str, str]:
+    """A finished agent turn of *sweep* that replied *reply*: its session and run ids."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    if conversation_id is None:
+        conversation_id = conversations.create_conversation(title="sweep run").id
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, conversation_id, LEVEL_OWNER)
+    turn = uuid.uuid4().hex
+    conversations.append(
+        conversation_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=turn,
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"{sweep.prompt}\n\n{agent_run_brief(sweep, match=match)}",
+                        }
+                    ],
+                ),
+            ),
+            NewConversationItem(
+                type="message",
+                response_id=turn,
+                data=MessageData(
+                    role="assistant",
+                    agent="triage",
+                    content=[{"type": "output_text", "text": reply}],
+                ),
+            ),
+        ],
+    )
+    run_id = uuid.uuid4().hex
+    SqlAlchemyScheduledTaskStore(db_uri).create_run(
+        run_id,
+        sweep.id,
+        "succeeded",
+        scheduled_at=1,
+        conversation_id=conversation_id,
+        finished_at=2,
+    )
+    return conversation_id, run_id
+
+
+def _record(
+    app: FastAPI, db_uri: str, sweep: Any, run_id: str, *, trigger_key: str | None = None
+) -> None:
+    """Record the run's outcome as the server does; *trigger_key* makes it an item's run."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    run = tasks.get_run(run_id)
+    assert run is not None and sweep.project_id is not None
+    if trigger_key is not None:
+        run = dataclasses.replace(run, trigger_key=trigger_key)
+    project = read_agent_project(app.state.factory, sweep.project_id, owner=sweep.user_id)
+    assert project is not None
+    assert resolve_run_outcome(
+        task=sweep,
+        run=run,
+        conversation_store=SqlAlchemyConversationStore(db_uri),
+        factory=app.state.factory,
+        project=project,
+        task_store=tasks,
+    )
+
+
+def _outcome(db_uri: str, conversation_id: str, run_id: str) -> str | None:
+    key = outcome_label_keys(run_id)[0]
+    return SqlAlchemyConversationStore(db_uri).get_labels(conversation_id, (key,)).get(key)
+
+
+def _board(app: FastAPI, agent_id: str) -> list[Any]:
+    return list(app.state.factory.tickets.list_tickets(agent_id, limit=100).items)
+
+
+def _links(tickets: list[Any]) -> set[str]:
+    return {
+        label["value"]
+        for ticket in tickets
+        for label in ticket.labels
+        if label["key"] == SOURCE_LINK_TICKET_LABEL_KEY
+    }
+
+
+async def test_two_review_requests_and_an_invite_are_three_tasks_after_one_sweep_run(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    # Filed when the sweep listed them, before any item's own run has started.
+    tickets = _board(app, agent_id)
+    assert sorted(ticket.title for ticket in tickets) == sorted([REVIEW_ONE, REVIEW_TWO, INVITE])
+    assert _links(tickets) == {
+        "https://github.com/example-org/widgets/pull/4417",
+        "https://github.com/example-org/widgets/pull/4420",
+    }
+    assert (
+        _outcome(db_uri, conversation_id, run_id)
+        == "Found 3 items and filed a task for each; each runs on its own."
+    )
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "succeeded"
+    assert len(requested) == 1
+
+
+async def test_a_sweep_its_budget_stopped_fails_and_keeps_what_it_listed_as_tasks(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, f"{LISTED}\n\n{BUDGET_LINE}")
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed"
+    assert run.error_code == COST_CAP_ERROR_CODE
+    line = (
+        "Stopped at its $1.00 cost budget. Found 3 items and filed a task for each; "
+        "each runs on its own."
+    )
+    assert run.error == line
+    assert _outcome(db_uri, conversation_id, run_id) == line
+    assert len(_board(app, agent_id)) == 3
+    # Each item's work still runs, under its own run's budget.
+    assert len(requested) == 1
+
+
+async def test_a_sweep_stopped_before_it_listed_anything_says_it_filed_nothing(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    conversation_id, run_id = _run_turn(db_uri, sweep, BUDGET_LINE)
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+    assert (
+        _outcome(db_uri, conversation_id, run_id)
+        == "Stopped at its $1.00 cost budget. It filed no tasks."
+    )
+    assert _board(app, agent_id) == []
+
+
+async def test_an_items_run_adds_its_work_to_the_task_the_sweep_filed(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+        (first,) = requested
+        source = match_source(first)
+        assert source is not None and source.index == 0
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            "THREAD: https://github.com/example-org/widgets/pull/4417\n"
+            "TASK: Review the retry fix\nIt changes the backoff; two tests to read.",
+            conversation_id=conversation_id,
+            match=REVIEW_ONE,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+    tickets = _board(app, agent_id)
+    assert len(tickets) == 3
+    (filed,) = [ticket for ticket in tickets if ticket.title == REVIEW_ONE]
+    events = app.state.factory.tickets.list_events_of_kind(agent_id, filed.id, "comment").items
+    assert [event.payload["text"] for event in events] == [
+        "Worked on it: Review the retry fix\n\nIt changes the backoff; two tests to read."
+    ]
+    assert _outcome(db_uri, conversation_id, item_run) == f"Added to {REVIEW_ONE}"
+    # The next item runs once this one is recorded.
+    second = match_source(requested[1])
+    assert second is not None and second.index == 1
+
+
+async def test_an_item_a_later_sweep_lists_again_keeps_its_one_open_task(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        for reply in (f"MATCH: {REVIEW_ONE}", f"MATCH: {REVIEW_ONE}\nMATCH: {INVITE}"):
+            _, run_id = _run_turn(db_uri, sweep, reply)
+            _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    titles = sorted(ticket.title for ticket in _board(app, agent_id))
+    assert titles == sorted([REVIEW_ONE, INVITE])
+
+
+async def test_a_sweep_that_finished_with_its_outcome_stays_succeeded(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A run that says nothing of its budget and ends with its outcome is left succeeded."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    conversation_id, run_id = _run_turn(db_uri, sweep, "OUTCOME: Nothing new since the last run.")
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "succeeded"
+    assert _board(app, agent_id) == []
+    assert AGENT_RUN_BRIEF_MARKER in agent_run_brief(sweep)
+    assert _outcome(db_uri, conversation_id, run_id) is not None
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        # An item's own text naming a budget, at the run's own cap.
+        "MATCH: #finops says the team hit the $1.00 cost budget on the GPU pool",
+        # The policy's words, but for some other cap.
+        "You've hit the $500.00 cost budget. Raise it in the console.",
+    ],
+)
+async def test_a_sweep_that_only_quotes_a_budget_stays_succeeded(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str, quoted: str
+) -> None:
+    _, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, f"MATCH: {INVITE}\n{quoted}")
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "succeeded" and run.error_code is None
+    outcome = _outcome(db_uri, conversation_id, run_id)
+    assert outcome is not None and not outcome.startswith("Stopped")
+
+
+async def _item_run(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str, item_reply: str, *, close: bool = False
+) -> tuple[str, Any, str, str]:
+    """A sweep that listed LISTED, then its first item's run replying *item_reply*.
+
+    *close* closes that item's task first, as its owner would. Returns the agent's id,
+    the item's pre-filed task, and the item run's session and id.
+    """
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+        (filed,) = [ticket for ticket in _board(app, agent_id) if ticket.title == REVIEW_ONE]
+        if close:
+            stages = await client.get(f"/v1/projects/{agent_id}/factory", headers=AS_ALICE)
+            listed = stages.json()["stages"]
+            listed = listed["stages"] if isinstance(listed, dict) else listed
+            done = next(stage["id"] for stage in listed if stage.get("is_complete"))
+            moved = await client.patch(
+                f"/v1/projects/{agent_id}/tickets/{filed.id}",
+                json={"stage_id": done},
+                headers=AS_ALICE,
+            )
+            assert moved.status_code == 200, moved.text
+        _, item_run = _run_turn(
+            db_uri, sweep, item_reply, conversation_id=conversation_id, match=REVIEW_ONE
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+    return agent_id, filed, conversation_id, item_run
+
+
+async def test_an_items_run_its_budget_stopped_adds_what_it_found_and_fails(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, filed, conversation_id, item_run = await _item_run(
+        app, client, db_uri, f"The retry change looks small; one test to read.\n{BUDGET_LINE}"
+    )
+    assert len(_board(app, agent_id)) == 3
+    events = app.state.factory.tickets.list_events_of_kind(agent_id, filed.id, "comment").items
+    assert len(events) == 1 and "one test to read" in events[0].payload["text"]
+    line = f"Stopped at its $1.00 cost budget. Added to {REVIEW_ONE}"
+    assert _outcome(db_uri, conversation_id, item_run) == line
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(item_run)
+    assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+
+
+async def test_an_item_whose_task_was_closed_is_not_filed_again(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, _, conversation_id, item_run = await _item_run(
+        app, client, db_uri, "OUTCOME: Read it; nothing to add.", close=True
+    )
+    assert len(_board(app, agent_id)) == 3
+    assert (
+        _outcome(db_uri, conversation_id, item_run) == "Its task was closed, so nothing was added."
+    )
+
+
+async def test_items_a_run_listed_but_never_filed_are_left_for_the_next_run(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A run that matched but filed nothing doesn't mark its items as reported."""
+    _, sweep = await _sweep(app, client, db_uri)
+    # Its turn ended, but its outcome was never recorded, so nothing was filed.
+    _run_turn(db_uri, sweep, LISTED)
+    note = previous_run_note(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert note is not None
+    record, _, pending = note.partition("they aren't reported yet")
+    for item in (REVIEW_ONE, REVIEW_TWO, INVITE):
+        assert item not in record, note
+        assert f"  - {item}\n" in pending, note
+
+
+async def test_items_a_run_filed_are_already_reported_to_the_next_run(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    _, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        _, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    note = previous_run_note(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert note is not None and "aren't reported yet" not in note
+    assert f"> MATCH: {REVIEW_ONE}" in note
+
+
+async def test_items_filed_where_they_cannot_run_on_their_own_are_already_reported(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    _, sweep = await _sweep(app, client, db_uri)
+    _, run_id = _run_turn(db_uri, sweep, LISTED)
+    _record(app, db_uri, sweep, run_id)
+    note = previous_run_note(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert note is not None and "aren't reported yet" not in note, note
+
+
+async def test_an_item_finished_before_is_neither_filed_again_nor_named_as_unreported(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """Items an earlier run finished are skipped, so the rest are filed under new positions."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    first = REVIEW_ONE.split()[0]
+    _, done_run = _run_turn(db_uri, sweep, f"HANDLED: {first}\nOUTCOME: Reviewed it")
+    _record(app, db_uri, sweep, done_run)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    assert _outcome(db_uri, conversation_id, run_id) == (
+        "Found 2 items and filed a task for each; each runs on its own."
+    )
+    assert sorted(ticket.title for ticket in _board(app, agent_id)) == sorted([REVIEW_TWO, INVITE])
+    note = previous_run_note(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert note is not None and "aren't reported yet" not in note, note

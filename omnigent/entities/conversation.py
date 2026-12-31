@@ -399,6 +399,11 @@ RUNTIME_MESSAGE_ORIGIN = "runtime"
 # runners replaying them may carry it.
 FAILURE_WATCH_ORIGIN = "failure_watch"
 
+# Origin the server stamps on a side chat's summary to its main chat. It is information
+# only: a runner reads it as "no reply expected", so it never starts a turn. Clients may not
+# send it, since it would let a message skip its turn.
+SIDE_CHAT_INFO_ORIGIN = "side_chat_info"
+
 
 def without_failure_watch_origin(data: Any) -> Any:
     """Drop the failure watch's origin from client-supplied item data, whatever the gates."""
@@ -455,6 +460,10 @@ class MessageData(BaseModel):
         server-expanded, e.g. skill instructions. Independent of ``is_meta``;
         client-settable by convention, not a trust signal. Also exempts the
         message from legacy markup cleanup on import.
+    :param sent_by_person: A person's own send that a native harness's transcript
+        mirror stored. Kept apart from ``user_authored``, whose echo of a running native
+        turn ends that turn's recovery record. Client-settable, not a trust signal;
+        omitted from serialized payloads when ``False``.
     :param origin: What sent a user message no human typed, e.g. ``"loop"`` for
         a recurring prompt. Client-settable presentation and acknowledgement
         metadata, never an authorization signal; ``None`` for ordinary input.
@@ -471,6 +480,7 @@ class MessageData(BaseModel):
     agent: str | None = Field(default=None, serialization_alias="model")
     is_meta: bool = Field(default=False, exclude_if=lambda value: value is False)
     user_authored: bool = Field(default=False, exclude_if=lambda value: value is False)
+    sent_by_person: bool = Field(default=False, exclude_if=lambda value: value is False)
     origin: str | None = Field(default=None, exclude_if=lambda value: value is None)
     subagent_return_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     interrupted: bool = Field(default=False, exclude_if=lambda value: value is False)

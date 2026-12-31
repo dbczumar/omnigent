@@ -1531,14 +1531,23 @@ def register_hooks_routes(
             else None
         )
         if shipping_factory is not None and isinstance(command, str) and conv.git_branch:
-            from omnigent.factory.worker_shipping import merge_refusal
+            from omnigent.factory.worker_shipping import ask_for_refusal, shipping_refusal
 
             # A worker's merge rule is a prefix fixed at launch; this holds it to the
             # reviewed commit once its sign-offs are in.
-            refusal = await asyncio.to_thread(merge_refusal, shipping_factory, conv, command)
-            if refusal is not None:
+            refused = await asyncio.to_thread(shipping_refusal, shipping_factory, conv, command)
+            if refused is not None:
+                reason, question = refused
+                if question is not None:
+                    try:
+                        await asyncio.to_thread(ask_for_refusal, shipping_factory, conv, question)
+                    except Exception:
+                        # The refusal stands either way; only the ticket's ask is missed.
+                        _logger.warning(
+                            "Couldn't ask for session %s's refused merge", conv.id, exc_info=True
+                        )
                 return Response(
-                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": refusal}),
+                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": reason}),
                     media_type="application/json",
                 )
         # A native harness calls this hook once per tool call. Keep the

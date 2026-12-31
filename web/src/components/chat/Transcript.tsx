@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { elementScroll, measureElement, useVirtualizer } from "@tanstack/react-virtual";
+import { DisplayedTranscriptContext } from "@/components/chat/displayedTranscript";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import {
   Conversation,
@@ -35,6 +36,7 @@ import {
   isSystemUserContent,
   PEER_MESSAGE_WAKE_TEXT,
   parseSystemMessage,
+  SCHEDULED_WAKE_TEXT,
 } from "@/lib/systemMessage";
 import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
@@ -51,7 +53,8 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
+import { TaskChatLanding } from "./TaskChatLanding";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -86,10 +89,13 @@ import {
   LatestTurnSpacer,
   ScrollToBottomOnSend,
   WorkingIndicatorRow,
+  isEmptyAssistantBubble,
+  replyHandoff,
   bubbleKey,
   collectPendingElicitations,
   computeIsWorking,
   extractUserText,
+  isFoldedNoticeBubble,
   isSystemBubble,
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
@@ -256,7 +262,8 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   // renders as a message, so it stays.
   if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
   if (userMessageOrigin(bubble.content) !== null) return false;
-  return extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+  const text = extractUserText(bubble.content);
+  return text === PEER_MESSAGE_WAKE_TEXT || text === SCHEDULED_WAKE_TEXT;
 }
 
 /**
@@ -265,7 +272,7 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
- * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
+ * :param hideAgentChatNoise: Also drop the peer and scheduled wake markers and standalone sub-agent
  *     returns, in an agent's chat only.
  * :param hideBackgroundWakes: Drop the row of a finished background task's wake, in every
  *     chat. Pass ``false`` to keep the wake block, which the stopped-response lookup needs.
@@ -280,8 +287,10 @@ export function visibleTranscriptBubbles(
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
     if (
+      isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
+      isFoldedNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble)) ||
       (hideBackgroundWakes && isFinishedBackgroundWakeBubble(bubble)) ||
       (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
@@ -366,7 +375,10 @@ function TranscriptImpl({
   const activeResponse = useChatStore((s) => s.activeResponse);
   const interruptedResponseIds = useChatStore((s) => s.interruptedResponseIds);
   const sessionStatus = useChatStore((s) => s.sessionStatus);
-  const sandboxFailed = useChatStore((s) => s.sandboxStatus?.stage === "failed");
+  // A failed launch or a message waiting for its host has its own line instead of Working.
+  const sandboxFailed = useChatStore(
+    (s) => s.sandboxStatus?.stage === "failed" || s.sandboxStatus?.stage === "reconnecting",
+  );
   const subagentRoutingOverride = useChatStore((s) => s.subagentRoutingOverride);
   const mcpStartupActive = useChatStore((s) => s.mcpStartup !== null);
   const conversationId = useChatStore((s) => s.conversationId);
@@ -435,7 +447,7 @@ function TranscriptImpl({
       ),
       // Sends a rate limit refused wait to go again where they were sent, after the rest.
       ...buildRateLimitedBubbles(
-        queuedMessages.filter((m) => m.conversationId === conversationId),
+        queuedMessages.filter((m) => m.conversationId === conversationId && m.hidden !== true),
         author,
         { retry: steerMessage, remove: dequeueMessage },
       ),
@@ -659,19 +671,27 @@ function TranscriptImpl({
   const hasPinnedBanner = display.hasTasks;
   // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
   const extensionBanners = useTranscriptBanners({ conversationId });
+  // A chat about one task opens on that task, not on the generic landing.
+  const taskChat = useTaskChatTask(conversationId);
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
-      <ConversationEmptyState>
-        <div className="space-y-1.5">
-          <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
-          <p className="text-muted-foreground text-ui">
-            {agentsError
-              ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
-              : "Send a message to get started."}
-          </p>
-        </div>
-      </ConversationEmptyState>
+      taskChat ? (
+        <ConversationEmptyState>
+          <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+        </ConversationEmptyState>
+      ) : (
+        <ConversationEmptyState>
+          <div className="space-y-1.5">
+            <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
+            <p className="text-muted-foreground text-ui">
+              {agentsError
+                ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
+                : "Send a message to get started."}
+            </p>
+          </div>
+        </ConversationEmptyState>
+      )
     ) : null;
   return (
     <TaskMarkersProvider value={taskMarkers}>
@@ -729,12 +749,16 @@ function TranscriptImpl({
             ) : (
               emptyState
             )}
+            {/* Once notices post, the task's card stays as the chat's head above them. */}
+            {taskChat && !empty && !hasMoreHistory && !loadingConversation ? (
+              <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+            ) : null}
             {empty ? (
               sandboxLaunching || sandboxFailed ? (
                 <RunnerStartingIndicator variant="hero" />
               ) : null
             ) : (
-              <>
+              <DisplayedTranscriptContext.Provider value={display.conversationId ?? null}>
                 {/* Older pages prepend here while their request is in flight. */}
                 {display.loadingMoreHistory && <HistoryLoadingIndicator />}
                 <FactoryTicketLinksProvider sessionId={display.conversationId}>
@@ -784,6 +808,7 @@ function TranscriptImpl({
                 <WorkingIndicatorRow
                   key={`working:${display.conversationId ?? "landing"}`}
                   show={showWorkingIndicator}
+                  handoff={replyHandoff(display.streamBubbles)}
                 />
                 <UnansweredTurnNotice
                   key={`unanswered:${display.conversationId ?? "landing"}`}
@@ -801,7 +826,7 @@ function TranscriptImpl({
                 {/* MCP-server startup band (codex-native); clears once the
                 round settles (failures stay in host logs, not the chat). */}
                 <McpStartupIndicator />
-              </>
+              </DisplayedTranscriptContext.Provider>
             )}
             {/* Frames the initially loaded turn at the top of the viewport. */}
             <LatestTurnSpacer

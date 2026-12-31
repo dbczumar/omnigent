@@ -70,6 +70,42 @@ def service(store: Any, db_uri: str, project: str) -> Any:
         factory.close()
 
 
+def test_ticket_link_coordinates_are_authorized_and_workspace_bound(
+    service: Any, db_uri: str
+) -> None:
+    """Link coordinates require current project access and the request's workspace."""
+    factory, _ = service
+    with workspace_scope(123):
+        project_id = str(uuid.uuid4())
+        SqlAlchemyProjectStore(db_uri).create(project_id, "Links", ALICE)
+        project = factory.settings.update(
+            project_id, actor_user_id=ALICE, changes={"enabled": True}
+        )
+        caller = FactoryCaller(ALICE, project, LEVEL_MANAGE)
+        ticket = tickets.create_ticket(factory, caller, title="Link")
+        expected = {
+            "ticket_url": None,
+            "workspace_id": 123,
+            "project_id": project.id,
+            "number": ticket["number"],
+        }
+        assert tickets.get_ticket_url(factory, caller, ticket["id"]) == expected
+        assert "ticket_url" not in ticket
+        assert "ticket_url" not in tickets.get_ticket(factory, caller, ticket["id"])
+        with pytest.raises(OmnigentError):
+            tickets.get_ticket_url(factory, replace(caller, level=0), ticket["id"])
+        with pytest.raises(OmnigentError):
+            tickets.get_ticket_url(factory, caller, str(uuid.uuid4()))
+        other_id = str(uuid.uuid4())
+        SqlAlchemyProjectStore(db_uri).create(other_id, "Other board", ALICE)
+        other = factory.settings.update(other_id, actor_user_id=ALICE, changes={"enabled": True})
+        with pytest.raises(OmnigentError):
+            tickets.get_ticket_url(factory, replace(caller, project=other), ticket["id"])
+    with workspace_scope(124):
+        with pytest.raises(OmnigentError):
+            tickets.get_ticket_url(factory, caller, ticket["id"])
+
+
 @contextlib.contextmanager
 def queries(store: Any) -> Any:
     captured = []
@@ -894,6 +930,36 @@ def test_redacted_ask_boundaries(service: Any, db_uri: str, source: str) -> None
         assert filed["ask"]["responders"] == [peer]
         assert "token=[REDACTED]" in filed["ask"]["question"]
     assert "token=x" not in repr(factory.tickets.get_ticket(owner.project.id, filed["id"]))
+
+
+def test_a_long_ask_keeps_its_question_past_the_old_cut(service: Any, db_uri: str) -> None:
+    """An agent's ask is stored whole, so a question after long context keeps its "?"."""
+    factory, owner = service
+    session = uuid.uuid4().hex
+    SqlAlchemyConversationStore(db_uri).create_conversation(
+        conversation_id=session, project_id=owner.project.id
+    )
+    agent = replace(owner, source_session_id=session)
+    question = "Should I stash the unpushed work and rebase onto a fresh worktree?"
+    text = (
+        "Context: "
+        + "the two local checkouts each have unpushed commits on old branches. " * 7
+        + question
+        + " Waiting: the rebase. Meanwhile: I'll read the tests."
+    )
+    assert 600 < len(text) <= tickets.COMMENT_MAX_CHARS
+    assert text.index(question) + len(question) > 500
+    ticket = tickets.create_ticket(factory, owner, title="Long ask")["id"]
+    filed = tickets.update_ticket(
+        factory,
+        agent,
+        ticket,
+        add_labels=[{"key": "needs-human", "value": "Question"}],
+        comment=text,
+    )
+    assert filed["ask"]["question"] == text
+    reread = tickets.get_ticket(factory, owner, ticket)
+    assert reread["ask"]["question"] == text
 
 
 def test_creation_retries_the_whole_transaction(

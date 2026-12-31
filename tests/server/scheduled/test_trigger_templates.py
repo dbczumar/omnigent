@@ -11,12 +11,14 @@ from typing import Any
 import pytest
 
 from omnigent.server.scheduled.trigger_templates import (
+    TRIGGER_TEMPLATES,
     default_link_back,
     encode_trigger_prompt,
     trigger_config_error,
     trigger_fingerprint,
     trigger_template_config,
     trigger_template_error,
+    trigger_template_shape_error,
 )
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "trigger_prompts.json"
@@ -427,3 +429,154 @@ def test_an_agents_watch_with_a_non_boolean_link_back_is_refused(link_back: obje
         "link_back": link_back,
     }
     assert "linkBack" in (trigger_template_error(trigger_template_config(template)) or "")
+
+
+@pytest.mark.parametrize("event", ["dm_to_me", "mention"])
+def test_slack_person_wide_watch_takes_no_scope(event: str) -> None:
+    assert _scope_error("slack", event, "") is None
+    refused = _scope_error("slack", event, "alice")
+    assert refused is not None and "leave it out" in refused
+
+
+def test_slack_dm_still_needs_a_sender() -> None:
+    assert _scope_error("slack", "dm", "") is not None
+
+
+def test_person_wide_slack_watches_name_no_channels() -> None:
+    from omnigent.server.scheduled.trigger_templates import slack_trigger_channels
+
+    for event in ("dm_to_me", "mention"):
+        assert slack_trigger_channels({"source": "slack", "event": event, "scope": ""}) is None
+
+
+def _person_wide_case(event: str) -> dict[str, Any]:
+    return next(case for case in CASES if case["config"].get("event") == event)
+
+
+def test_person_wide_slack_watch_without_link_back_does_not_reply_in_thread() -> None:
+    case = _person_wide_case("dm_to_me")
+    config = {**case["config"], "linkBack": False}
+    prompt = encode_trigger_prompt(config, case["ctx"])
+    assert "Reply in the same thread" not in prompt
+    assert "session link" in prompt
+
+
+def test_person_wide_slack_watch_with_link_back_still_replies_once() -> None:
+    case = _person_wide_case("dm_to_me")
+    config = {**case["config"], "linkBack": True}
+    prompt = encode_trigger_prompt(config, case["ctx"])
+    assert "Track progress" in prompt
+
+
+def test_mention_search_skips_direct_messages_and_pages_by_oldest_message() -> None:
+    case = _person_wide_case("mention")
+    prompt = encode_trigger_prompt(case["config"], case["ctx"])
+    assert "Skip any result in a direct message or group DM" in prompt
+    assert "page's oldest message is still after that time" in prompt
+
+
+# A valid minimal scope per event. The hidden-scope events take none, so their value is None.
+_MINIMAL_SCOPE: dict[tuple[str, str], str | None] = {
+    ("pagerduty", "triggered"): "Checkout API",
+    ("jira", "created"): "OMNI",
+    ("jira", "assigned"): "OMNI",
+    ("slack", "posted"): "general",
+    ("slack", "dm"): "alice",
+    ("slack", "group_dm"): "alice, bob",
+    ("slack", "dm_to_me"): None,
+    ("slack", "mention"): None,
+    ("github", "issue"): "octo-org/omni",
+    ("github", "pr"): "octo-org/omni",
+    ("github", "any"): "octo-org/omni",
+    ("github", "review"): "octo-org/omni",
+    ("linear", "created"): "Omni",
+    ("google_calendar", "invited"): "primary",
+    ("google_calendar", "ended"): "primary",
+    ("gmail", "received"): "INBOX",
+}
+_MINIMAL_TARGET = {("github", "review"): "me"}
+
+
+def _all_events() -> list[tuple[str, str]]:
+    return [
+        (source, event["id"])
+        for source, template in TRIGGER_TEMPLATES.items()
+        for event in template["events"]
+    ]
+
+
+def _minimal_template(source: str, event: str) -> dict[str, Any]:
+    template: dict[str, Any] = {"source": source, "event": event, "instructions": "Investigate."}
+    scope = _MINIMAL_SCOPE[(source, event)]
+    if scope is not None:
+        template["scope"] = scope
+    if (source, event) in _MINIMAL_TARGET:
+        template["target"] = _MINIMAL_TARGET[(source, event)]
+    return template
+
+
+def test_minimal_scope_table_covers_every_event() -> None:
+    # A new event must state its minimal config here, so it is checked by the tests below.
+    assert set(_MINIMAL_SCOPE) == set(_all_events())
+
+
+@pytest.mark.parametrize(("source", "event"), _all_events())
+def test_every_events_minimal_config_is_accepted_by_the_template_validators(
+    source: str, event: str
+) -> None:
+    template = _minimal_template(source, event)
+    assert trigger_template_shape_error(template) is None
+    config = trigger_template_config(template)
+    assert trigger_template_error(config) is None
+    assert trigger_config_error(config, INSTRUCTIONS_MAX) is None
+
+
+@pytest.mark.parametrize(("source", "event"), _all_events())
+def test_every_events_minimal_config_is_accepted_by_the_approval_policy(
+    source: str, event: str
+) -> None:
+    from omnigent.policies.builtins.safety import check_scheduled_task_change
+
+    arguments = {
+        "name": "Watch",
+        "permission_mode": None,
+        "trigger_template": _minimal_template(source, event),
+    }
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {"name": "sys_scheduled_task_create", "arguments": arguments},
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] != "DENY", result
+
+
+@pytest.mark.parametrize(("source", "event"), [("slack", "dm_to_me"), ("slack", "mention")])
+@pytest.mark.parametrize("scope", [None, ""], ids=["left-out", "empty"])
+def test_hidden_scope_watch_is_created_without_a_scope(
+    source: str, event: str, scope: str | None
+) -> None:
+    template: dict[str, Any] = {"source": source, "event": event, "instructions": "Answer."}
+    if scope is not None:
+        template["scope"] = scope
+    assert trigger_template_shape_error(template) is None
+    assert trigger_template_error(trigger_template_config(template)) is None
+
+
+def test_scoped_watch_without_a_scope_names_the_scope_it_needs() -> None:
+    template = {"source": "slack", "event": "posted", "instructions": "Answer."}
+    shape = trigger_template_shape_error(template)
+    assert shape is not None and "missing scope" in shape
+    assert "leave it out" not in shape
+    assert trigger_template_error(trigger_template_config(template)) == (
+        "scope is empty: name at least one channel"
+    )
+
+
+def test_the_server_request_takes_a_hidden_scope_watch_without_a_scope() -> None:
+    from omnigent.server.routes.scheduled_tasks import TriggerTemplateInput
+
+    template = TriggerTemplateInput(source="slack", event="dm_to_me", instructions="Answer.")
+    assert trigger_template_error(trigger_template_config(template.model_dump())) is None

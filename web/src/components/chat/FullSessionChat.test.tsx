@@ -108,6 +108,17 @@ describe("FullSessionChat sandbox launch", () => {
     expect(screen.getByTestId("runner-starting-indicator")).toHaveTextContent("Starting agent…");
   });
 
+  it("says the message waits for its host instead of Working", () => {
+    seedSession({ sandboxStatus: { stage: "reconnecting", error: null } });
+    act(() => conversationRegistry.acquire(SESSION).setState({ sessionStatus: "running" }));
+    renderChat();
+
+    expect(screen.getByTestId("runner-starting-indicator")).toHaveTextContent(
+      "Waiting for your host to come back…",
+    );
+    expect(screen.queryByText("Working…")).toBeNull();
+  });
+
   it("shows the launch in place of the empty state before any message", () => {
     seedSession({ sandboxStatus: { stage: "cloning", error: null }, firstMessage: false });
     renderChat();

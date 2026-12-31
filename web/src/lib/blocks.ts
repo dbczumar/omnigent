@@ -1,6 +1,7 @@
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
+import type { TaskProgressCard, TaskRecording } from "./taskNotice";
 // Mirrors sdks/python-client/omnigent_client/_blocks.py.
 //
 // Hand-ported. When _blocks.py changes, update this file and the
@@ -559,6 +560,7 @@ const SPECIFIC_ERROR_CODES = new Set([
   "codex_thread_reset",
   "session_agent_missing",
   "harness_not_configured",
+  "harness_check_timed_out",
   "internal_error",
   "wrong_replica",
   "native_policy_not_enforced",
@@ -635,6 +637,10 @@ export interface TaskNoticeBlock {
   ticketId?: string;
   /** The task's full result, in markdown. */
   detail?: string;
+  /** The task's progress card, shown in place of the line. */
+  card?: TaskProgressCard;
+  /** A line shown while the agent records a task, or the item that settles it. */
+  recording?: TaskRecording;
 }
 
 /** A file artifact produced by the agent. */

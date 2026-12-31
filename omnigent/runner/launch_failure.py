@@ -27,6 +27,11 @@ from omnigent.llms.errors import (
     detect_request_size_overflow,
     is_request_size_rejection,
 )
+from omnigent.models.claude_model_vocabulary import (
+    CLAUDE_MODEL_REFUSED_CODE,
+    model_refused_message,
+    refused_claude_model,
+)
 
 __all__ = [
     "GATEWAY_CLI_VERSION_CHECK_FAILED",
@@ -622,6 +627,8 @@ def classify_native_turn_error(code: str, message: str) -> str:
         or _PLAIN_BUDGET_LINE.match(message)
     ):
         return "budget_exhausted"
+    if refused_claude_model(message) is not None:
+        return CLAUDE_MODEL_REFUSED_CODE
     if code not in {"native_turn_error", "codex_turn_error"}:
         return code
     if is_model_endpoint_disabled_error(message):
@@ -676,6 +683,8 @@ def turn_error_display_message(code: str, message: str) -> str:
     if code == "budget_exhausted":
         # The gateway's text names internal budget ids and amounts; one plain line says enough.
         return budget_exhausted_message(None, None)
+    if code == CLAUDE_MODEL_REFUSED_CODE:
+        return model_refused_message(refused_claude_model(message) or "")
     return message
 
 
@@ -1107,6 +1116,10 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
     ),
     "host_disk_full": "The host's disk is full, so the agent can't save the conversation.",
     "harness_not_configured": "The harness isn't set up on the host, so this session can't start.",
+    "harness_check_timed_out": (
+        "The host was too busy to check the agent's settings in time, "
+        "so this session didn't start."
+    ),
     "session_agent_missing": SESSION_AGENT_MISSING_MESSAGE,
 }
 

@@ -97,8 +97,9 @@ REVIEWER_CHOICE_OPEN_SETTING = "reviewer_choice_open"
 REVIEWER_IDENTITY_MAX = 5
 RETIRED_SETTING = "retired_roles"
 RETIRE_REASON_MAX_CHARS = 200
-#: Most identities a project may define besides its Lead, retired ones included.
-IDENTITY_MAX_COUNT = 20
+#: Most identities a project may define besides its Lead, retired ones included; with
+#: the Lead, a board has 30 roles at most.
+IDENTITY_MAX_COUNT = 29
 IDENTITY_NAME_MAX_CHARS = 60
 IDENTITY_INSTRUCTIONS_MAX_BYTES = 8_000
 SESSION_OVERRIDES_MAX_BYTES = 8_192
@@ -689,9 +690,9 @@ class SqlAlchemyProjectIdentityStore:
         names = self._other_names(session, project.id, exclude_id=None)
         if len(names) >= IDENTITY_MAX_COUNT:
             raise _invalid(
-                f"A project can have at most {IDENTITY_MAX_COUNT} identities besides its "
-                "Lead, retired ones included; delete one, such as an old retired "
-                "identity, to free a slot"
+                f"A board can have at most {IDENTITY_MAX_COUNT + 1} roles, counting its "
+                "Lead, retired ones included; delete one, such as an old retired role, "
+                "to free a slot"
             )
         if stored_name.casefold() in names:
             raise OmnigentError(

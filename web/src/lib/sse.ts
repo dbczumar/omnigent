@@ -820,6 +820,7 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
       stage !== "cloning" &&
       stage !== "starting" &&
       stage !== "connecting" &&
+      stage !== "reconnecting" &&
       stage !== "ready" &&
       stage !== "failed"
     ) {
@@ -1443,6 +1444,8 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       outcome: taskNotice.outcome,
       ticketId: taskNotice.ticketId,
       detail: taskNotice.detail,
+      card: taskNotice.card,
+      recording: taskNotice.recording,
       itemId,
       responseId,
     } satisfies TaskNoticeEvent;

@@ -119,8 +119,8 @@ export function factoryUpdatesRoutedProject(): string | null {
 /** A set of watched tickets whose members change without the connection closing between. */
 export interface TicketWatchSet {
   /** Watch exactly *tickets*: the new ones join before the dropped ones leave. */
-  set(tickets: readonly TicketWatch[]): void;
-  stop(): void;
+  set: (tickets: readonly TicketWatch[]) => void;
+  stop: () => void;
 }
 
 /**

@@ -104,10 +104,13 @@ import {
   worktreePathTail,
   NewChatLandingScreen,
   resetLandingDraft,
+  SLOW_START_REASON_MS,
 } from "./NewChatDialog";
 import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
 import { writeProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { launchedAgentId, launchedHarness } from "@/lib/launchedHarness";
 import {
   useSandboxModelOptions,
   useSandboxUnsupportedAgents,
@@ -197,7 +200,9 @@ import {
   readNewChatPickerOptionsCache,
   readNewChatWorkspaceCache,
 } from "@/lib/newChatPickerCache";
-import { setPendingInitialPrompt } from "@/store/chatStore";
+import { setPendingInitialPrompt, useChatStore } from "@/store/chatStore";
+import { launchNoteFor, resetLaunchNotesForTest } from "@/store/launchNotes";
+import { agentBoardScope, globalTaskKeys } from "@/lib/globalTasksApi";
 import { clearSessionDrafts } from "@/lib/sessionDrafts";
 import {
   NEW_SESSION_HANDOFF_PARAM,
@@ -6645,6 +6650,33 @@ describe("NewChatLandingScreen", () => {
       git?: { branch_name: string };
     };
     expect(body.git?.branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
+  });
+
+  it("says why Start stays off when session configuration keeps loading", () => {
+    localStorage.setItem("omnigent:always-use-worktree", "true");
+    useHostWorktreesMock.mockImplementation((_host, path) => {
+      if (path === null) return DISABLED_QUERY_RESULT as ReturnType<typeof useHostWorktrees>;
+      return { ...PENDING_QUERY_STATE, data: undefined } as ReturnType<typeof useHostWorktrees>;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderLanding();
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "set up the project" },
+    });
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+    // A short load stays quiet; only one that hangs gets a note.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+
+    expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(
+      "Loading session configuration. This is taking longer than usual; reload the page if Start stays off.",
+    );
   });
 
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {
@@ -16852,7 +16884,7 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
-      "Set this up as an automation, then run it once now.",
+      "Every 15 minutes, look through my connected sources",
     );
   });
 
@@ -17104,6 +17136,7 @@ describe("NewChatLandingScreen new agent", () => {
   beforeEach(() => {
     setupLandingMocks();
     setPendingInitialPromptMock.mockReset();
+    resetLaunchNotesForTest();
     agentCreated = false;
     useProjectsMock.mockImplementation(() => (agentCreated ? WITH_AGENT_PROJECT : NO_PROJECTS));
     authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
@@ -17117,6 +17150,11 @@ describe("NewChatLandingScreen new agent", () => {
           json: async () => ({ data: agentCreated ? [NEW_AGENT] : [] }),
         } as Response);
       }
+      if (String(input) === `/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ...NEW_AGENT, warm: false }),
+        } as Response);
       return Promise.resolve({ ok: true, json: async () => ({ id: "conv_new" }) } as Response);
     }) as typeof authenticatedFetch);
   });
@@ -17179,6 +17217,28 @@ describe("NewChatLandingScreen new agent", () => {
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
   });
 
+  it("stages the chat's first frame before it opens: the sent message, its agent, and an empty Tasks board", async () => {
+    const { client } = renderLanding({}, "/?new-agent=1");
+    const message = "Watch Omnigent PagerDuty alerts and investigate each one";
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: message },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId("landing-location")).toHaveTextContent("/c/conv_new"),
+    );
+
+    // The message shows in the chat's first frame, held until the session takes its own copy.
+    expect(launchNoteFor("conv_new")).toMatchObject({ text: message, files: [] });
+    // The store is already on the session when the route commits, so no placeholder shows.
+    expect(useChatStore.getState().conversationId).toBe("conv_new");
+    expect(launchedAgentId("conv_new")).toBe(NEW_AGENT.id);
+    // A brand-new agent has no tasks yet, so its Tasks board is empty from the start.
+    expect(
+      client.getQueryData(globalTaskKeys.scope(agentBoardScope(NEW_AGENT.id, "mine"))),
+    ).toEqual({ data: [], projects: [], truncated: false });
+  });
+
   it("creates the agent with the name and icon picked before the first send", async () => {
     renderLanding({}, "/?new-agent=1");
     fireEvent.click(await screen.findByTestId("new-agent-name"));
@@ -17213,6 +17273,62 @@ describe("NewChatLandingScreen new agent", () => {
       name: "Pager Pal",
       icon: "ducky",
     });
+  });
+
+  it("opens the chat on the picked name, icon and harness, before any refetch lands", async () => {
+    const named = { ...NEW_AGENT, name: "Pager Pal", icon: "ducky", warm: true };
+    const fallback = authenticatedFetchMock.getMockImplementation()!;
+    let claimed = false;
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}` && init?.method === "PATCH")
+        return Promise.resolve({ ok: true, json: async () => named } as Response);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}/claim-warm`) {
+        claimed = true;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ...named, warm: false }),
+        } as Response);
+      }
+      // After the send the list never answers, so the chat can only use what the send cached.
+      if (url === "/v1/omni-agents" && init?.method !== "POST" && claimed)
+        return new Promise<Response>(() => {});
+      return fallback(input, init);
+    }) as typeof authenticatedFetch);
+    const { client } = renderLanding({}, "/?new-agent=1");
+    // The nav already holds the warm start under its placeholder.
+    client.setQueryData(OMNI_AGENTS_QUERY_KEY, [{ ...NEW_AGENT, icon: "flamingo", warm: true }]);
+    let atOpen: { agent: unknown; harness: string | undefined } | null = null;
+    setPendingInitialPromptMock.mockImplementation((sessionId: string) => {
+      const agents = client.getQueryData<{ id: string }[]>(OMNI_AGENTS_QUERY_KEY) ?? [];
+      atOpen = {
+        agent: agents.find((agent) => agent.id === NEW_AGENT.id),
+        harness: launchedHarness(sessionId),
+      };
+    });
+
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const { body } = await readCreateBody();
+    await waitFor(() =>
+      expect(screen.getByTestId("landing-location")).toHaveTextContent("/c/conv_new"),
+    );
+    // What the chat's header, orb and nav row read on their first frame is what they end on.
+    expect(atOpen).toEqual({
+      agent: expect.objectContaining({ name: "Pager Pal", icon: "ducky", warm: false }),
+      harness: "claude-native",
+    });
+    expect(body.agent_id).toBe("a1");
   });
 
   it("keeps the placeholder when a rename is cancelled or left blank", async () => {

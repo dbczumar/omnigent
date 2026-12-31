@@ -18,6 +18,7 @@ import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
+  type AnswerableTask,
   answerTaskPrompt,
   approveTask,
   type GlobalTask,
@@ -67,7 +68,7 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
 }
 
 /**
- * Approve and Deny for a task's permission prompt, delivered as the session's own card
+ * Approve and Reject for a task's permission prompt, delivered as the session's own card
  * delivers them. A prompt that needs more than yes or no opens the session instead.
  */
 function AnswerApproval({
@@ -155,7 +156,7 @@ function AnswerApproval({
       )}
       {answerable && sending ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
-          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Denying…"}
+          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : answerable ? (
         <>
@@ -174,7 +175,7 @@ function AnswerApproval({
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
           >
-            Deny
+            Reject
           </Button>
         </>
       ) : null}
@@ -184,7 +185,7 @@ function AnswerApproval({
 }
 
 /**
- * Approve and Deny for a prompt the person answers through the agent: the worker runs as
+ * Approve and Reject for a prompt the person answers through the agent: the worker runs as
  * the agent, so its session isn't theirs to open, and the row is the only place to answer.
  */
 function AnswerThroughAgent({
@@ -222,10 +223,10 @@ function AnswerThroughAgent({
         </span>
       )}
       {!approval.yes_no ? (
-        <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
+        <span className="text-xs text-muted-foreground">Needs more than approve or reject</span>
       ) : answer.isPending || answer.isSuccess ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
-          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+          {answer.variables === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : (
         <>
@@ -247,7 +248,7 @@ function AnswerThroughAgent({
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
             >
-              Deny
+              Reject
             </Button>
           )}
         </>
@@ -270,14 +271,27 @@ export const CHOICE_CLASS =
   "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-link hover:bg-primary/10";
 const PRIMARY_CLASS = "mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90";
 
-function AnswerOnTicket({ task }: { task: GlobalTask }) {
+/**
+ * A ticket ask's answers: what a task row's Reply opens, and a chat's Waiting card too, so
+ * an answer on either is the same write to the ticket.
+ */
+export function AnswerOnTicket({
+  task,
+  onAnswered,
+}: {
+  task: AnswerableTask;
+  onAnswered?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [text, setText] = useState("");
   // A sign-off's change request is written only once asked for.
   const [writingChanges, setWritingChanges] = useState(false);
   const answer = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+    onSuccess: () => {
+      onAnswered?.();
+      return queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+    },
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";

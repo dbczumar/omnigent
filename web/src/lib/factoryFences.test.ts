@@ -61,7 +61,7 @@ describe("a factory-team block", () => {
       title: TEAM_FENCE_TITLE_MAX_CHARS,
       summary: TEAM_FENCE_SUMMARY_MAX_CHARS,
       roles: TEAM_FENCE_MAX_ROLES,
-    }).toEqual({ fence: "factory-team", title: 80, summary: 120, roles: 20 });
+    }).toEqual({ fence: "factory-team", title: 80, summary: 120, roles: 30 });
   });
 
   it("reads the title and each role's id and summary, ignoring unknown keys", () => {

@@ -22,7 +22,8 @@ export interface MandateProposalFence {
 export const TEAM_FENCE = "factory-team";
 export const TEAM_FENCE_TITLE_MAX_CHARS = 80;
 export const TEAM_FENCE_SUMMARY_MAX_CHARS = 120;
-export const TEAM_FENCE_MAX_ROLES = 20;
+/** A board has 30 roles at most, counting its Lead. */
+export const TEAM_FENCE_MAX_ROLES = 30;
 
 /** A block listing roles by id, each with a line on what it does; names come from the team. */
 export interface TeamFence {
@@ -151,7 +152,7 @@ function line(value: unknown, max: number): string | null {
 
 /**
  * `{"title"?: "...", "roles": [{"id": "<identity id>", "summary": "<one line>"}]}`: the
- * Lead's `orchestrator` or a 32-hex role id, each once, with 1 to 20 roles. Unknown keys
+ * Lead's `orchestrator` or a 32-hex role id, each once, with 1 to 30 roles. Unknown keys
  * are ignored.
  */
 function teamFence(value: Record<string, unknown>): TeamFence | null {

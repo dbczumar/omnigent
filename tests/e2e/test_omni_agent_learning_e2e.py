@@ -12,6 +12,7 @@ each check reads what the next session's model is sent:
 - a preference loads into a ticket worker on its person's ticket, and not into a worker
   on someone else's;
 - an Editor's remark is saved to their own preferences, never the mandate;
+- each chat is told who it's with, and an Editor's that the owner named elsewhere isn't them;
 - the first share review shows once in the owner's chat, and never again once recorded;
 - a procedure taught once is a skill the next chat lists and loads, and every system
   skill is listed with its description beside it.
@@ -51,6 +52,7 @@ from omnigent.omni_agents.preferences import (
     SHARE_REVIEW_HEADING,
     SHARE_REVIEW_TOOL_NAME,
     SORTING_HEADING,
+    WHO_HEADING,
 )
 from omnigent.omni_agents.skill_tools import WRITE_TOOL
 from omnigent.omni_agents.skills import SAVE_BLOCK
@@ -546,6 +548,25 @@ def test_an_editors_remark_is_saved_to_their_preferences_not_the_mandate(stack: 
     turn = stack.send(_BOB, stack.chat(_BOB), "Summarize the release.")
     assert f"{PREFERENCES_HEADING}{_BOB}" in turn and remark in turn
     assert remark not in stack.send(_ALICE, stack.chat(_ALICE), "Summarize the release.")
+
+
+def test_each_chat_is_told_who_it_is_with(stack: _Stack) -> None:
+    # The owner's name in the mandate is what a chat would otherwise take its person for.
+    stack.call(
+        _ALICE,
+        stack.chat(_ALICE),
+        MANDATE_TOOL_NAME,
+        operation="add_section",
+        section="Voice",
+        text="Write as Alice would, in her name.",
+    )
+    bobs = stack.send(_BOB, stack.chat(_BOB), "Keep this between us, ok?")
+    # The turn is a JSON request body, so the heading's newline arrives escaped.
+    assert f"{WHO_HEADING}\\nThis chat is with Bob ({_BOB}), an Editor" in bobs
+    assert "Call this person Bob, never Alice." in bobs
+    alices = stack.send(_ALICE, stack.chat(_ALICE), "What's on my plate?")
+    assert f"This chat is with Alice ({_ALICE}), the owner of this agent." in alices
+    assert "never Alice" not in alices
 
 
 def test_the_first_share_review_appears_once_in_the_owners_chat(stack: _Stack) -> None:

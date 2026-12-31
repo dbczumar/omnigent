@@ -37,6 +37,7 @@ import { useSaveOmniAgentOrder } from "@/hooks/useOmniAgentOrder";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
+import { useAgentsWithRunningAutomation } from "@/shell/agentTasks/useAgentAutomationRuns";
 import { cn } from "@/lib/utils";
 import {
   NEW_AGENT_CHAT_PATH,
@@ -54,7 +55,9 @@ import {
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentIconPalette, useChangeAgentIcon } from "@/components/omniAgents/AgentIconPalette";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { AttentionCount } from "@/projectHome/FactoryAttentionBadges";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
+import { TASK_LINK_PARAM } from "./agentTasks/useTaskLinkFocus";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { RenameAgentDialog } from "./RenameAgentDialog";
@@ -147,7 +150,16 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   });
   // A warm start is a New agent page's, still being typed; it's listed once sent.
   const agents = useMemo(() => listed.filter((agent) => !agent.warm), [listed]);
-  const { agentWorking } = useOmniAgentsWorking({ enabled: agents.length > 0 });
+  const {
+    agentWorking: taskWorking,
+    agentNeedsYou,
+    questionsWaiting,
+  } = useOmniAgentsWorking({
+    enabled: agents.length > 0,
+  });
+  // An agent spins while a turn or task is in hand, or one of its automations' runs is going.
+  const automationRunning = useAgentsWithRunningAutomation(agents);
+  const agentWorking = (agentId: string) => taskWorking(agentId) || automationRunning.has(agentId);
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
@@ -188,7 +200,14 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       navigate(omniAgentSettingsPath(agent.id));
       return;
     }
-    navigate(agentDestination(agent, conversationId));
+    // Its chat opens on the oldest task waiting on the viewer (useTaskLinkFocus), once per
+    // click, so closing the panel afterwards stays closed.
+    const waiting = conversationId ? agentNeedsYou(agent.id)[0] : undefined;
+    navigate(
+      waiting === undefined
+        ? agentDestination(agent, conversationId)
+        : `${agentDestination(agent, conversationId)}?${TASK_LINK_PARAM}=T-${waiting}`,
+    );
   };
 
   const promote = async (agent: OmniAgent) => {
@@ -232,7 +251,10 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const isAlwaysListed = ({ agent, children }: (typeof tree)[number]) =>
     agent.builtin === "omni" ||
     agent.id === movedAgentId ||
-    [agent, ...children].some((a) => a.id === activeAgentId || a.is_new || agentWorking(a.id));
+    [agent, ...children].some(
+      (a) =>
+        a.id === activeAgentId || a.is_new || agentWorking(a.id) || agentNeedsYou(a.id).length > 0,
+    );
   const listedTree = showAllAgents
     ? tree
     : tree.filter((node, i) => i < AGENTS_LIST_CAP || isAlwaysListed(node));
@@ -299,13 +321,24 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                               }
                         }
                         working={agentWorking(agent.id)}
+                        // A collapsed group's waiting tasks show on the row that holds them.
+                        needsYou={
+                          isOpen
+                            ? agentNeedsYou(agent.id).length
+                            : questionsWaiting([agent.id, ...children.map((c) => c.id)])
+                        }
                         active={agent.id === activeAgentId}
-                        onOpen={() => void open(agent)}
+                        onOpen={() => {
+                          // Show the agents its pill counted, so their own pills lead on.
+                          if (!isOpen && children.some((c) => agentNeedsYou(c.id).length > 0)) {
+                            setExpanded((e) => ({ ...e, [agent.id]: true }));
+                          }
+                          void open(agent);
+                        }}
                         onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                         {...rowActions(agent)}
                         onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                         onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
-                        hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                         caret={
                           children.length > 0
                             ? {
@@ -325,6 +358,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                               <AgentRow
                                 agent={child}
                                 working={agentWorking(child.id)}
+                                needsYou={agentNeedsYou(child.id).length}
                                 nested
                                 active={child.id === activeAgentId}
                                 onOpen={() => {
@@ -380,6 +414,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                     <AgentRow
                       agent={agent}
                       working={agentWorking(agent.id)}
+                      needsYou={agentNeedsYou(agent.id).length}
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
@@ -469,10 +504,10 @@ function AgentRow({
   drag,
   ordering,
   working = false,
+  needsYou = 0,
   nested = false,
   active = false,
   caret,
-  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
@@ -488,12 +523,12 @@ function AgentRow({
   ordering?: AgentRowOrdering;
   /** A turn is running in one of its sessions, its task workers' included. */
   working?: boolean;
+  /** How many of its tasks, or its collapsed group's, wait on the viewer. */
+  needsYou?: number;
   nested?: boolean;
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
-  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
-  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
@@ -536,25 +571,22 @@ function AgentRow({
         >
           <AgentIcon agent={agent} />
           <span className="min-w-0 truncate">{agent.name}</span>
+          {needsYou > 0 && (
+            <span data-testid={`${testId}-needs-you`} className="ml-auto flex shrink-0 pl-1">
+              <AttentionCount
+                count={needsYou}
+                label={`${needsYou} ${needsYou === 1 ? "task needs" : "tasks need"} you`}
+              />
+            </span>
+          )}
           {working && (
             <span
               data-testid={`${testId}-working`}
               aria-label={`${agent.name} is working`}
               role="status"
-              className="ml-auto flex shrink-0 items-center pl-1"
+              className={cn("flex shrink-0 items-center pl-1", needsYou === 0 && "ml-auto")}
             >
               <RunningDot />
-            </span>
-          )}
-          {(agent.is_new || hidesNewAgent) && (
-            <span
-              data-testid={`${testId}-new`}
-              className={cn(
-                !working && "ml-auto",
-                "shrink-0 rounded px-1 text-xs font-medium text-primary",
-              )}
-            >
-              new
             </span>
           )}
         </button>

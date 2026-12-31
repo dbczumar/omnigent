@@ -49,6 +49,18 @@ class DailyCostDelta:
     delta_usd: float
 
 
+@dataclass(frozen=True)
+class PendingInputCancellation:
+    """What :meth:`ConversationStore.cancel_pending_inputs` did to a session's saved inputs.
+
+    :param submitted: Submitted input ids that remain, now cancelled, e.g. ``["item_a1"]``.
+    :param deleted: Unsent input ids the cancel deleted, e.g. ``["item_b2"]``.
+    """
+
+    submitted: list[str]
+    deleted: list[str]
+
+
 class StartupAttemptSuperseded(Exception):
     """The failed launch no longer owns the session's startup."""
 
@@ -379,6 +391,9 @@ LOOP_TIMER_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "current"
 # Server-owned: set once another session supersedes this one (/clear, /rewind). No loop
 # arms or fires here afterwards, so one armed as its viewers moved on can't tick unseen.
 LOOP_TIMER_SUPERSEDED_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "superseded"
+# Server-owned: a repeating timer's wakes in a row that reached no runner, as
+# ``<count>:<first failed at>`` under the timer's ID.
+TIMER_WAKE_FAILURE_LABEL_PREFIX = "omnigent.timer_wake_failures."
 
 
 class LoopSessionSupersededError(Exception):
@@ -1101,6 +1116,14 @@ class ConversationStore(ABC):
         failed. Other cancellations delete unsent inputs and cancel submitted ones.
         Serialize with input claims, appends, and other settlement calls.
         Return the submitted input IDs that remain after settlement.
+        """
+        raise NotImplementedError
+
+    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+        """Cancel saved inputs as :meth:`settle_pending_inputs` does with ``cancel=True``.
+
+        Also reports the unsent inputs it deleted, read in the same transaction, so an
+        input saved just before the cancel is reported if and only if it was deleted.
         """
         raise NotImplementedError
 

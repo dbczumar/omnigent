@@ -89,13 +89,13 @@ export function FactoryTicketLayout({
       onClick={onClose}
       data-testid="factory-ticket-back"
       className={cn(
-        "inline-flex shrink-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
+        "inline-flex min-w-0 items-center gap-0.5 text-sm text-muted-foreground hover:text-foreground",
         // It may sit in a phone sheet's header, outside the panel's own tap-target rule.
         phone && "mobile-touch-target",
       )}
     >
-      <ChevronLeftIcon className="size-4" aria-hidden="true" />
-      {backLabel}
+      <ChevronLeftIcon className="size-4 shrink-0" aria-hidden="true" />
+      <span className="max-w-48 truncate">{backLabel}</span>
     </button>
   );
   useLayoutEffect(() => {

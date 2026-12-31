@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
-  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_LIST_MAX_WIDTH,
   PAGE_COLUMN_PADDING,
   PageHeader,
   PageHeaderNewButton,
@@ -117,7 +117,7 @@ export function GlobalTasksPage() {
 
   return (
     <PageScroll
-      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      maxWidthClassName={PAGE_LIST_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
       contentClassName={PAGE_COLUMN_PADDING}
     >
@@ -236,6 +236,7 @@ function leadWith(groups: TaskGroups, id: string | undefined): TaskGroups {
   };
   return {
     recoveries: groups.recoveries,
+    tasksPerAsk: groups.tasksPerAsk,
     needsYou: lead(groups.needsYou),
     active: groups.active.map((group) => ({ ...group, tasks: lead(group.tasks) })),
     done: groups.done,

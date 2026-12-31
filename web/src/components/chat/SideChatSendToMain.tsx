@@ -3,12 +3,17 @@ import { Button } from "@/components/ui/button";
 
 /**
  * "Send to main chat": asks the side chat's own agent to summarise the side chat and message
- * the main session. The prompt goes in as an ordinary side-chat message, so the user sees it
- * and the agent's reply, including why it could not deliver when it has no way to.
+ * the main session. The instruction is sent hidden, so the side chat shows only that it was
+ * sent; the agent's reply, including why it could not deliver, still appears as usual.
  */
-export function SideChatSendToMain({ onClick }: { onClick: () => void }) {
+export function SideChatSendToMain({ onClick, sent }: { onClick: () => void; sent: boolean }) {
   return (
-    <div className="flex shrink-0 justify-end px-3 pt-2">
+    <div className="flex shrink-0 items-center justify-end gap-2 px-3 pt-2">
+      {sent && (
+        <span data-testid="side-chat-sent-to-main" className="text-xs text-muted-foreground">
+          Sent a summary to the main chat.
+        </span>
+      )}
       <Button
         type="button"
         size="sm"

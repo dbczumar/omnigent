@@ -156,6 +156,7 @@ from omnigent.runner.session_instructions import (
     claim_instructions_publication,
     latest_session_instructions,
     latest_session_skills,
+    latest_session_update_instructions,
     remember_given_instructions,
 )
 from omnigent.runner.transports.ws_tunnel.event_delivery import RunnerEventDispatcher
@@ -505,7 +506,10 @@ async def _refresh_claude_permission_hook_auth(
     :param refresh_interval_s: Delay between snapshot refreshes.
     """
     from omnigent.cli_auth import databricks_request_headers
-    from omnigent.harnesses.claude_native.bridge import update_permission_hook_auth_headers
+    from omnigent.harnesses.claude_native.bridge import (
+        permission_hook_generation,
+        update_permission_hook_auth_headers,
+    )
 
     last_token: str | None = None
     while True:
@@ -514,7 +518,15 @@ async def _refresh_claude_permission_hook_auth(
             token = await asyncio.to_thread(auth_token_factory)
             if token and token != last_token:
                 headers = databricks_request_headers(server_url, bearer_token=token)
-                if update_permission_hook_auth_headers(bridge_dir, headers):
+                # Read on the loop before the worker starts: if this refresh is cancelled
+                # and its worker resumes after a relaunch, the newer write wins.
+                generation = permission_hook_generation(bridge_dir)
+                if await asyncio.to_thread(
+                    update_permission_hook_auth_headers,
+                    bridge_dir,
+                    headers,
+                    expected_generation=generation,
+                ):
                     last_token = token
         except asyncio.CancelledError:
             raise
@@ -9982,7 +9994,7 @@ def _publish_terminal_pending(
     )
 
 
-def _measured_prefix_bytes(transcript_path: Path) -> int | None:
+def _measured_prefix_bytes(transcript_path: Path, transcript_root: Path | None) -> int | None:
     """
     Measure a just-written resume transcript so the forwarder can skip exactly it.
 
@@ -9992,10 +10004,13 @@ def _measured_prefix_bytes(transcript_path: Path) -> int | None:
 
     :param transcript_path: Resume transcript this launch wrote, e.g.
         ``Path("~/.claude/projects/-Users-me-repo/<sid>.jsonl")``.
+    :param transcript_root: A sandboxed session's pinned transcript root, or ``None``.
     :returns: File size in bytes, or ``None`` when it cannot be measured.
     """
+    from omnigent.harnesses.claude_native.bridge import stat_transcript
+
     try:
-        return transcript_path.stat().st_size
+        return stat_transcript(transcript_path, transcript_root).st_size
     except OSError:
         _logger.warning(
             "Could not measure synthesized Claude resume transcript; "
@@ -10117,6 +10132,11 @@ def _is_rate_limited(exc: BaseException) -> TypeGuard[OmnigentError]:
     return isinstance(exc, OmnigentError) and exc.code == ErrorCode.RATE_LIMITED
 
 
+def _is_host_check_timed_out(exc: BaseException) -> TypeGuard[OmnigentError]:
+    """Whether *exc* is a settings check that ran out of time on a busy host."""
+    return isinstance(exc, OmnigentError) and exc.code == ErrorCode.HARNESS_CHECK_TIMED_OUT
+
+
 def _native_terminal_start_error_payload(
     exc: BaseException, runtime_name: str, *, session_id: str
 ) -> dict[str, str]:
@@ -10138,6 +10158,7 @@ def _native_terminal_start_error_payload(
         else None
     )
     configuration_message = _native_terminal_configuration_message(exc)
+    host_busy = _is_host_check_timed_out(exc)
     os_error = _os_error_with_errno(exc)
     extra = debug_event(
         "native_terminal_start_failed",
@@ -10146,7 +10167,10 @@ def _native_terminal_start_error_payload(
         runtime=runtime_name,
         code=ErrorCode.HARNESS_NOT_CONFIGURED
         if configuration_message is not None
-        else lifecycle_code or _NATIVE_TERMINAL_START_FAILED_CODE,
+        else lifecycle_code
+        or (
+            ErrorCode.HARNESS_CHECK_TIMED_OUT if host_busy else _NATIVE_TERMINAL_START_FAILED_CODE
+        ),
         exception_type=type(exc).__name__,
         exception_cause_type=type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
         cause_code=exc.code if isinstance(exc, OmnigentError) else None,
@@ -10165,10 +10189,10 @@ def _native_terminal_start_error_payload(
         if configuration_message is not None
         else (
             exc.category.value
-            if isinstance(exc, OmnigentError) and lifecycle_code is not None
+            if isinstance(exc, OmnigentError) and (lifecycle_code is not None or host_busy)
             else None
         ),
-        error_impact=ErrorImpact.BLOCKING.value,
+        error_impact=(ErrorImpact.TRANSIENT if host_busy else ErrorImpact.BLOCKING).value,
     )
     if configuration_message is not None:
         _logger.warning(
@@ -10227,6 +10251,19 @@ def _native_terminal_start_error_payload(
             "code": ErrorCode.SESSION_AGENT_MISSING,
             "error_id": error_id,
             "message": f"{SESSION_AGENT_MISSING_MESSAGE} Error ID: {error_id}.",
+        }
+    if host_busy:
+        _logger.warning(
+            "Native %s terminal start refused: settings check timed out; error_id=%s: %s",
+            runtime_name,
+            error_id,
+            exc,
+            extra=extra,
+        )
+        return {
+            "code": ErrorCode.HARNESS_CHECK_TIMED_OUT,
+            "error_id": error_id,
+            "message": f"{exc.message} Error ID: {error_id}.",
         }
     if _is_rate_limited(exc):
         _logger.warning(
@@ -10389,14 +10426,17 @@ def _native_terminal_start_error_response(
     :param runtime_name: Human-readable runtime name, e.g. ``"Codex"``.
     :param session_id: Session whose terminal ensure failed.
     :returns: HTTP 412 for configuration errors, the lifecycle status for a removed
-        agent or workspace, 429 for a rate limit, else 500,
+        agent or workspace, 429 for a rate limit, 503 for a busy host's timed-out
+        settings check, else 500,
         with an ``error`` object carrying the real failure message.
     """
     status_code = 500
     if _native_terminal_configuration_message(exc) is not None:
         status_code = 412
-    elif _is_rate_limited(exc) or (
-        isinstance(exc, OmnigentError) and exc.code in _NATIVE_TERMINAL_LIFECYCLE_ERROR_CODES
+    elif (
+        _is_rate_limited(exc)
+        or _is_host_check_timed_out(exc)
+        or (isinstance(exc, OmnigentError) and exc.code in _NATIVE_TERMINAL_LIFECYCLE_ERROR_CODES)
     ):
         status_code = exc.http_status
     error = _native_terminal_start_error_payload(exc, runtime_name, session_id=session_id)
@@ -11375,6 +11415,10 @@ async def _auto_create_claude_terminal(
     ) -> None:
         """Prepare history using a sandboxed launch's pinned folder when supplied."""
         nonlocal resume_external_session_id, resume_prefix_bytes
+        from omnigent.harnesses.claude_native.bridge import sandboxed_transcript_root
+
+        # A sandboxed launch pinned its root before this; measures stay under it.
+        transcript_root = sandboxed_transcript_root(bridge_dir)
         if server_client is not None and session_external_id is not None:
             from omnigent.harnesses.claude_native.main import (
                 _claude_resume_session_id,
@@ -11406,7 +11450,7 @@ async def _auto_create_claude_terminal(
                 )
                 if _transcript is not None:
                     resume_external_session_id = resume_session_id
-                    resume_prefix_bytes = _measured_prefix_bytes(_transcript)
+                    resume_prefix_bytes = _measured_prefix_bytes(_transcript, transcript_root)
             except Exception:  # best-effort; launch fresh on failure
                 _logger.warning(
                     "Could not synthesize Claude resume transcript for %s; "
@@ -11476,7 +11520,7 @@ async def _auto_create_claude_terminal(
                 resume_external_session_id = our_uuid
                 # Measured with the boundary already inside the clone, so the
                 # forwarder starts past it and never posts it back as a new item.
-                resume_prefix_bytes = _measured_prefix_bytes(_cloned)
+                resume_prefix_bytes = _measured_prefix_bytes(_cloned, transcript_root)
                 # Record the assigned id now so Omnigent reflects the clone's own
                 # Claude session immediately, and a later relaunch resumes it
                 # via the normal cold-resume path (this branch is gated on
@@ -11549,7 +11593,7 @@ async def _auto_create_claude_terminal(
             )
             if _built is not None:
                 resume_external_session_id = our_uuid
-                resume_prefix_bytes = _measured_prefix_bytes(_built)
+                resume_prefix_bytes = _measured_prefix_bytes(_built, transcript_root)
                 # Record the assigned id so Omnigent reflects the clone's own Claude
                 # session and a later relaunch resumes it via the cold-resume
                 # path above. Best-effort, mirroring the clone branch.
@@ -12176,6 +12220,8 @@ async def _auto_create_claude_terminal(
     # Crash recovery for a blocked-but-never-replayed prompt is not wired here:
     # the pending record on disk is the seam if it ever is, and the recovery's
     # default readiness probe waits on a codex bridge thread.
+    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
+
     # Only an auto-harness session's spawns can be re-routed across harness
     # families, so only it needs the routed-spawn note and the pre-approval for
     # the three Omnigent tools that carry out the re-route. A pinned session's
@@ -12284,13 +12330,14 @@ async def _auto_create_claude_terminal(
         agent_spec,
         server_client,
         session_id,
+        CLAUDE_PASTE_DELIVERY_NOTE,
         routed_spawn_note,
         claude_memory_import,
         workspace=workspace,
         memory_suppressed=memory_opted_out is not False,
         memory_guidance_task=memory_guidance_task,
     )
-    given_project_instructions = latest_session_instructions(session_id)
+    given_project_instructions = latest_session_update_instructions(session_id)
     # A project config that changed since the check above can still refuse the launch here.
     try:
         from omnigent.omni_agents.standing_approvals import claude_allow_rules
@@ -13530,7 +13577,10 @@ async def _launch_native_terminal(
             )
             return True
         except Exception as exc:
-            if _native_terminal_configuration_message(exc) is None:
+            # A busy host's timed-out settings check is logged as a warning by the error payload.
+            if _native_terminal_configuration_message(
+                exc
+            ) is None and not _is_host_check_timed_out(exc):
                 _logger.exception(
                     "Failed to auto-create %s terminal for %s",
                     agent.terminal_name,
@@ -13693,9 +13743,13 @@ async def _ensure_native_terminal(
                     exc,
                     extra={"session_id": ctx.session_id},
                 )
-            elif _native_terminal_configuration_message(exc) is None and not _is_rate_limited(exc):
-                # A configuration error or a rate limit isn't an ensure defect; the
-                # error response below logs it without a stack.
+            elif (
+                _native_terminal_configuration_message(exc) is None
+                and not _is_rate_limited(exc)
+                and not _is_host_check_timed_out(exc)
+            ):
+                # A configuration error, a rate limit or a busy host's timed-out settings
+                # check isn't an ensure defect; the error response below logs it without a stack.
                 _logger.exception(
                     "%s terminal ensure failed for session=%s",
                     agent.display_name,
@@ -14166,7 +14220,16 @@ def _rewrap_like(previous: object, spec: AgentSpec, workdir: Path | None) -> Any
     ``None`` — and re-widening that to the runner workspace is the leak. A spec
     that never carried bundle information stays bare so it keeps the workspace
     fallback ordinary top-level sessions rely on.
+
+    An unchanged entry is returned as is: the tool relay compares entries by
+    identity, and a fresh wrapper would make every turn rebuild it.
     """
+    if (
+        isinstance(previous, ResolvedSpec)
+        and previous.spec is spec
+        and previous.workdir == workdir
+    ):
+        return previous
     return ResolvedSpec(spec=spec, workdir=workdir) if isinstance(previous, ResolvedSpec) else spec
 
 

@@ -58,14 +58,14 @@ describe("itemsToBlocks — a reloaded chat keeps answered approval cards", () =
     const line = renderReloaded([verdict("e_ok", "accept")]);
     expect(line).toHaveAttribute("data-verdict", "approved");
     expect(line).toHaveAttribute("data-state", "responded");
-    expect(line).toHaveTextContent("Approved: Claude wants to call Bash · Claude Code");
+    expect(line).toHaveTextContent("Approved: ls · Claude Code");
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("shows the declined line for a saved decline", () => {
     const line = renderReloaded([verdict("e_no", "decline")]);
     expect(line).toHaveAttribute("data-verdict", "declined");
-    expect(line).toHaveTextContent("Declined: Claude wants to call Bash · Claude Code");
+    expect(line).toHaveTextContent("Declined: ls · Claude Code");
   });
 
   it("keeps the live card's id and doesn't credit the answerer as its author", () => {

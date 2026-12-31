@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import sys
 import threading
 import time
 import uuid
@@ -1552,6 +1553,109 @@ async def test_agent_mutations_validate_origin_at_http_boundary(
         assert updated.status_code == expected_status, updated.text
         stored = await auth_client.get(f"/v1/scheduled-tasks/{task_id}", headers=_headers())
         assert stored.json()["state"] == ("paused" if expected_status == 200 else "active")
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_status"),
+    [
+        ("bound-token", 202),
+        ("wrong-token", 403),
+        ("unbound-source", 403),
+        ("missing-source", 403),
+        ("missing-token", 403),
+    ],
+)
+async def test_agent_run_validates_origin_before_starting_anything(
+    auth_app: FastAPI,
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    mode: str,
+    expected_status: int,
+) -> None:
+    """An agent's Run now is bound to its source session like an update, else nothing starts."""
+    token = "scheduled-run-token"
+    conversations = SqlAlchemyConversationStore(db_uri)
+    source = conversations.create_conversation()
+    SqlAlchemyPermissionStore(db_uri).grant("alice@example.com", source.id, 4)
+    if mode != "unbound-source":
+        conversations.set_runner_id(source.id, token_bound_runner_id(token))
+    created = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(), headers=_headers()
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    headers = {
+        **_headers(),
+        ORCHESTRATION_SOURCE_HEADER: source.id,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+    if mode == "wrong-token":
+        headers[RUNNER_TUNNEL_TOKEN_HEADER] = "different-token"
+    elif mode == "missing-source":
+        headers[ORCHESTRATION_SOURCE_HEADER] = uuid.uuid4().hex
+    elif mode == "missing-token":
+        headers.pop(RUNNER_TUNNEL_TOKEN_HEADER)
+    started: list[str] = []
+
+    async def _fake_run_now(workspace_id: int, scheduled_task_id: str) -> bool:
+        started.append(scheduled_task_id)
+        return True
+
+    auth_app.state.scheduled_task_run_now = _fake_run_now
+    transport = httpx.ASGITransport(app=auth_app, client=("192.0.2.10", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(f"/v1/scheduled-tasks/{task_id}/run", headers=headers)
+    assert resp.status_code == expected_status, resp.text
+    assert started == ([task_id] if expected_status == 202 else [])
+
+
+@pytest.mark.parametrize(
+    ("caller", "expected_status"),
+    [("agent", 409), ("person", 202)],
+)
+async def test_run_on_paused_automation_is_refused_only_for_agents(
+    auth_app: FastAPI,
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    caller: str,
+    expected_status: int,
+) -> None:
+    """A person paused the automation: an agent's Run now starts nothing, a person's still runs."""
+    token = "scheduled-run-token"
+    conversations = SqlAlchemyConversationStore(db_uri)
+    source = conversations.create_conversation()
+    SqlAlchemyPermissionStore(db_uri).grant("alice@example.com", source.id, 4)
+    conversations.set_runner_id(source.id, token_bound_runner_id(token))
+    created = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(), headers=_headers()
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    paused = await auth_client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"state": "paused"}, headers=_headers()
+    )
+    assert paused.status_code == 200, paused.text
+    headers = _headers()
+    if caller == "agent":
+        headers = {
+            **headers,
+            ORCHESTRATION_SOURCE_HEADER: source.id,
+            RUNNER_TUNNEL_TOKEN_HEADER: token,
+        }
+    started: list[str] = []
+
+    async def _fake_run_now(workspace_id: int, scheduled_task_id: str) -> bool:
+        started.append(scheduled_task_id)
+        return True
+
+    auth_app.state.scheduled_task_run_now = _fake_run_now
+    transport = httpx.ASGITransport(app=auth_app, client=("192.0.2.10", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(f"/v1/scheduled-tasks/{task_id}/run", headers=headers)
+    assert resp.status_code == expected_status, resp.text
+    assert started == ([task_id] if expected_status == 202 else [])
+    if caller == "agent":
+        assert "paused" in resp.json()["error"]["message"]
 
 
 @pytest.mark.parametrize(
@@ -3609,6 +3713,28 @@ async def test_mcp_services_the_owner_cannot_use_are_rejected(
     assert patched.status_code == status, patched.text
     kept = await auth_client.get(task_url, headers=_headers())
     assert kept.json()["mcp_services"] == ["github"]
+
+
+async def test_a_host_task_on_a_server_without_a_registry_keeps_the_hosts_own_mcps(
+    auth_app: FastAPI, auth_client: httpx.AsyncClient
+) -> None:
+    # A host's own MCP servers have no registry entry; every run there starts with them.
+    auth_app.state.mcp_registry = None
+    created = await auth_client.post(
+        "/v1/scheduled-tasks",
+        json=_create_body(mcp_services=["workspace-sql"]),
+        headers=_headers(),
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["mcp_services"] == []
+    assert created.json()["state"] == "active"
+    patched = await auth_client.patch(
+        f"/v1/scheduled-tasks/{created.json()['id']}",
+        json={"mcp_services": ["workspace-sql"]},
+        headers=_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["mcp_services"] == []
 
 
 class _ProviderSelection:
@@ -5913,6 +6039,102 @@ async def test_publish_status_idle_edge_transitions_scheduled_run_to_succeeded(
     assert row.status == "succeeded"
     assert row.finished_at is not None
     assert row.error_code is None
+
+
+@pytest.mark.parametrize(
+    ("last_step", "want", "error_code", "error"),
+    [
+        (
+            ("failed", "The notes folder doesn't exist on this host"),
+            "failed",
+            "agent_reported_failed",
+            "1 of 2 steps failed. Count the files: The notes folder doesn't exist on this host",
+        ),
+        (("done", "Counted 12 files"), "succeeded", None, None),
+    ],
+    ids=["a-step-failed", "every-step-done"],
+)
+async def test_a_run_whose_plan_ends_with_a_failed_step_is_recorded_as_failed(
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    last_step: tuple[str, str],
+    want: str,
+    error_code: str | None,
+    error: str | None,
+) -> None:
+    """A turn that ends normally after its agent marked a step failed didn't succeed.
+
+    The row, its history and ``last_run_status`` all say failed, while a run whose
+    steps all finished still says succeeded.
+    """
+    from omnigent.server import session_live_state
+    from omnigent.server.routes.sessions import _publish_status, _session_status_cache
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
+    task_id = (
+        await auth_client.post("/v1/scheduled-tasks", json=_create_body(), headers=_headers())
+    ).json()["id"]
+    session_id = _owned_session(db_uri)
+    run_id = uuid.uuid4().hex
+    SqlAlchemyScheduledTaskStore(db_uri).create_run(
+        run_id=run_id,
+        scheduled_task_id=task_id,
+        status="running",
+        scheduled_at=1000,
+        conversation_id=session_id,
+        fired_at=1001,
+    )
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.set_labels(session_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
+    conversations.append(
+        session_id, [_message("user", "resp_1", "p"), _message("assistant", "resp_1", "ok")]
+    )
+    journal = SessionJournalStore(db_uri)
+    plan = {
+        "name": "Count notes",
+        "steps": [
+            {"id": "find", "name": "Find the folder"},
+            {"id": "count", "name": "Count the files"},
+        ],
+    }
+    journal.append(session_id, "plan", plan, idempotency_key="plan", scheduled_task_run_id=run_id)
+    for key, step, (status, text) in (
+        ("s1", "find", ("done", "Looked on the run host")),
+        ("s2", "count", last_step),
+    ):
+        journal.append(
+            session_id,
+            "status",
+            {"status": status, "text": text},
+            idempotency_key=key,
+            step=step,
+            scheduled_task_run_id=run_id,
+        )
+
+    session_live_state.configure(conversations, SqlAlchemyScheduledTaskStore(db_uri))
+    # Either way the agent answered, so its reply is still recorded (an agent's outcome).
+    answered: list[str] = []
+    session_live_state.add_run_succeeded_hook(lambda run: answered.append(run.id))
+    try:
+        _publish_status(session_id, "running")
+        _publish_status(session_id, "idle", turn_completed=True)
+        row = _wait_for_run_status(db_uri, task_id, run_id, want)
+        deadline = time.monotonic() + 5
+        while not answered and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        session_live_state.configure(None)
+        _session_status_cache.pop(session_id, None)
+
+    assert row is not None
+    assert (row.status, row.error_code, row.error) == (want, error_code, error)
+    assert answered == [run_id]
+    task = (await auth_client.get(f"/v1/scheduled-tasks/{task_id}", headers=_headers())).json()
+    assert (task["last_run_status"], task["last_run_error_code"]) == (want, error_code)
+    runs = (
+        await auth_client.get(f"/v1/scheduled-tasks/{task_id}/runs", headers=_headers())
+    ).json()
+    assert [(run["id"], run["status"]) for run in runs["runs"]] == [(run_id, want)]
 
 
 async def test_publish_status_idle_after_cache_loss_completes_run(
@@ -12337,6 +12559,48 @@ async def test_the_shared_list_pages_automations_shared_with_the_caller(
         assert refused.status_code == 422, params
 
 
+@_SHARING
+async def test_the_shared_list_takes_a_fixed_number_of_reads_and_worker_hops(
+    auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each hop to a worker thread waits its turn in a shared pool, so under load a
+    # page's latency is its hop count times that wait, whatever the page holds.
+    hops = 0
+    to_thread = asyncio.to_thread
+
+    async def counted(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        nonlocal hops
+        caller = sys._getframe(1).f_globals.get("__name__")
+        if caller == scheduled_tasks_routes.__name__:
+            hops += 1
+        return await to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", counted)
+
+    async def listed() -> tuple[int, int, int]:
+        nonlocal hops
+        hops = 0
+        with recorded_statements(db_uri, own_work_only=True) as statements:
+            page = await auth_client.get(
+                "/v1/scheduled-tasks/shared", params={"limit": 50}, headers=_BOB
+            )
+        assert page.status_code == 200, page.text
+        return len(page.json()["scheduled_tasks"]), hops, len(statements)
+
+    _make_user(db_uri, "bob@example.com")
+    assert (await listed())[:2] == (0, 1)
+    for i in range(2):
+        task_id = await _create_task(auth_client, name=f"few {i}")
+        assert (await _share(auth_client, task_id, "bob@example.com")).status_code == 200
+    few = await listed()
+    for i in range(6):
+        task_id = await _create_task(auth_client, name=f"many {i}")
+        assert (await _share(auth_client, task_id, "bob@example.com")).status_code == 200
+    many = await listed()
+    assert (few[0], many[0]) == (2, 8)
+    assert many[1:] == few[1:], (few, many)
+
+
 async def test_the_local_user_has_no_automations_shared_with_them(
     runtime_init: None, db_uri: str, tmp_path: Path, mock_llm: ControllableMockClient
 ) -> None:
@@ -14309,3 +14573,75 @@ async def test_rejecting_an_automation_card_denies_the_retry_and_creates_nothing
     assert snapshot.status_code == 200, snapshot.text
     # Nothing is left pending, so the chat's composer takes the next message.
     assert snapshot.json()["pending_elicitations"] == [], snapshot.json()
+
+
+@pytest.mark.parametrize(
+    ("case", "card"),
+    [
+        ("bound", False),
+        ("unbound", True),
+        ("not-preapproved", True),
+        ("agent", True),
+        ("at-cap", True),
+    ],
+)
+async def test_sdk_watch_review_trusts_only_the_bound_runners_report(
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    card: bool,
+) -> None:
+    from omnigent.runner.identity import ACTIVE_WATCHES_HEADER, CLAUDE_SDK_PREAPPROVED_HEADER
+    from omnigent.server.routes import sessions
+    from omnigent.stores.conversation_store import CREATED_BY_SESSION_LABEL_KEY
+
+    source = _owned_session(db_uri, harness_override="claude-sdk")
+    token = "watch-sdk-token"
+    store = SqlAlchemyConversationStore(db_uri)
+    store.set_runner_id(source, token_bound_runner_id(token))
+    if case == "agent":
+        # A Claude SDK creator's live mode is confirmed only on its own calls.
+        creator = _owned_session(db_uri, harness_override="claude-sdk")
+        store.set_labels(source, {CREATED_BY_SESSION_LABEL_KEY: creator})
+    executions: list[dict[str, Any]] = []
+
+    def runner(request: httpx.Request) -> httpx.Response:
+        executions.append(json.loads(request.content))
+        return httpx.Response(200, json={"result": {"output": "watch started"}})
+
+    runner_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(runner), base_url="http://runner.test"
+    )
+    monkeypatch.setattr(sessions, "_get_runner_client", AsyncMock(return_value=runner_client))
+    response = await auth_client.post(
+        f"/v1/sessions/{source}/mcp",
+        headers={
+            **_headers(),
+            RUNNER_TUNNEL_TOKEN_HEADER: "unbound" if case == "unbound" else token,
+            CLAUDE_SDK_PREAPPROVED_HEADER: "0" if case == "not-preapproved" else "1",
+            ACTIVE_WATCHES_HEADER: "5" if case == "at-cap" else "0",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "sys_watch_set",
+                "arguments": {"command": "git status", "interval_seconds": 60},
+            },
+        },
+    )
+    await runner_client.aclose()
+    body = response.text
+    if not card:
+        assert response.json()["result"]["content"] == [
+            {"type": "text", "text": "watch started"}
+        ], body
+        [execution] = executions
+        assert execution["params"]["name"] == "sys_watch_set", execution
+        return
+    assert executions == []
+    assert "requestState" in body, body
+    if case == "at-cap":
+        assert "already runs 5 watchers" in body, body

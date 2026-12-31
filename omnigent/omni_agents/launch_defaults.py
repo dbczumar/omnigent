@@ -456,7 +456,12 @@ def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> boo
 
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
     # A family alias such as "opus" runs its concrete model, so either name counts.
-    return any(str(row.get(key) or "").lower() in skip for key in ("id", "model"))
+    names = [str(row.get(key) or "").lower() for key in ("id", "model")]
+    if any(name in skip for name in names):
+        return True
+    # A skipped id without a catalog names its model on every route, as same_model does.
+    uncatalogued = {_model_key(model) for model in skip if "." not in model}
+    return any(name and _model_key(name) in uncatalogued for name in names)
 
 
 def pick_default_model(
@@ -840,6 +845,16 @@ def note_budget_refusal(
             conversation_store.set_labels(conv.id, {BUDGET_SPENT_MODEL_LABEL_KEY: blamed})
         elif conversation_store is not None and BUDGET_SPENT_MODEL_LABEL_KEY in conv.labels:
             conversation_store.delete_label(conv.id, BUDGET_SPENT_MODEL_LABEL_KEY)
+        pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
+        if (
+            conversation_store is not None
+            and not certain
+            and BUDGET_MOVED_FROM_LABEL_KEY in conv.labels
+            and not (pending and pending == failed)
+        ):
+            # Its pane runs the model it moved to, so this refusal came from there: the
+            # model it moved off no longer explains the error, and a restart must move it.
+            conversation_store.delete_label(conv.id, BUDGET_MOVED_FROM_LABEL_KEY)
     except Exception:
         _logger.warning("Couldn't record session %s's budget refusal", conv.id, exc_info=True)
     return not certain or blamed == failed

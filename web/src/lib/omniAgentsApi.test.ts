@@ -47,6 +47,21 @@ describe("omniAgentsApi", () => {
     expect(JSON.parse(init.body)).toEqual({ name: "Research & notes", instructions: "x" });
   });
 
+  it("sends the harness and chat agent picked before the first message", async () => {
+    fetchMock.mockResolvedValueOnce(mockResponse(agent));
+    await createOmniAgent({
+      chosen_name: "Reviewer",
+      worker_harness: "codex-native",
+      chat_agent_id: "ag_codex",
+    });
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body)).toEqual({
+      chosen_name: "Reviewer",
+      worker_harness: "codex-native",
+      chat_agent_id: "ag_codex",
+    });
+  });
+
   it("reads and claims the caller's thread", async () => {
     fetchMock.mockResolvedValueOnce(mockResponse({ agent_id: "a1", conversation_id: null }));
     await expect(getOmniAgentThread("a1")).resolves.toMatchObject({ conversation_id: null });

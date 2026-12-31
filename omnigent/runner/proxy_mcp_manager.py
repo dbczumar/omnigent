@@ -35,11 +35,13 @@ from typing import cast
 import httpx
 
 from omnigent.debug_logging import debug_event
-from omnigent.mcp_selection import mcp_service_path
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE, mcp_service_path
 from omnigent.native.input_diagnostics import input_attributes
 from omnigent.native.unprompted_tools import POLICY_REVIEWED_AUTOMATION_TOOLS
 from omnigent.runner import pending_approvals
 from omnigent.runner.identity import (
+    ACTIVE_WATCHES_HEADER,
+    CLAUDE_SDK_PREAPPROVED_HEADER,
     GUARDED_TASK_CHANGE_HEADER,
     GUARDED_TASK_CHANGE_SDK_V1,
     GUARDED_TASK_CHANGE_V1,
@@ -56,7 +58,7 @@ from omnigent.runner.mcp_execution_registry import (
 from omnigent.runner.mcp_manager import McpSchemasResult
 from omnigent.runner.tool_dispatch import MCP_PROXY_CALL_TIMEOUT_S
 from omnigent.runtime.ask_only_mcp import PI_ASK_MCP_PATH_SUFFIX, ask_only_mcp_path
-from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline
+from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline, pause_tool_call_deadline
 from omnigent.spec.types import AgentSpec
 from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
@@ -65,11 +67,14 @@ _logger = logging.getLogger(__name__)
 
 _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
-# Covers a just-reconnected tunnel whose catch-up hasn't announced the new server yet.
-_LIVE_TUNNEL_REATTACH_WAIT_S = 10.0
-# Total hold for a call the server reports detached: the server's own wait for a
-# reconnecting tunnel, so a tunnel that won't return doesn't stall the agent's turn.
-_DETACHED_REATTACH_BUDGET_S = 30.0
+# Total hold for a call the server reports detached, so a tunnel that won't return
+# doesn't stall the agent's turn. It covers an unsharded app rollout: the new
+# process serves calls while the old one keeps every tunnel until it recycles
+# them, which has taken over 30 s.
+_DETACHED_REATTACH_BUDGET_S = 75.0
+# A live tunnel the server can't see waits this long for a reconnect, then resends:
+# the call may simply have reached the process that no longer holds the tunnel.
+_LIVE_TUNNEL_RESEND_AFTER_S = 10.0
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -502,7 +507,14 @@ class ProxyMcpManager:
                 else None,
             )
         try:
-            return await self._call_tool_with_operation(tool_name, arguments, operation_id)
+            if tool_name != "sys_watch_set":
+                return await self._call_tool_with_operation(tool_name, arguments, operation_id)
+            from omnigent.runner.watch import watch_admission
+
+            with watch_admission(self._session_id, operation_id) as watches_before:
+                return await self._call_tool_with_operation(
+                    tool_name, arguments, operation_id, watches_before=watches_before
+                )
         finally:
             if registry is not None:
                 registry.release_operation(self._session_id, operation_id)
@@ -512,8 +524,14 @@ class ProxyMcpManager:
         tool_name: str,
         arguments: _JsonObject,
         operation_id: str,
+        *,
+        watches_before: Callable[[], int] | None = None,
     ) -> str:
-        """Run one proxy call under an already-retained operation id."""
+        """Run one proxy call under an already-retained operation id.
+
+        :param watches_before: For ``sys_watch_set``, counts the watches the server
+            should treat as running ahead of this one.
+        """
         request_id = 1
         service, separator, upstream_name = tool_name.partition("__")
         managed = bool(separator and service in self._registry_services)
@@ -526,6 +544,9 @@ class ProxyMcpManager:
             headers["X-Omnigent-Session-Id"] = self._session_id
 
         def request_headers() -> dict[str, str]:
+            if not managed and tool_name == "sys_scheduled_task_run":
+                # The run route checks the bound origin, as an update does.
+                return {**headers, ORCHESTRATION_SOURCE_HEADER: self._session_id}
             if not managed and tool_name in (
                 "sys_scheduled_task_create",
                 "sys_scheduled_task_update",
@@ -539,6 +560,14 @@ class ProxyMcpManager:
                     if sdk and sdk()
                     else GUARDED_TASK_CHANGE_V1,
                 }
+            if not managed and tool_name in ("sys_watch_set", "sys_reminder_set"):
+                sdk = self._claude_sdk_preapproved
+                wakeup_headers = dict(headers)
+                if sdk and sdk():
+                    wakeup_headers[CLAUDE_SDK_PREAPPROVED_HEADER] = "1"
+                if watches_before is not None:
+                    wakeup_headers[ACTIVE_WATCHES_HEADER] = str(watches_before())
+                return wakeup_headers
             return headers
 
         def _record_failure(
@@ -776,19 +805,24 @@ class ProxyMcpManager:
                         quiet_since=started, server_has_no_tunnel=not_started
                     )
                     wait_s = detached_deadline - monotonic()
-                    if not reconnecting and not_started:
-                        # The tunnel looks healthy, so only a reconnect already under
-                        # way can help; don't hold the call for the full budget.
-                        wait_s = min(wait_s, _LIVE_TUNNEL_REATTACH_WAIT_S)
                     if wait_s <= 0:
                         return give_up
+                    # A live tunnel may sit on the old process until a rollout recycles
+                    # it, or the send reached the process that no longer holds it, so
+                    # wait in slices and resend a call that never ran.
+                    resend_after_slice = not reconnecting and not_started
+                    if resend_after_slice:
+                        wait_s = min(wait_s, _LIVE_TUNNEL_RESEND_AFTER_S)
                     try:
-                        await _wait_to_reattach(
-                            request_generation, response=resp, timeout_seconds=wait_s
-                        )
-                    except RuntimeError:
-                        # Its text names the session; the agent only needs the outcome.
-                        return give_up
+                        with pause_tool_call_deadline(wait_s):
+                            await _wait_to_reattach(
+                                request_generation, response=resp, timeout_seconds=wait_s
+                            )
+                    except RuntimeError as exc:
+                        if not (resend_after_slice and isinstance(exc.__cause__, TimeoutError)):
+                            # Its text names the session; the agent only needs the outcome.
+                            return give_up
+                        reattaching = True
                     request_id += 1
                     payload = cast("_JsonObject", {**payload, "id": request_id})
                     continue
@@ -884,6 +918,15 @@ class ProxyMcpManager:
                 text = "\n".join(p for p in parts if p)
                 if is_error:
                     return json.dumps({"error": text})
+                if managed and service == FACTORY_MCP_SERVICE and wire_name == "ticket_get_url":
+                    from omnigent.runner.factory_ticket_links import complete_ticket_url
+
+                    return complete_ticket_url(
+                        self._omnigent_client,
+                        self._session_id,
+                        text,
+                        generation=request_generation,
+                    )
                 return text if text else json.dumps(result)
             return json.dumps(result)
 

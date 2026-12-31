@@ -1,3 +1,4 @@
+import { TraceExpansionContext } from "@/components/ai-elements/TraceDisclosureTrigger";
 import { FactoryTicketLinksProvider } from "@/components/blocks/FactoryTicketLink";
 import { isTempConvId } from "@/lib/tempConversationId";
 import { ChatPullRequestReferenceScope } from "@/shell/pullRequestReferences/ChatPullRequestReferenceScope";
@@ -48,6 +49,7 @@ import {
 import {
   BubbleView,
   WorkingIndicatorRow,
+  replyHandoff,
   bubbleKey,
   computeIsWorking,
   computeIsTurnActive,
@@ -633,11 +635,13 @@ export function SideChatPane({
   // Background shells can outlive the child's turn; the indicator shows them.
   const showsBackgroundTasks = (!readOnly || fullSession) && state.backgroundTaskCount > 0;
   // A full session shows its sandbox launch as the session page does: the stage, not
-  // Working, shows a send waiting on the sandbox, and a failed launch replaces Working.
+  // Working, shows a send waiting on the sandbox, and a failed launch or a message
+  // waiting for its host replaces Working.
   const launch = fullSession ? state.sandboxStatus : null;
   const launchInFlight = launch !== null && launch.stage !== "failed";
   const showsWorkingRow =
     launch?.stage !== "failed" &&
+    launch?.stage !== "reconnecting" &&
     shouldShowWorkingIndicator(
       (launchInFlight ? computeIsWorking(sessionStatus) : showsWorking) || showsBackgroundTasks,
       bubbles,
@@ -654,9 +658,13 @@ export function SideChatPane({
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const followTail = useRef(true);
+  const pauseFollowTail = useCallback(() => {
+    followTail.current = false;
+  }, []);
   useEffect(() => {
     if (followTail.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [bubbles.length, activeResponse]);
+  const [summarySent, setSummarySent] = useState(false);
   const followSentMessage = useCallback(() => {
     followTail.current = true;
     bottomRef.current?.scrollIntoView({ block: "end" });
@@ -835,21 +843,27 @@ export function SideChatPane({
               >
                 <FactoryTicketLinksProvider sessionId={childId}>
                   <FactoryCardPinsProvider pins={factoryPins}>
-                    {bubbles.map((bubble, index) => (
-                      <BubbleView
-                        key={bubbleKey(bubble)}
-                        bubble={bubble}
-                        isLastAssistant={index === lastAssistantIndex}
-                        showsWorking={showsWorking}
-                        recoveryDisabled={readOnly}
-                      />
-                    ))}
+                    <TraceExpansionContext.Provider value={pauseFollowTail}>
+                      {bubbles.map((bubble, index) => (
+                        <BubbleView
+                          key={bubbleKey(bubble)}
+                          bubble={bubble}
+                          isLastAssistant={index === lastAssistantIndex}
+                          showsWorking={showsWorking}
+                          recoveryDisabled={readOnly}
+                        />
+                      ))}
+                    </TraceExpansionContext.Provider>
                     {/* The newest reply's waiting mandate proposal and team, pinned at its end. */}
                     <PinnedFactoryCards pins={factoryPins} />
                   </FactoryCardPinsProvider>
                 </FactoryTicketLinksProvider>
               </EditSentMessageContext.Provider>
-              <WorkingIndicatorRow key={childId} show={showsWorkingRow} />
+              <WorkingIndicatorRow
+                key={childId}
+                show={showsWorkingRow}
+                handoff={replyHandoff(bubbles)}
+              />
               {!showsWorkingRow && launch !== null && (
                 <RunnerStartingIndicator variant="row" status={launch} />
               )}
@@ -893,13 +907,20 @@ export function SideChatPane({
           sessionOrchestrationEnabled &&
           sideChatHasAnswer(bubbles) && (
             <SideChatSendToMain
+              sent={summarySent}
               onClick={() => {
                 followSentMessage();
+                // Confirmed only once the send succeeds; a failed one clears it.
                 void useChatStore
                   .getState()
                   .send(sideChatSendToMainPrompt(sourceChatId), boundAgentId, undefined, {
                     pinnedConversationId: childId,
+                    hidden: true,
                   })
+                  .then(
+                    () => setSummarySent(true),
+                    () => setSummarySent(false),
+                  )
                   .finally(
                     () => void queryClient.invalidateQueries({ queryKey: ["session", childId] }),
                   );

@@ -113,6 +113,7 @@ export function FilesPageViewer(props: FilesPageViewerProps) {
           {...projectFile}
           onClose={props.onClose}
           toolbarTrailing={props.toolbarTrailing}
+          registerLeaveGuard={props.registerLeaveGuard}
         />
       </div>
     );

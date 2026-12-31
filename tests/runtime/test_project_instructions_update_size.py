@@ -6,7 +6,9 @@ import re
 import shutil
 import uuid
 
+from omnigent.harnesses.claude_native.bridge import CLAUDE_INSTRUCTIONS_UPDATE_FILE
 from omnigent.runtime.project_instructions_notice import (
+    _CHUNK_NOTICE,
     AGENT_MANDATE_HEADING,
     HOOK_CONTEXT_CAP_CHARS,
     HOOK_CONTEXT_CHUNKS,
@@ -17,12 +19,14 @@ from omnigent.runtime.project_instructions_notice import (
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
+    _sections,
     compose_project_instructions_parts,
     compose_project_instructions_update,
     compose_session_start_update,
     deliver_claude_instructions_update,
     hook_chunk,
     hook_chunks,
+    startup_context_parts,
 )
 
 _GUIDANCE = "## Omni Agent\nYou are Omni.\n\n### How you talk\n" + "Be brief. " * 1200
@@ -59,6 +63,44 @@ def test_a_large_update_carries_only_the_changed_section() -> None:
     assert update.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
     assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
     assert "Sign as Grace." in update and "Be brief." not in update and _NOTICE not in update
+
+
+def _twin_notes_guidance(second_notes: str) -> str:
+    """Two "##" sections that each hold a "### Notes" subsection under the same title."""
+    return "\n\n".join(
+        [
+            "## First part\nIntro one.",
+            "### Notes\n" + "Keep it short. " * 400,
+            "## Second part\nIntro two.",
+            "### Notes\n" + second_notes,
+        ]
+    )
+
+
+def test_a_subsection_title_repeated_under_another_parent_is_matched_by_its_parent() -> None:
+    old = _twin_notes_guidance("Keep it short. " * 400)
+    new = _twin_notes_guidance("Expand. " * 1400)
+    assert len(PROJECT_INSTRUCTIONS_UPDATED_NOTICE + new) > INLINE_UPDATE_BUDGET_CHARS
+
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
+    update = binding + rest
+
+    assert binding.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
+    assert "Expand." in update and "## Second part\n" in update
+    # The unchanged "### Notes" under the other parent is not resent.
+    assert "Keep it short." not in update and "Intro one." not in update
+
+
+def test_a_launch_subsection_is_replaced_only_under_the_parent_that_resent_it() -> None:
+    launch = _twin_notes_guidance("Keep it short. " * 400)
+    update = "## Second part\nIntro two.\n\n### Notes\nExpand."
+
+    binding, rest = startup_context_parts(update, launch)
+    context = "\n\n".join(part for part in (binding, rest) if part)
+
+    # Only the "### Notes" under the parent that resent it is replaced.
+    assert context.endswith("## Second part\nIntro two.\n\n### Notes\nExpand.")
+    assert "## First part\nIntro one.\n\n### Notes\n" + "Keep it short. " * 400 in context
 
 
 def test_the_mandate_comes_first_and_a_removed_section_is_named() -> None:
@@ -220,6 +262,33 @@ def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
         shutil.rmtree(bridge, ignore_errors=True)
 
 
+def test_an_identical_body_under_another_parent_is_still_a_change() -> None:
+    old = _twin_notes_guidance("Other. " * 400)
+    new = _twin_notes_guidance("Keep it short. " * 400)
+    assert len(PROJECT_INSTRUCTIONS_UPDATED_NOTICE + new) > INLINE_UPDATE_BUDGET_CHARS
+
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
+    update = binding + rest
+
+    # The "### Notes" under "## Second part" now reads like the one under "## First part", but
+    # its parent changed the match, so it is sent. The unchanged parent's text is not.
+    assert binding.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
+    assert "## Second part\n" in update and "Keep it short." in update
+    assert "Intro one." not in update
+
+
+def test_a_heading_line_inside_a_code_fence_is_not_a_section_break() -> None:
+    text = (
+        "## Example\nRun this:\n\n```markdown\n## Not a section\n\n### Nor a subsection\n```"
+        "\n\n### Real subsection\nBody."
+    )
+
+    assert _sections(text) == [
+        "## Example\nRun this:\n\n```markdown\n## Not a section\n\n### Nor a subsection\n```",
+        "### Real subsection\nBody.",
+    ]
+
+
 def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
     # Claude Code counts UTF-16 units, so each emoji is two against the cap.
     rules = "🚀 Ship it.\n" * 3000
@@ -228,3 +297,86 @@ def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
 
     assert all(len(c.encode("utf-16-le")) // 2 <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
     assert _reassembled(chunks) == rules
+
+
+_BOARD_HEADING = "### Working from the board"
+_BOARD_PARENT = "## Omni Agent\nYou are Omni."
+
+
+def _board_guidance(board_chars: int) -> str:
+    """Omni guidance whose one "##" section has a "###" subsection of exactly *board_chars*."""
+    body = ("Board line. " * board_chars)[:board_chars]
+    return f"{_BOARD_PARENT}\n\n{_BOARD_HEADING}\n{body}"
+
+
+def _delivers_whole(bridge, board_chars: int) -> bool:
+    old = _board_guidance(0)
+    return deliver_claude_instructions_update(
+        bridge, _board_guidance(board_chars), earlier=(old,), launched=(old,)
+    )
+
+
+def _largest_whole_board_chars() -> int:
+    """The longest board edit the hooks carry whole, derived from the chunk limits.
+
+    The rest payload fills HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS, less the opening
+    line of each hook. The first hooks budget for a two-digit opening; the last one's
+    opening is single-digit, so it takes the extra room. Out of that space the rest payload
+    spends its notice, the "##" intro that leads the subsection, the blank line between
+    sections, and the subsection's heading line.
+    """
+    budgeted_opening = len(_CHUNK_NOTICE.format(count=99, index=99))
+    last_opening = len(_CHUNK_NOTICE.format(count=HOOK_CONTEXT_CHUNKS, index=HOOK_CONTEXT_CHUNKS))
+    openings = (HOOK_CONTEXT_CHUNKS - 1) * budgeted_opening + last_opening
+    room = HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS - openings
+    overhead = (
+        len(PROJECT_INSTRUCTIONS_REST_NOTICE)
+        + len(_BOARD_PARENT)
+        + len("\n\n")
+        + len(_BOARD_HEADING)
+        + len("\n")
+    )
+    return room - overhead
+
+
+def test_an_update_just_under_the_chunked_limit_is_delivered_whole() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    try:
+        under = _largest_whole_board_chars()
+        assert _delivers_whole(bridge, under)
+        # The edit is the instructions text itself, so the chunks it is cut into carry it.
+        update = bridge / CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        assert "Board line." in update.read_text("utf-8")
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_an_update_just_over_the_chunked_limit_is_not_delivered_whole() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    try:
+        over = _largest_whole_board_chars() + 1
+        # Not whole, so the runner posts the preview notice for this update.
+        assert not _delivers_whole(bridge, over)
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_a_removed_subsection_title_that_survives_elsewhere_names_its_parent() -> None:
+    notes = "Keep it short. " * 700
+    launch = _twin_notes_guidance(notes)
+    current = f"## First part\nIntro one.\n\n## Second part\nIntro two.\n\n### Notes\n{notes}"
+    assert len(PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + current) > INLINE_UPDATE_BUDGET_CHARS
+
+    update = compose_session_start_update(current, launched=(launch,))
+    binding, rest = startup_context_parts(update, launch)
+    text = binding + rest
+
+    assert '"### Notes under ## First part"' in update
+    assert "Intro one.\n\n### Notes" not in text
+    assert "## Second part\nIntro two.\n\n### Notes\n" + notes in text

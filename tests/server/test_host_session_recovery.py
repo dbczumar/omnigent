@@ -861,7 +861,8 @@ async def test_opt_out_then_reenable_does_not_revive_old_episode(recovery: Any) 
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-@pytest.mark.parametrize("input_kind", ["echo", "new-turn", "authored"])
+# A person's web send mirrored back is still the turn's echo.
+@pytest.mark.parametrize("input_kind", ["echo", "person-echo", "new-turn", "authored"])
 def test_native_input_echo_preserves_turn_evidence(
     recovery: Any, stopped: bool, input_kind: str
 ) -> None:
@@ -879,11 +880,13 @@ def test_native_input_echo_preserves_turn_evidence(
                     role="user",
                     content=[{"type": "input_text", "text": "Continue the task"}],
                     user_authored=input_kind == "authored",
+                    sent_by_person=input_kind == "person-echo",
                 ),
             )
         ],
     )
-    assert store.get_session_recovery(conv.id) == (before if input_kind == "echo" else None)
+    kept = input_kind in {"echo", "person-echo"}
+    assert store.get_session_recovery(conv.id) == (before if kept else None)
 
 
 def test_delayed_terminal_cannot_close_a_new_turn(recovery: Any) -> None:

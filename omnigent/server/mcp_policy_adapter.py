@@ -13,8 +13,9 @@ from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-from omnigent.omni_agents import offered_factory_tools, unoffered_tool_error
+from omnigent.omni_agents import agent_block, offered_factory_tools, unoffered_tool_error
 from omnigent.omni_agents.guidance import preloaded_factory_tools
+from omnigent.omni_agents.scope import is_team_session
 from omnigent.server.auth import LEVEL_EDIT, AuthProvider
 from omnigent.server.mcp_gateway import gateway_backend
 from omnigent.server.mcp_identity import mcp_policy_actor, runner_authorized
@@ -260,8 +261,19 @@ class McpPolicyAdapter:
                     # hide tools the session's real board offers.
                     return preloaded_factory_tools(factory.tool_schemas(), None)
             config = project.config if project is not None else None
+            person_chat = False
+            if agent_block(config) is not None:
+                # A failed root lookup loads nothing extra rather than failing the listing.
+                try:
+                    person_chat = not await asyncio.to_thread(
+                        is_team_session, factory, context.conversation
+                    )
+                except Exception:
+                    _logger.warning("Listing Factory tools as a team session", exc_info=True)
             return preloaded_factory_tools(
-                offered_factory_tools(factory.tool_schemas(), config), config
+                offered_factory_tools(factory.tool_schemas(), config),
+                config,
+                person_chat=person_chat,
             )
         backend = gateway_backend(request.app.state.mcp_registry, request.app.state)
         tools = await backend.list_tools(context.service, context.credential_user)
@@ -338,6 +350,8 @@ class McpPolicyAdapter:
                 "identity_create",
                 "identity_update",
                 "identity_session",
+                "team_add",
+                "team_remove",
                 "artifact_save",
                 "link_save",
                 "link_update",
@@ -353,6 +367,7 @@ class McpPolicyAdapter:
                 "work_rules_set",
                 "mandate_propose",
                 "memory_write",
+                "memory_edit",
                 "memory_delete",
             }
             and not (
