@@ -26,7 +26,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from omnigent.entities.scheduled_task import AGENT_REPORTED_ERROR_CODES
@@ -762,6 +762,25 @@ def item_title(item: str | None) -> str | None:
     if words:
         return words[:_TITLE_MAX_CHARS]
     return item_link(item)
+
+
+# What a sweep titles an item's task when the item has no words of its own; a link isn't a
+# title a person can read on the board.
+SWEEP_ITEM_FALLBACK_TITLE = "Look at a new item"
+
+
+def sweep_item_title(item: str) -> str:
+    """The title a sweep files an item's task under before the item's run names it: the
+    item's words, never its link, ending on a whole word."""
+    words = item_words(item)
+    # The item may have been cut to fit its label, which can end it mid-word.
+    if len(item) >= _LABEL_VALUE_MAX_CHARS and " " in words:
+        words = words.rsplit(" ", 1)[0]
+    if len(words) > _TITLE_MAX_CHARS:
+        head = words[: _TITLE_MAX_CHARS + 1]
+        words = head.rsplit(" ", 1)[0] if " " in head else words[:_TITLE_MAX_CHARS]
+    words = words.rstrip(" -–—:|,;(").strip()
+    return words or SWEEP_ITEM_FALLBACK_TITLE
 
 
 def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
@@ -1574,6 +1593,15 @@ def _record_run_outcome(
                 factory, project, task, thread, title, include_closed=source is not None
             )
         )
+        if (
+            open_task is not None
+            and open_task is item_task
+            and run_outcome.task_title is not None
+            and item is not None
+        ):
+            item_task = open_task = _retitle_item_task(
+                factory, project, open_task, item, run_outcome.task_title, conversation_id, task
+            )
         if named is not None and (open_task is None or open_task.id != named):
             labels[ticket_key] = named
         elif open_task is not None and _added_to_task(
@@ -1782,7 +1810,10 @@ def _file_item_tasks(
             continue
         link = item_link(item)
         thread = normalize_thread(link)
-        title = item.strip()[:_TITLE_MAX_CHARS]
+        # An item without a link is found again by its title, so that stays its own text.
+        title = (
+            sweep_item_title(item) if _ITEM_LINK.search(item) else item.strip()[:_TITLE_MAX_CHARS]
+        )
         try:
             open_task = _find_open_task(factory, project, task, thread, None if thread else title)
             ticket_id = (
@@ -1815,6 +1846,43 @@ def _file_item_tasks(
             continue
         filed += 1
     return filed
+
+
+def _retitle_item_task(
+    factory: FactoryRuntime | None,
+    project: Project,
+    ticket: Ticket,
+    item: str,
+    title: str,
+    conversation_id: str,
+    task: ScheduledTask,
+) -> Ticket:
+    """The sweep's task for *item*, titled by what its run named the work.
+
+    The sweep could only title it by the item's words; a title anyone changed since is
+    theirs and stays. Only an item with a link is retitled, since a later sweep finds the
+    task of one without a link by its title. Returns the task as it is now.
+    """
+    from omnigent.factory.access import agent_caller
+    from omnigent.factory.tickets import update_ticket
+
+    if (
+        factory is None
+        or item_link(item) is None
+        or ticket.title != sweep_item_title(item)
+        or ticket.title == title
+    ):
+        return ticket
+    principal = task.user_id if task.user_id is not None else project.user_id
+    try:
+        caller = agent_caller(
+            factory, project, conversation_id, task.user_id, credential_owner=principal
+        )
+        update_ticket(factory, caller, ticket.id, title=title)
+    except Exception:
+        _logger.warning("omni agent: couldn't retitle item task %s", ticket.id, exc_info=True)
+        return ticket
+    return replace(ticket, title=title)
 
 
 def _item_task(

@@ -491,10 +491,13 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting standing rules, drawn only from what the person asked or clearly "
-            'implied: what you do and how, one rule per line. A limit, such as a "never" '
+            'implied: what you do and how. A limit, such as a "never" '
             'or a "without my OK", only when the person stated it, in their words: the '
-            "app's own approval rules apply without being written here. A limit given for "
-            "one job goes on that job's line, so it covers only that job. Only on "
+            "app's own approval rules apply without being written here. Write each job as "
+            'one line with the limits given for that job on the same line ("- Each weekday '
+            "at 9, summarize new incidents; don't page anyone after 10pm\"), not on a line "
+            "of their own, so they cover only that job. A rule given for all your work gets "
+            "its own line. Only on "
             "your first naming. They're saved as bullets under a heading, unless you give "
             f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
@@ -590,9 +593,11 @@ class AgentCreate(BaseModel):
         description=(
             "Its starting mandate: what it does and how, from what the person asked. A "
             "limit only when the person stated it, in their words: the app's own approval "
-            "rules apply without being written here. A limit given for one job goes on that "
-            "job's line, so it covers only that job. With from_role, leave it empty to start "
-            "from the role's instructions."
+            "rules apply without being written here. Write each job as one line with the "
+            'limits given for that job on the same line ("- Each weekday at 9, summarize new '
+            "incidents; don't page anyone after 10pm\"), not on a line of their own, so they "
+            "cover only that job. A rule given for all its work gets its own line. With "
+            "from_role, leave it empty to start from the role's instructions."
         ),
     )
     kind: str | None = Field(
