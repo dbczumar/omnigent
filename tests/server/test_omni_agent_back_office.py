@@ -51,6 +51,40 @@ from tests.server.test_factory_tools import RUNNER_TUNNEL_TOKEN_HEADER, _call
 pytestmark = pytest.mark.asyncio
 
 
+def _answer_as_repos(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the host's worktree listings and creates as a host whose folders are repos."""
+    from omnigent.host.frames import (
+        HostCreateWorktreeFrame,
+        HostListWorktreesFrame,
+        decode_host_frame,
+    )
+
+    answer = app.state.host_registry.send_text
+
+    def answer_worktrees(connection: Any, payload: str) -> None:
+        frame = decode_host_frame(payload)
+        if isinstance(frame, HostListWorktreesFrame):
+            pending = connection.pending_list_worktrees.pop(frame.request_id)
+            pending.set_result({"status": "ok", "worktrees": []})
+            return None
+        if isinstance(frame, HostCreateWorktreeFrame):
+            path = f"{frame.repo_path}-worktrees/{frame.branch_name}"
+            pending = connection.pending_create_worktrees.pop(frame.request_id)
+            pending.set_result(
+                {
+                    "status": "ok",
+                    "error": None,
+                    "worktree_path": path,
+                    "workspace": path,
+                    "branch": frame.branch_name,
+                }
+            )
+            return None
+        return answer(connection, payload)
+
+    monkeypatch.setattr(app.state.host_registry, "send_text", answer_worktrees)
+
+
 def _agent_project(db_uri: str) -> str:
     project = SqlAlchemyProjectStore(db_uri).create(
         uuid.uuid4().hex,
@@ -313,26 +347,15 @@ async def test_a_task_from_a_placed_chat_starts_its_workers_on_the_chats_host(
     db_uri: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from omnigent.host.frames import HostListWorktreesFrame, decode_host_frame
     from tests.server.routes.test_factory_identity_sessions import _online_host
 
     client = client_for("factory")
     app = client._transport.app
 
     def online_host() -> str:
-        """A host whose folders aren't git repositories, so workers start in them as is."""
+        """A host whose folders are git repositories, so each worker gets a worktree."""
         host_id = _online_host(app, monkeypatch)
-        answer = app.state.host_registry.send_text
-
-        def answer_listings(connection: Any, payload: str) -> None:
-            frame = decode_host_frame(payload)
-            if not isinstance(frame, HostListWorktreesFrame):
-                return answer(connection, payload)
-            pending = connection.pending_list_worktrees.pop(frame.request_id)
-            pending.set_result({"status": "failed", "error": "not a git repository"})
-            return None
-
-        monkeypatch.setattr(app.state.host_registry, "send_text", answer_listings)
+        _answer_as_repos(app, monkeypatch)
         return host_id
 
     project_id, workers, _turns, stops = await _activated(client, db_uri)
@@ -670,7 +693,7 @@ async def test_a_task_from_the_tasks_page_starts_its_sessions_on_the_agents_chat
 ) -> None:
     """With no chat recording the task, its Lead, back office and workers start on the host
     the person's chat with the agent uses, not on a quieter host they never picked."""
-    from omnigent.host.frames import HostHelloFrame, HostListWorktreesFrame, decode_host_frame
+    from omnigent.host.frames import HostHelloFrame
     from tests.server.routes.test_factory_identity_sessions import _online_host
 
     client = client_for("factory")
@@ -680,18 +703,8 @@ async def test_a_task_from_the_tasks_page_starts_its_sessions_on_the_agents_chat
     conversations = SqlAlchemyConversationStore(db_uri)
     try:
         own = _online_host(app, monkeypatch)
-        answer = app.state.host_registry.send_text
-
-        def answer_listings(connection: Any, payload: str) -> None:
-            """Its folders aren't git repositories, so workers start in them as is."""
-            frame = decode_host_frame(payload)
-            if not isinstance(frame, HostListWorktreesFrame):
-                return answer(connection, payload)
-            pending = connection.pending_list_worktrees.pop(frame.request_id)
-            pending.set_result({"status": "failed", "error": "not a git repository"})
-            return None
-
-        monkeypatch.setattr(app.state.host_registry, "send_text", answer_listings)
+        # Its folders are git repositories, so each worker gets a worktree.
+        _answer_as_repos(app, monkeypatch)
         # Connected later, under its own name, and running nothing: on load alone it wins.
         quiet = uuid.uuid4().hex
         app.state.host_store.upsert_on_connect(quiet, f"{ALICE}-spare", ALICE)

@@ -92,6 +92,21 @@ def own_work_stall_reason(waited_seconds: float) -> str:
     return f"Work on it hasn't started after {max(int(waited_seconds // 60), 1)} min"
 
 
+#: Between a role's name and the minutes, in why a ticket no worker started is Stuck. Unlike
+#: the hand-off stall's wording, so the two flags are told apart.
+_ROLE_UNSTARTED = " hasn't picked it up after "
+
+
+def role_unstarted_reason(role_name: str, waited_seconds: float) -> str:
+    """Why a ticket assigned to *role_name* that no worker started on is flagged Stuck."""
+    return f"{role_name}{_ROLE_UNSTARTED}{max(int(waited_seconds // 60), 1)} min"
+
+
+def is_role_unstarted_reason(reason: str) -> bool:
+    """Whether a Stuck reason is :func:`role_unstarted_reason`'s, whatever the role is called."""
+    return _ROLE_UNSTARTED in reason and reason.endswith(" min")
+
+
 #: How long a started worker may go without writing anything while its task hasn't moved.
 OWN_WORK_QUIET_SECONDS = 2 * HAND_OFF_STALL_SECONDS
 
@@ -295,6 +310,81 @@ def hand_off_reply(store: ConversationStore, ticket_id: str, thread_id: str) -> 
     return True, next((item for item in after.data if agent_wrote(item)), None)
 
 
+#: How long a receiving agent's turn must have been over, with nothing recorded and no
+#: reply to the handing chat, before its hand-off counts as declined.
+HAND_OFF_DECLINED_SECONDS = 60
+#: The receiving agent's reply is quoted in a declined hand-off's flag cut to this.
+_DECLINED_REPLY_MAX = 120
+
+
+def _first_line(item: Any) -> str | None:
+    return next((line.strip() for line in message_text(item).splitlines() if line.strip()), None)
+
+
+def hand_off_declined(
+    store: ConversationStore,
+    ticket_id: str,
+    thread_id: str,
+    chat_id: str | None,
+    *,
+    idle: bool,
+    now: float,
+) -> tuple[float | None, str | None]:
+    """Whether the turn that answered a hand-off ended without taking it, and why.
+
+    That turn is the receiving agent's output after the request, up to the thread's next
+    input; it is over once that input comes, or the thread is *idle*. Judged on that turn
+    alone, so later turns in a shared thread don't change the answer. Its agent wrote, which
+    counts as a start, yet the caller found nothing recorded or acknowledged, and it sent the
+    handing chat no message: as when a turn without its task tools says it can't file it.
+
+    :returns: ``(due, cause)``. *cause* quotes the first line of the agent's reply, e.g.
+        ``'its turn ended without taking it. It said: "I couldn't file it."'``, once the turn
+        has been over :data:`HAND_OFF_DECLINED_SECONDS` (the stall window for a reply that
+        asks something); before then it's ``None`` and *due* says when. Both are ``None`` when
+        it doesn't apply: the turn is still going, the agent messaged the chat, or the
+        thread or chat can't be read.
+    """
+    request_id = hand_off_item_id(ticket_id, thread_id)
+    try:
+        try:
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=request_id)
+        except StaleCursorError:
+            echo = hand_off_echo(store, ticket_id, thread_id)
+            if echo is None:
+                return None, None
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
+    except Exception:
+        _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+        return None, None
+    turn: list[Any] = []
+    next_input = False
+    for item in after.data:
+        if item.type == "message" and getattr(item.data, "role", None) == "user":
+            next_input = True
+            break
+        if agent_wrote(item):
+            turn.append(item)
+    if not turn or not (next_input or idle):
+        return None, None
+    if chat_id is None or _messaged_chat(store, chat_id, thread_id, turn[0].created_at):
+        return None, None
+    replies = [item for item in turn if item.type == "message"]
+    asks = bool(replies) and message_text(replies[-1]).rstrip().endswith("?")
+    due = float(turn[-1].created_at) + (
+        HAND_OFF_STALL_SECONDS if asks else HAND_OFF_DECLINED_SECONDS
+    )
+    if now < due:
+        return due, None
+    said = next((line for item in replies if (line := _first_line(item))), None)
+    cause = "its turn ended without taking it"
+    if said is None:
+        return due, cause
+    if len(said) > _DECLINED_REPLY_MAX:
+        said = said[: _DECLINED_REPLY_MAX - 1] + "…"
+    return due, f'{cause}. It said: "{said}"'
+
+
 #: How a message another session sent into a chat starts; the server writes it.
 _PEER_MESSAGE_PREFIX = "[Message from session "
 #: Messages read per page, and pages at most, back to the hand-off in the handing chat.
@@ -452,6 +542,23 @@ def hand_off_requested(
             _requested_settled.clear()
         _requested_settled[key] = found
     return found
+
+
+def _messaged_chat(store: ConversationStore, chat_id: str, thread_id: str, since: int) -> bool:
+    """Whether *thread_id* has sent the chat a message since *since*; ``True`` if unreadable."""
+    header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
+    try:
+        for item in _chat_messages(store, chat_id):
+            if item.created_at < since:
+                return False
+            if getattr(item.data, "role", None) == "user" and message_text(item).startswith(
+                header
+            ):
+                return True
+    except Exception:
+        _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)
+        return True
+    return False
 
 
 def hand_off_acknowledgement(

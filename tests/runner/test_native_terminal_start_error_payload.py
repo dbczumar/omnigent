@@ -656,3 +656,35 @@ def test_oversized_model_id_keeps_the_error_id_in_the_persisted_label(
     error_id = _ERROR_ID_RE.search(message)
     assert error_id is not None, message
     assert message[: error_id.start()].endswith(kept_ending), message
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_code", "expected_status"),
+    [
+        ("VALIDATION_TIMED_OUT", ErrorCode.HARNESS_CHECK_TIMED_OUT, 503),
+        ("VALIDATION_UNAVAILABLE", ErrorCode.HARNESS_NOT_CONFIGURED, 412),
+    ],
+)
+def test_settings_check_outcome_on_a_chat_start_is_not_the_harness_setup_banner(
+    reason: str, expected_code: str, expected_status: int
+) -> None:
+    """A busy host's timed-out settings check is retryable, not a missing harness.
+
+    The chat banner reads the code, so a timeout must not carry the setup code.
+    """
+    from omnigent.harnesses.claude_native.settings_validation import (
+        CallerSettingsError,
+        CallerSettingsErrorReason,
+    )
+
+    exc = CallerSettingsError(CallerSettingsErrorReason[reason])
+
+    payload = _native_terminal_start_error_payload(exc, "Claude", session_id="conv_1")
+    response = _native_terminal_start_error_response(exc, "Claude", session_id="conv_1")
+
+    assert payload["code"] == expected_code
+    assert response.status_code == expected_status
+    assert json.loads(response.body)["error"]["code"] == expected_code
+    if expected_code == ErrorCode.HARNESS_CHECK_TIMED_OUT:
+        assert "too busy" in payload["message"]
+        assert "isn't set up" not in payload["message"]

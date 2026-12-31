@@ -1,6 +1,6 @@
 // The pink tray above the composer while a chat is focused on a task, and the same tray on an
 // agent's new-chat page before its thread exists. The title opens the task's detail where
-// there is a thread to open it in; × ends the focus.
+// there is a thread to open it in; × ends the focus, except in a chat about the task itself.
 import { ListTodoIcon, XIcon } from "lucide-react";
 import { ComposerTray } from "@/components/composer/ComposerTrayFrame";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
@@ -12,7 +12,8 @@ export function TaskFocusTray({
   onOpen,
 }: {
   task: FocusedTaskRef;
-  onEnd: () => void;
+  /** Ends the focus; without it the tray stays, as in a chat about the task itself. */
+  onEnd?: () => void;
   /** Opens the task's detail; without it the title only names the task. */
   onOpen?: () => void;
 }) {
@@ -21,14 +22,16 @@ export function TaskFocusTray({
       data-testid="composer-task-tray"
       icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
       action={
-        <button
-          type="button"
-          aria-label="Stop chatting about this task"
-          className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
-          onClick={onEnd}
-        >
-          <XIcon className="size-3.5" aria-hidden="true" />
-        </button>
+        onEnd ? (
+          <button
+            type="button"
+            aria-label="Stop chatting about this task"
+            className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
+            onClick={onEnd}
+          >
+            <XIcon className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : undefined
       }
     >
       {/* The label stays whole; only the title gives way to the tray's width. */}

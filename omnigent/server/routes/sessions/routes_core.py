@@ -3960,7 +3960,7 @@ def register_core_routes(
         user_id = _require_user(request, auth_provider)
 
         def _list_projects() -> list[SessionProjectSummary]:
-            from omnigent.server.omni_agents import is_agent_project
+            from omnigent.server.omni_agents import is_agent_project, omni_project_id
 
             source = (
                 request.app.state.agent_session_scope.source(request)
@@ -3968,6 +3968,8 @@ def register_core_routes(
                 else None
             )
             summaries: list[SessionProjectSummary] = []
+            # Omni's project stays an agent's while its block is missing, until Omni repairs it.
+            omni_id = omni_project_id(user_id)
             if project_store is not None:
                 if source is None:
                     projects = project_store.list(user_id=user_id)
@@ -3985,7 +3987,11 @@ def register_core_routes(
                             icon=icon if isinstance(icon, str) else None,
                             muted=proj.config.get("muted") is True,
                             factory_enabled=factory_config_enabled(proj.config),
-                            omni_agent_id=proj.id if is_agent_project(proj.config) else None,
+                            omni_agent_id=(
+                                proj.id
+                                if is_agent_project(proj.config) or proj.id == omni_id
+                                else None
+                            ),
                             sessions_follow_project_acl=project_uses_factory(proj),
                         )
                     )
@@ -7957,9 +7963,14 @@ def register_core_routes(
         )
 
         if not continue_source:
+            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
+            # A fork is a new chat, never the task's own; a clear continues it.
+            if TASK_CHAT_LABEL_KEY in source.labels:
+                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always

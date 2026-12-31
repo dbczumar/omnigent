@@ -2,8 +2,8 @@
 
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, then drives
 it over HTTP. The person's chat records a task, which posts its New card at once. The
-Back office splits it into two sub-tasks. When the first finishes, the server's task
-watcher wakes the chat, and the agent posts one progress card the server fills in. The
+Back office splits it into two sub-tasks. When the first finishes, the server posts its
+progress card from the board, with no turn in the chat. The
 second asks the person a question, which always posts a Waiting card; the person's reply
 turns it Answered. When the last finishes, the task closes and its Done card is the chat's
 outcome line.
@@ -18,8 +18,6 @@ from typing import Any
 
 import httpx
 
-from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
-from omnigent.omni_agents.progress_cards import progress_wake_id
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
@@ -54,20 +52,6 @@ def _cards(db_uri: str, chat: str) -> list[dict[str, Any]]:
         if "card" in resource:
             cards.append({"event_type": item.data.event_type, **resource})
     return cards
-
-
-def _wake(db_uri: str, chat: str, task: str, finished: str) -> str | None:
-    """The server's note to the chat that *finished*, a part of *task*, finished.
-
-    The chat's host is away, so the note waits in the chat as its next turn.
-    """
-    item = SqlAlchemyConversationStore(db_uri).get_item(chat, progress_wake_id(task, [finished]))
-    if item is None or getattr(item.data, "origin", None) != FAILURE_WATCH_ORIGIN:
-        return None
-    return "".join(
-        part.get("text", "") if isinstance(part, dict) else getattr(part, "text", "")
-        for part in item.data.content
-    )
 
 
 async def _once(read: Callable[[], Any], settled: Callable[[Any], bool]) -> Any:
@@ -124,7 +108,7 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
     assert (planned["done"], planned["total"]) == (0, 2)
     assert planned["planned"] == ["Merge the ramp to 0%", "Check new exports skip the old queue"]
 
-    # The first part finishes: the server wakes the chat to say so.
+    # The first part finishes: its card posts from the board, with no turn in the chat.
     failed, done = await _call(
         client,
         office,
@@ -135,27 +119,15 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
         final=True,
     )
     assert not failed, done
-    wake = await _once(lambda: _wake(db_uri, chat_id, receipt["id"], steps[0]), bool)
-    assert wake is not None
-    assert wake.startswith("[System: Part of a task finished]\n"), wake
-    assert "Finished: Merge the ramp to 0%" in wake
-    assert "omni_task_progress" in wake
-
-    # It's news, so the agent posts one card, which the server fills in.
-    failed, posted = await _call(
-        client,
-        chat,
-        "omni_task_progress",
-        task=f"T-{receipt['number']}",
-        take="The ramp is off.",
+    cards = await _once(
+        lambda: _cards(db_uri, chat_id), lambda cards: cards[-1]["card"]["state"] == "progress"
     )
-    assert not failed, posted
-    progress = _cards(db_uri, chat_id)[-1]["card"]
-    assert progress["state"] == "progress"
+    progress = cards[-1]["card"]
     assert (progress["done"], progress["total"]) == (1, 2)
     assert progress["finished"] == ["Merge the ramp to 0%"]
     assert progress["next"] == "Check new exports skip the old queue"
-    assert progress["take"] == "The ramp is off."
+    # The part's own result, from its final update, is the card's take.
+    assert progress["take"] == "The export is at 0% (merged at 11:43 AM)"
 
     # The second part asks the person: its Waiting card posts with no judgment call.
     failed, asked = await _call(

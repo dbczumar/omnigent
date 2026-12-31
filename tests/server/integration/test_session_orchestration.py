@@ -37,6 +37,7 @@ from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissi
 from omnigent.stores.policy_store.sqlalchemy_store import SqlAlchemyPolicyStore
 from omnigent.tools.builtins.session_message import SESSION_MESSAGE_MAX_CHARS
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, CLOSED_LABEL_VALUE
+from tests._helpers.polling import poll_until_async
 from tests.debug_log_helpers import capture_debug_rows
 from tests.server.integration.conversation_helpers import set_created_at
 from tests.server.integration.test_managed_startup_inputs import _auth_app
@@ -202,14 +203,21 @@ async def test_shared_factory_project_messages_keep_the_turn_author(
         )
         assert initial.status_code == 202, initial.text
         if harness != "claude-sdk":
+            from omnigent.server.routes._sessions.orchestration import native_send_queue
             from tests._helpers.statements import is_write_statement, recorded_statements
 
+            # A cold Claude send answers before it is delivered.
+            def delivered() -> bool:
+                return not native_send_queue(app).busy(source_id)
+
+            await poll_until_async(delivered, timeout_s=5)
             with recorded_statements(db_uri) as statements:
                 repeated = await client.post(
                     f"/v1/sessions/{source_id}/events",
                     headers={"X-Forwarded-Email": actor},
                     json=_message("Please include the test results"),
                 )
+                await poll_until_async(delivered, timeout_s=5)
             assert repeated.status_code == 202, repeated.text
             assert (
                 sum(
@@ -609,12 +617,16 @@ async def test_delayed_native_input_refreshes_the_author_before_forwarding(
             json=_message("Please include the test results"),
         )
         assert intervening.status_code == 202, intervening.text
-        assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == {_TURN_ACTOR_LABEL: owner}
+        if harness == "codex-native":
+            assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == {_TURN_ACTOR_LABEL: owner}
     finally:
         resume.set()
         delivered = await asyncio.wait_for(delayed, 5)
     assert delivered.status_code == 202, delivered.text
-    assert forwarded_actors == [{_TURN_ACTOR_LABEL: owner}, {_TURN_ACTOR_LABEL: editor}]
+    await poll_until_async(lambda: len(forwarded_actors) == 2, timeout_s=5)
+    # Claude delivers in send order, so the later Owner input waits its turn.
+    expected_actors = [owner, editor] if harness == "codex-native" else [editor, owner]
+    assert forwarded_actors == [{_TURN_ACTOR_LABEL: actor} for actor in expected_actors]
     failed, result = await _call(
         client,
         headers,
@@ -638,6 +650,7 @@ async def test_native_factory_actor_io(
     from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
     from omnigent.server.routes import sessions as sessions_mod
     from omnigent.server.routes._sessions.common import _TURN_ACTOR_LABEL
+    from omnigent.server.routes._sessions.orchestration import native_send_queue
     from omnigent.server.schemas import SessionEventInput
     from tests._helpers.statements import is_write_statement, recorded_statements
     from tests.server.routes.test_factory_identity_sessions import HEADERS, _message
@@ -704,7 +717,9 @@ async def test_native_factory_actor_io(
             headers=HEADERS,
             json=message,
         )
-    assert response.status_code == 202, response.text
+        assert response.status_code == 202, response.text
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(lambda: not native_send_queue(app).busy(source_id), timeout_s=5)
     assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == (
         {_TURN_ACTOR_LABEL: "alice@example.com"} if scope == "active" else {}
     )

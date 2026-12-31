@@ -1344,8 +1344,16 @@ describe("Expanded Factory ticket", () => {
     await resizePanel(900);
     expect(attachmentButton).toHaveFocus();
     fireEvent.click(attachmentButton);
-    const fileDialog = await screen.findByRole("dialog", { name: "Layout notes" });
-    expect(await within(fileDialog).findByText("Review notes")).toBeVisible();
+    // The dialog is named from the file's metadata read, and its body from the content read; under
+    // coverage on a loaded runner each can take past the default second.
+    const fileDialog = await screen.findByRole(
+      "dialog",
+      { name: "Layout notes" },
+      { timeout: 5_000 },
+    );
+    expect(
+      await within(fileDialog).findByText("Review notes", {}, { timeout: 5_000 }),
+    ).toBeVisible();
     const fileComment = within(fileDialog).getByRole("textbox", { name: "File comment" });
     fireEvent.change(fileComment, { target: { value: "Keep attachment review draft" } });
     await resizePanel(899);
@@ -1404,7 +1412,7 @@ describe("Expanded Factory ticket", () => {
     expect(within(panel).getByRole("textbox", { name: "Comment" })).toBe(comment);
     expect(comment).toHaveValue("Unsaved comment");
     expect(within(panel).getByRole("alert")).toHaveTextContent("Stage update refused");
-  });
+  }, 15_000);
 
   it.each([309, undefined])(
     "shows card number %s without changing the legacy card",

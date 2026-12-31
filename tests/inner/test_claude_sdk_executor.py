@@ -10330,3 +10330,56 @@ async def test_parent_answer_reaches_sdk_question_hook(
         finally:
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "API Error: 403 databricks-claude-opus-5-6 is not available for this profile",
+        "API Error: 403 claude-opus-5-6 is not permitted for this profile",
+        "API Error: 403 model claude-opus-4-7 isn't available",
+    ],
+)
+async def test_model_refused_403_is_not_reported_as_an_auth_failure(refusal: str) -> None:
+    """A 403 that refuses one model leaves the sign-in alone, so no re-auth advice is shown."""
+    from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE, ClaudeSDKExecutor
+
+    error = await _only_executor_error(ClaudeSDKExecutor(), _failed_result_sdk(refusal))
+
+    assert error.code == "model_refused"
+    assert error.code != CLAUDE_AUTH_FAILED_CODE
+    assert error.remediation is None
+    assert "authenticate" not in error.message.lower()
+    assert "claude auth login" not in error.message
+    assert "pick another model" in error.message.lower()
+
+
+async def test_sign_in_failure_still_asks_the_person_to_sign_in_again() -> None:
+    from omnigent.inner.claude_sdk_executor import (
+        CLAUDE_AUTH_FAILED_CODE,
+        ClaudeSDKExecutor,
+    )
+
+    error = await _only_executor_error(
+        ClaudeSDKExecutor(),
+        _failed_result_sdk("Failed to authenticate: invalid or missing API key"),
+    )
+
+    assert error.code == CLAUDE_AUTH_FAILED_CODE
+    assert error.remediation is not None
+    assert "claude auth login" in error.remediation
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "API Error: 403 source IP is not allowed by IP ACL for claude-opus-5-6",
+        "API Error: 403 token is not authorized for scope serving (claude-opus-5-6)",
+        'API Error: 403 Budget "claude-opus" has reached its limit of $1000',
+    ],
+)
+async def test_403_that_is_not_a_model_refusal_keeps_its_own_failure(failure: str) -> None:
+    """Token, scope, IP-list and budget 403s name no refused model, so keep their code."""
+    error = await _only_executor_error(ClaudeSDKExecutor(), _failed_result_sdk(failure))
+
+    assert error.code != "model_refused"

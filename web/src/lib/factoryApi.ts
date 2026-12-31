@@ -9,6 +9,7 @@ import { formatSessionCostUsd } from "./formatCost";
 import { grantCovers, LEVEL_EDIT, LEVEL_MANAGE } from "./permissionsApi";
 import { ApiError, apiErrorFromResponse } from "./sessionsApi";
 import type { Comment } from "@/hooks/useComments";
+import type { GlobalTaskSource } from "@/lib/globalTasksApi";
 import { observeFactoryRoleResource } from "./factoryRoleAccess";
 import { partitionProposals } from "./mandateProposals";
 
@@ -370,6 +371,11 @@ export interface Ticket {
   description: string;
   stage_id: string;
   labels: TicketLabel[];
+  /**
+   * Where the ticket came from, when the server sends it as an object; otherwise the source
+   * is read from `labels`.
+   */
+  source?: GlobalTaskSource | null;
   latest_update: string | null;
   requested_by: string | null;
   /** Recorded responsibility, independent of requester; older servers omit it. */

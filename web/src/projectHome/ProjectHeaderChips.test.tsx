@@ -36,3 +36,13 @@ it("the owner leads unless the project names another person", () => {
   expect(storedProjectLead({ lead: 7 } as unknown as { lead: string })).toBeNull();
   expect(projectLeadId(undefined, null)).toBeNull();
 });
+
+it("collapsed, each chip keeps its icon and its name for assistive tech", () => {
+  render(
+    <ProjectHeaderChips targetDate="2027-01-01" leadId="ann.lee@example.com" now={now} collapsed />,
+  );
+  const date = screen.getByTestId("project-target-date");
+  expect(date.querySelector("[data-fit-give]")).toHaveClass("max-w-0");
+  expect(date).toHaveTextContent("Jan 1 · in 5 days");
+  expect(screen.getByTestId("project-lead-chip")).toHaveAccessibleName("Project lead: Ann Lee");
+});

@@ -36,6 +36,7 @@ import {
   isSystemUserContent,
   PEER_MESSAGE_WAKE_TEXT,
   parseSystemMessage,
+  SCHEDULED_WAKE_TEXT,
 } from "@/lib/systemMessage";
 import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
@@ -52,7 +53,8 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
+import { TaskChatLanding } from "./TaskChatLanding";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -260,7 +262,8 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   // renders as a message, so it stays.
   if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
   if (userMessageOrigin(bubble.content) !== null) return false;
-  return extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+  const text = extractUserText(bubble.content);
+  return text === PEER_MESSAGE_WAKE_TEXT || text === SCHEDULED_WAKE_TEXT;
 }
 
 /**
@@ -269,7 +272,7 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
- * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
+ * :param hideAgentChatNoise: Also drop the peer and scheduled wake markers and standalone sub-agent
  *     returns, in an agent's chat only.
  * :param hideBackgroundWakes: Drop the row of a finished background task's wake, in every
  *     chat. Pass ``false`` to keep the wake block, which the stopped-response lookup needs.
@@ -665,19 +668,27 @@ function TranscriptImpl({
   const hasPinnedBanner = display.hasTasks;
   // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
   const extensionBanners = useTranscriptBanners({ conversationId });
+  // A chat about one task opens on that task, not on the generic landing.
+  const taskChat = useTaskChatTask(conversationId);
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
-      <ConversationEmptyState>
-        <div className="space-y-1.5">
-          <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
-          <p className="text-muted-foreground text-ui">
-            {agentsError
-              ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
-              : "Send a message to get started."}
-          </p>
-        </div>
-      </ConversationEmptyState>
+      taskChat ? (
+        <ConversationEmptyState>
+          <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+        </ConversationEmptyState>
+      ) : (
+        <ConversationEmptyState>
+          <div className="space-y-1.5">
+            <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
+            <p className="text-muted-foreground text-ui">
+              {agentsError
+                ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
+                : "Send a message to get started."}
+            </p>
+          </div>
+        </ConversationEmptyState>
+      )
     ) : null;
   return (
     <TaskMarkersProvider value={taskMarkers}>

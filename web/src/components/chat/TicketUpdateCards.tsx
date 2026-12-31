@@ -20,7 +20,7 @@ import { useSession } from "@/hooks/useSession";
 import { useProjects } from "@/hooks/useConversations";
 import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys, type FactorySettings } from "@/lib/factoryApi";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { agentOfChat } from "@/lib/omniAgentsApi";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { Link, useNavigate } from "@/lib/routing";
 import { ApiError, fetchSessionItemsPage } from "@/lib/sessionsApi";
@@ -88,7 +88,7 @@ function useTicketUpdateProject(sessionId: string | null) {
   const projectName = ownName ?? (!shared.isError ? shared.data : null);
   return {
     // An agent's thread has no Factory project of its own; its tasks are on the agent's board.
-    agentBoardId: (featureOn && session?.labels?.[OMNI_AGENT_THREAD_LABEL]) || null,
+    agentBoardId: (featureOn && agentOfChat(session?.labels, session?.projectId)) || null,
     loading:
       featureOn &&
       (sessionLoading ||

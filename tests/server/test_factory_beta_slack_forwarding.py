@@ -2026,11 +2026,15 @@ async def test_a_stalled_setup_expires_and_the_next_message_starts_fresh(
 
     async def post(text: str) -> httpx.Response:
         async with asyncio.timeout(15):
-            return await env.client.post(
+            response = await env.client.post(
                 f"/v1/sessions/{env.router}/events",
                 headers={"X-Forwarded-Email": ALICE},
                 json=person_message(text),
             )
+            # A cold Claude send answers before it is delivered.
+            while orchestration.native_send_queue(env.app).busy(env.router):
+                await asyncio.sleep(0.02)
+            return response
 
     try:
         # The first setup stalls; the message during it gets through once the deadline passes.
