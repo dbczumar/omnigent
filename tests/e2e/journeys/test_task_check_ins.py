@@ -31,12 +31,15 @@ _FINISHED_RUN = ("succeeded", "failed", "skipped")
 _RUN_S = 300.0
 _POLL_S = 5.0
 
-#: One task in three parts, asked the way a person would hand it off.
+#: One task in parts, asked the way a person would hand it off. The last part waits on the
+#: person's answer, which the test never gives, so the task (and its check-in) stays open
+#: across both fires instead of closing seconds after its quick parts finish.
 _ASK = (
-    "Please take this on as one background task with three parts, and have your team "
-    "split it up: write the word alpha to notes/one.txt, write beta to notes/two.txt, and "
-    "write gamma to notes/three.txt. File it as a single task, not three, and keep me "
-    "posted as the parts finish."
+    "Please take this on as one background task with four parts, and have your team split "
+    "it up: write the word alpha to notes/one.txt, write beta to notes/two.txt, write gamma "
+    "to notes/three.txt, and last, write notes/summary.txt under a title I pick. For that "
+    "last part, ask me which title to use and wait for my answer before writing it. File it "
+    "as a single task, not four, and keep me posted as the parts finish."
 )
 
 
@@ -118,26 +121,61 @@ def _schedule(agent: AgentStack, schedule_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _runs(agent: AgentStack, schedule_id: str) -> list[dict[str, Any]]:
+def _runs(agent: AgentStack, schedule_id: str) -> list[dict[str, Any]] | None:
+    """The schedule's runs, or ``None`` once the schedule is gone (it ends with its task)."""
     response = agent.client(OWNER).get(
         f"/v1/scheduled-tasks/{schedule_id}/runs", params={"limit": 50}
     )
+    if response.status_code == 404:
+        return None
     assert response.status_code == 200, response.text
     return list(response.json()["runs"])
 
 
 def _fire(agent: AgentStack, schedule_id: str) -> dict[str, Any]:
     """Run the check-in now, as its 15-minute rule would, and return the run once it ends."""
-    known = {run["id"] for run in _runs(agent, schedule_id)}
+    runs = _runs(agent, schedule_id)
+    if runs is None:
+        return _GONE
+    known = {run["id"] for run in runs}
     fired = agent.client(OWNER).post(f"/v1/scheduled-tasks/{schedule_id}/run")
+    if fired.status_code == 404:
+        return _GONE
     assert fired.status_code == 202, fired.text
     deadline = time.monotonic() + _RUN_S
     while time.monotonic() < deadline:
-        for run in _runs(agent, schedule_id):
+        runs = _runs(agent, schedule_id)
+        if runs is None:
+            return _GONE
+        for run in runs:
             if run["id"] not in known and run["status"] in _FINISHED_RUN:
                 return run
         time.sleep(_POLL_S)
     raise AssertionError(f"check-in {schedule_id} run never finished\n{agent.stack.log_tail()}")
+
+
+#: What ``_fire`` returns when the schedule was deleted, as it is when its task ends.
+_GONE: dict[str, Any] = {"status": "gone"}
+
+#: How long to wait for the last part's question before firing anyway.
+_ASK_WAIT_S = 600.0
+
+
+def _wait_for_the_question(agent: AgentStack, ticket_id: str) -> bool:
+    """Whether a part of *ticket_id* raised its question within ``_ASK_WAIT_S``.
+
+    Firing only after the question is up keeps the second fire's "nothing new" honest: an
+    ask raised between the two fires would rightly be news.
+    """
+    deadline = time.monotonic() + _ASK_WAIT_S
+    while time.monotonic() < deadline:
+        for row in _parts(agent, ticket_id):
+            if agent.ticket(OWNER, str(row["ticket_id"])).get("ask"):
+                return True
+        if agent.ticket(OWNER, ticket_id).get("ask"):
+            return True
+        time.sleep(_POLL_S)
+    return False
 
 
 def _parts(agent: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
@@ -192,7 +230,7 @@ def _names_the_part(text: str, title: str) -> bool:
 
 def test_a_handed_off_task_checks_in_on_what_is_new_and_only_then(agent: AgentStack) -> None:
     chat = agent.chat(OWNER)
-    _progress(f"asking the agent for a three-part task in chat {chat}")
+    _progress(f"asking the agent for a four-part task in chat {chat}")
     turn = agent.send(OWNER, chat, _ASK)
     assert turn.status == "idle", turn.text
 
@@ -218,9 +256,14 @@ def test_a_handed_off_task_checks_in_on_what_is_new_and_only_then(agent: AgentSt
     part = _wait_for_a_finished_part(agent, ticket_id)
     child_id = str(part["ticket_id"])
     child_title = str(agent.ticket(OWNER, child_id).get("title") or "")
-    _progress(f"part {child_id} ({child_title!r}) finished; firing the check-in")
+    asked = _wait_for_the_question(agent, ticket_id)
+    _progress(f"part {child_id} ({child_title!r}) finished; question raised={asked}; firing")
     before = len(_chat_items(agent, chat))
     run = _fire(agent, check_in_id)
+    assert run is not _GONE, (
+        f"task {ticket_id} ended before its check-in could fire, so the wake went untested; "
+        f"the last part should have waited on the person's answer\n{agent.stack.log_tail()}"
+    )
     assert run["status"] == "succeeded", (run.get("status"), run.get("error_code"), run)
 
     # The chat gets one new message, saying what's new: the finished part.
@@ -237,6 +280,14 @@ def test_a_handed_off_task_checks_in_on_what_is_new_and_only_then(agent: AgentSt
     before = len(_chat_items(agent, chat))
     states_before = _check_in_states(agent, ticket_id)
     run = _fire(agent, check_in_id)
+    if run is _GONE:
+        # The task closed between the fires; its check-in must have gone with it.
+        assert agent.ticket(OWNER, ticket_id).get("completed_at") is not None, (
+            f"check-in {check_in_id} vanished while task {ticket_id} is still open"
+        )
+        assert _schedule(agent, check_in_id) is None
+        _progress("task ended between fires; its check-in was removed with it")
+        return
     assert (run["status"], run.get("error_code")) == ("skipped", "nothing_new"), run
     said = assistant_text(_chat_items(agent, chat)[before:])
     assert not said.strip(), f"the chat was told again with nothing new:\n{said}"
