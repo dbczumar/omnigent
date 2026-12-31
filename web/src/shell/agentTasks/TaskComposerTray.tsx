@@ -8,11 +8,14 @@ import { getTicket } from "@/lib/factoryApi";
 import { useSearchParams } from "@/lib/routing";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import {
+  backFromTaskDetail,
   clearTaskFocus,
   hideTaskDetail,
   openTask,
+  openTaskFromTask,
   showTaskDetail,
   useFocusedTask,
+  useTaskBackTarget,
   useTaskDetailHostedByPanel,
   useTaskDetailShown,
 } from "@/store/taskFocus";
@@ -38,6 +41,7 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   const railHostsDetail = useTaskDetailInRail(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
   const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
+  const backTarget = useTaskBackTarget(conversationId);
   if (!conversationId || !task) return null;
   const openDetail = () => {
     showTaskDetail(conversationId);
@@ -65,8 +69,9 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
             key={`${task.projectId}:${task.ticketId}`}
             projectId={task.projectId}
             ticketId={task.ticketId}
-            onBack={() => hideTaskDetail(conversationId)}
-            onOpenTask={(next) => openTask(conversationId, next)}
+            onBack={() => backFromTaskDetail(conversationId)}
+            backLabel={backTarget?.title}
+            onOpenTask={(next) => openTaskFromTask(conversationId, next)}
           />
         </DialogContent>
       </Dialog>
