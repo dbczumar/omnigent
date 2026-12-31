@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import enum
 import logging
 import os
 import shutil
@@ -132,15 +133,22 @@ def _refresh(
 
     A clone there whose ``origin`` is that URL is fetched, its files and branches left as
     they are; one of another repo is refused, so a refresh never reaches its remote. A
-    folder there that isn't a whole checkout, such as one a stopped clone left, is
-    cleared. With none, the repo is cloned beside it and moved into place only once the
-    clone is done, so a stopped clone never leaves a folder that reads as the clone.
+    folder there is cleared only when it plainly isn't a checkout: it has no ``.git``, or
+    git places it inside another checkout. Live worktrees point at this clone's ``.git``,
+    so when git can't say what the folder is, the refresh fails and the folder stays.
+    With none, the repo is cloned beside it and moved into place only once the clone is
+    done, so a stopped clone never leaves a folder that reads as the clone.
     """
     if destination.is_symlink():
         return failed("invalid_input", f"{destination} isn't a clone to refresh")
     if destination.exists():
-        if not _is_checkout(destination):
-            _logger.info("Clearing %s, which isn't a whole clone", destination)
+        state = _checkout_state(destination)
+        if state is _CheckoutState.UNKNOWN:
+            return failed("fetch_failed", f"Git couldn't read the clone at {destination}")
+        if state is _CheckoutState.NOT_A_CHECKOUT:
+            if _has_worktrees(destination):
+                return failed("invalid_input", f"{destination} has worktrees, so it stays")
+            _logger.info("Clearing %s, which isn't a clone", destination)
             if not _clear(destination):
                 return failed("clone_failed", f"Couldn't clear {destination} to clone again")
         elif _origin(destination) != frame.url:
@@ -166,14 +174,39 @@ def _git_output(destination: Path, *args: str) -> str | None:
     return found.stdout.strip() if found.returncode == 0 else None
 
 
-def _is_checkout(destination: Path) -> bool:
-    """Whether *destination* is the top of a git checkout with a commit checked out."""
-    git_dir = destination / ".git"
-    if git_dir.is_symlink() or not git_dir.is_dir():
-        return False
+class _CheckoutState(enum.Enum):
+    CHECKOUT = "checkout"
+    NOT_A_CHECKOUT = "not_a_checkout"
+    UNKNOWN = "unknown"
+
+
+def _checkout_state(destination: Path) -> _CheckoutState:
+    """What *destination* is, saying ``NOT_A_CHECKOUT`` only when that's certain.
+
+    A git error or timeout gives ``UNKNOWN``, never ``NOT_A_CHECKOUT``: a slow host or a
+    passing failure must not read as leave to delete a clone that worktrees depend on.
+    """
+    if not destination.is_dir():
+        return _CheckoutState.NOT_A_CHECKOUT
+    if not os.path.lexists(destination / ".git"):
+        return _CheckoutState.NOT_A_CHECKOUT
     top = _git_output(destination, "rev-parse", "--show-toplevel")
-    head = _git_output(destination, "rev-parse", "--verify", "--quiet", "HEAD")
-    return top is not None and Path(top).resolve() == destination.resolve() and bool(head)
+    if top is None:
+        return _CheckoutState.UNKNOWN
+    if Path(top).resolve() != destination.resolve():
+        return _CheckoutState.NOT_A_CHECKOUT
+    if not _git_output(destination, "rev-parse", "--verify", "--quiet", "HEAD"):
+        return _CheckoutState.UNKNOWN
+    return _CheckoutState.CHECKOUT
+
+
+def _has_worktrees(destination: Path) -> bool:
+    """Whether *destination*'s ``.git`` has worktrees registered, or can't be read to tell."""
+    worktrees = destination / ".git" / "worktrees"
+    try:
+        return worktrees.is_dir() and any(worktrees.iterdir())
+    except OSError:
+        return True
 
 
 def _origin(destination: Path) -> str | None:
@@ -194,7 +227,10 @@ def _clear(destination: Path) -> bool:
     except OSError:
         _logger.warning("Couldn't move %s aside", destination, exc_info=True)
         return False
-    shutil.rmtree(aside, ignore_errors=True)
+    if aside.is_dir() and not aside.is_symlink():
+        shutil.rmtree(aside, ignore_errors=True)
+    else:
+        aside.unlink(missing_ok=True)
     return True
 
 
@@ -250,7 +286,10 @@ def _clone_into_place(
     except OSError:
         # Another clone got there first; use it if it's whole.
         shutil.rmtree(staging, ignore_errors=True)
-        if not (_is_checkout(destination) and _origin(destination) == frame.url):
+        if not (
+            _checkout_state(destination) is _CheckoutState.CHECKOUT
+            and _origin(destination) == frame.url
+        ):
             return failed("clone_destination_conflict", f"{destination} already exists")
     _logger.info("Cloned a repository into %s", destination)
     return HostCloneRepositoryResultFrame(
