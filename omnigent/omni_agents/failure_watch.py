@@ -4325,6 +4325,17 @@ def _prompt_ask_label(label: dict[str, Any]) -> bool:
     )
 
 
+def asks_only_for_prompt(labels: list[dict[str, Any]]) -> bool:
+    """Whether the ticket's open question is the watch's own ask about a worker's prompt,
+    which the prompt's Approve and Decline answer."""
+    question = needs_human(labels)
+    return (
+        question is not None
+        and question.startswith(_PROMPT_ASK_QUESTION)
+        and any(label.get("key") == PROMPT_ASK_LABEL for label in labels)
+    )
+
+
 def _question_is_the_asks(label: str | None, ask: TicketEvent) -> bool:
     """Whether the ``needs-human`` label is *ask*'s question, not one set later without an ask.
 
