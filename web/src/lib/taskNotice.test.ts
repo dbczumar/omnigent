@@ -489,6 +489,142 @@ describe("a question's card", () => {
     ]);
   });
 
+  it("folds a question put in place of the open one into its card, showing the new question", () => {
+    const REPLACING = {
+      ...ASK,
+      key: "ticket_10:6",
+      question: "Which branch should I use?",
+      needs_human: "Which branch should I use?",
+    };
+    const bubbles = notices([cardItem("w", "waiting", ASK), cardItem("w2", "waiting", REPLACING)]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({
+          state: "waiting",
+          ask: expect.objectContaining({
+            key: "ticket_10:6",
+            question: "Which branch should I use?",
+          }),
+        }),
+      }),
+      expect.objectContaining({ itemId: "w2", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("gives an answered question asked again a fresh card", () => {
+    const AGAIN = { ...ASK, key: "ticket_10:9" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
+      cardItem("w3", "waiting", AGAIN),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["a", "answered", true],
+      ["w3", "waiting", undefined],
+    ]);
+  });
+
+  it("keeps two sub-tasks' questions in two cards, each answer in its own", () => {
+    const OTHER = {
+      ...ASK,
+      key: "ticket_11:5",
+      ticket_id: "ticket_11",
+      title: "Write the tests",
+      question: "Which test framework?",
+      needs_human: "Which test framework?",
+    };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("wb", "waiting", OTHER),
+      cardItem("ab", "answered", { ...OTHER, answer: "Vitest", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "waiting", undefined],
+      ["wb", "answered", undefined],
+      ["ab", "answered", true],
+    ]);
+  });
+
+  it("shows one answered card when the question a replacement took the place of is settled", () => {
+    const REPLACING = {
+      ...ASK,
+      key: "ticket_10:6",
+      question: "Which branch should I use?",
+      needs_human: "Which branch should I use?",
+    };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("a", "answered", { ...REPLACING, answer: "main", answered_by_you: true }),
+    ]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({ state: "answered" }),
+      }),
+      expect.objectContaining({ itemId: "w2", folded: true }),
+      expect.objectContaining({ itemId: "a", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("ends the card on the live question's verdict when the replaced cards settle first", () => {
+    const REPLACING = { ...ASK, key: "ticket_10:6", question: "Which branch should I use?" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("r", "retired", ASK),
+      cardItem("a", "answered", { ...REPLACING, answer: "main", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["w2", "waiting", true],
+      ["r", "retired", true],
+      ["a", "answered", true],
+    ]);
+  });
+
+  it("folds a settled item for an earlier question of a deployed card into it too", () => {
+    const REPLACING = { ...ASK, key: "ticket_10:6", question: "Which branch should I use?" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["w2", "waiting", true],
+      ["a", "answered", true],
+    ]);
+  });
+
   it("settles the same way again over cards it already settled", () => {
     const once = foldAnsweredCards(
       notices([cardItem("w", "waiting", ASK), cardItem("a", "answered", ASK)]),

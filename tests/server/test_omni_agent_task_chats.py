@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 import pytest
 
+from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_store import EventActor
 from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
-from omnigent.server.auth import LEVEL_OWNER
+from omnigent.runner.subagent_routing import AUTO_HARNESS_LABEL_KEY
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER, LEVEL_READ
 from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
 from omnigent.server.proactive_agent import TIMEZONE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     client_for,  # noqa: F401
@@ -300,3 +304,160 @@ def test_a_scheduled_copy_of_a_task_chat_is_never_the_tasks_chat() -> None:
     from omnigent.server.scheduled.source_session import _NEVER_COPIED_LABEL_KEYS
 
     assert TASK_CHAT_LABEL_KEY in _NEVER_COPIED_LABEL_KEYS
+
+
+_SPEC = uuid.uuid4().hex
+_HOST = uuid.uuid4().hex
+
+
+def _thread(db_uri: str, owner: str, project_id: str, **placed: Any) -> str:
+    """*owner*'s thread with the agent, launched as the app launches one."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversation = conversations.create_conversation(
+        project_id=project_id,
+        agent_id=_SPEC,
+        terminal_launch_args=["--permission-mode", "auto"],
+        labels={
+            "omnigent.ui": "native",
+            "omnigent.wrapper": "claude-native",
+            AUTO_HARNESS_LABEL_KEY: "1",
+            "other": "x",
+        },
+        model_override="opus",
+        reasoning_effort="medium",
+        cost_control_mode_override="on",
+        subagent_routing_override="off",
+        **placed,
+    )
+    SqlAlchemyPermissionStore(db_uri).grant(owner, conversation.id, LEVEL_OWNER)
+    conversations.set_labels(conversation.id, {THREAD_LABEL_KEY: project_id})
+    return conversation.id
+
+
+async def test_a_first_open_starts_the_tasks_chat_as_the_thread_is_in_one_request(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    omni = await _omni(client, ALICE)
+    task = _task(client, omni, ALICE)
+    url = f"/v1/omni-agents/{omni}/tasks/{task}/chat"
+    conversations = SqlAlchemyConversationStore(db_uri)
+
+    # No thread yet: nothing to start it from.
+    none = await client.post(url, headers=_as(ALICE))
+    assert none.status_code == 200, none.text
+    assert none.json() == {
+        "object": "omni_agent.task_chat",
+        "agent_id": omni,
+        "ticket_id": task,
+        "conversation_id": None,
+        "created": False,
+        "launch": None,
+    }
+
+    _thread(db_uri, ALICE, omni, host_id=_HOST, workspace="/work")
+    opened = await client.post(url, headers={**_as(ALICE), TIMEZONE_HEADER: "Europe/Paris"})
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    chat_id = body["conversation_id"]
+    assert body["created"] is True
+    assert body["launch"] == {"host_id": _HOST, "workspace": "/work"}
+    chat = conversations.get_conversation(
+        chat_id,
+        label_keys=(
+            "omnigent.ui",
+            "omnigent.wrapper",
+            AUTO_HARNESS_LABEL_KEY,
+            "other",
+            TASK_CHAT_LABEL_KEY,
+        ),
+    )
+    assert chat is not None
+    assert chat.title == "Rotate the deploy key"
+    assert (chat.agent_id, chat.project_id) == (_SPEC, omni)
+    assert chat.terminal_launch_args == ["--permission-mode", "auto"]
+    assert (chat.model_override, chat.reasoning_effort) == ("opus", "medium")
+    assert (chat.cost_control_mode_override, chat.subagent_routing_override) == ("on", "off")
+    # Placed by its runner's launch, and only the thread's launch labels come along.
+    assert (chat.host_id, chat.workspace) == (None, None)
+    assert chat.labels == {
+        "omnigent.ui": "native",
+        "omnigent.wrapper": "claude-native",
+        AUTO_HARNESS_LABEL_KEY: "1",
+        TASK_CHAT_LABEL_KEY: task,
+    }
+    assert SqlAlchemyPermissionStore(db_uri).get_permission_level(ALICE, chat_id) == LEVEL_OWNER
+    assert conversations.get_labels(chat_id, (PERSON_TIMEZONE_LABEL_KEY,)) == {
+        PERSON_TIMEZONE_LABEL_KEY: "Europe/Paris"
+    }
+
+    # A later open brings the same chat back, and starts none.
+    again = (await client.post(url, headers=_as(ALICE))).json()
+    assert (again["conversation_id"], again["created"]) == (chat_id, False)
+    assert again["launch"] == {"host_id": _HOST, "workspace": "/work"}
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] == chat_id
+
+
+async def test_a_thread_with_only_a_folder_gives_the_tasks_chat_that_folder(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    omni = await _omni(client, ALICE)
+    task = _task(client, omni, ALICE)
+    _thread(db_uri, ALICE, omni, workspace="/work")
+
+    body = (
+        await client.post(f"/v1/omni-agents/{omni}/tasks/{task}/chat", headers=_as(ALICE))
+    ).json()
+    assert body["launch"] is None
+    chat = SqlAlchemyConversationStore(db_uri).get_conversation(body["conversation_id"])
+    assert chat is not None and (chat.host_id, chat.workspace) == (None, "/work")
+
+
+async def test_no_one_else_opens_a_chat_about_a_persons_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    omni = await _omni(client, ALICE)
+    task = _task(client, omni, ALICE)
+    _thread(db_uri, BOB, omni, host_id=_HOST, workspace="/work")
+    url = f"/v1/omni-agents/{omni}/tasks/{task}/chat"
+
+    assert (await client.post(url, headers=_as(BOB))).status_code == 404
+    assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None
+
+
+async def test_a_viewer_gets_back_the_tasks_chat_they_have_but_starts_none(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from tests.server.test_omni_agent_sessions import _agent_project
+
+    client = client_for("factory")
+    agent_id = _agent_project(db_uri, name="Deploys", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=_as(ALICE))
+    assert activated.status_code == 200, activated.text
+    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
+    assert project is not None
+    shares = SqlProjectShareProvider(db_uri)
+    task = _task(client, agent_id, BOB)
+    _thread(db_uri, BOB, agent_id, host_id=_HOST, workspace="/work")
+    url = f"/v1/omni-agents/{agent_id}/tasks/{task}/chat"
+
+    shares.grant(project, BOB, LEVEL_READ, actor=ALICE)
+    assert (await client.post(url, headers=_as(BOB))).status_code == 403
+
+    shares.grant(project, BOB, LEVEL_EDIT, actor=ALICE)
+    started = (await client.post(url, headers=_as(BOB))).json()
+    assert started["created"] is True
+
+    shares.grant(project, BOB, LEVEL_READ, actor=ALICE)
+    again = await client.post(url, headers=_as(BOB))
+    assert again.status_code == 200, again.text
+    assert (again.json()["conversation_id"], again.json()["created"]) == (
+        started["conversation_id"],
+        False,
+    )

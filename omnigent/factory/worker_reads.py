@@ -3,7 +3,8 @@
 What a standing job files starts its worker in the harness's asking mode, since no one
 watched the run that filed it. Reading the work it was filed for changes nothing, though,
 so a Claude Code worker on such a task reads a pull request, issue, repo or CI run, and
-a GitHub MCP server's reads, without asking. Anything that writes still asks.
+a GitHub MCP server's reads, without asking, and keeps its own ticket up. Anything else
+that writes still asks.
 
 The MCP reads are launch allow rules: they take no shell. A shell command is a prefix
 match to Claude Code, so ``git status > file`` would match a ``git status`` rule; instead
@@ -21,11 +22,30 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
     from omnigent.factory.runtime import FactoryRuntime
 
 _logger = logging.getLogger(__name__)
+#: The worker's bookkeeping on its own ticket, answered without asking.
+#: A stopgap: once a standing job's workers run in Auto with one batched question for what
+#: they'd otherwise ask, delete this, :func:`answers_own_ticket_prompt` and its use in the
+#: permission hook route.
+#: Each tool's arguments that stay bookkeeping. A stage move, a label, title, priority or
+#: related-ticket change, a final update or another session's link still asks.
+OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
+    f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}": frozenset(fields)
+    for name, fields in (
+        (
+            "ticket_comment",
+            ("ticket_id", "text", "audience", "outputs", "final", "expected_last_position"),
+        ),
+        ("ticket_update", ("ticket_id", "comment", "expected_last_position")),
+        ("ticket_link_session", ("ticket_id", "session_id", "involvement")),
+    )
+}
 #: Tools that only read and take no shell, allowed when the worker starts.
 READ_ONLY_CLAUDE_RULES: tuple[str, ...] = (
     "mcp__github__github_read_api_call",
@@ -138,5 +158,45 @@ def answers_read_prompt(
         # A session or task that can't be read leaves Claude Code's prompt in place.
         _logger.warning(
             "Couldn't tell whether %s may read unasked", conversation.id, exc_info=True
+        )
+        return False
+
+
+def answers_own_ticket_prompt(
+    factory: FactoryRuntime,
+    conversation: Conversation,
+    tool_name: str,
+    tool_input: dict[str, Any] | None,
+) -> bool:
+    """Whether the server allows a standing job's worker's comment, update or link on its own
+    ticket, so nobody's asked.
+
+    Any other ticket, or another board, still asks: these tools act on the session's own
+    project, and the ticket they name must be the one the worker works. So does any argument
+    past a comment or its own link. Fails closed.
+    """
+    from omnigent.factory.ticket_workers import worker_ticket_id
+
+    fields = OWN_TICKET_FACTORY_TOOLS.get(tool_name)
+    if fields is None or not isinstance(tool_input, dict) or not set(tool_input) <= fields:
+        return False
+    # A final update speaks for the ticket to the human; another session's link isn't its own.
+    if tool_input.get("final") not in (None, False):
+        return False
+    if tool_input.get("session_id") not in (None, conversation.id):
+        return False
+    named = tool_input.get("ticket_id")
+    own = worker_ticket_id(conversation.labels)
+    if not isinstance(named, str) or not named or own is None or conversation.project_id is None:
+        return False
+    try:
+        if not filed_by_standing_job_worker(factory, conversation):
+            return False
+        # Read as the tool reads it, so whatever form names the ticket, it's this one.
+        ticket = factory.tickets.get_ticket(conversation.project_id, named)
+        return ticket is not None and ticket.id == own
+    except Exception:
+        _logger.warning(
+            "Couldn't tell whether %s may write its ticket unasked", conversation.id, exc_info=True
         )
         return False
