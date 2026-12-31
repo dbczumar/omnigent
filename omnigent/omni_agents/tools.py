@@ -272,7 +272,10 @@ class TaskRecord(BaseModel):
     title: str = Field(
         min_length=1,
         max_length=160,
-        description="The task in the asker's own words, short enough for a title.",
+        description=(
+            "The task in the asker's own words, short enough for a title; for an open-ended "
+            "ask, its first look (see the tool description)."
+        ),
     )
     details: str = Field(
         default="",
@@ -421,8 +424,13 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back as is, adding no task number. Never say the task exists before this "
-        "returns its number. On the person's first task, if someone else manages the agent, "
-        "`notice` is the privacy note the chat already shows them; don't repeat it. With "
+        "returns its number. An open-ended ask, to find what's wrong somewhere and fix it "
+        "with no list yet, is recorded as its first concrete look, never as the ask or your "
+        'own job restated: "Initial investigation: which checkout errors fire and why", with '
+        "their ask in `details`. Its result says what was found and proposes a plan; load "
+        "`omni-tasks` to size the work. On the person's first task, if someone else manages "
+        "the agent, `notice` is the privacy note the chat already shows them; don't repeat "
+        "it. With "
         "`handed_to`, the task is "
         "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
@@ -434,6 +442,9 @@ _SCHEMA = {
         "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
         "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
         "never count as people, and wanting more agents or parallel work never counts. "
+        "When you can't tell whether a job you keep needs a project, don't scale it up: "
+        "after `reply`, ask in one line with your guess (\"I'd keep this as one task with a "
+        'few sub-tasks; want a project instead?"). '
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),

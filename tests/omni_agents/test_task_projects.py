@@ -9,6 +9,7 @@ import pytest
 
 from omnigent.errors import OmnigentError
 from omnigent.omni_agents.guidance import DEFAULT_AGENT_PURPOSE, OMNI_GUIDANCE, SCALE_UP_TOOL_NAME
+from omnigent.omni_agents.system_skills import system_skills
 from omnigent.omni_agents.task_projects import (
     LABEL_SET_REFUSED,
     SCALE_DOWN_REFUSED,
@@ -135,11 +136,32 @@ def test_a_new_job_already_that_large_is_scaled_up_right_after_its_recorded() ->
     )
     assert_lives_in(
         "skill:omni-hand-off",
-        "The one exception is a job the person says spans weeks with several people",
+        "The exceptions are a job the person says spans weeks with several people",
     )
     assert_lives_in(
         f"tool:{SCALE_UP_TOOL_NAME}", "or one just recorded that already is that large"
     )
+
+
+def test_an_open_ended_ask_is_recorded_as_its_first_look_and_sized_after() -> None:
+    """Find-and-fix work starts as an investigation step, and an unclear size is asked about."""
+    assert_lives_in(
+        "tool:omni_task_record",
+        "is recorded as its first concrete look, never as the ask or your own job restated",
+        "Its result says what was found and proposes a plan; load `omni-tasks`",
+        "When you can't tell whether a job you keep needs a project, don't scale it up",
+        "ask in one line with your guess",
+    )
+    assert_lives_in(
+        "skill:omni-tasks",
+        "Its first task is a concrete investigation step",
+        "never a copy of the ask or of your own job",
+        "done in the chat, one task with a few sub-tasks, or a project",
+        "Decide clear cases yourself, without asking.",
+        "ask in one line with your guess",
+    )
+    (tasks,) = [skill for skill in system_skills() if skill.name == "omni-tasks"]
+    assert "open-ended work" in tasks.description
 
 
 def test_the_tool_is_served() -> None:
