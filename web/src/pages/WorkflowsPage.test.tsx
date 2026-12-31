@@ -380,6 +380,40 @@ describe("WorkflowsPage", () => {
     expect(screen.getByTestId("workflows-empty-state")).toHaveTextContent("No workflows found");
   });
 
+  it("announces a no-match search in a polite status, keeping focus on the search", () => {
+    mockWorkflows({ workflows: WORKFLOWS });
+    render(<WorkflowsPage />);
+    const search = screen.getByTestId("workflows-search");
+    search.focus();
+    // The region exists, empty, before typing, so its later text is read as an update.
+    const status = screen.getByRole("status");
+    expect(status).toBe(screen.getByTestId("workflows-search-status"));
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toBeEmptyDOMElement();
+
+    fireEvent.change(search, { target: { value: "no-example-match" } });
+    expect(rows()).toHaveLength(0);
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent("No workflows found");
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "" } });
+    expect(rows()).toHaveLength(2);
+    expect(status).toBeEmptyDOMElement();
+    expect(search).toHaveFocus();
+  });
+
+  it("keeps the search status quiet while shared workflows may still match", () => {
+    mockWorkflows({ workflows: WORKFLOWS });
+    mockShared([], vi.fn(), true);
+    render(<WorkflowsPage />);
+
+    fireEvent.change(screen.getByTestId("workflows-search"), {
+      target: { value: "no-example-match" },
+    });
+    expect(screen.getByTestId("workflows-search-status")).toBeEmptyDOMElement();
+  });
+
   it("invites creating one when there are none, without a search", () => {
     mockWorkflows({ workflows: [] });
     render(<WorkflowsPage />);
