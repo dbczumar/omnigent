@@ -34,6 +34,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { stoppedResponseIds, visibleTranscriptBubbles } from "./Transcript";
 import { BRIDGE_WAKE_TRANSCRIPT_ITEMS } from "./finishedBackgroundWake.fixture";
+import { LATE_REPLY_GRACE_MS } from "./TurnQuietNotice";
 import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
@@ -2799,6 +2800,101 @@ describe("AssistantBubble in an Omni Agent thread", () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByTestId("turn-quiet-notice")).toBeNull();
+  });
+});
+
+describe("AssistantBubble when a native turn ends before its last items land", () => {
+  const writeCall = {
+    name: "Write",
+    arguments: {},
+    argsSummary: "",
+    callId: "c_write",
+    agentName: "claude",
+    executedBy: "server" as const,
+  };
+  const working: Extract<Bubble, { kind: "assistant" }> = {
+    kind: "assistant",
+    responseId: "resp_native",
+    stableId: "fc_write",
+    lifecycle: "completed",
+    error: null,
+    items: [
+      {
+        kind: "tool",
+        itemId: "fc_write",
+        execution: writeCall,
+        output: null,
+        state: "no-output",
+        startedAt: null,
+        duration: undefined,
+      },
+    ],
+  };
+  const answered: Extract<Bubble, { kind: "assistant" }> = {
+    ...working,
+    items: [
+      {
+        kind: "tool",
+        itemId: "fc_write",
+        execution: { ...writeCall, output: "File created" },
+        output: "File created",
+        state: "output-available",
+        startedAt: null,
+        duration: undefined,
+      },
+      { kind: "text", itemId: "m_reply", text: "I wrote the note.", final: true },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => {
+      throw new Error("offline");
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const renderBubble = (bubble: Extract<Bubble, { kind: "assistant" }>) => (
+    <BubbleView bubble={bubble} isLastAssistant />
+  );
+
+  it("never calls a turn stopped when its result and reply land after the end", () => {
+    useChatStore.setState({ sessionStatus: "running" });
+    const view = render(renderBubble(working));
+    // The harness reports the end while the forwarder still holds the result and reply.
+    act(() => useChatStore.setState({ sessionStatus: "idle" }));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    view.rerender(renderBubble(answered));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS * 3));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    expect(screen.getByText("I wrote the note.")).toBeDefined();
+  });
+
+  it("restarts the wait for each late item, then says the turn stopped", () => {
+    useChatStore.setState({ sessionStatus: "running" });
+    const first: Extract<Bubble, { kind: "assistant" }> = {
+      ...working,
+      items: [{ kind: "text", itemId: "m_0", text: "On it.", final: true }],
+    };
+    const view = render(renderBubble(first));
+    act(() => useChatStore.setState({ sessionStatus: "idle" }));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    // A late tool call with no result yet: the grace runs again from its arrival.
+    view.rerender(renderBubble({ ...working, items: [...first.items, ...working.items] }));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+
+  it("says at once that a turn loaded already ended was stopped", () => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    render(renderBubble(working));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
   });
 });
 

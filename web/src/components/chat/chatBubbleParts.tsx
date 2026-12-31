@@ -61,7 +61,12 @@ import {
   isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
-import { TurnQuietNotice } from "./TurnQuietNotice";
+import {
+  TurnQuietNotice,
+  turnItemsProgress,
+  useLateReplyGraceOver,
+  useWatchedTurnEndAt,
+} from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -2103,6 +2108,21 @@ function AssistantBubble({
   );
   const agentName = useOmniAgentName(conversationId);
   const stoppedByPerson = useStoppedByPerson(bubble.responseId);
+  const turnSettled =
+    !showsWorking &&
+    sessionStatus !== "running" &&
+    sessionStatus !== "launching" &&
+    sessionStatus !== "waiting";
+  // A native harness reports the end before its forwarder posts the last tool result
+  // and the reply, so a turn this tab watched end isn't called stopped until they can land.
+  const watchedTurnEndAt = useWatchedTurnEndAt(
+    isLastAssistant && turnSettled,
+    turnItemsProgress(items),
+  );
+  const lateReplyGraceOver = useLateReplyGraceOver(watchedTurnEndAt);
+  const quietNoticeEndedAt = scopedConversationId
+    ? watchedTurnEndAt
+    : Math.max(rootTurnEndedAt ?? 0, watchedTurnEndAt ?? 0) || null;
 
   if (isEmptyAssistantBubble(bubble) && !turnSettings) return null;
 
@@ -2133,9 +2153,8 @@ function AssistantBubble({
     !showsWorking &&
     !hasPendingElicitation &&
     (bubble.lifecycle === "completed" || bubble.lifecycle === "incomplete") &&
-    sessionStatus !== "running" &&
-    sessionStatus !== "launching" &&
-    sessionStatus !== "waiting" &&
+    turnSettled &&
+    lateReplyGraceOver &&
     !items.some((item) => item.kind === "error") &&
     turnEndedWithoutReply(items);
 
@@ -2233,7 +2252,7 @@ function AssistantBubble({
             <TurnQuietNotice
               items={mainItems}
               lifecycle={bubble.lifecycle}
-              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              endedAt={quietNoticeEndedAt}
               live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
