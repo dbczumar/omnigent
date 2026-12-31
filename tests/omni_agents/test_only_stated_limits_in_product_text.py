@@ -90,3 +90,13 @@ def test_a_standing_job_saves_only_what_the_person_said() -> None:
         "you'll work)" in text
     )
     assert "Don't promise such a limit in the chat either." in text
+
+
+def test_a_hand_off_states_no_review_step_the_person_never_asked_for() -> None:
+    # A first reply recorded the grading job and still told the person "You'll make the final
+    # call on every grade", a step they never asked for.
+    text = (Path(_system_skills.__file__).parent / "omni-hand-off" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "The task's details and your reply carry only the steps the person asked for." in text
+    assert "may be offered as a question, never stated as the plan." in text
