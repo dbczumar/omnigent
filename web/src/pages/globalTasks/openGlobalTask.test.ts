@@ -150,6 +150,40 @@ describe("openGlobalTask", () => {
     expect(flush).toHaveBeenCalledWith("chat_new");
   });
 
+  it("opens a first chat before its claim lands, reading the thread alongside the task's chat", async () => {
+    let found!: (value: unknown) => void;
+    vi.mocked(getOmniAgentTaskChat).mockReturnValue(
+      new Promise((resolve) => {
+        found = resolve;
+      }) as never,
+    );
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    let claim!: (value: unknown) => void;
+    vi.mocked(claimOmniAgentTaskChat).mockReturnValue(
+      new Promise((resolve) => {
+        claim = resolve;
+      }) as never,
+    );
+    vi.mocked(launchRunner).mockResolvedValue({ runnerId: "runner_1" });
+    const navigate = vi.fn();
+    const opened = openGlobalTask(TASK, navigate);
+    // The thread is read while the task's chat is still being looked up.
+    expect(getOmniAgentThread).toHaveBeenCalledWith("agent-1");
+    found({ conversation_id: null });
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/c/chat_new"));
+    // What is sent before the claim lands is held for the runner.
+    expect(isTaskChatLaunching("chat_new")).toBe(true);
+    expect(launchRunner).not.toHaveBeenCalled();
+    claim({ conversation_id: "chat_new", claimed: true });
+    await opened;
+    await vi.waitFor(() =>
+      expect(launchRunner).toHaveBeenCalledWith("host-1", "chat_new", "/work/agent"),
+    );
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
   it("re-reads the open chat's session before what was held is sent", async () => {
     vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
     vi.mocked(getSession).mockResolvedValue(THREAD as never);
@@ -236,7 +270,7 @@ describe("openGlobalTask", () => {
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });
-    expect(getOmniAgentThread).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalledWith("thread_1");
     expect(launchRunner).not.toHaveBeenCalled();
   });
 
@@ -250,7 +284,7 @@ describe("openGlobalTask", () => {
     await openGlobalTask(TASK, navigate);
     expect(archiveConversation).toHaveBeenCalledWith("chat_new", true);
     expect(launchRunner).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledWith("/c/thread_1");
+    expect(navigate).toHaveBeenLastCalledWith("/c/thread_1");
   });
 
   it("opens the chat another tab claimed first", async () => {
@@ -263,7 +297,8 @@ describe("openGlobalTask", () => {
     } as never);
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
-    expect(navigate).toHaveBeenCalledWith("/c/chat_first");
+    // The new chat opened at once, then gave way to the one that won.
+    expect(navigate).toHaveBeenLastCalledWith("/c/chat_first");
     expect(getFocusedTask("chat_first")).toEqual(FOCUSED);
     // The losing chat is the server's to archive, and never starts.
     expect(launchRunner).not.toHaveBeenCalled();
