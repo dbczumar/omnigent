@@ -1317,8 +1317,10 @@ async def test_a_worker_needing_code_finds_the_repo_from_past_work_and_attaches_
             assert candidate["repository"] == _APP_URL
             assert candidate["from"] == f"T-{earlier['number']}"
             assert candidate["cloned_on_host"] is True
-            # The only likely one: the worker goes ahead in it rather than asks.
-            assert listed["next"].startswith("Unless the task clearly means another, attach")
+            # Past work, not this task's: attached only if it matches, and a task that
+            # says to ask still gets asked.
+            assert "only if it matches this task" in listed["next"]
+            assert "If the task says to ask" in listed["next"]
             # Picked from past work: nothing was asked.
             events = factory.tickets.list_events(project_id, later["id"]).items
             assert _repo_asks(events) == []
@@ -1440,12 +1442,13 @@ async def test_worker_repo_wont_ask_the_person_until_the_worker_says_where_it_se
         failed, listed = await _call(client, runner, "worker_repo")
         assert not failed, listed
         assert listed["candidates"] == []
-        assert "GitHub repos" in listed["next"] and "searched" in listed["next"]
+        assert "GitHub account" in listed["next"] and "If the task says to ask" in listed["next"]
 
         for searched in (None, "   "):
             failed, said = await _call(client, runner, "worker_repo", ask=True, searched=searched)
             assert failed, said
-            assert "Not asked yet" in said and "GitHub repos" in said
+            assert "Not asked yet" in said and "GitHub account" in said
+            assert "that the task said to ask" in said
         events = factory.tickets.list_events(project_id, ticket["id"]).items
         assert _repo_asks(events) == []
         labels = factory.tickets.get_ticket(project_id, ticket["id"]).labels

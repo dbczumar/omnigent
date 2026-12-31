@@ -310,7 +310,7 @@ class _WorkerRepo(_Arguments):
     searched: str | None = Field(
         default=None,
         max_length=500,
-        description="Required with ask: where you looked first, so the question says so.",
+        description="Required with ask: where you looked, or that the task said to ask.",
     )
 
 
@@ -971,14 +971,20 @@ async def _start(call: _Call, arguments: BaseModel) -> dict[str, Any]:
 WORKER_REPO_REFUSAL = "Only a ticket's own worker on an agent's board can pick its repo"
 #: Where a worker looks for its repo before it may ask the task's person.
 WORKER_REPO_SEARCH = (
-    "Search for it first: the person's GitHub repos and recent pull requests, repos "
-    "cloned on this host, and connected sources. If one is likely, attach it by its link "
-    "(a clone's origin) or, inside your own folder, its path, and say which you picked."
+    "Search for it first: repos the host's GitHub account can see and their recent pull "
+    "requests, repos cloned on this host, and connected sources. If one matches the task "
+    "(its name or purpose, or the task names it), attach it by its link (a clone's origin) "
+    "or, inside your own folder, its path, and say which you picked."
+)
+#: When a worker asks after all.
+WORKER_REPO_THEN_ASK = (
+    "If the task says to ask, or nothing matches, call again with ask=true and searched, "
+    "and wait for the answer."
 )
 #: Why worker_repo won't ask before the worker has searched.
 WORKER_REPO_SEARCH_FIRST = (
-    f"Not asked yet. {WORKER_REPO_SEARCH} Only if none fits, or the task says to ask, call "
-    "again with ask=true and searched saying where you looked, or that the task said to ask"
+    "Not asked yet: say in searched where you looked, or that the task said to ask. "
+    f"Unless it did, {WORKER_REPO_SEARCH[0].lower()}{WORKER_REPO_SEARCH[1:]}"
 )
 
 
@@ -1029,16 +1035,14 @@ async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
                 cloned = await worker_repos.cloned_on_host(registry, conn, candidate["repository"])
                 if cloned is not None:
                     candidate["cloned_on_host"] = cloned
-        then_ask = "Only if none fits, call again with ask=true and searched, and wait."
-        if len(found) == 1:
-            hint = "Unless the task clearly means another, attach this one with repository "
-            hint += f"and say which you picked. If it does: {WORKER_REPO_SEARCH} {then_ask}"
-        elif found:
-            hint = "Attach the one the task means with repository and say which. If none "
-            hint += f"clearly is: {WORKER_REPO_SEARCH} {then_ask}"
-        else:
-            hint = f"None listed. {WORKER_REPO_SEARCH} {then_ask}"
-        return {"candidates": found, "next": hint}
+        # Candidates are past work, not this task's, so one is attached only if it matches.
+        hint = (
+            "These are from past work. Attach one only if it matches this task (its name or "
+            "purpose, or the task names it), and say which you picked. Otherwise: "
+            if found
+            else "None listed. "
+        )
+        return {"candidates": found, "next": f"{hint}{WORKER_REPO_SEARCH} {WORKER_REPO_THEN_ASK}"}
     if conn is None or not conversation.workspace:
         raise OmnigentError(
             "Your host isn't connected, so no repo can be attached now; try again",
@@ -1508,7 +1512,7 @@ TOOLS: tuple[_Tool, ...] = (
         "repo's code: list the likely repos from this task, the agent's default and "
         "instructions, and earlier tasks; attach one, which makes a worktree of it on a "
         "branch of your own and returns its path to work in; or, only when neither the list "
-        "nor your own search finds it, ask the task's person once, saying where you looked. "
+        "nor your own search finds it, or the task says to ask, ask the task's person once. "
         "A new repo needs none of this: git init a folder in your own." + _SCOPE,
         _WorkerRepo,
         _worker_repo,

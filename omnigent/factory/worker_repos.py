@@ -521,13 +521,22 @@ def note_on_task(factory: FactoryRuntime, project: Project, ticket_id: str, text
         factory.ticket_events_written(written[0], written[1])
 
 
+#: How much of where the worker looked its question shows the person.
+REPOSITORY_SEARCH_SHOWN_CHARS = 150
+
+
 def repository_question(cause: str | None = None, searched: str | None = None) -> str:
     """The repo ask, with why the named one won't do or where the worker already looked."""
     question = NO_REPOSITORY_ASK
     if cause:
         question += f" (The one named won't do: {cause}.)"
     if searched:
-        question += f" (Where I looked: {searched.strip().rstrip('.')}.)"
+        looked = searched.strip().rstrip(".")
+        if len(looked) > REPOSITORY_SEARCH_SHOWN_CHARS:
+            looked = looked[: REPOSITORY_SEARCH_SHOWN_CHARS - 1].rstrip() + "…"
+        else:
+            looked += "."
+        question += f" (Where I looked: {looked})"
     return question
 
 

@@ -361,6 +361,9 @@ def test_the_repo_question_says_where_the_worker_looked_and_still_reads_as_the_r
     assert question.startswith(NO_REPOSITORY_ASK)
     assert question.endswith("(Where I looked: the person's GitHub repos and this host's clones.)")
     assert waits_for_repository([{"key": NEEDS_HUMAN_LABEL, "value": question[:200]}])
+    # A long account of the search is cut short for the person.
+    long = repository_question(None, "x" * 400)
+    assert long.endswith("…)") and len(long) < len(NO_REPOSITORY_ASK) + 170
     # Asked before any search, as when a named repo won't do, it's as before.
     assert repository_question() == NO_REPOSITORY_ASK
     assert repository_question("no such repo").startswith(f"{NO_REPOSITORY_ASK} (The one named")
