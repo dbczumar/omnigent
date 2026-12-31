@@ -3382,6 +3382,10 @@ class OmniTaskTools:
 
             if await to_thread_joined(_names_a_skill):
                 return _error(SKILL_IN_MANDATE_REFUSAL)
+        from omnigent.omni_agents import audit_gate
+        from omnigent.omni_agents.auditor import audit_caller
+
+        auditing = await to_thread_joined(audit_caller, self._factory, conversation.id, project_id)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:
@@ -3392,6 +3396,19 @@ class OmniTaskTools:
                 return _error(
                     "Refused: that edit would leave the mandate empty; a person clears it"
                 )
+            # The auditor's edits are held to its guardrails, on the text as it stands now.
+            if auditing is not None and (
+                audit_refusal := await to_thread_joined(
+                    audit_gate.mandate_refusal,
+                    self._factory,
+                    project,
+                    auditing,
+                    edit,
+                    current=current,
+                    result=updated,
+                )
+            ):
+                return _error(audit_refusal)
             # Served by Factory's beta tools: the agent's own write, kept in the history.
             # The base text keeps it from reverting a person's edit or Undo since the read.
             written = await self._factory.call_tool(
