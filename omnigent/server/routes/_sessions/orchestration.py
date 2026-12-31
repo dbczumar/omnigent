@@ -17804,14 +17804,20 @@ async def _create_session_from_existing_agent(
     # Validate the host workspace before creating a session or worktree.
     canonical_workspace: str | None = body.workspace
     if body.host_id is not None:
-        canonical_workspace = await _validate_session_workspace(
-            user_id=user_id,
-            host_id=body.host_id,
-            workspace=body.workspace,
-            agent=agent,
-            agent_cache=agent_cache,
-            request=request,
-        )
+        try:
+            canonical_workspace = await _validate_session_workspace(
+                user_id=user_id,
+                host_id=body.host_id,
+                workspace=body.workspace,
+                agent=agent,
+                agent_cache=agent_cache,
+                request=request,
+            )
+        except WrongReplicaError as exc:
+            # Nothing is kept from this create when it fails here, so the client may
+            # resend it while the host's tunnel settles on a replica.
+            exc.replay_safe = True
+            raise
         canonical_workspace = await _agent_chat_away_from_host_home(
             request=request,
             project=launch_project,

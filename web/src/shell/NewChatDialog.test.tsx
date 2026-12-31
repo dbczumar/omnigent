@@ -1209,6 +1209,20 @@ describe("describeCreateError", () => {
     expect(await describeCreateError(res)).toBe("host is offline");
   });
 
+  it("never shows a routing refusal's header detail", async () => {
+    const res = fakeResponse(400, async () => ({
+      error: {
+        code: "wrong_replica",
+        message:
+          "host 'laptop' is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: h1",
+        slice_key: "h1",
+      },
+    }));
+    expect(await describeCreateError(res)).toBe(
+      "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.",
+    );
+  });
+
   it("uses a top-level message string", async () => {
     const res = fakeResponse(409, async () => ({ message: "name taken" }));
     expect(await describeCreateError(res)).toBe("name taken");
