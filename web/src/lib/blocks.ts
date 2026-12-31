@@ -641,6 +641,8 @@ export interface TaskNoticeBlock {
   card?: TaskProgressCard;
   /** A line shown while the agent records a task, or the item that settles it. */
   recording?: TaskRecording;
+  /** The task's Done again, in its agent's own final words: it shows in the earlier Done's place. */
+  rewrites?: true;
 }
 
 /** A file artifact produced by the agent. */
