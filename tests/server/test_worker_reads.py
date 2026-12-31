@@ -1,19 +1,21 @@
 """A standing job's task worker reads without asking, and still asks before it writes.
 
 Runs through the real server app: a scheduled run's chat records the task, the server
-starts its worker in the asking mode, and the runner's launch read of the worker's allow
-rules gets the read-only ones.
+starts its worker in the asking mode, the runner's launch read of the worker's allow rules
+gets the shell-free read tools, and the server answers the worker's prompt for a plain
+shell read, but not for one that redirects, pipes or chains.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
 from omnigent.errors import OmnigentError
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, _asking_mode
-from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES
+from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES, is_read_only_command
 from omnigent.omni_agents import standing_approvals as sa
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
@@ -28,11 +30,40 @@ from tests.server.test_omni_agent_sessions import _register
 from tests.server.test_standing_approvals import _setup
 
 #: What a review of a pull request reads, as the worker calls it.
-_REVIEW_READS = (
-    "Bash(gh pr view:*)",
-    "Bash(gh pr diff:*)",
-    "mcp__github__github_read_api_call",
+_REVIEW_COMMANDS = ("gh pr view 12 --json title,body", "gh pr diff 12", "git status")
+#: Reads that write a file, run something else or open a browser on the way.
+_NOT_JUST_READS = (
+    "git status > out.txt",
+    "git status >> out.txt",
+    "gh pr diff 12 | tee out.txt",
+    "gh pr diff 12 2> err.txt",
+    "gh pr view 12 && gh pr merge 12",
+    "gh pr view 12; rm -rf x",
+    "gh pr view $(cat x)",
+    "gh pr view `cat x`",
+    "gh pr view 12 --web",
+    "gh repo view -w",
+    "git status\nrm x",
+    "gh pr comment 12 --body hi",
+    "git log --output=x",
+    "GH_PAGER=x gh pr view 12",
+    "git -c core.fsmonitor=x status",
+    "git statusx",
+    "gh pr viewer 12",
+    "git\tstatus",
+    "gh pr view 12\r",
+    "git status\x00",
+    "gh pr view\u00a012",
+    "",
 )
+
+
+async def _prompt(client: Any, session_id: str, command: str) -> Any:
+    return await client.post(
+        f"/v1/sessions/{session_id}/hooks/permission-request",
+        json={"tool_name": "Bash", "tool_input": {"command": command}},
+        headers=HEADERS,
+    )
 
 
 async def _worker_for(client: Any, db_uri: str, agent_id: str, *, scheduled: bool) -> Any:
@@ -75,11 +106,23 @@ async def test_a_standing_jobs_review_worker_reads_the_pr_without_asking(
         assert _asking_mode(factory, project, ticket) == "default"
 
         rules = await _launch_rules(client, worker.id)
-        assert set(_REVIEW_READS) <= set(rules)
-        assert set(rules) == set(READ_ONLY_CLAUDE_RULES)
-        # Nothing that comments, pushes, merges or writes a file.
-        for rule in rules:
-            assert not any(word in rule for word in ("comment", "push", "merge", "write"))
+        assert rules == (
+            "mcp__github__github_read_api_call",
+            "mcp__github__github_get_api_info",
+            "mcp__github__github_get_service_info",
+        )
+        # No shell rule: a prefix match would let a read redirect into a file.
+        assert not any(rule.startswith("Bash") for rule in rules)
+
+        # The worker's prompt for each plain read is answered by the server.
+        for command in _REVIEW_COMMANDS:
+            answered = await _prompt(client, worker.id, command)
+            assert answered.status_code == 200, answered.text
+            decision = answered.json()["hookSpecificOutput"]["decision"]
+            assert decision == {"behavior": "allow"}, command
+        # A read that writes a file through the shell waits on a person.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_prompt(client, worker.id, "git status > out.txt"), 1.0)
     finally:
         for undo in unregister:
             undo()
@@ -97,23 +140,58 @@ async def test_a_task_a_person_watched_being_filed_gets_no_read_rules(
         worker, _ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=False)
 
         assert not set(READ_ONLY_CLAUDE_RULES) & set(await _launch_rules(client, worker.id))
+        # Its prompts are a person's to answer.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_prompt(client, worker.id, "gh pr view 12"), 1.0)
     finally:
         for undo in unregister:
             undo()
 
 
+@pytest.mark.asyncio
+async def test_a_worker_whose_task_cannot_be_found_gets_nothing_unasked(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _setup(client, db_uri)
+        worker = _session(db_uri, agent_id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+        SqlAlchemyConversationStore(db_uri).set_labels(worker, {TICKET_WORKER_LABEL_KEY: "f" * 32})
+
+        assert not set(READ_ONLY_CLAUDE_RULES) & set(await _launch_rules(client, worker))
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_prompt(client, worker, "gh pr view 12"), 1.0)
+    finally:
+        for undo in unregister:
+            undo()
+
+
+@pytest.mark.parametrize("command", _NOT_JUST_READS)
+def test_a_read_with_shell_syntax_or_a_writing_option_is_not_a_read(command: str) -> None:
+    assert not is_read_only_command(command)
+
+
+@pytest.mark.parametrize("command", _REVIEW_COMMANDS)
+def test_a_plain_read_is_a_read(command: str) -> None:
+    assert is_read_only_command(command)
+
+
 def test_only_the_servers_read_rules_are_applied() -> None:
+    read = "mcp__github__github_read_api_call"
     applied = sa.claude_allow_rules(
         [
+            {"harness": "claude", "rule": {"type": "read", "rule": read}},
             {"harness": "claude", "rule": {"type": "read", "rule": "Bash(gh pr view:*)"}},
-            {"harness": "claude", "rule": {"type": "read", "rule": "Bash(gh pr comment:*)"}},
-            {"harness": "claude", "rule": {"type": "read", "rule": "Bash(git log:*)"}},
-            {"harness": "codex", "rule": {"type": "read", "rule": "Bash(gh pr view:*)"}},
+            {
+                "harness": "claude",
+                "rule": {"type": "read", "rule": "mcp__github__github_write_api_call"},
+            },
+            {"harness": "codex", "rule": {"type": "read", "rule": read}},
         ]
     )
-    assert applied == ("Bash(gh pr view:*)",)
+    assert applied == (read,)
     with pytest.raises(OmnigentError):
-        sa.normalized_rule("claude", {"type": "read", "rule": "Bash"})
-    assert sa.rule_label({"type": "read", "rule": "Bash(gh pr diff:*)"}) == (
-        "Read with `Bash(gh pr diff:*)`"
-    )
+        sa.normalized_rule("claude", {"type": "read", "rule": "Bash(gh pr view:*)"})
+    assert sa.rule_label({"type": "read", "rule": read}) == f"Read with `{read}`"

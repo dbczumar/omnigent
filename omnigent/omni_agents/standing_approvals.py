@@ -235,7 +235,8 @@ def save_rule(
 ) -> StandingApproval:
     """Save *rule* for *owner* on the agent, or return the one already saved. No access check."""
     stored = normalized_rule(harness, rule)
-    if stored["type"] == "command":
+    # Command and read rules come only from the server, never from a saved answer.
+    if stored["type"] in ("command", "read"):
         raise _invalid("That isn't a rule the harness offered")
     if not _agent_active(factory, agent_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
