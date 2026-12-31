@@ -247,6 +247,7 @@ function FactoryTicketPanelBody({
   listedState,
   listedHandOff,
   onOpenTicket,
+  titleAction,
   ...layout
 }: {
   projectId: string;
@@ -274,6 +275,8 @@ function FactoryTicketPanelBody({
   listedHandOff?: TaskHandOff | null;
   /** Opens another ticket in this panel's place; without it, a ticket opens on the board. */
   onOpenTicket?: (ticket: FocusedTaskRef) => void;
+  /** Shown under the title, such as a task's way into its own chat. */
+  titleAction?: ReactNode;
 } & TicketPanelLayoutProps) {
   const client = useQueryClient();
   const [attachmentContainer] = useState(() => document.createElement("div"));
@@ -1104,6 +1107,7 @@ function FactoryTicketPanelBody({
             onStart={(field) => editor.start(ticket, field)}
             onCancel={() => editor.cancel("title")}
           />
+          {titleAction}
           {agent && latestUpdate && (
             <p
               data-testid="factory-ticket-latest-update"

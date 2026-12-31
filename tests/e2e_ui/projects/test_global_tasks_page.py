@@ -126,7 +126,7 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
+def test_phone_tapping_an_agent_task_before_its_thread_starts_the_thread_from_it(
     page: Page, board_server: tuple[str, str], tmp_path: Path, mock_llm_server_url: str
 ) -> None:
     base_url, db_uri = board_server
@@ -152,7 +152,7 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
 
 @_DESKTOP
 @pytest.mark.timeout(360)
-def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
+def test_an_agent_task_starts_its_chat_on_the_agents_host_and_reopens_it(
     page: Page, board_server: tuple[str, str], tmp_path: Path, mock_llm_server_url: str
 ) -> None:
     base_url, db_uri = board_server
@@ -175,34 +175,42 @@ def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
         thread_id = client.get(f"/v1/omni-agents/{agent_id}/thread").json()["conversation_id"]
         assert thread_id
 
-        # With a thread, the task opens its own chat, apart from the thread.
+        # With a thread, the task opens beside it: the thread stays, with the task's detail.
         page.goto(f"{base_url}/inbox")
         row = page.get_by_test_id(f"global-task-{task_id}")
         expect(row).to_be_visible(timeout=60_000)
         row.click()
-        expect(page).to_have_url(re.compile(r"/c/[A-Za-z0-9_-]+$"), timeout=60_000)
+        expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
+        expect(page).to_have_url(re.compile(rf"/c/{re.escape(thread_id)}$"), timeout=60_000)
+        chat = client.get(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat").json()
+        assert chat["conversation_id"] is None
+
+        # The detail starts the task's own chat, apart from the thread, on the agent's host.
+        page.get_by_role("button", name="Chat about this task", exact=True).click()
+        page.wait_for_url(
+            lambda url: url.rsplit("/", 1)[-1] not in ("", thread_id), timeout=60_000
+        )
         chat_id = page.url.rsplit("/", 1)[-1]
-        assert chat_id != thread_id
         tray = page.get_by_test_id("composer-task-tray")
         expect(tray).to_have_text(
             re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
         )
         # The chat stays about its task, so its tray has no way to end that.
         expect(tray.get_by_role("button", name="Stop chatting about this task")).to_have_count(0)
-        expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
         chat = client.get(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat").json()
         assert chat["conversation_id"] == chat_id
         session = client.get(f"/v1/sessions/{chat_id}").json()
         assert session["host_id"] == host.host_id
 
-        # Opening the task again brings the same chat back.
-        page.goto(f"{base_url}/inbox")
+        # The tray's back button returns to the thread, and the chat is left as it was.
+        tray.get_by_role("button", name=f"← Back to Helper {suffix}", exact=True).click()
+        expect(page).to_have_url(re.compile(rf"/c/{re.escape(thread_id)}$"), timeout=60_000)
+
+        # Opening the task again opens the same chat from its detail.
         expect(row).to_be_visible(timeout=60_000)
         row.click()
-        expect(page).to_have_url(re.compile(rf"/c/{chat_id}$"), timeout=60_000)
-        expect(tray).to_have_text(
-            re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
-        )
+        page.get_by_role("button", name="Open task chat", exact=True).click()
+        expect(page).to_have_url(re.compile(rf"/c/{re.escape(chat_id)}$"), timeout=60_000)
 
 
 def _open_task_and_send(

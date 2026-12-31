@@ -1,7 +1,8 @@
 // One task opened from an agent chat: a task is a ticket, so this is the board's ticket panel,
 // without the board around it. Closing goes back to the chat's tasks.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeftIcon } from "lucide-react";
+import { ChevronLeftIcon, MessagesSquareIcon } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { canEditBoard, factoryKeys, getFactorySettings } from "@/lib/factoryApi";
 import {
@@ -10,9 +11,13 @@ import {
   type GlobalTaskList,
   listTasks,
 } from "@/lib/globalTasksApi";
+import { canChatWithOmniAgent, getOmniAgentTaskChat, type OmniAgent } from "@/lib/omniAgentsApi";
+import { useLocation, useNavigate } from "@/lib/routing";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { FactoryTicketPanel } from "@/projectHome/FactoryTicketPanel";
+import { factoryTicketQuery } from "@/projectHome/factoryTicketQuery";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
+import { openTaskChat } from "@/pages/globalTasks/openGlobalTask";
 import { useBoardAgent } from "./useBoardAgent";
 import { listedTaskState } from "./taskState";
 
@@ -20,6 +25,55 @@ export { formatTargetDate } from "./taskDates";
 export { type TaskState, taskState } from "./taskState";
 
 const NO_EXPANSION = () => {};
+
+/**
+ * The way into the viewer's chat about a task: starts it on the first press, then opens it.
+ * Shown once the task and whether its chat exists are known, so the label doesn't flip.
+ */
+function TaskChatButton({ agent, ticket }: { agent: OmniAgent; ticket: FocusedTaskRef }) {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const queryClient = useQueryClient();
+  const chatKey = ["omni-agent-task-chat", agent.id, ticket.ticketId] as const;
+  const chat = useQuery({
+    queryKey: chatKey,
+    queryFn: () => getOmniAgentTaskChat(agent.id, ticket.ticketId),
+  });
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  // Without a read of the task's chat there's nothing to offer: a task outside the viewer's
+  // reach fails every press, so the control stays away rather than failing on each.
+  if (!chat.data) return null;
+  const exists = chat.data.conversation_id != null;
+  // The chat the viewer is in, so opening the task's chat from it goes nowhere.
+  const from = /^\/c\/([^/]+)/.exec(pathname)?.[1] ?? null;
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button
+        variant="outline"
+        size="sm"
+        data-testid="task-detail-chat"
+        disabled={pending}
+        onClick={() => {
+          setFailed(false);
+          setPending(true);
+          openTaskChat(agent, ticket, navigate, from)
+            .then(() => queryClient.invalidateQueries({ queryKey: chatKey }))
+            .catch(() => setFailed(true))
+            .finally(() => setPending(false));
+        }}
+      >
+        <MessagesSquareIcon aria-hidden />
+        {exists ? "Open task chat" : "Chat about this task"}
+      </Button>
+      {failed && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          Couldn’t open this task’s chat.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function TaskDetail({
   projectId,
@@ -48,6 +102,7 @@ export function TaskDetail({
   // detail's state reads the same as the row it was opened from. Keeping the default list
   // loaded (as its waiting count does) covers a task opened from elsewhere.
   const queryClient = useQueryClient();
+  const ticketQuery = useQuery(factoryTicketQuery(queryClient, projectId, ticketId));
   const mine = useQuery({
     queryKey: globalTaskKeys.scope(agentBoardScope(projectId)),
     queryFn: ({ signal }) => listTasks(agentBoardScope(projectId), signal),
@@ -122,6 +177,19 @@ export function TaskDetail({
         onExpandedChange={NO_EXPANSION}
         onClose={onBack}
         backLabel={backLabel}
+        titleAction={
+          agent && canChatWithOmniAgent(agent) && ticketQuery.data ? (
+            <TaskChatButton
+              agent={agent}
+              ticket={{
+                projectId,
+                ticketId,
+                number: ticketQuery.data.number ?? null,
+                title: ticketQuery.data.title,
+              }}
+            />
+          ) : undefined
+        }
       />
     </div>
   );

@@ -132,8 +132,8 @@ async function loadSummary(
 }
 
 /**
- * A task in an Omni Agent's chat, opened the way its Tasks panel opens one: in the viewer's
- * chat about it, or beside this chat when they can't chat about it.
+ * A task in an Omni Agent's chat, opened the way its Tasks panel opens one: its detail beside
+ * this chat, which stays put.
  */
 export async function openAgentChatTask(
   conversationId: string,
