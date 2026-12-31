@@ -28,6 +28,7 @@ from omnigent.factory.role_guidance import COORDINATOR_SECTION, WORKER_CONFLICTS
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
 from omnigent.factory.tools import FactoryTools
+from omnigent.omni_agents.auditor import AUDITOR_NAME
 from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION, BACK_OFFICE_SETUP_FAILED
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, OmniTaskTools
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, token_bound_runner_id
@@ -151,7 +152,7 @@ async def test_activation_adds_the_back_office_once(
         assert activated.status_code == 200, activated.text
     identities = SqlAlchemyProjectIdentityStore(db_uri)
     listed = identities.list_identities(project_id, limit=50).items
-    assert sorted(identity.name for identity in listed) == [BACK_OFFICE_NAME, "Lead"]
+    assert sorted(identity.name for identity in listed) == [AUDITOR_NAME, BACK_OFFICE_NAME, "Lead"]
     back_office = identities.get_identity(project_id, BACK_OFFICE_IDENTITY_UUID)
     assert back_office is not None and back_office.name == BACK_OFFICE_NAME
 

@@ -896,6 +896,22 @@ class SqlAlchemyProjectIdentityStore:
             name.casefold() for row, name in zip(rows, names, strict=True) if row[0] != exclude_id
         }
 
+    def projects_with_identity(self, identity_id: str, *, limit: int) -> list[str]:
+        """The ids of up to *limit* projects in this workspace whose identity is *identity_id*,
+        in id order. One query, for a server loop that visits every such project."""
+        with self._session("select_projects_with_identity") as session:
+            return list(
+                session.scalars(
+                    select(SqlProjectIdentity.project_id)
+                    .where(
+                        SqlProjectIdentity.workspace_id == current_workspace_id(),
+                        SqlProjectIdentity.id == identity_id,
+                    )
+                    .order_by(SqlProjectIdentity.project_id)
+                    .limit(limit)
+                )
+            )
+
     def identity_exists(self, project_id: str, identity_id: str) -> bool:
         """Check the identity's primary key without opening its private role fields."""
         key = self._key(project_id, identity_id)

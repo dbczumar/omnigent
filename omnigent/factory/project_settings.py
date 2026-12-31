@@ -163,6 +163,9 @@ HOME_SPACE_SETTING = "home_space_id"
 HOME_SPACE_SUGGESTION_SETTING = "home_space_suggestion_id"
 #: Set once the owner hides the Home suggestion, so no later one shows (owner-only).
 HOME_SPACE_SUGGESTION_DISMISSED_SETTING = "home_space_suggestion_dismissed"
+#: When the auditor's last pass started (epoch seconds). Written by the server only, through
+#: :meth:`SqlAlchemyFactorySettingsStore.record_audit_pass`, so it isn't in SETTINGS_KEYS.
+AUDIT_LAST_PASS_SETTING = "audit_last_pass"
 #: The settings a write may name. Keys a newer server stored are kept, but only that
 #: server writes them; ``stages`` changes through
 #: :meth:`SqlAlchemyFactorySettingsStore.update_stages`.
@@ -1032,6 +1035,40 @@ class SqlAlchemyFactorySettingsStore:
         project = run_write_transaction(self._session, "set_factory_identity_retired", write)
         self._committed(project)
         return project
+
+    def record_audit_pass(self, project_id: str, *, expected: int | None, at: int) -> bool:
+        """Record that the auditor's pass started at *at*, if the last one recorded is still
+        *expected* (``None`` when none is). Compared and set under the project's write lock,
+        so two servers that both see a pass due record it once.
+
+        :returns: ``True`` when recorded; ``False`` when the project is missing or the
+            last pass changed.
+        """
+        parsed = parse_id(project_id)
+        if parsed is None:
+            return False
+        project_id = parsed
+
+        def write(session: Session) -> bool:
+            row = session.get(
+                SqlProject, (current_workspace_id(), project_id), with_for_update=True
+            )
+            if row is None:
+                return False
+            config = decode_config(row.config)
+            settings = factory_settings(config)
+            if settings.get(AUDIT_LAST_PASS_SETTING) != expected:
+                return False
+            settings[AUDIT_LAST_PASS_SETTING] = at
+            config[FACTORY_CONFIG_KEY] = settings
+            row.config = encode_config(config)
+            row.updated_at = now_epoch()
+            return True
+
+        recorded = run_write_transaction(self._session, "set_factory_audit_pass", write)
+        if recorded:
+            self._committed(project_id)
+        return recorded
 
     def set_team_member(
         self,
