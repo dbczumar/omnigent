@@ -153,6 +153,11 @@ export function TaskProgressCard({
           </time>
         )}
       </div>
+      {card.state === "done" && card.doer && (
+        <div className="min-w-0 pl-5 text-muted-foreground" data-testid="task-progress-doer">
+          Done by {card.doer}
+        </div>
+      )}
       {rows.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-5">
           {rows.map((title, index) => (

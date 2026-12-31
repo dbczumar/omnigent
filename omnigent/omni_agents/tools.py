@@ -892,8 +892,8 @@ def hand_off_ask(number: int | str) -> str:
         "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
-        "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
-        "done or waiting."
+        "`needs-human`, not only here, so it reaches their Tasks page. Reply again only when "
+        "it's waiting on the person: the chat gets the card when it's done."
     )
 
 
