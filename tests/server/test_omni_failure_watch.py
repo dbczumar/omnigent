@@ -1570,11 +1570,13 @@ async def test_a_hand_off_turn_that_ends_without_taking_it_is_flagged_failed_wit
     await watch.check_once()
     assert len(delivery.sent) == 1 and stuck(ticket) == [reason[:200]]
 
-    # Sent again, its next turn runs: the flag comes off.
+    # A later turn in the shared thread doesn't change the call or say it again.
+    _say(conversations, thread.id, "user")
+    _say(conversations, thread.id, "assistant")
     conversations.set_session_live_status(thread.id, "running")
     clock[0] = ticket.created_at + HAND_OFF_STALL_SECONDS + 1
     await watch.check_once()
-    assert stuck(ticket) == []
+    assert stuck(ticket) == [reason[:200]] and len(delivery.sent) == 1
 
     # A turn that answered the chat that handed it off isn't flagged: that chat heard.
     answered, answered_thread, answered_at = hand_off(
@@ -1599,8 +1601,23 @@ async def test_a_hand_off_turn_that_ends_without_taking_it_is_flagged_failed_wit
         ],
     )
     clock[0] = answered_at + HAND_OFF_STALL_SECONDS + 1
+    watch._hot.clear()
     await watch.check_once()
-    assert stuck(answered) == []
+    assert stuck(answered) == [] and hot not in watch._hot
+
+    # A reply that asks something gets the stall window, not a minute.
+    asked, _, asked_at = hand_off(
+        "Plan the offsite", "Which week works for the offsite, the 3rd or the 10th?"
+    )
+    clock[0] = asked_at + HAND_OFF_DECLINED_SECONDS + 1
+    await watch.check_once()
+    assert stuck(asked) == [] and hot in watch._hot
+    clock[0] = asked_at + HAND_OFF_STALL_SECONDS + 1
+    await watch.check_once()
+    assert stuck(asked) == [
+        "Builder couldn't start it: its turn ended without taking it. It said: "
+        '"Which week works for the offsite, the 3rd or the 10th?"'
+    ]
 
 
 @pytest.mark.asyncio

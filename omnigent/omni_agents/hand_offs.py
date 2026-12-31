@@ -317,24 +317,33 @@ HAND_OFF_DECLINED_SECONDS = 60
 _DECLINED_REPLY_MAX = 120
 
 
+def _first_line(item: Any) -> str | None:
+    return next((line.strip() for line in message_text(item).splitlines() if line.strip()), None)
+
+
 def hand_off_declined(
     store: ConversationStore,
     ticket_id: str,
     thread_id: str,
     chat_id: str | None,
     *,
+    idle: bool,
     now: float,
-) -> str | None:
-    """Why a hand-off whose agent's turn ended without taking it isn't moving, in plain words.
+) -> tuple[float | None, str | None]:
+    """Whether the turn that answered a hand-off ended without taking it, and why.
 
-    Only for a thread whose turn is over: the caller checks its status. Its agent wrote
-    after the request, which counts as a start, yet it recorded nothing and didn't answer
-    the handing chat, as when a turn without its task tools only says it can't file it.
+    That turn is the receiving agent's output after the request, up to the thread's next
+    input; it is over once that input comes, or the thread is *idle*. Judged on that turn
+    alone, so later turns in a shared thread don't change the answer. Its agent wrote, which
+    counts as a start, yet the caller found nothing recorded or acknowledged, and it sent the
+    handing chat no message: as when a turn without its task tools says it can't file it.
 
-    :returns: The cause, quoting the first line of the agent's last reply, e.g.
-        ``'its turn ended without taking it. It said: "I couldn't file it yet."'``;
-        ``None`` while its last item is under :data:`HAND_OFF_DECLINED_SECONDS` old, or
-        it hasn't written or can't be read.
+    :returns: ``(due, cause)``. *cause* quotes the first line of the agent's reply, e.g.
+        ``'its turn ended without taking it. It said: "I couldn't file it."'``, once the turn
+        has been over :data:`HAND_OFF_DECLINED_SECONDS` (the stall window for a reply that
+        asks something); before then it's ``None`` and *due* says when. Both are ``None`` when
+        it doesn't apply: the turn is still going, the agent messaged the chat, or the
+        thread or chat can't be read.
     """
     request_id = hand_off_item_id(ticket_id, thread_id)
     try:
@@ -343,32 +352,37 @@ def hand_off_declined(
         except StaleCursorError:
             echo = hand_off_echo(store, ticket_id, thread_id)
             if echo is None:
-                return None
+                return None, None
             after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
-        return None
-    written = [item for item in after.data if agent_wrote(item)]
-    if not written or now - float(written[-1].created_at) < HAND_OFF_DECLINED_SECONDS:
-        return None
-    if chat_id is None or _messaged_chat(store, chat_id, thread_id, written[0].created_at):
-        return None
-    said = next(
-        (
-            line.strip()
-            for item in reversed(written)
-            if item.type == "message"
-            for line in message_text(item).splitlines()
-            if line.strip()
-        ),
-        None,
+        return None, None
+    turn: list[Any] = []
+    next_input = False
+    for item in after.data:
+        if item.type == "message" and getattr(item.data, "role", None) == "user":
+            next_input = True
+            break
+        if agent_wrote(item):
+            turn.append(item)
+    if not turn or not (next_input or idle):
+        return None, None
+    if chat_id is None or _messaged_chat(store, chat_id, thread_id, turn[0].created_at):
+        return None, None
+    replies = [item for item in turn if item.type == "message"]
+    asks = bool(replies) and message_text(replies[-1]).rstrip().endswith("?")
+    due = float(turn[-1].created_at) + (
+        HAND_OFF_STALL_SECONDS if asks else HAND_OFF_DECLINED_SECONDS
     )
+    if now < due:
+        return due, None
+    said = next((line for item in replies if (line := _first_line(item))), None)
     cause = "its turn ended without taking it"
     if said is None:
-        return cause
+        return due, cause
     if len(said) > _DECLINED_REPLY_MAX:
         said = said[: _DECLINED_REPLY_MAX - 1] + "…"
-    return f'{cause}. It said: "{said}"'
+    return due, f'{cause}. It said: "{said}"'
 
 
 #: How a message another session sent into a chat starts; the server writes it.

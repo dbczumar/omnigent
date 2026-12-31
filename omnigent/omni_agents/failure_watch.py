@@ -1281,15 +1281,14 @@ class FailureWatch:
         ours = stuck is not None and stuck.startswith((flag_prefix, still_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
-        ended, declined = (
-            await self._declined(ticket, thread_id)
-            if started is True and receiver is None and acknowledged is None
-            else (False, None)
-        )
-        if ended and declined is None and not ours:
-            # Looked at every few seconds, so a turn that ended without taking it is
-            # flagged about a minute after, not on the next regular pass.
-            self.note_hand_off(workspace, project.id)
+        declined = None
+        if started is True and receiver is None and acknowledged is None:
+            due, declined = await self._declined(ticket, thread_id)
+            if declined is None and due is not None:
+                # Its turn ended without taking it, which is settled within a minute: looked
+                # at every few seconds till then, with nothing said or cleared meanwhile.
+                self.note_hand_off(workspace, project.id)
+                return
         if declined is not None:
             # A turn that only said it can't take it isn't a start; the chat hears why now.
             started = False
@@ -1417,17 +1416,18 @@ class FailureWatch:
             seed="omni-hand-off-stalled",
         )
 
-    async def _declined(self, ticket: Ticket, thread_id: str) -> tuple[bool, str | None]:
-        """Whether *ticket*'s agent's turn has ended, and why it didn't take the task if so."""
+    async def _declined(self, ticket: Ticket, thread_id: str) -> tuple[float | None, str | None]:
+        """Whether *ticket*'s agent's turn ended without taking it, as ``hand_off_declined``."""
         session = await self._session(thread_id)
-        if session is None or _agent_state(session, int(self._clock())) != "idle":
-            return False, None
-        return True, await asyncio.to_thread(
+        if session is None:
+            return None, None
+        return await asyncio.to_thread(
             hand_off_declined,
             self._conversations,
             ticket.id,
             thread_id,
             label_value(ticket, HAND_OFF_CHAT_LABEL),
+            idle=_agent_state(session, int(self._clock())) == "idle",
             now=self._clock(),
         )
 
