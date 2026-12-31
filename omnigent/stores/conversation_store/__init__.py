@@ -1169,6 +1169,20 @@ class ConversationStore(ABC):
         """Page the sessions assigned to a host, including not-yet-launched sessions."""
         return []
 
+    def list_host_open_recovery_ids(
+        self,
+        host_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 32,
+    ) -> list[str]:
+        """Page the host's sessions whose interrupted turn still awaits its resume.
+
+        A store without a cheaper index falls back to the full host listing, which
+        keeps the caller correct at the cost of its ordering benefit.
+        """
+        return self.list_host_conversation_ids(host_id, after=after, limit=limit)
+
     def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:  # noqa: ARG002
         """Count each host's running or waiting sessions; a store without them reports none."""
         return {}

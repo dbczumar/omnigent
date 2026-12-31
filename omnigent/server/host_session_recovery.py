@@ -6,7 +6,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -49,6 +50,24 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _RecoveryPass:
+    """One host request's walk: what it did, for its log line and the overload budget.
+
+    :param candidates: Sessions whose interrupted turn was listed before the full walk.
+    :param deferred: Sessions set aside while the host was overloaded, in walk order.
+    :param unheld: Launches started on an overloaded host, up to RECOVERY_UNHELD_LAUNCHES_PER_PASS.
+    """
+
+    started: float = field(default_factory=time.monotonic)
+    candidates: set[str] = field(default_factory=set)
+    scanned: int = 0
+    launched: int = 0
+    unheld: int = 0
+    deferred: list[str] = field(default_factory=list)
+    candidate_outcomes: Counter[str] = field(default_factory=Counter)
+
+
 # Claude Code's question card. A restart that cuts the call drops the card, and Claude
 # records the call as interrupted, so only the continuation can bring the question back.
 _QUESTION_TOOL = "AskUserQuestion"
@@ -65,6 +84,13 @@ _REASK_SCAN_ITEMS = 50
 # is shared by one pass and capped, so a host that stays hot only delays its resumes.
 RECOVERY_LOAD_POLL_S = 15.0
 RECOVERY_LOAD_WAIT_MAX_S = 600.0
+# A host over the line is always hot, so it still starts a few resumes at once. Each resumed
+# pane costs one to two CPUs for about 30 s at startup, and passes come about 30 s apart, so
+# two per pass resumes a typical cut of two to four turns within a minute without tipping
+# the host over. Any more on a hot host wait for the load wait above.
+RECOVERY_UNHELD_LAUNCHES_PER_PASS = 2
+# Host listing page size, shared by the candidate and full walks.
+_HOST_PAGE_SIZE = 32
 _asyncio_sleep = asyncio.sleep
 
 
@@ -437,35 +463,127 @@ class HostSessionRecoverer:
         ):
             await self.retire_disabled(connection)
             return
+        recovery_pass = _RecoveryPass()
+        try:
+            await self._walk_host(connection, live_runners, recovery_pass)
+        finally:
+            _logger.info(
+                "Host session recovery pass host=%s candidates=%d scanned=%d launched=%d "
+                "deferred=%d unheld=%d duration_s=%.2f candidate_outcomes=%s",
+                connection.host_id,
+                len(recovery_pass.candidates),
+                recovery_pass.scanned,
+                recovery_pass.launched,
+                len(recovery_pass.deferred),
+                recovery_pass.unheld,
+                time.monotonic() - recovery_pass.started,
+                dict(sorted(recovery_pass.candidate_outcomes.items())),
+            )
+
+    async def _walk_host(
+        self,
+        connection: HostConnection,
+        live_runners: list[str],
+        recovery_pass: _RecoveryPass,
+    ) -> None:
+        # A restart's open episodes go first, so a host with many older sessions doesn't
+        # delay its resumes behind a walk over them. The full walk still follows for the
+        # queued inputs and orphaned cards that have no open episode.
         after = None
-        deferred: list[str] = []
-        while self.hosts.get(connection.host_id) is connection:
+        while True:
             ids = await asyncio.to_thread(
-                self.store.list_host_conversation_ids, connection.host_id, after=after
+                self.store.list_host_open_recovery_ids,
+                connection.host_id,
+                after=after,
+                limit=_HOST_PAGE_SIZE,
             )
             for session_id in ids:
                 if self.hosts.get(connection.host_id) is not connection:
                     return
-                try:
-                    await self._recover_session(
-                        connection, session_id, live_runners, deferred=deferred
-                    )
-                except Exception:
-                    _logger.exception("Host session recovery failed for %s", session_id)
-            if len(ids) < 32:
+                recovery_pass.candidates.add(session_id)
+                await self._visit(
+                    connection,
+                    session_id,
+                    live_runners,
+                    recovery_pass,
+                    first_look=True,
+                    defer=True,
+                    candidate=True,
+                )
+            if len(ids) < _HOST_PAGE_SIZE:
+                break
+            after = ids[-1]
+        after = None
+        while True:
+            ids = await asyncio.to_thread(
+                self.store.list_host_conversation_ids,
+                connection.host_id,
+                after=after,
+                limit=_HOST_PAGE_SIZE,
+            )
+            for session_id in ids:
+                if self.hosts.get(connection.host_id) is not connection:
+                    return
+                if session_id in recovery_pass.candidates:
+                    continue
+                await self._visit(
+                    connection,
+                    session_id,
+                    live_runners,
+                    recovery_pass,
+                    first_look=True,
+                    defer=True,
+                    candidate=False,
+                )
+            if len(ids) < _HOST_PAGE_SIZE:
                 break
             after = ids[-1]
         load_wait = RECOVERY_LOAD_WAIT_MAX_S
-        for session_id in deferred:
+        for session_id in list(recovery_pass.deferred):
             remaining = await self._wait_for_load_headroom(connection, load_wait)
             if remaining is None:
                 return
             load_wait = remaining
-            try:
-                # From the top: everything the first look read may have changed meanwhile.
-                await self._recover_session(connection, session_id, live_runners)
-            except Exception:
-                _logger.exception("Host session recovery failed for %s", session_id)
+            # From the top: everything the first look read may have changed meanwhile.
+            await self._visit(
+                connection,
+                session_id,
+                live_runners,
+                recovery_pass,
+                first_look=False,
+                defer=False,
+                candidate=False,
+            )
+
+    async def _visit(
+        self,
+        connection: HostConnection,
+        session_id: str,
+        live_runners: list[str],
+        recovery_pass: _RecoveryPass,
+        *,
+        first_look: bool,
+        defer: bool,
+        candidate: bool,
+    ) -> None:
+        """Run one session's recovery step and record what it did in the pass."""
+        try:
+            outcome = await self._recover_session(
+                connection,
+                session_id,
+                live_runners,
+                recovery_pass=recovery_pass,
+                defer=defer,
+            )
+        except Exception:
+            _logger.exception("Host session recovery failed for %s", session_id)
+            outcome = "error"
+        if first_look:
+            recovery_pass.scanned += 1
+        if outcome == "launched":
+            recovery_pass.launched += 1
+        if candidate:
+            recovery_pass.candidate_outcomes[outcome] += 1
 
     async def _settle_orphaned_cards(
         self, conv: Conversation, live_runners: list[str]
@@ -551,14 +669,44 @@ class HostSessionRecoverer:
             budget -= pause
         return budget if self.hosts.get(connection.host_id) is connection else None
 
+    async def _cut_runner_status(
+        self,
+        connection: HostConnection,
+        conv: Conversation,
+        recovery: SessionRecovery | None,
+        live_runners: list[str],
+    ) -> str | None:
+        """The host's answer about a cut runner whose liveness stamp is still fresh.
+
+        :returns: ``None`` when the question doesn't apply, else the host's answer, e.g.
+            ``"dead"``.
+        """
+        from omnigent.server.routes.sessions import _query_host_runner_status
+
+        if (
+            recovery is None
+            or recovery.phase not in {"active", "pending", "submitted"}
+            or conv.runner_id is None
+            or conv.runner_id in live_runners
+        ):
+            return None
+        return await _query_host_runner_status(connection, self.hosts, conv.runner_id)
+
     async def _recover_session(
         self,
         connection: HostConnection,
         session_id: str,
         live_runners: list[str],
         *,
-        deferred: list[str] | None = None,
-    ) -> None:
+        recovery_pass: _RecoveryPass | None = None,
+        defer: bool = False,
+    ) -> str:
+        """Take one session's next recovery step.
+
+        :param defer: Whether a resume may be set aside while the host is overloaded.
+        :returns: What the step did, for the pass's log, e.g. ``"launched"`` or
+            ``"runner_fresh"``.
+        """
         from omnigent.server.child_session_recovery import _restorable
         from omnigent.server.routes.sessions import (
             _launch_runner_on_host,
@@ -568,19 +716,20 @@ class HostSessionRecoverer:
         if self.hosts.get(connection.host_id) is not connection or not await asyncio.to_thread(
             self.enabled, connection.host_id
         ):
-            return
+            return "connection_gone"
         conv = await asyncio.to_thread(self.store.get_conversation, session_id)
+        if conv is None:
+            return "missing"
         if (
-            conv is None
-            or conv.host_id != connection.host_id
+            conv.host_id != connection.host_id
             or conv.parent_conversation_id is not None
             or not _restorable(conv)
             or is_session_closed(conv.labels, conv.title, conversation_id=conv.id)
         ):
-            return
+            return "ineligible"
         owner = await asyncio.to_thread(self.store.get_session_owner, session_id, owner_only=True)
         if owner is not None and owner != connection.owner:
-            return
+            return "other_owner"
         if conv.pending_elicitation_count or conv.live_status == "waiting":
             settled = await self._settle_orphaned_cards(conv, live_runners)
             if (
@@ -588,45 +737,52 @@ class HostSessionRecoverer:
                 or settled.pending_elicitation_count
                 or settled.live_status == "waiting"
             ):
-                return
+                return "waiting_card"
             conv = settled
         queued = await asyncio.to_thread(self.store.list_pending_inputs, session_id)
         if queued:
             await self._deliver_queued_input(conv, queued, live_runners)
-            return
+            return "queued_input"
         recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
         if recovery is not None:
             if recovery.response_id is None:
-                return
+                return "no_turn"
             if recovery.host_id != connection.host_id:
-                return
+                return "other_host"
             if recovery.runner_id != conv.runner_id:
                 if (
                     recovery.phase != "launching"
                     or conv.runner_id is None
                     or conv.runner_id != recovery.launch_runner_id
                 ):
-                    return
+                    return "rebind_mismatch"
                 # Binding and intent commit separately in split-DB stores.
                 # Finish a launch interrupted between those two writes.
                 rebound = replace(recovery, runner_id=conv.runner_id)
                 if not await asyncio.to_thread(
                     self.store.replace_session_recovery, session_id, recovery, rebound
                 ):
-                    return
+                    return "rebind_raced"
                 recovery = rebound
             if recovery.phase == "dispatching":
                 if recovery.retry_at <= now_epoch():
                     await self._fail(
                         conv, recovery, "Continuation delivery could not be confirmed."
                     )
-                return
+                return "dispatching"
         online = bool(conv.runner_id and self.runners.runner_is_online(conv.runner_id))
         if recovery is not None and recovery.phase == "launching" and online:
             await self._continue(connection, conv, recovery)
-            return
-        if online or runner_seen_is_fresh(conv.runner_last_seen):
-            return
+            return "continued"
+        if online:
+            return "runner_online"
+        # A cut runner's stamp outlives it by up to the liveness TTL. Ask the host, which
+        # restarted with no memory of the runner, so a fresh stamp doesn't hold the resume.
+        status: str | None = None
+        if runner_seen_is_fresh(conv.runner_last_seen):
+            status = await self._cut_runner_status(connection, conv, recovery, live_runners)
+            if status not in {"dead", "unknown"}:
+                return "runner_fresh"
         if (
             recovery is not None
             and recovery.phase in {"pending", "launching", "submitted"}
@@ -640,9 +796,9 @@ class HostSessionRecoverer:
             await self._fail(
                 conv, recovery, "Automatic session recovery exhausted its retry budget."
             )
-            return
+            return "exhausted"
         if conv.runner_id in live_runners:
-            return
+            return "runner_live"
         if recovery is None or recovery.phase == "active":
             await asyncio.to_thread(self.record_interruption, conv)
             recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
@@ -651,24 +807,22 @@ class HostSessionRecoverer:
             or recovery.host_id != connection.host_id
             or recovery.runner_id != conv.runner_id
         ):
-            return
+            return "no_episode"
         if recovery.phase in {"active", "failed", "stopped"} or recovery.response_id is None:
-            return
+            return "no_turn"
         if conv.runner_id:
-            status = await _query_host_runner_status(connection, self.hosts, conv.runner_id)
+            if status is None:
+                status = await _query_host_runner_status(connection, self.hosts, conv.runner_id)
             if status not in {"dead", "unknown"}:
-                return
+                return "runner_alive"
         if recovery.phase == "submitted":
             await asyncio.to_thread(self.record_interruption, conv)
             recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
             if recovery is None or recovery.phase != "pending":
-                return
-        if deferred is not None and self._host_overloaded(connection):
-            deferred.append(session_id)
-            return
+                return "not_pending"
         now = now_epoch()
         if recovery.retry_at > now:
-            return
+            return "retry_later"
         if (
             recovery.attempts >= MAX_RECOVERY_ATTEMPTS
             or now - recovery.interrupted_at > RECOVERY_MAX_AGE_S
@@ -676,7 +830,14 @@ class HostSessionRecoverer:
             await self._fail(
                 conv, recovery, "Automatic session recovery exhausted its retry budget."
             )
-            return
+            return "exhausted"
+        if defer and self._host_overloaded(connection):
+            # A restart's first few resumes start anyway; the rest wait for headroom.
+            if recovery_pass is None or recovery_pass.unheld >= RECOVERY_UNHELD_LAUNCHES_PER_PASS:
+                if recovery_pass is not None:
+                    recovery_pass.deferred.append(session_id)
+                return "deferred"
+            recovery_pass.unheld += 1
         attempt = replace(
             recovery,
             phase="launching",
@@ -688,7 +849,7 @@ class HostSessionRecoverer:
         if not await asyncio.to_thread(
             self.store.replace_session_recovery, session_id, recovery, attempt
         ):
-            return
+            return "raced"
         try:
             async with asyncio.timeout(RECOVERY_ATTEMPT_S):
                 # Reuse admission and binding tokens; do not call ensure_runner_connected,
@@ -706,22 +867,22 @@ class HostSessionRecoverer:
                 )
                 current = await asyncio.to_thread(self.store.get_session_recovery, session_id)
                 if current is None or current.attempt_id != attempt.attempt_id:
-                    return
+                    return "superseded"
                 if current.phase != "launching":
-                    return
+                    return "superseded"
                 attempt = current
                 if launch.error or launch.error_code:
                     raise RuntimeError(launch.error or launch.error_code)
                 if launch.runner_id != attempt.launch_runner_id:
-                    return
+                    return "superseded"
                 while not self.runners.runner_is_online(launch.runner_id):
                     if self.hosts.get(connection.host_id) is not connection:
-                        return
+                        return "connection_gone"
                     if (
                         await asyncio.to_thread(self.store.get_session_recovery, session_id)
                         != attempt
                     ):
-                        return
+                        return "superseded"
                     await asyncio.sleep(0.25)
                 fresh = await asyncio.to_thread(self.store.get_conversation, session_id)
                 if (
@@ -731,11 +892,12 @@ class HostSessionRecoverer:
                     or not _restorable(fresh)
                     or fresh.pending_elicitation_count
                 ):
-                    return
+                    return "superseded"
                 await self._continue(connection, fresh, attempt)
+                return "launched"
         except (TimeoutError, RuntimeError, ConnectionError) as exc:
             if not await asyncio.to_thread(self.enabled, connection.host_id):
-                return
+                return "connection_gone"
             retry = replace(
                 attempt,
                 phase="pending",
@@ -746,6 +908,7 @@ class HostSessionRecoverer:
             )
             if attempt.attempts >= MAX_RECOVERY_ATTEMPTS:
                 await self._fail(conv, retry, f"Automatic session recovery stopped: {exc}")
+            return "launch_failed"
 
     async def _deliver_queued_input(
         self, conv: Conversation, queued: list[ConversationItem], live_runners: list[str]

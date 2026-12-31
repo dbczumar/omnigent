@@ -101,12 +101,13 @@ def recovery(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         )
     )
 
-    async def launch(*_args: Any, **_kwargs: Any) -> Any:
-        intent = store.get_session_recovery(conv.id)
+    async def launch(launched: Any, *_args: Any, **_kwargs: Any) -> Any:
+        session_id = launched.id
+        intent = store.get_session_recovery(session_id)
         launching = replace(intent, launch_runner_id="new")
-        store.replace_session_recovery(conv.id, intent, launching)
-        store.replace_runner_id(conv.id, "new")
-        store.replace_session_recovery(conv.id, launching, replace(launching, runner_id="new"))
+        store.replace_session_recovery(session_id, intent, launching)
+        store.replace_runner_id(session_id, "new")
+        store.replace_session_recovery(session_id, launching, replace(launching, runner_id="new"))
         online.add("new")
         return SimpleNamespace(runner_id="new", error=None, error_code=None)
 
@@ -361,7 +362,9 @@ def test_only_the_current_turns_open_question_is_asked_again(recovery: Any, case
         "other_owner",
     ],
 )
-async def test_ineligible_session_is_not_restarted(recovery: Any, reason: str) -> None:
+async def test_ineligible_session_is_not_restarted(
+    recovery: Any, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if reason == "idle":
         record_turn(recovery.store, recovery.conv.id, "old", "turn-1", finished=True)
         recovery.store.set_session_live_status(recovery.conv.id, "idle")
@@ -372,9 +375,14 @@ async def test_ineligible_session_is_not_restarted(recovery: Any, reason: str) -
     elif reason == "survived":
         recovery.online.add("old")
     elif reason == "other_replica":
+        # Another replica holds the runner's tunnel and its stamp; the host still parents it.
         from omnigent.db.utils import now_epoch
 
         recovery.store.touch_runner_liveness(["old"], now_epoch())
+        monkeypatch.setattr(
+            "omnigent.server.routes.sessions._query_host_runner_status",
+            AsyncMock(return_value="alive"),
+        )
     elif reason == "other_owner":
         recovery.store.get_session_owner = Mock(return_value="someone-else")
     await recovery.service.recover(recovery.connection, [])
@@ -1353,22 +1361,55 @@ def _overloaded(connection: Any, load1: float, *, at: float | None = None) -> No
     connection.host_load_at = time.time() if at is None else at
 
 
+def cut_session(recovery: Any) -> str:
+    """Another session on the fixture's host, cut by the same daemon as the fixture's."""
+    store = recovery.store
+    conv = store.create_conversation(
+        agent_id=recovery.conv.agent_id,
+        host_id=recovery.connection.host_id,
+        workspace="/workspace",
+        runner_id="old",
+    )
+    store.set_session_live_status(conv.id, "running")
+    record_turn(store, conv.id, "old", f"turn-{conv.id}", finished=False)
+    return conv.id
+
+
 @pytest.mark.asyncio
-async def test_a_resume_waits_while_its_host_is_overloaded(
+async def test_a_restart_starts_a_few_resumes_at_once_on_an_overloaded_host(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A restart's resumes would pile onto a saturated host, so each waits for headroom."""
+    """Resumes up to the per-pass budget launch while the host is over the line; the rest wait."""
+    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
+    for _ in range(budget):
+        cut_session(recovery)
     _overloaded(recovery.connection, 40.0)
+    launched_before_wait: list[int] = []
     pauses: list[float] = []
 
     async def pause(seconds: float) -> None:
         pauses.append(seconds)
-        assert recovery.launch.await_count == 0
+        launched_before_wait.append(recovery.launch.await_count)
         _overloaded(recovery.connection, 8.0)
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await recovery.service.recover(recovery.connection, [])
+    # The fixture's session and budget-many others: one more than the budget, so one waits.
+    assert launched_before_wait == [budget]
     assert pauses == [host_session_recovery.RECOVERY_LOAD_POLL_S]
+    assert recovery.launch.await_count == budget + 1
+
+
+@pytest.mark.asyncio
+async def test_a_single_resume_is_not_held_by_an_overloaded_host(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart's first resumes are within the budget, so one session never waits on load."""
+    _overloaded(recovery.connection, 40.0)
+    sleep = AsyncMock()
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
+    await recovery.service.recover(recovery.connection, [])
+    sleep.assert_not_awaited()
     recovery.launch.assert_awaited_once()
 
 
@@ -1376,6 +1417,9 @@ async def test_a_resume_waits_while_its_host_is_overloaded(
 async def test_a_host_that_stays_hot_only_delays_its_resumes(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
+    for _ in range(budget):
+        cut_session(recovery)
     _overloaded(recovery.connection, 40.0)
     pauses: list[float] = []
 
@@ -1385,7 +1429,7 @@ async def test_a_host_that_stays_hot_only_delays_its_resumes(
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await recovery.service.recover(recovery.connection, [])
     assert sum(pauses) == host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
-    recovery.launch.assert_awaited_once()
+    assert recovery.launch.await_count == budget + 1
 
 
 @pytest.mark.asyncio
@@ -1406,17 +1450,24 @@ async def test_the_load_wait_is_capped_and_spent_budget_never_waits_again(
 async def test_a_deferred_resume_rereads_the_session_after_the_wait(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Input sent while a resume waits on load wins: the resume starts over from fresh reads."""
+    """Input sent while resumes wait on load wins: the held ones start over from fresh reads."""
+    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
+    cut_ids = [recovery.conv.id, *(cut_session(recovery) for _ in range(budget))]
     _overloaded(recovery.connection, 40.0)
 
+    def launched_ids() -> set[str]:
+        return {call.args[0].id for call in recovery.launch.await_args_list}
+
     async def pause(_seconds: float) -> None:
-        user_input(recovery.store, recovery.conv.id)
+        for session_id in cut_ids:
+            if session_id not in launched_ids():
+                user_input(recovery.store, session_id)
         _overloaded(recovery.connection, 8.0)
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await recovery.service.recover(recovery.connection, [])
-    recovery.launch.assert_not_awaited()
-    recovery.initializer.initialize.assert_not_awaited()
+    assert recovery.launch.await_count == budget
+    assert len(launched_ids()) == budget
 
 
 @pytest.mark.asyncio
@@ -1439,6 +1490,8 @@ async def test_a_resume_does_not_wait_without_a_fresh_overload(
 async def test_a_replaced_connection_ends_the_load_wait(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for _ in range(host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS):
+        cut_session(recovery)
     _overloaded(recovery.connection, 40.0)
     service = recovery.service
 
@@ -1447,4 +1500,131 @@ async def test_a_replaced_connection_ends_the_load_wait(
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await service.recover(recovery.connection, [])
+    # The budget's resumes start before the wait; the held one never starts once replaced.
+    assert recovery.launch.await_count == host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host_answer", ["dead", "unknown"])
+async def test_a_fresh_stamp_does_not_hold_a_resume_once_the_host_lost_the_runner(
+    recovery: Any, host_answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restarted daemon no longer has the cut runner, so its stamp must not hold the resume."""
+    import time
+
+    recovery.store.touch_runner_liveness(["old"], int(time.time()))
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value=host_answer),
+    )
+    await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_awaited_once()
+    recovery.initializer.initialize.assert_awaited_once()
+    state = recovery.store.get_session_recovery(recovery.conv.id)
+    # The interruption is the runner's last sign of life, not the moment the resume ran.
+    assert (
+        state.interrupted_at == recovery.store.get_conversation(recovery.conv.id).runner_last_seen
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host_answer", ["alive", "sign_in_pending", None])
+async def test_a_fresh_stamp_holds_a_resume_while_the_host_still_has_the_runner(
+    recovery: Any, host_answer: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the host's word that the runner is gone, a fresh stamp keeps its hold."""
+    import time
+
+    recovery.store.touch_runner_liveness(["old"], int(time.time()))
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value=host_answer),
+    )
+    await recovery.service.recover(recovery.connection, [])
     recovery.launch.assert_not_awaited()
+    recovery.initializer.initialize.assert_not_awaited()
+    assert recovery.store.get_session_recovery(recovery.conv.id).phase == "active"
+
+
+def test_orphan_settle_never_fails_a_turn_the_recovery_owns(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale stamp settles the running row to idle, never to failed, while recovery owns it."""
+    import time
+
+    from omnigent.server.routes._sessions import helpers
+    from omnigent.stores.conversation_store import RUNNER_LIVENESS_TTL_S
+
+    publish = Mock()
+    monkeypatch.setattr(helpers, "_publish_status", publish)
+    settled = helpers.reconcile_orphaned_running_status(
+        recovery.conv.id,
+        recovery.store,
+        int(time.time()) - RUNNER_LIVENESS_TTL_S,
+        host_session_recoverer=recovery.service,
+    )
+    assert settled is True
+    assert recovery.store.get_session_recovery(recovery.conv.id).phase == "pending"
+    assert all(call.args[1] != "failed" for call in publish.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_resumes_its_open_episodes_before_walking_older_sessions(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older = [
+        recovery.store.create_conversation(
+            agent_id=recovery.conv.agent_id,
+            host_id=recovery.connection.host_id,
+            workspace="/workspace",
+        ).id
+        for _ in range(40)
+    ]
+    cut = cut_session(recovery)
+    visits: list[str] = []
+    original = recovery.service._recover_session
+
+    async def spy(connection: Any, session_id: str, live_runners: list[str], **kwargs: Any) -> str:
+        visits.append(session_id)
+        return await original(connection, session_id, live_runners, **kwargs)
+
+    monkeypatch.setattr(recovery.service, "_recover_session", spy)
+    await recovery.service.recover(recovery.connection, [])
+    assert set(visits[:2]) == {recovery.conv.id, cut}
+    # The walk then covers everything else once; the open episodes are not visited again.
+    assert len(visits) == len(set(visits)) == len(older) + 2
+
+
+@pytest.mark.asyncio
+async def test_each_pass_logs_one_summary_line(
+    recovery: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="omnigent.server.host_session_recovery"):
+        await recovery.service.recover(recovery.connection, [])
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "omnigent.server.host_session_recovery"
+        and "Host session recovery pass" in record.getMessage()
+    ]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert f"host={recovery.connection.host_id}" in line
+    assert "candidates=1" in line
+    assert "launched=1" in line
+    assert "candidate_outcomes={'launched': 1}" in line
+
+
+def test_the_base_store_lists_open_episodes_from_the_host_listing() -> None:
+    """A store without its own open-episode index still gives the full host listing."""
+    from unittest.mock import Mock as _Mock
+
+    from omnigent.stores.conversation_store import ConversationStore
+
+    fake = SimpleNamespace(list_host_conversation_ids=_Mock(return_value=["conv_a"]))
+    assert ConversationStore.list_host_open_recovery_ids(fake, "h", after="conv_0", limit=5) == [
+        "conv_a"
+    ]
+    fake.list_host_conversation_ids.assert_called_once_with("h", after="conv_0", limit=5)

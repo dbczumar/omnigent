@@ -1665,3 +1665,39 @@ def test_project_text_refresh_page_bounds_rows_examined_when_matches_are_sparse(
     assert found == matches
     assert max(examined_per_page) <= 20
     assert sum(examined_per_page) == 63
+
+
+@pytest.mark.parametrize("single_database", [False, True])
+def test_open_recovery_episodes_are_listed_per_host_in_pages(
+    store: SqlAlchemyConversationStore, omnigent_db: Path, single_database: bool
+) -> None:
+    """Recovery phases live in the conversations database; the host lives in the metadata."""
+    from omnigent.session_recovery import SessionRecovery
+
+    if single_database:
+        store = SqlAlchemyConversationStore(f"sqlite:///{omnigent_db}")
+    host, other = "c" * 32, "d" * 32
+    open_ids = []
+    for phase in ("active", "pending", "launching", "submitted", "dispatching"):
+        conv = store.create_conversation(host_id=host, runner_id="runner", workspace="/w")
+        episode = SessionRecovery(host, "runner", 100, phase=phase, response_id="turn-1")
+        assert store.replace_session_recovery(conv.id, None, episode)
+        open_ids.append(conv.id)
+    for host_id, phase in ((host, "stopped"), (other, "pending")):
+        conv = store.create_conversation(host_id=host_id, runner_id="runner", workspace="/w")
+        episode = SessionRecovery(host_id, "runner", 100, phase=phase, response_id="turn-1")
+        assert store.replace_session_recovery(conv.id, None, episode)
+    store.create_conversation(host_id=host, runner_id="runner", workspace="/w")
+    expected = sorted(open_ids)
+
+    assert store.list_host_open_recovery_ids(host, limit=1000) == expected
+    paged: list[str] = []
+    after = None
+    while True:
+        page = store.list_host_open_recovery_ids(host, after=after, limit=2)
+        paged.extend(page)
+        if len(page) < 2:
+            break
+        after = page[-1]
+    assert paged == expected
+    assert store.list_host_open_recovery_ids("e" * 32) == []
