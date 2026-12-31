@@ -872,10 +872,10 @@ _SOURCES_SCHEMA = {
     "name": SOURCES_TOOL_NAME,
     "description": (
         "Check the owner's work sources: open pull requests waiting on their review, "
-        "chat messages that ask something of them, and meetings that need prep. Returns "
+        "chat messages and mail that ask something of them, and meetings that need prep. Returns "
         "each source with `connected`, `via` (how it's read), `how_to_connect` for one "
         "that isn't, GitHub's waiting pull requests as `items`, and `summary`, one line "
-        "naming what's connected. Read chat and calendar through the MCP tools `via` "
+        "naming what's connected. Read chat, calendar and mail through the MCP tools `via` "
         "names. Call it first when the owner asks to be caught up or what's on their "
         "plate. A board read whose result has `owner_sources` already ran this check for "
         "the turn: use that, and call this once only when it's marked unavailable. Name "
