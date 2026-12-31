@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from omnigent.host import git_clone
 from omnigent.host.frames import HostCloneRepositoryFrame
 from omnigent.host.git_clone import clone_repository
 from omnigent.host.git_worktree import create_worktree
@@ -284,25 +285,86 @@ def test_refresh_fetches_the_clone_without_touching_its_files(
     assert (destination / "README").read_text() == "initial checkout\n"
 
 
-def test_refresh_refuses_a_folder_that_isnt_a_clone_of_that_repo(
-    local_repository: Path, tmp_path: Path
-) -> None:
-    """A refresh never fetches another repo's remote, nor a folder that isn't a clone."""
+def test_refresh_refuses_a_clone_of_another_repo(local_repository: Path, tmp_path: Path) -> None:
+    """A refresh never fetches another repo's remote."""
     destination = tmp_path / "checkout"
     clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
     other = "https://git.example.com/team/other.git"
 
-    assert (
-        clone_repository(
-            HostCloneRepositoryFrame("r", other, str(destination), refresh=True)
-        ).error_code
-        == "invalid_input"
+    refused = clone_repository(
+        HostCloneRepositoryFrame("r", other, str(destination), refresh=True)
     )
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    assert (
-        clone_repository(
-            HostCloneRepositoryFrame("r", REPOSITORY_URL, str(plain), refresh=True)
-        ).error_code
-        == "invalid_input"
+
+    assert refused.error_code == "invalid_input"
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_refresh_clones_a_missing_clone_and_replaces_a_folder_that_isnt_one(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A refresh with no clone in place clones one; a half-made folder there is cleared."""
+    missing = tmp_path / "missing"
+    made = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(missing), refresh=True)
     )
+    assert made.status == "ok", made.error
+    assert (missing / "README").read_text() == "initial checkout\n"
+
+    # As a stopped clone leaves it: a .git with no commit checked out.
+    half = tmp_path / "half"
+    half.mkdir()
+    subprocess.run(["git", "init", "-q", str(half)], check=True)
+    (half / "leftover").write_text("partial\n")
+
+    remade = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(half), refresh=True)
+    )
+
+    assert remade.status == "ok", remade.error
+    assert (half / "README").read_text() == "initial checkout\n"
+    assert not (half / "leftover").exists()
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
+
+
+def test_a_stopped_refresh_clone_leaves_nothing_that_passes_for_the_clone(
+    local_repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clone that runs out of time is removed, so the next refresh clones afresh."""
+    real_run_git = git_clone._run_git
+
+    def stopped(command: list[str], what: str) -> int | None:
+        # Git got as far as making the folder, then was stopped.
+        Path(command[-1]).mkdir()
+        (Path(command[-1]) / ".git").mkdir()
+        return None
+
+    destination = tmp_path / "checkout"
+    monkeypatch.setattr(git_clone, "_run_git", stopped)
+    timed_out = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+    assert timed_out.error_code == "clone_timeout"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["source"]
+
+    monkeypatch.setattr(git_clone, "_run_git", real_run_git)
+    made = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+    assert made.status == "ok", made.error
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_a_refresh_that_cant_fetch_keeps_the_clone_and_says_so(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A failed fetch is told apart from a failed clone: the clone there is still whole."""
+    destination = tmp_path / "checkout"
+    clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    local_repository.rename(tmp_path / "moved")
+
+    stale = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+
+    assert stale.error_code == "fetch_failed"
+    assert (destination / "README").read_text() == "initial checkout\n"

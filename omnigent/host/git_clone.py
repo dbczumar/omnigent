@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import shutil
 import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -126,22 +128,81 @@ def _refresh(
     destination: Path,
     failed: Callable[[str, str], HostCloneRepositoryResultFrame],
 ) -> HostCloneRepositoryResultFrame:
-    """Fetch the clone of ``frame.url`` at *destination* from its ``origin``.
+    """Keep *destination* a current clone of ``frame.url``.
 
-    Only a clone whose ``origin`` is that URL is fetched, so a refresh never reaches
-    another repo's remote. Its files and branches are left as they are.
+    A clone there whose ``origin`` is that URL is fetched, its files and branches left as
+    they are; one of another repo is refused, so a refresh never reaches its remote. A
+    folder there that isn't a whole checkout, such as one a stopped clone left, is
+    cleared. With none, the repo is cloned beside it and moved into place only once the
+    clone is done, so a stopped clone never leaves a folder that reads as the clone.
     """
-    if not (destination / ".git").is_dir() or destination.is_symlink():
+    if destination.is_symlink():
         return failed("invalid_input", f"{destination} isn't a clone to refresh")
-    origin = subprocess.run(
-        ["git", "-C", str(destination), "config", "--get", "remote.origin.url"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if origin.returncode != 0 or origin.stdout.strip() != frame.url:
-        return failed("invalid_input", f"{destination} isn't a clone of that repository")
+    if destination.exists():
+        if not _is_checkout(destination):
+            _logger.info("Clearing %s, which isn't a whole clone", destination)
+            if not _clear(destination):
+                return failed("clone_failed", f"Couldn't clear {destination} to clone again")
+        elif _origin(destination) != frame.url:
+            return failed("invalid_input", f"{destination} isn't a clone of that repository")
+        else:
+            return _fetch(frame, destination, failed)
+    return _clone_into_place(frame, destination, failed)
+
+
+def _git_output(destination: Path, *args: str) -> str | None:
+    """Git's output for *args* in *destination*, or ``None`` when it fails."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", str(destination), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def _is_checkout(destination: Path) -> bool:
+    """Whether *destination* is the top of a git checkout with a commit checked out."""
+    git_dir = destination / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        return False
+    top = _git_output(destination, "rev-parse", "--show-toplevel")
+    head = _git_output(destination, "rev-parse", "--verify", "--quiet", "HEAD")
+    return top is not None and Path(top).resolve() == destination.resolve() and bool(head)
+
+
+def _origin(destination: Path) -> str | None:
+    return _git_output(destination, "config", "--get", "remote.origin.url")
+
+
+def _sibling(destination: Path, kind: str) -> Path:
+    return destination.with_name(f".{destination.name}.{kind}-{uuid.uuid4().hex[:12]}")
+
+
+def _clear(destination: Path) -> bool:
+    """Move *destination* aside, then delete it; whether it's gone from its place."""
+    aside = _sibling(destination, "stale")
+    try:
+        destination.rename(aside)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        _logger.warning("Couldn't move %s aside", destination, exc_info=True)
+        return False
+    shutil.rmtree(aside, ignore_errors=True)
+    return True
+
+
+def _fetch(
+    frame: HostCloneRepositoryFrame,
+    destination: Path,
+    failed: Callable[[str, str], HostCloneRepositoryResultFrame],
+) -> HostCloneRepositoryResultFrame:
     returncode = _run_git(
         ["git", "-C", str(destination), "fetch", "--prune", "--quiet", "origin"],
         f"fetch in {destination}",
@@ -151,5 +212,47 @@ def _refresh(
             request_id=frame.request_id, status="ok", path=str(destination)
         )
     if returncode is None:
-        return failed("clone_timeout", "The fetch took too long and was stopped")
-    return failed("clone_failed", "Git could not fetch the repository")
+        return failed("fetch_timeout", "The fetch took too long and was stopped")
+    return failed("fetch_failed", "Git could not fetch the repository")
+
+
+def _clone_into_place(
+    frame: HostCloneRepositoryFrame,
+    destination: Path,
+    failed: Callable[[str, str], HostCloneRepositoryResultFrame],
+) -> HostCloneRepositoryResultFrame:
+    """Clone ``frame.url`` beside *destination*, then move the finished clone there."""
+    if not destination.parent.is_dir():
+        return failed(
+            "invalid_input", f"The parent folder of {destination} doesn't exist or isn't writable"
+        )
+    staging = _sibling(destination, "partial")
+    command = [
+        "git",
+        "clone",
+        *GitCloneOptions(single_branch=False).clone_args(frame.branch),
+        "--",
+        frame.url,
+        str(staging),
+    ]
+    returncode = _run_git(command, f"clone beside {destination}")
+    if returncode != 0:
+        # The staging folder is this clone's own, so it goes whatever it holds.
+        shutil.rmtree(staging, ignore_errors=True)
+        if returncode is None:
+            return failed("clone_timeout", "The clone took too long and was stopped")
+        return failed(
+            "clone_failed",
+            "Git could not clone the repository. Check the URL and this host's Git access",
+        )
+    try:
+        staging.rename(destination)
+    except OSError:
+        # Another clone got there first; use it if it's whole.
+        shutil.rmtree(staging, ignore_errors=True)
+        if not (_is_checkout(destination) and _origin(destination) == frame.url):
+            return failed("clone_destination_conflict", f"{destination} already exists")
+    _logger.info("Cloned a repository into %s", destination)
+    return HostCloneRepositoryResultFrame(
+        request_id=frame.request_id, status="ok", path=str(destination)
+    )

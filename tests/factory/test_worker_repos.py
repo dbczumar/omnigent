@@ -82,7 +82,38 @@ def test_a_repository_label_the_host_mustnt_clone_says_why() -> None:
     repo, why = task_repository(ticket, [])  # type: ignore[arg-type]
 
     assert repo is None
-    assert why == "its repository label: it isn't an https:// or git@ link"
+    assert why == (
+        "its repository label: it isn't an https://host/owner/repo or git@host:owner/repo link"
+    )
+
+
+def test_an_ssh_scheme_link_is_refused_naming_the_forms_that_work() -> None:
+    reason = unsafe_url_reason("ssh://git@github.com/team/app.git")
+
+    assert reason is not None
+    assert "https://host/owner/repo" in reason and "git@host:owner/repo" in reason
+
+
+def test_a_reply_to_the_ask_names_the_repo_over_a_label_that_wont_do() -> None:
+    ticket = _Ticket(labels=[{"key": "repository", "value": "github.com/team/app"}])
+    comments = [_reply("Use https://github.com/team/app", 5)]
+
+    repo, why = task_repository(ticket, comments, asked_at=3)  # type: ignore[arg-type]
+
+    assert why is None and repo is not None
+    assert repo.url == "https://github.com/team/app"
+
+
+def test_a_description_link_names_the_repo_over_a_label_that_wont_do() -> None:
+    ticket = _Ticket(
+        labels=[{"key": "repository", "value": "github.com/team/app"}],
+        description="Work in https://github.com/team/app.git please.",
+    )
+
+    repo, why = task_repository(ticket, [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None
+    assert repo.url == "https://github.com/team/app.git"
 
 
 def test_a_reply_with_a_github_page_link_names_the_repo() -> None:
@@ -117,3 +148,37 @@ def test_an_agents_default_repo_the_host_mustnt_clone_is_ignored() -> None:
     assert agent_repository(unsafe) is None  # type: ignore[arg-type]
     repo = agent_repository(safe)  # type: ignore[arg-type]
     assert repo is not None and repo.url == "https://github.com/team/app.git"
+
+
+async def test_a_named_repo_on_a_host_that_isnt_connected_refuses_the_start() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.factory.identity_sessions import (
+        NoWorktreeForWorker,
+        TicketWorker,
+        _ticket_repository_folder,
+    )
+    from omnigent.onboarding.sandboxes.types import RepoWorkspace
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(host_registry=SimpleNamespace(get={}.get)))
+    )
+    worker = TicketWorker(
+        "t1",
+        "Add notes",
+        branch_name="omni/add-notes",
+        repository=RepoWorkspace(url="https://github.com/team/app", branch=None, repo_name="app"),
+        needs_repository=True,
+    )
+
+    with pytest.raises(NoWorktreeForWorker) as refused:
+        await _ticket_repository_folder(
+            request,  # type: ignore[arg-type]
+            None,  # type: ignore[arg-type]
+            _Project(config={}),  # type: ignore[arg-type]
+            {"host_id": "h1"},
+            worker,
+        )
+
+    assert refused.value.host_unreachable
+    assert "isn't connected" in refused.value.cause

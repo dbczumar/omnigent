@@ -1083,9 +1083,10 @@ class HostCloneRepositoryFrame:
     :param path: Absolute or tilde-prefixed destination, e.g.
         ``"~/code/app"``. Its parent must already exist.
     :param branch: Branch to check out, or ``None`` for the remote default.
-    :param refresh: Fetch the clone of ``url`` already at ``path`` instead, without
-        touching its files. Hosts without ``CAP_REFRESH_CLONE`` ignore it and refuse the
-        existing path.
+    :param refresh: Keep ``path`` a current clone of ``url`` instead: fetch the clone
+        already there without touching its files, or clone into a folder beside it and
+        move that into place, replacing a folder there that isn't a git checkout. Only
+        sent to hosts with ``CAP_REFRESH_CLONE``.
     """
 
     request_id: str
@@ -1105,7 +1106,8 @@ class HostCloneRepositoryResultFrame:
     :param error: Human-readable failure message, ``None`` on success.
     :param error_code: Stable failure class: ``"invalid_input"``,
         ``"clone_destination_conflict"``, ``"clone_timeout"``, or
-        ``"clone_failed"`` for any other git failure.
+        ``"clone_failed"`` for any other git failure; for a refresh whose clone is in
+        place but couldn't be fetched, ``"fetch_failed"`` or ``"fetch_timeout"``.
     """
 
     request_id: str

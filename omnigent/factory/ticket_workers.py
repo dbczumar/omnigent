@@ -50,6 +50,7 @@ from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.factory.worker_repos import (
     agent_repository,
     ask_for_repository,
+    clear_repository_ask,
     replied_since,
     repository_asked_at,
     task_repository,
@@ -1678,8 +1679,9 @@ class TicketWorkers:
         if not review and not office and _runs_on_owned_hosts(project):
             comments, asked_at = await asyncio.to_thread(self._repo_activity, project, ticket)
             repository, unusable = task_repository(ticket, comments, asked_at)
-            if repository is None and unusable is None:
-                repository = agent_repository(project)
+            if repository is None and (repository := agent_repository(project)) is not None:
+                # The agent's default stands in for a repo label that won't do.
+                unusable = None
             # A new worker waits for a repo rather than start where it can't commit; a
             # moved one keeps how it moves.
             ask = placement_override is None
@@ -1716,6 +1718,10 @@ class TicketWorkers:
             if not ask:
                 raise
             _logger.info("T-%s's worker waits for a repo: %s", ticket.number, exc.cause)
+            if exc.host_unreachable:
+                # A host that isn't connected is no reason to ask for another repo; the
+                # start is tried again once it's back.
+                return None
             if replied_since(comments, asked_at):
                 await asyncio.to_thread(
                     ask_for_repository,
@@ -1727,6 +1733,9 @@ class TicketWorkers:
                 )
             return None
         session_id = started["session_id"]
+        if ask and asked_at is not None:
+            # Started from a reply: the question is answered, whoever answered it.
+            await asyncio.to_thread(clear_repository_ask, self._factory, project, ticket.id)
         if placement_override is None and placement is not None:
             await self._note_placement(session_id, placement[0])
         # Before the link, which is what lets the ticket's activity, such as the review

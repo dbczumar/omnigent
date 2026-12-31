@@ -21,6 +21,7 @@ import pytest
 
 from omnigent.factory import tickets
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.factory.ticket_store import EventActor
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
 from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, stale_clone_note
 from omnigent.host.frames import (
@@ -267,6 +268,7 @@ async def _workers_for(
     reply: str | None = None,
     retries: int = 0,
     between: Callable[[Path], None] | None = None,
+    reply_from: str | None = None,
 ) -> dict[str, Any]:
     """Tickets assigned to one role on an agent's board whose folder isn't a git repo.
 
@@ -275,7 +277,8 @@ async def _workers_for(
     answers each ticket's ask once its workers have had their start, through the comment
     route the app's Reply uses; *retries* starts each again before that. With *between*,
     the first ticket's worker starts before the rest are filed, and *between* gets the
-    remote repo in the meantime.
+    remote repo in the meantime. With *reply_from*, that person replies instead, as a
+    comment that answers no question.
     """
     remote = _repo(tmp_path / "remote")
     (tmp_path / "home").mkdir()
@@ -327,7 +330,19 @@ async def _workers_for(
                 )
                 for ticket in filed
             }
-            if reply is not None:
+            if reply is not None and reply_from is not None:
+                # A person who isn't asked: their comment answers no question.
+                for ticket in filed:
+                    factory.tickets.append_event(
+                        project_id,
+                        ticket["id"],
+                        kind="comment",
+                        payload={"text": reply},
+                        actor=EventActor(user_id=reply_from),
+                    )
+                    await workers.reconcile(project_id, ticket["id"])
+                await _settled(workers)
+            elif reply is not None:
                 for ticket in filed:
                     response = await client.post(
                         f"/v1/projects/{project_id}/tickets/{ticket['id']}/comments",
@@ -595,6 +610,69 @@ async def test_a_task_naming_a_repo_the_host_mustnt_clone_asks_instead(
         if event.kind == "ask" and event.payload.get("question", "").startswith(NO_REPOSITORY_ASK)
     ]
     assert "repository label" in ask.payload["question"]
+
+
+async def test_a_reply_starts_the_worker_over_a_repository_label_that_wont_do(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        reply=f"Use {_APP_URL}",
+        retries=1,
+    )
+
+    _check_worktrees_of_one_clone(run)
+    ticket_id = run["filed"][0]["id"]
+    events = run["factory"].tickets.list_events(run["project_id"], ticket_id).items
+    # Asked once, saying why the label won't do; the reply then wins over the label.
+    [ask] = _repo_asks(events)
+    assert "repository label" in ask.payload["question"]
+    labels = run["factory"].tickets.get_ticket(run["project_id"], ticket_id).labels
+    assert not any(label["key"] == "needs-human" for label in labels), labels
+
+
+async def test_an_agents_default_repo_stands_in_for_a_repository_label_that_wont_do(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        board_repository={"url": _APP_URL},
+    )
+
+    _check_worktrees_of_one_clone(run)
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert _repo_asks(events) == []
+
+
+async def test_a_link_from_someone_not_asked_starts_the_worker_and_closes_the_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        reply=f"Try {_APP_URL}",
+        reply_from="bob@example.com",
+    )
+
+    _check_worktrees_of_one_clone(run)
+    labels = run["factory"].tickets.get_ticket(run["project_id"], run["filed"][0]["id"]).labels
+    assert not any(label["key"] == "needs-human" for label in labels), labels
 
 
 async def test_a_host_slow_to_answer_the_check_still_gives_each_worker_its_own_worktree(

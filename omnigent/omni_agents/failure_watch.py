@@ -1834,12 +1834,8 @@ class FailureWatch:
             # A hand-off taken over is new to its workers from then, not from when it was filed.
             since = max(since, int(taken_over_at))
         waited = self._clock() - since
-        # Not started because the person said not to start it yet, or hasn't named its repo.
-        if (
-            waited < OWN_WORK_RETRY_SECONDS
-            or held_for_go(ticket.labels)
-            or waits_for_repository(ticket.labels)
-        ):
+        # Not started because the person said not to start it yet.
+        if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
             return
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
@@ -1884,6 +1880,9 @@ class FailureWatch:
                 if closed is not None and await asyncio.to_thread(
                     worker_started, self._conversations, closed
                 ):
+                    return
+                if closed is None and waits_for_repository(ticket.labels):
+                    # No worker yet because it waits on the person to name its repo.
                     return
                 started = False
             else:
@@ -2027,7 +2026,8 @@ class FailureWatch:
             ours = stuck is not None and is_role_unstarted_reason(stuck)
         if (
             held_for_go(ticket.labels)
-            or waits_for_repository(ticket.labels)
+            # Only until a worker starts: one that has is watched as any other.
+            or (waits_for_repository(ticket.labels) and not on)
             or (
                 not on
                 and await asyncio.to_thread(
@@ -2073,7 +2073,6 @@ class FailureWatch:
                     locked.stage_id == ticket.stage_id
                     and assignee_role(locked.labels) == role
                     and not held_for_go(locked.labels)
-                    and not waits_for_repository(locked.labels)
                     and not _own_work(locked)
                 ),
                 started_text="Work on it has started.",

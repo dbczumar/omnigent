@@ -222,11 +222,13 @@ class TicketWorker:
 class NoWorktreeForWorker(OmnigentError):
     """A worker that must have a git worktree of its own can't get one where it would start."""
 
-    def __init__(self, cause: str) -> None:
+    def __init__(self, cause: str, *, host_unreachable: bool = False) -> None:
         super().__init__(f"No git worktree can be made for this worker: {cause}")
         #: Why, in plain words, e.g. ``"its folder /home/a/notes on host b can't be branched
         #: from: not a git repository: /home/a/notes"``.
         self.cause = cause
+        #: The host to make it on isn't connected, which no other repo would change.
+        self.host_unreachable = host_unreachable
 
 
 #: Why a worker with no host or folder to start in has no worktree.
@@ -290,9 +292,12 @@ async def _ticket_repository_folder(
     ticket: TicketWorker,
 ) -> tuple[str | None, str | None]:
     """The host clone of *ticket*'s repo that its worktree is made from, else why there's
-    none. Neither when it names no repo, or its host isn't connected here to clone on.
+    none. Neither when it names no repo.
 
     A clone that couldn't be fetched is still used, and the task says it may be stale.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to clone on, rather
+        than start the worker in the agent's own folder.
     """
     from omnigent.factory.worker_repos import cached_clone, note_on_task, stale_clone_note
 
@@ -303,7 +308,10 @@ async def _ticket_repository_folder(
     registry = getattr(request.app.state, "host_registry", None)
     conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
     if conn is None:
-        return None, None
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(
+            f"{where} isn't connected to clone {repo.url} on", host_unreachable=True
+        )
     try:
         folder, current = await cached_clone(host_registry=registry, host_conn=conn, repo=repo)
     except ValueError as exc:
