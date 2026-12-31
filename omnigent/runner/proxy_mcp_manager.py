@@ -67,11 +67,11 @@ _logger = logging.getLogger(__name__)
 
 _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
-# Covers a just-reconnected tunnel whose catch-up hasn't announced the new server yet.
-_LIVE_TUNNEL_REATTACH_WAIT_S = 10.0
-# Total hold for a call the server reports detached: the server's own wait for a
-# reconnecting tunnel, so a tunnel that won't return doesn't stall the agent's turn.
-_DETACHED_REATTACH_BUDGET_S = 30.0
+# Total hold for a call the server reports detached, so a tunnel that won't return
+# doesn't stall the agent's turn. It covers an app rollout: the new process serves
+# calls while the old one keeps every tunnel until it recycles them, which has
+# taken over 30 s.
+_DETACHED_REATTACH_BUDGET_S = 75.0
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -798,14 +798,12 @@ class ProxyMcpManager:
                         detached_deadline = monotonic() + _DETACHED_REATTACH_BUDGET_S
                     # The server can't reach this runner's tunnel. If it stayed
                     # half-open, drop it now rather than after the silence timeout.
-                    reconnecting = await recover_stale_runner_tunnel(
+                    # A live one still waits the full budget: mid-rollout it sits on
+                    # the old process until the recycle moves it.
+                    await recover_stale_runner_tunnel(
                         quiet_since=started, server_has_no_tunnel=not_started
                     )
                     wait_s = detached_deadline - monotonic()
-                    if not reconnecting and not_started:
-                        # The tunnel looks healthy, so only a reconnect already under
-                        # way can help; don't hold the call for the full budget.
-                        wait_s = min(wait_s, _LIVE_TUNNEL_REATTACH_WAIT_S)
                     if wait_s <= 0:
                         return give_up
                     try:

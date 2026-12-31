@@ -1116,6 +1116,59 @@ async def test_call_tool_detached_without_reattach_says_only_what_the_server_vou
     assert len(transport.calls) == 1
 
 
+@pytest.mark.asyncio
+async def test_call_tool_waits_out_a_rollout_while_its_tunnel_is_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live tunnel the server can't see is mid-rollout: the call waits for the recycle.
+
+    During an app rollout the new process takes the call while the old one still holds
+    the tunnel, so the runner's tunnel answers pings until the old process recycles it,
+    which took about 35 s on the deployed app.
+    """
+    from omnigent.runner.transports.ws_tunnel import serve as serve_module
+
+    async def _live_tunnel(_quiet_since: float, _server_has_no_tunnel: bool) -> bool:
+        return True
+
+    reattach_timeouts: list[float] = []
+
+    async def _recycled_after(after_generation: int, *, timeout_seconds: float) -> int:
+        reattach_timeouts.append(timeout_seconds)
+        return pending_approvals.notify_server_reconnect()
+
+    class _NoTunnelUntilRecycle(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.bodies: list[dict[str, Any]] = []
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            self.bodies.append(body)
+            if len(self.bodies) == 1:
+                return _detached(body["id"], not_started=True)
+            return _json_resp({"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}})
+
+    monkeypatch.setattr(pending_approvals, "wait_for_server_reconnect", _recycled_after)
+    transport = _NoTunnelUntilRecycle()
+    pending_approvals.reset_for_tests()
+    serve_module._live_tunnel_probes.add(_live_tunnel)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://ap-server") as client:
+            manager = ProxyMcpManager(
+                session_id="conv_test", ap_client=client, execution_registry=McpExecutionRegistry()
+            )
+            result = await manager.call_tool(None, "sys_scheduled_task_run", {"id": "x"})
+    finally:
+        serve_module._live_tunnel_probes.discard(_live_tunnel)
+        pending_approvals.reset_for_tests()
+
+    assert "error" not in json.loads(result)
+    [timeout_s] = reattach_timeouts
+    assert timeout_s > 35
+    first, resent = transport.bodies
+    assert resent["params"][MCP_OPERATION_ID_PARAM] == first["params"][MCP_OPERATION_ID_PARAM]
+
+
 def test_not_run_error_pairs_with_the_quiet_retry_guidance() -> None:
     """The not-run wording is what the guidance retries; the unknown one never asks for it."""
     assert "nothing ran" in MCP_CALL_NOT_RUN_MESSAGE
