@@ -1219,7 +1219,12 @@ async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isn
         conversations = SqlAlchemyConversationStore(db_uri)
         tickets = SqlAlchemyProjectTicketStore(db_uri)
 
-        def handed(title: str, stuck: str | None = None, stage_id: str | None = None) -> Any:
+        def handed(
+            title: str,
+            stuck: str | None = None,
+            stage_id: str | None = None,
+            linked_to: str | None = None,
+        ) -> Any:
             thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
             ticket = tickets.create_ticket(
                 project_id,
@@ -1235,6 +1240,7 @@ async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isn
                     {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
                     {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
                     *([{"key": STUCK_LABEL, "value": stuck}] if stuck else []),
+                    *([{"key": HAND_OFF_TASK_LABEL, "value": linked_to}] if linked_to else []),
                 ],
             )
             _say(
@@ -1279,6 +1285,15 @@ async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isn
             (
                 handed(
                     "Closed", stuck="Builder hasn't started it after 5 min", stage_id=end_stage
+                ),
+                headers,
+            ),
+            # Linked to Builder's own ticket since it was flagged, so Builder has started it.
+            (
+                handed(
+                    "Linked since",
+                    stuck="Builder hasn't started it after 5 min",
+                    linked_to=f"{project_id}:{'0' * 32}",
                 ),
                 headers,
             ),

@@ -1301,7 +1301,7 @@ class OmniTaskTools:
         del actor, request
         from omnigent.factory.stages import project_stages
         from omnigent.factory.sub_tasks import STUCK_LABEL
-        from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
+        from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL, link_of
         from omnigent.planes.project_records import EventActor, TicketChange
 
         refused = _error(
@@ -1319,6 +1319,9 @@ class OmniTaskTools:
             agent, thread = values.get(VIA_LABEL_KEY), values.get(HAND_OFF_THREAD_LABEL)
             stuck = values.get(STUCK_LABEL) or ""
             if not agent or not thread or values.get(HAND_OFF_CHAT_LABEL) != conversation.id:
+                return None
+            if link_of(ticket) is not None:
+                # Linked to the agent's own ticket, so it has started since the flag.
                 return None
             if stuck.startswith(hand_off_failure_reason(agent, "").rsplit(":", 1)[0]):
                 return agent, thread, "failed"

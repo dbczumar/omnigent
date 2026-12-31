@@ -1288,7 +1288,7 @@ class FailureWatch:
                     "`sys_session_message` that it's no longer needed, and tell the person in "
                     f"one line, such as \"{agent} still hadn't started it, so I've taken it on.\" "
                     f"Otherwise tell them in one line that it's waiting on {agent}. Ask only if "
-                    "something needs them."
+                    "every option needs something only they can give."
                 ),
                 seed="omni-hand-off-still-stalled",
             )
@@ -1318,8 +1318,8 @@ class FailureWatch:
                 f"on with `omni_task_record` and `take_over` {ticket.id}, then tell that thread "
                 "it's no longer needed. Then tell the person in one line what you did, such as "
                 f"\"{agent} hadn't started it, so I've sent it again.\" or \"{agent} didn't "
-                "start it, so I've taken it on.\" Ask only if both need something only they "
-                "can give."
+                "start it, so I've taken it on.\" Ask only if every option needs something "
+                "only they can give."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -1360,7 +1360,7 @@ class FailureWatch:
                 "that it's no longer needed, if it can be reached. Then tell them in one line, "
                 f"such as \"{agent} can't run it, so I've taken it on.\" If it does need such "
                 f"access, tell them in one line that it's waiting until {agent} can run again, "
-                "and why. Ask only if something needs them."
+                "and why. Ask only if every option needs something only they can give."
             ),
             seed="omni-hand-off-failed",
         )
@@ -1729,7 +1729,8 @@ class FailureWatch:
             )
             done = (
                 "The app hasn't restarted it. A comment on it with "
-                "`omnigent_factory__ticket_comment` wakes its worker: add one saying what's left."
+                "`omnigent_factory__ticket_comment` wakes its worker: add one naming the next "
+                "step, so its worker picks it up."
             )
         elif hostless:
             header = watch_notice_header("Task not started", waited)
