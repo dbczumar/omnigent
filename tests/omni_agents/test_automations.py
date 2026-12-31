@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import omnigent.omni_agents.automations as automations
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.native.unprompted_tools import UNPROMPTED_OMNIGENT_TOOLS
@@ -23,6 +24,7 @@ from omnigent.omni_agents.automations import (
     AgentOutcome,
     OutcomeSweep,
     agent_run_brief,
+    earlier_handled_items,
     event_thread,
     finding_outcome,
     has_outcome_line,
@@ -32,6 +34,7 @@ from omnigent.omni_agents.automations import (
     match_source,
     match_trigger_key,
     outcome_label_keys,
+    parse_handled,
     parse_matches,
     parse_outcome,
     parse_thread,
@@ -1876,7 +1879,7 @@ def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
             run_outcome_fields(store, factory_app.state.factory, check, agent_project.id)[
                 "agent_outcome"
             ]
-            == "Found 2 items; each runs on its own."
+            == "Found 2 items and filed a task for each; each runs on its own."
         )
         first = match_source(requested[0])
         assert first is not None and first.conversation_id == conversation_id
@@ -1952,3 +1955,280 @@ def test_a_sweeps_previous_run_is_its_last_check_not_an_item_run_after_it(db_uri
     assert note is not None
     assert "review requested on widgets#4417" in note and "design review invite" in note
     assert "Reply to the design review" not in note
+
+
+def _record_run(
+    tasks: SqlAlchemyScheduledTaskStore,
+    store: SqlAlchemyConversationStore,
+    factory: Any,
+    project: Any,
+    task: ScheduledTask,
+    run_id: str,
+    conversation_id: str,
+    *,
+    trigger_key: str | None = None,
+) -> ScheduledTaskRun:
+    """Store a finished run and record its outcome, as the server does when a run ends."""
+    tasks.create_run(
+        run_id,
+        task.id,
+        "succeeded",
+        scheduled_at=1798669800,
+        fired_at=1798669810,
+        finished_at=1798670000,
+        conversation_id=conversation_id,
+    )
+    run = _run(conversation_id, run_id=run_id, trigger_key=trigger_key)
+    assert resolve_run_outcome(
+        task=task,
+        run=run,
+        conversation_store=store,
+        factory=factory,
+        project=project,
+        task_store=tasks,
+    )
+    return run
+
+
+def test_a_fresh_run_is_told_the_items_earlier_runs_finished(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """A closed pull request an earlier run finished isn't new, so the next run skips it."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Review new PRs",
+        "Read the PRs.",
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    reply = (
+        "Checked the pull requests.\n"
+        "HANDLED: https://github.com/example/repo/pull/5\n"
+        "HANDLED: https://github.com/example/repo/pull/6\n"
+        "OUTCOME: Checked 2 pull requests"
+    )
+    _record_run(
+        tasks,
+        conversations,
+        factory_app.state.factory,
+        agent_project,
+        task,
+        "e" * 32,
+        _conversation_with_reply(db_uri, reply),
+    )
+    current = uuid.uuid4().hex
+    tasks.create_run(current, task.id, "running", scheduled_at=1798671600)
+    note = previous_run_note(tasks, conversations, task, current)
+    assert note is not None
+    assert (
+        "Items its earlier runs finished, which are not new: skip them, closed or answered ones "
+        "included, and don't list them again:\n"
+        "  - https://github.com/example/repo/pull/5\n"
+        "  - https://github.com/example/repo/pull/6\n"
+    ) in note
+    assert note in agent_run_brief(task, previous=note)
+
+
+def test_a_check_that_lists_an_item_an_earlier_run_finished_starts_only_the_new_one(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    stored = tasks.create(
+        uuid.uuid4().hex,
+        "Review new PRs",
+        TRIGGER_PROMPT,
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    task = replace(_task(prompt=TRIGGER_PROMPT, session_mode="continue"), id=stored.id)
+    _record_run(
+        tasks,
+        store,
+        factory,
+        agent_project,
+        task,
+        "e" * 32,
+        _conversation_with_reply(
+            db_uri, "HANDLED: https://github.com/example/repo/pull/5\nOUTCOME: Checked 1 PR"
+        ),
+    )
+    conversation_id = _conversation_with_reply(
+        db_uri,
+        "Two items.\n"
+        "MATCH: https://github.com/example/repo/pull/5 closed, merged last week\n"
+        "MATCH: https://github.com/example/repo/pull/7 waiting on review",
+    )
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id, run_id="c" * 32)
+        assert resolve_run_outcome(
+            task=task,
+            run=check,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+            task_store=tasks,
+        )
+        assert run_outcome_fields(store, factory, check, agent_project.id) == {
+            "agent_outcome": "Found 1 item; each runs on its own.",
+            "agent_ticket": None,
+        }
+        assert len(requested) == 1
+        only = match_source(requested[0])
+        assert only is not None
+        assert store.get_labels(conversation_id, (only.label_key,)) == {
+            only.label_key: "https://github.com/example/repo/pull/7 waiting on review"
+        }
+    finally:
+        install_match_run_requester(None)
+
+
+def test_an_item_run_that_finished_without_a_handled_line_is_not_started_again(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """The item a match run finished is recorded even when its reply never names it."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    stored = tasks.create(
+        uuid.uuid4().hex,
+        "Review new PRs",
+        TRIGGER_PROMPT,
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    task = replace(_task(prompt=TRIGGER_PROMPT, session_mode="continue"), id=stored.id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check_conversation = _conversation_with_reply(
+            db_uri, "One item.\nMATCH: https://github.com/example/repo/pull/5 closed"
+        )
+        _record_run(
+            tasks,
+            store,
+            factory,
+            agent_project,
+            task,
+            "c" * 32,
+            check_conversation,
+        )
+        assert len(requested) == 1
+        _record_run(
+            tasks,
+            store,
+            factory,
+            agent_project,
+            task,
+            "9" * 32,
+            _conversation_with_reply(db_uri, "Closed and merged; nothing to do."),
+            trigger_key=requested[0],
+        )
+        recheck = _record_run(
+            tasks,
+            store,
+            factory,
+            agent_project,
+            task,
+            "d" * 32,
+            _conversation_with_reply(
+                db_uri, "MATCH: https://github.com/example/repo/pull/5 closed, merged"
+            ),
+        )
+        assert (
+            run_outcome_fields(store, factory, recheck, agent_project.id)["agent_outcome"]
+            == "Found 1 item; all were finished before."
+        )
+        assert len(requested) == 1
+    finally:
+        install_match_run_requester(None)
+
+
+def test_runs_sharing_one_conversation_each_keep_the_items_they_finished(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Review new PRs",
+        "Read the PRs.",
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    conversation_id = _conversation_with_reply(
+        db_uri, "HANDLED: https://github.com/example/repo/pull/5\nOUTCOME: Checked 1 PR"
+    )
+    _record_run(tasks, store, factory, agent_project, task, "a" * 32, conversation_id)
+    _append_reply(
+        db_uri,
+        conversation_id,
+        "HANDLED: https://github.com/example/repo/pull/6\nOUTCOME: Checked 1 PR",
+    )
+    _record_run(tasks, store, factory, agent_project, task, "b" * 32, conversation_id)
+    handled = earlier_handled_items(tasks, store, task, "c" * 32)
+    assert sorted(handled) == [
+        "https://github.com/example/repo/pull/5",
+        "https://github.com/example/repo/pull/6",
+    ]
+
+
+def test_an_unreadable_history_does_not_drop_a_new_item(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    store = SqlAlchemyConversationStore(db_uri)
+    stored = tasks.create(
+        uuid.uuid4().hex,
+        "Review new PRs",
+        TRIGGER_PROMPT,
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    task = replace(_task(prompt=TRIGGER_PROMPT, session_mode="continue"), id=stored.id)
+
+    def unreadable(*_args: Any, **_kwargs: Any) -> list[str]:
+        raise RuntimeError("the run history is unavailable")
+
+    monkeypatch.setattr(automations, "earlier_handled_items", unreadable)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _record_run(
+            tasks,
+            store,
+            factory_app.state.factory,
+            agent_project,
+            task,
+            "c" * 32,
+            _conversation_with_reply(
+                db_uri, "MATCH: https://github.com/example/repo/pull/5 closed"
+            ),
+        )
+        assert check.conversation_id is not None
+        assert len(requested) == 1
+    finally:
+        install_match_run_requester(None)
+
+
+def test_a_handled_line_names_finished_items_and_is_not_the_outcome() -> None:
+    text = "Checked.\nHANDLED: https://github.com/example/repo/pull/5\nOUTCOME: Checked 1 PR"
+    assert parse_handled(text) == ["https://github.com/example/repo/pull/5"]
+    assert parse_handled("HANDLED: INC-7\nOUTCOME: Done") == []
+    assert parse_outcome(text).line == "Checked 1 PR. No task"

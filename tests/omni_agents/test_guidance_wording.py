@@ -132,7 +132,7 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     # The person doesn't know the word; a task's whereabouts is its own Tasks view.
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
-    assert "I'll check in every 15 minutes with what's new." in skill_text("omni-hand-off")
+    assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
@@ -263,9 +263,12 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     ) in text
     assert '("I checked your tasks")' in text and "I checked your board" not in text
     # People see tasks by their titles; numbers are the board's.
-    assert "naming a task by its title, never its number" in text
+    assert "Name a task by its title" in text
     assert "task numbers like T-4 are fine" not in text
-    assert "Replies never name tools, ids, labels, task numbers or other internals" in text
+    assert (
+        "Replies never name tools, ids, labels, task numbers, wake-up notices or other internals"
+        in text
+    )
     assert "a line or two" not in text
     # The voice is a default: a person's own preferences and the agent's rules win.
     assert "4. **Your defaults** come last, including how you talk." in CONFLICT_ORDER
@@ -401,12 +404,31 @@ def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
     # A watch's checks run unattended, so a post outside a job would go out unseen.
     assert_lives_in(
         "skill:omni-automations",
-        "Investigating is read-only",
-        "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message); inside a job the person gave you, follow the `omni-standing-jobs` "
-        "skill.",
+        "don't post or promise a post to an outside service as the person (a note, comment, "
+        "reply or message) "
+        "unless they asked for that post; inside a job the person gave you, follow the "
+        "`omni-standing-jobs` skill.",
         "If one would help, ask them one plain question first.",
     )
+
+
+def test_an_automation_holds_only_the_limits_the_person_gave() -> None:
+    # The run brief already keeps runs from posting unasked; a skill line saying "never
+    # post" got copied into prompts and replies as a rule the person never gave.
+    assert_lives_in(
+        "skill:omni-automations",
+        "The automation's prompt and your reply hold only what the person asked for",
+        "don't write in or promise a limit they didn't give",
+    )
+    for skill in ("omni-automations", "omni-new-agent"):
+        text = skill_text(skill)
+        assert "read-only" not in text.replace('"read-only"', "")
+        for copyable in (
+            "never promise or make a post",
+            "never writes",
+            "waits for the person's OK",
+        ):
+            assert copyable not in text
 
 
 def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:

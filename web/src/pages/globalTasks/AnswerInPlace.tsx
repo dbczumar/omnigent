@@ -68,7 +68,7 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
 }
 
 /**
- * Approve and Deny for a task's permission prompt, delivered as the session's own card
+ * Approve and Reject for a task's permission prompt, delivered as the session's own card
  * delivers them. A prompt that needs more than yes or no opens the session instead.
  */
 function AnswerApproval({
@@ -156,7 +156,7 @@ function AnswerApproval({
       )}
       {answerable && sending ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
-          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Denying…"}
+          {(verdict?.action ?? delivery?.action) === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : answerable ? (
         <>
@@ -175,7 +175,7 @@ function AnswerApproval({
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
           >
-            Deny
+            Reject
           </Button>
         </>
       ) : null}
@@ -185,7 +185,7 @@ function AnswerApproval({
 }
 
 /**
- * Approve and Deny for a prompt the person answers through the agent: the worker runs as
+ * Approve and Reject for a prompt the person answers through the agent: the worker runs as
  * the agent, so its session isn't theirs to open, and the row is the only place to answer.
  */
 function AnswerThroughAgent({
@@ -223,10 +223,10 @@ function AnswerThroughAgent({
         </span>
       )}
       {!approval.yes_no ? (
-        <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
+        <span className="text-xs text-muted-foreground">Needs more than approve or reject</span>
       ) : answer.isPending || answer.isSuccess ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
-          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+          {answer.variables === "accept" ? "Approving…" : "Rejecting…"}
         </span>
       ) : (
         <>
@@ -248,7 +248,7 @@ function AnswerThroughAgent({
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
             >
-              Deny
+              Reject
             </Button>
           )}
         </>

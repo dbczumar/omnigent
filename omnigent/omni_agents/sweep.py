@@ -37,8 +37,8 @@ SWEEP_ADDED_KEY = "sweep_added_at"
 SWEEP_RRULE = "FREQ=MINUTELY;INTERVAL=15"
 SWEEP_MAX_COST_USD = 1.0
 SWEEP_PROMPT = (
-    "Check my connected sources for work that is new since the last run and needs me, "
-    'read-only. Each new item is its own task. With nothing new, say "Nothing new."'
+    "Check my connected sources for work that is new since the last run and needs me. "
+    'Each new item is its own task. With nothing new, say "Nothing new."'
 )
 SWEEP_NOTICE_TEXT = "Added a 15-minute check of your connected sources. Delete it anytime."
 SWEEP_NOTICE_LABEL_PREFIX = "omni_agent.sweep_notice:"

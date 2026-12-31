@@ -107,6 +107,10 @@ class CreateOmniAgentRequest(BaseModel):
     #: Started by the New agent composer before the person sends, so Claude is up when the
     #: first message lands; see ``/omni-agents/{id}/claim-warm`` and ``/discard-warm``.
     warm: bool = False
+    #: The native harness picked for the agent before it was made, which its settings show.
+    worker_harness: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The agent picked for that harness, which the agent's chats start on.
+    chat_agent_id: str | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
@@ -116,6 +120,8 @@ class CreateOmniAgentRequest(BaseModel):
             raise ValueError("Only a new agent from the composer starts warm")
         if self.name is not None and self.chosen_name is not None:
             raise ValueError("Give a name or a chosen name, not both")
+        if self.chat_agent_id is not None and self.worker_harness is None:
+            raise ValueError("A chat agent comes with the harness it was picked for")
         return self
 
 
@@ -389,6 +395,8 @@ def create_omni_agents_router(
                 chosen_name=body.chosen_name,
                 icon=body.icon,
                 warm_at=int(time.time()) if body.warm else None,
+                worker_harness=body.worker_harness,
+                chat_agent_id=body.chat_agent_id,
             )
         )
         announce_projects_changed(user_id)

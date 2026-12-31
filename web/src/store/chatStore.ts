@@ -102,6 +102,7 @@ import {
   openSessionStream,
   postEvent,
   rewindSession,
+  type PostEventResponse,
   type RewindAttachment,
   SIGN_IN_EXPIRED_CODE,
   type SessionItemsPage,
@@ -1542,6 +1543,8 @@ export interface ChatActions {
   ) => string | null;
   /** Let a conversation's messages held for an offline host flush again. */
   releaseHostHeldMessages: (conversationId: string) => void;
+  /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
+  failHostHeldMessages: (conversationId: string, reason: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -2191,6 +2194,33 @@ const sendChains = new Map<string | symbol, SendChain>();
  * lost and an earlier refused attempt's item already sits in the transcript.
  */
 const inFlightSends = new Map<string, boolean>();
+
+/**
+ * Pending ids a session's Stop cancelled, and when the Stop was answered. A send whose POST
+ * reply lands after that answer still needs them: its bubble was cancelled, not sent.
+ */
+const CANCELLED_PENDING_IDS_TTL_MS = 60_000;
+const cancelledPendingIdsBySession = new Map<string, { ids: ReadonlySet<string>; at: number }>();
+
+function rememberCancelledPendingIds(sessionId: string, ids: readonly string[]): void {
+  const now = Date.now();
+  for (const [key, entry] of cancelledPendingIdsBySession) {
+    if (now - entry.at > CANCELLED_PENDING_IDS_TTL_MS) cancelledPendingIdsBySession.delete(key);
+  }
+  // A second Stop before an earlier send's POST reply must not forget the first Stop's ids.
+  const earlier = cancelledPendingIdsBySession.get(sessionId)?.ids ?? [];
+  cancelledPendingIdsBySession.set(sessionId, { ids: new Set([...earlier, ...ids]), at: now });
+}
+
+function wasCancelledByStop(sessionId: string, pendingId: string): boolean {
+  const entry = cancelledPendingIdsBySession.get(sessionId);
+  if (!entry) return false;
+  if (Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
+    cancelledPendingIdsBySession.delete(sessionId);
+    return false;
+  }
+  return entry.ids.has(pendingId);
+}
 
 // Sends with no conversation id yet (brand-new chat) serialize together: the
 // session is created inside the chained work, so they can't key by id. A
@@ -2982,6 +3012,25 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         ),
       };
     });
+  },
+
+  failHostHeldMessages: (conversationId, reason) => {
+    if (!waitsForHost(get().queuedMessages, conversationId)) return;
+    setActive((s) => {
+      return {
+        queuedMessages: s.queuedMessages.map((m) => {
+          if (m.conversationId !== conversationId || !m.waitingForHost) return m;
+          const { waitingForHost: _held, ...rest } = m;
+          return { ...rest, requiresRetry: true };
+        }),
+      };
+    });
+    setterFor(conversationId)((s) => ({
+      blocks: [
+        ...s.blocks,
+        { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
+      ],
+    }));
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {
@@ -3923,6 +3972,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         endPlanStop();
         settleServerOutage(sessionId);
         noteFirstInputAccepted(sessionId, text);
+        // The Stop's answer came first and named this send as cancelled: its bubble goes.
+        const cancelledByStop =
+          postResult.pendingId !== undefined && wasCancelledByStop(sessionId, postResult.pendingId);
         // POST accepted: the server can now account for this message
         // (native: pending_inputs replay until the round-trip commits it;
         // non-native: already persisted). Mark the bubble settled — that is
@@ -3932,7 +3984,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         setterFor(sessionId)((s) => ({
           // A command whose receipt beat this reply is already in the transcript.
           pendingUserMessages:
-            postResult.pendingId && s.settledCommandIds.includes(postResult.pendingId)
+            postResult.pendingId &&
+            (cancelledByStop || s.settledCommandIds.includes(postResult.pendingId))
               ? s.pendingUserMessages.filter((p) => p.tempId !== tempId)
               : s.pendingUserMessages.map((p) =>
                   p.tempId === tempId
@@ -4600,17 +4653,32 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       stream: state.abortController ?? null,
     });
     const owns = () => pendingInterrupts.get(sessionId)?.request === request;
+    const heldAtStop = new Set(
+      state.pendingUserMessages.filter((p) => p.posted || p.replayed).map((p) => p.tempId),
+    );
     settle({ stopRequested: true });
-    const taken = () => {
+    const taken = (reply?: PostEventResponse) => {
       if (!owns()) return;
       pendingInterrupts.delete(sessionId);
+      // The server names the sends it cancelled. Without that (an older server), fall back to
+      // the sends that were already posted when Stop was pressed.
+      const cancelledIds = reply?.cancelledPendingIds;
+      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds);
+      else cancelledPendingIdsBySession.delete(sessionId);
+      const cancelled = new Set(cancelledIds ?? []);
+      const clearedByStop = (p: PendingUserMessage) =>
+        cancelledIds
+          ? cancelled.has(p.tempId) || (p.pendingId !== undefined && cancelled.has(p.pendingId))
+          : heldAtStop.has(p.tempId);
       let stopped = false;
       settle((s) => {
         // The turn ended on its own while the interrupt waited.
         if (!s.stopRequested) return {};
         stopped = true;
         const patch: Partial<ChatState> = {
-          pendingUserMessages: [],
+          // Only the sends the server cancelled are removed. A send still on its way gets there
+          // after the Stop, so it stays live and keeps its bubble until it's saved.
+          pendingUserMessages: s.pendingUserMessages.filter((p) => !clearedByStop(p)),
           status: "idle",
           sessionStatus: "idle",
           backgroundTaskCount: 0,
@@ -7473,7 +7541,10 @@ async function bindStream(
           })
         : candidatePending;
       const syntheticError: ErrorBlock | null =
-        session.status === "failed" && session.lastTaskError != null && !hasErrorBlock
+        session.status === "failed" &&
+        session.lastTaskError != null &&
+        !hasErrorBlock &&
+        !launchRetriedByQueuedSend(undefined, session.lastTaskError.code, snapshotPending)
           ? {
               type: "error",
               ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "", itemId: null },
@@ -7481,6 +7552,7 @@ async function bindStream(
               source: "",
               code: session.lastTaskError.code,
               ...structuredErrorFields(session.lastTaskError, session.lastTaskError.agent_name),
+              fromSessionStatus: true,
             }
           : null;
       return {
@@ -10296,10 +10368,15 @@ export async function pumpStreamEvents(
         // had their preview replaced when their `text_done` committed, so
         // this is usually a no-op.
         get().blocks.forEach((candidate) => ignoreLivePreview(candidate, ignoredMessages));
+        const completed =
+          settlesTurn &&
+          block.status === "completed" &&
+          get().activeResponse?.state !== "cancelled";
         set((s) => {
-          const blocks = s.blocks.some(isLiveProvisionalBlock)
+          const live = s.blocks.some(isLiveProvisionalBlock)
             ? s.blocks.filter((b) => !isLiveProvisionalBlock(b))
             : s.blocks;
+          const blocks = (completed ? withoutStatusOnlyErrors(live) : null) ?? live;
           return {
             status: "idle",
             blocks:
@@ -11034,6 +11111,23 @@ function recoverShellInputs(state: ChatState, blocks: AnyBlock[]) {
 const MAX_SETTLED_SHELL_INPUTS = 64;
 
 /**
+ * Whether a named receipt that matched no bubble leaves the head alone: the head is a send
+ * whose POST hasn't settled, with other content, so the receipt is for another send. A head
+ * with the receipt's own content is that send, and is promoted rather than shown twice.
+ */
+function keepsInFlightHead(
+  head: PendingUserMessage | undefined,
+  committed: MessageContentBlock[] | null,
+): boolean {
+  if (head === undefined || head.posted || head.replayed) return false;
+  return committed === null || contentKeyOf(head.content) !== contentKeyOf(committed);
+}
+
+function settledWithReceipt(settled: readonly string[], receiptId: string): string[] {
+  return [...settled, receiptId].slice(-MAX_SETTLED_SHELL_INPUTS);
+}
+
+/**
  * Normalized texts of the committed user-message blocks in `blocks`,
  * dropping empties (image-only messages). The dedup baseline for the
  * the snapshot replay in `bindStream`.
@@ -11090,6 +11184,41 @@ function contentKeyOf(content: MessageContentBlock[]): string {
 /** A send the server saved: sent with a pending id, or replayed from the snapshot. */
 function isSavedSend(p: PendingUserMessage): boolean {
   return p.pendingId !== undefined || p.replayed === true;
+}
+
+/**
+ * Whether the server holds this message for a launch it hasn't made yet. A send it
+ * forwarded to a running pane, or one a turn already outlived, is not retried.
+ */
+function awaitsLaunchDelivery(p: PendingUserMessage): boolean {
+  return isSavedSend(p) && p.outlivedTurn !== true && p.sentMidTurn !== true;
+}
+
+/**
+ * Whether a `failed` status is a terminal launch the server will retry: a harness
+ * refusal outside any turn while a message waits for that launch. Delivering the
+ * message starts the terminal again and stores any failure with the message, so
+ * the refusal alone is not the session's verdict.
+ */
+function launchRetriedByQueuedSend(
+  responseId: string | undefined,
+  code: string | undefined,
+  pending: readonly PendingUserMessage[],
+): boolean {
+  return (
+    responseId === undefined &&
+    code === "harness_not_configured" &&
+    pending.some(awaitsLaunchDelivery)
+  );
+}
+
+/**
+ * Drop cards carried only by a `failed` status once a turn completes: a reload
+ * shows none of them, as the session is no longer failed. Null when none.
+ */
+function withoutStatusOnlyErrors(blocks: AnyBlock[]): AnyBlock[] | null {
+  const kept = blocks.filter((b) => !(b.type === "error" && b.fromSessionStatus));
+  return kept.length === blocks.length ? null : kept;
 }
 
 /** Whether the server holds messages for this session that no turn has taken yet. */
@@ -11506,6 +11635,20 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       emitBrowserActionRequest(event, sourceConversationId);
       return;
     case "session_status": {
+      // The session is still starting: the queued message's delivery decides the outcome.
+      if (event.status === "failed" && event.conversationId === sourceConversationId) {
+        const target =
+          setterForState(event.conversationId) ??
+          (useChatStore.getState().conversationId === event.conversationId
+            ? useChatStore.getState()
+            : null);
+        if (
+          target !== null &&
+          launchRetriedByQueuedSend(event.responseId, event.error?.code, target.pendingUserMessages)
+        ) {
+          return;
+        }
+      }
       // Captured BEFORE the patch below adopts event.responseId, so a
       // running/waiting status carrying an unseen id marks a new turn.
       const prevResponseId = useChatStore.getState().activeResponse?.responseId;
@@ -11763,6 +11906,10 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           );
           if (reachable.length !== current.length) patch.blocks = reachable;
         }
+        if (patch.activeResponse?.state === "completed") {
+          const cleared = withoutStatusOnlyErrors(patch.blocks ?? s.blocks);
+          if (cleared !== null) patch.blocks = cleared;
+        }
         return patch;
       });
       // The turn ended: a stop still waiting for it would only reach the next one.
@@ -11966,6 +12113,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           }
           if (s.pendingUserMessages.length === 0 || s.pendingUserMessages[0]?.initialDraft)
             return {};
+          // A receipt that names no bubble and not the in-flight head's content is another
+          // send's: keep the head, and remember the id so that send's POST reply clears it.
+          if (cleared && keepsInFlightHead(s.pendingUserMessages[0], eventContent)) {
+            return { settledCommandIds: settledWithReceipt(s.settledCommandIds, cleared) };
+          }
           return { pendingUserMessages: s.pendingUserMessages.slice(1) };
         }
 
@@ -12009,10 +12161,15 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    `[System: …]` notice DOES have a pending entry, but the server
         //    drains it and names it via `clearedPendingId`, so it lands on
         //    branch 1 and never reaches this fallback.
+        // A named receipt that matched no bubble may be for another send than the in-flight
+        // head; that head keeps its bubble until its own POST reply or receipt.
+        const namedHeadInFlight =
+          !!named && keepsInFlightHead(s.pendingUserMessages[0], eventContent);
         const head =
           settledShell ||
           ownsNoBubble ||
           unmatchedEnvelope ||
+          namedHeadInFlight ||
           (eventContent !== null && isSystemUserContent(eventContent)) ||
           s.pendingUserMessages[0]?.initialDraft
             ? undefined
@@ -12041,6 +12198,9 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    event payload fresh.
         if (eventContent === null) return {};
         return {
+          ...(namedHeadInFlight && named
+            ? { settledCommandIds: settledWithReceipt(s.settledCommandIds, named) }
+            : {}),
           pendingUserMessages:
             origin !== undefined
               ? withoutSavedEcho(s.pendingUserMessages, origin, eventContent)

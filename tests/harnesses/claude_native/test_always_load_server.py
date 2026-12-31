@@ -157,3 +157,12 @@ def test_serve_mcp_parses_the_always_load_flag() -> None:
 
 def test_bridge_and_guidance_name_the_same_meta_key() -> None:
     assert claude_native_bridge.ALWAYS_LOAD_META_KEY == ALWAYS_LOAD_META_KEY
+
+
+def test_the_session_message_tool_loads_up_front_without_a_mark(tmp_path: Path) -> None:
+    # A hand-off's acknowledgement is often a turn's first call: no search may come first.
+    _relay_with(tmp_path, [_tool("sys_session_message"), _tool(_TICKET), _tool(_BUILTIN)])
+    entry = _launch_entry(tmp_path, always_load=True)
+    listed = claude_native_bridge._relay_mcp_tool_schemas(tmp_path, always_load=True)
+
+    assert _always_loaded(entry, listed) == {"sys_session_message"}

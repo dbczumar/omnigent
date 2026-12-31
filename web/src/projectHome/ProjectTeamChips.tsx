@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, UsersIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SelectionBarSizers, SizerText } from "@/components/selectionBar/SelectionBarSizers";
 import { AutomationAgentPicker } from "@/components/scheduled/AutomationAgentPicker";
 import { AutomationAgentIcon, type AutomationAgent } from "@/components/scheduled/automationAgents";
 import {
@@ -22,17 +23,16 @@ import { retryTransientErrors } from "@/lib/queryRetry";
 import { Link } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { CHIP_CLASS } from "./ProjectHeaderChips";
+import { FIT_TEAM, FIT_TEAM_FOLDED, FIT_TEAM_OPEN } from "./useHeaderFit";
 
 // Past this many members the rest fold into one "+N" chip, which lists them, so the header keeps
 // room for the title.
 const TEAM_CHIPS_SHOWN = 3;
 // Drawn at the chip's size, tapped at 44px on a phone.
 const TEAM_CHIP_TOUCH = "relative mobile-hit-area";
-// A narrow desktop header has no room for a member's chip beside a whole title, so there the
-// team folds into one chip that lists everyone. The phone row isn't in this container.
-const NARROW_HEADER_HIDDEN = "@max-3xl/project-title:hidden";
-// A member chip gives way before the title, down to its icon and an ellipsis.
-const MEMBER_CHIP_WIDTH = "min-w-10 max-w-40";
+// A member chip shows its whole name, up to this width; with no room for every chip whole, the
+// team folds into one chip that lists them.
+const MEMBER_CHIP_WIDTH = "max-w-40 shrink-0";
 
 /**
  * The board's team beside its title: a chip per Omni Agent it hands a kind of work to,
@@ -41,10 +41,13 @@ const MEMBER_CHIP_WIDTH = "min-w-10 max-w-40";
 export function ProjectTeamChips({
   projectId,
   canManage,
+  folded = false,
 }: {
   projectId: string;
   /** Whether the viewer may add members: the owner or a Manager. */
   canManage: boolean;
+  /** Show the members as one team chip, as `useHeaderFit` chooses. */
+  folded?: boolean;
 }) {
   const queryClient = useQueryClient();
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -103,31 +106,32 @@ export function ProjectTeamChips({
     );
   if (members.length === 0 && !(canManage && choices.length > 0)) return null;
   return (
-    <div className="flex min-w-0 items-center gap-1.5" data-testid="project-team-chips">
-      {members.slice(0, TEAM_CHIPS_SHOWN).map((member) => (
-        <TeamChip
-          key={member.kind}
-          member={member}
-          agent={member.agent_id ? byBoard.get(member.agent_id) : undefined}
-          className={NARROW_HEADER_HIDDEN}
-        />
-      ))}
-      {members.length > TEAM_CHIPS_SHOWN && (
-        <TeamOverflowChip
-          members={members.slice(TEAM_CHIPS_SHOWN)}
-          byBoard={byBoard}
-          more
-          className={NARROW_HEADER_HIDDEN}
-        />
-      )}
+    <div className="flex shrink-0 items-center gap-1.5" data-testid="project-team-chips">
       {members.length > 0 && (
-        <TeamOverflowChip
-          members={members}
-          byBoard={byBoard}
-          className="hidden @max-3xl/project-title:inline-flex"
-          testId="project-team-all"
-        />
+        <div className="flex min-w-0 items-center gap-1.5" {...{ [FIT_TEAM]: "" }}>
+          {folded ? (
+            <TeamOverflowChip members={members} byBoard={byBoard} testId="project-team-all" />
+          ) : (
+            <>
+              {members.slice(0, TEAM_CHIPS_SHOWN).map((member) => (
+                <TeamChip
+                  key={member.kind}
+                  member={member}
+                  agent={member.agent_id ? byBoard.get(member.agent_id) : undefined}
+                />
+              ))}
+              {members.length > TEAM_CHIPS_SHOWN && (
+                <TeamOverflowChip
+                  members={members.slice(TEAM_CHIPS_SHOWN)}
+                  byBoard={byBoard}
+                  more
+                />
+              )}
+            </>
+          )}
+        </div>
       )}
+      {members.length > 0 && <TeamSizers members={members} byBoard={byBoard} />}
       {canManage && choices.length > 0 && (
         <AutomationAgentPicker
           agents={choices}
@@ -156,15 +160,7 @@ export function ProjectTeamChips({
   );
 }
 
-function TeamChip({
-  member,
-  agent,
-  className,
-}: {
-  member: BoardTeamMember;
-  agent: OmniAgent | undefined;
-  className?: string;
-}) {
+function TeamChip({ member, agent }: { member: BoardTeamMember; agent: OmniAgent | undefined }) {
   const name = member.name ?? member.kind;
   const label = `${name}, team member for ${member.kind}`;
   const body = (
@@ -177,7 +173,7 @@ function TeamChip({
   if (!agent)
     return (
       <span
-        className={cn(CHIP_CLASS, MEMBER_CHIP_WIDTH, TEAM_CHIP_TOUCH, className)}
+        className={cn(CHIP_CLASS, MEMBER_CHIP_WIDTH, TEAM_CHIP_TOUCH)}
         title={label}
         data-testid={`project-team-member-${member.kind}`}
       >
@@ -187,13 +183,7 @@ function TeamChip({
   return (
     <Link
       to={agentDestination(agent, null)}
-      className={cn(
-        CHIP_CLASS,
-        MEMBER_CHIP_WIDTH,
-        TEAM_CHIP_TOUCH,
-        "pl-0.5 hover:bg-muted/50",
-        className,
-      )}
+      className={cn(CHIP_CLASS, MEMBER_CHIP_WIDTH, TEAM_CHIP_TOUCH, "pl-0.5 hover:bg-muted/50")}
       title={label}
       aria-label={label}
       data-testid={`project-team-member-${member.kind}`}
@@ -207,14 +197,12 @@ function TeamOverflowChip({
   members,
   byBoard,
   more = false,
-  className,
   testId = "project-team-more",
 }: {
   members: BoardTeamMember[];
   byBoard: Map<string, OmniAgent>;
   /** Whether these follow chips already shown: "+N", else the whole team as "N". */
   more?: boolean;
-  className?: string;
   testId?: string;
 }) {
   const names = members.map((member) => member.name ?? member.kind).join(", ");
@@ -224,7 +212,7 @@ function TeamOverflowChip({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={cn(CHIP_CLASS, TEAM_CHIP_TOUCH, "shrink-0 hover:bg-muted/50", className)}
+          className={cn(CHIP_CLASS, TEAM_CHIP_TOUCH, "shrink-0 hover:bg-muted/50")}
           title={names}
           aria-label={
             more ? `${count} more team members` : `Team: ${count} member${count === 1 ? "" : "s"}`
@@ -251,6 +239,46 @@ function TeamOverflowChip({
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The team's open and folded forms, for `useHeaderFit` to measure. */
+function TeamSizers({
+  members,
+  byBoard,
+}: {
+  members: BoardTeamMember[];
+  byBoard: Map<string, OmniAgent>;
+}) {
+  const rest = members.length - TEAM_CHIPS_SHOWN;
+  return (
+    <SelectionBarSizers>
+      <span className="flex items-center gap-1.5" {...{ [FIT_TEAM_OPEN]: "" }}>
+        {members.slice(0, TEAM_CHIPS_SHOWN).map((member) => {
+          const agent = member.agent_id ? byBoard.get(member.agent_id) : undefined;
+          return (
+            <span
+              key={member.kind}
+              className={cn(CHIP_CLASS, MEMBER_CHIP_WIDTH, agent && "pl-0.5")}
+            >
+              {agent && <span className="size-4 shrink-0" />}
+              <span className="truncate">
+                <SizerText text={member.name ?? member.kind} />
+              </span>
+            </span>
+          );
+        })}
+        {rest > 0 && (
+          <span className={cn(CHIP_CLASS, "shrink-0")}>
+            <SizerText text={`+${rest}`} />
+          </span>
+        )}
+      </span>
+      <span className={cn(CHIP_CLASS, "shrink-0")} {...{ [FIT_TEAM_FOLDED]: "" }}>
+        <UsersIcon aria-hidden />
+        <SizerText text={String(members.length)} />
+      </span>
+    </SelectionBarSizers>
   );
 }
 

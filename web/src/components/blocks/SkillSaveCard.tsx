@@ -27,6 +27,12 @@ const GONE_HEADING = "No longer waiting";
 // The size="sm" buttons are 28px tall; phones get the app's 44px tap height.
 const TOUCH_TARGET_CLASS = "max-md:h-11 max-md:px-4";
 
+/** Whether the description only repeats the body, which the preview already shows. */
+function sameText(description: string, instructions: string | null | undefined): boolean {
+  const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+  return instructions != null && normalize(description) === normalize(instructions);
+}
+
 export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
   const { agentId, saveId } = fence;
   const save = useQuery({
@@ -79,7 +85,9 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
       {save.data && (
         <div className="flex min-w-0 flex-col gap-1 pl-5">
           <code className="min-w-0 break-all text-xs">{save.data.name}</code>
-          {save.data.description && <p className="m-0 min-w-0">{save.data.description}</p>}
+          {save.data.description && !sameText(save.data.description, save.data.instructions) && (
+            <p className="m-0 min-w-0">{save.data.description}</p>
+          )}
           {save.data.instructions && (
             <pre className="m-0 max-h-40 min-w-0 overflow-auto whitespace-pre-wrap break-words rounded bg-background/60 p-2 text-xs text-muted-foreground">
               {save.data.instructions}
