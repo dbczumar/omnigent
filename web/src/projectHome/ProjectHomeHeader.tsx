@@ -30,6 +30,7 @@ import {
 } from "react";
 import { create } from "zustand";
 import { ProjectLandingIcon } from "@/components/ProjectIconPicker";
+import { useHeaderFit } from "@/projectHome/useHeaderFit";
 import { useProjectHomePaletteCommands } from "@/projectHome/useProjectHomePaletteCommands";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -274,11 +275,14 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
       return false;
     }
   };
+  const titleRowRef = useRef<HTMLDivElement>(null);
+  const titleFit = useHeaderFit(titleRowRef);
   const canEditIcon =
     (serverInfo !== "loading" && !factoryFeature && !searchParams.has(PROJECT_ID_PARAM)) || owner;
   if (isMobile) return null;
   return (
     <div
+      ref={titleRowRef}
       data-factory-project-title={factoryProjectId !== null ? "" : undefined}
       // The row, not the whole header, is what the chips and spend must fit beside the title.
       className={cn(
@@ -313,25 +317,39 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         onRename={renameProject}
         restoreFocus={restoreTitleFocus}
         factory={factoryProjectId !== null}
+        crowded={titleFit.crowded}
       />
-      {/* Shrinks far ahead of the title, so the chips and spend truncate first; clipped, so chips
-          at their narrowest never draw over the actions. Once a narrow row has folded the team and
-          spend, the title gives way first instead. The padding keeps focus rings. */}
+      {/* The team and spend keep their natural widths: the fit folds them rather than
+          truncating them, and only then do the date and lead chips truncate. Clipped, so what
+          still can't fit never draws over the actions. Shrinks far ahead of the title, except in
+          a crowded row, where the title gives way first. The padding keeps focus rings. */}
       {factoryProjectId !== null && (
-        <div
-          data-testid="project-header-meta"
-          className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3 @max-3xl/project-title:shrink"
-        >
-          <ProjectHeaderChips
-            targetDate={config?.target_date ?? sharedConfig?.target_date}
-            leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
-          />
-          <ProjectTeamChips
-            projectId={factoryProjectId}
-            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
-          />
-          {betaAvailable && <FactoryProjectSpend projectId={factoryProjectId} />}
-        </div>
+        <>
+          {/* The free space the meta could still take, measured to decide when to fold. */}
+          <div aria-hidden data-fit-slack className="-ml-3 min-w-0 grow-[1000] basis-0" />
+          <div
+            data-testid="project-header-meta"
+            data-fit-squeeze
+            className={cn(
+              "flex min-w-0 items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3",
+              titleFit.crowded ? "shrink" : "shrink-[1000]",
+            )}
+          >
+            <ProjectHeaderChips
+              targetDate={config?.target_date ?? sharedConfig?.target_date}
+              leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
+              collapsed={titleFit.crowded}
+            />
+            <ProjectTeamChips
+              projectId={factoryProjectId}
+              canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+              folded={titleFit.teamFolded}
+            />
+            {betaAvailable && (
+              <FactoryProjectSpend projectId={factoryProjectId} short={titleFit.spendShort} />
+            )}
+          </div>
+        </>
       )}
       {/* Outside the Factory branch, so an open menu or dialog survives the Factory lookup. */}
       <div className="flex shrink-0 items-center gap-2">
@@ -346,6 +364,8 @@ export function ProjectPhoneHeading({ projectName: routeName }: { projectName: s
   const { projectName } = useProjectHomeConfig(routeName);
   const { projectId, pending, canCreateSession, owner, permissionLevel } =
     useFactoryProject(projectName);
+  const teamRowRef = useRef<HTMLDivElement>(null);
+  const teamFit = useHeaderFit(teamRowRef);
   return (
     <div className="flex shrink-0 flex-col gap-2 px-4 pb-3">
       <div className="flex items-start justify-between gap-4">
@@ -360,10 +380,18 @@ export function ProjectPhoneHeading({ projectName: routeName }: { projectName: s
         )}
       </div>
       {projectId !== null && (
-        <ProjectTeamChips
-          projectId={projectId}
-          canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
-        />
+        <div
+          ref={teamRowRef}
+          data-fit-squeeze
+          className="flex min-w-0 items-center overflow-x-clip"
+        >
+          <ProjectTeamChips
+            projectId={projectId}
+            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+            folded={teamFit.teamFolded}
+          />
+          <div aria-hidden data-fit-slack className="min-w-0 grow basis-0" />
+        </div>
       )}
     </div>
   );
@@ -378,6 +406,7 @@ function ProjectHomeName({
   onRename,
   restoreFocus,
   factory,
+  crowded = false,
 }: {
   projectName: string;
   canRename: boolean;
@@ -388,6 +417,8 @@ function ProjectHomeName({
   restoreFocus: { current: boolean };
   /** A wide Factory header keeps a readable title beside its actions. */
   factory: boolean;
+  /** The header's parts can't fit even folded, so the title gives way first. */
+  crowded?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [savedName, setSavedName] = useState(projectName);
@@ -408,11 +439,15 @@ function ProjectHomeName({
       className={cn(
         "min-w-0 flex-1",
         // A board's title keeps its full width: the chips and spend beside it give way first.
-        factory &&
-          "min-w-16 flex-auto @3xl/project-header:min-w-24 @max-3xl/project-title:shrink-[1000]",
+        factory && "min-w-16 flex-auto @3xl/project-header:min-w-24",
+        factory && crowded && "shrink-[1000]",
       )}
     >
-      <h1 title={savedName} className="min-w-0 truncate text-xl font-medium text-foreground">
+      <h1
+        title={savedName}
+        data-fit-squeeze
+        className="min-w-0 truncate text-xl font-medium text-foreground"
+      >
         {canRename && editing ? (
           <InlineRenameInput
             initialValue={draftName}
@@ -435,6 +470,7 @@ function ProjectHomeName({
               titleButton.current = button;
             }}
             type="button"
+            data-fit-squeeze
             disabled={renaming}
             onClick={() => {
               setEditing(true);
