@@ -25,7 +25,7 @@ from omnigent.factory.asks import Ask, needs_human
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.signoffs import SIGN_OFFS
 from omnigent.factory.stages import DONE, project_stages
-from omnigent.factory.sub_tasks import SubTask, task_ask, task_progress
+from omnigent.factory.sub_tasks import SubTask, shown_title, task_ask, task_progress
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 from omnigent.planes.project_records import factory_settings
 
@@ -72,7 +72,7 @@ def sub_task_title(sub_task: SubTask) -> str:
     # Everyone reading the chat reads the card; another agent's ticket isn't theirs to name.
     if sub_task.ticket is None or not sub_task.named or sub_task.hidden:
         return _HIDDEN_TITLE
-    return sub_task.ticket.title
+    return shown_title(sub_task.ticket.title)
 
 
 def closed_code(text: str) -> str:
@@ -519,7 +519,7 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
                     sub_task.project or project,
                     sub_task.ticket,
                     sub_task.ask,
-                    sub_task.ticket.title,
+                    shown_title(sub_task.ticket.title),
                 )
             )
     return asks
@@ -706,10 +706,16 @@ def sync_task_cards(
             card = build_card(factory, project, task, "waiting", ask=ask)
             written += post_card(factory, project, chat_id, card)
     still_open = {ask["key"] for ask in asks}
+    # A ticket asked again, or still asking: its Waiting card isn't done with.
+    still_asking = {ask["ticket_id"] for ask in asks}
     for key, (holding, card) in waiting.items():
         if key in settled or key in still_open:
             continue
         answered, answer, author = _settled_by(factory, card["ask"])
+        if not answered and card["ask"].get("ticket_id") in still_asking:
+            # Its newer Waiting card shows the open question; this one isn't
+            # "No longer needed" until that ticket stops asking or the task ends.
+            continue
         state = "answered" if answered else "retired"
         ask = dict(card["ask"])
         if answered:

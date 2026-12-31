@@ -89,6 +89,8 @@ class SubTask:
         can't read, so only its status shows.
     :param realized: Whether it's on the project the task scaled up into, which the same
         person owns; a step moved there keeps its title.
+    :param same_owner: Whether its board is owned by the person who owns the task's, such
+        as a step handed to another of their agents.
     """
 
     ref: TicketRef
@@ -100,12 +102,13 @@ class SubTask:
     project: Project | None = None
     hidden: bool = False
     realized: bool = False
+    same_owner: bool = False
 
     @property
     def named(self) -> bool:
-        """Whether its title may be shown: on the task's own boards or the project it
-        realized, never another agent's board."""
-        return self.editable or self.realized
+        """Whether its title may be shown: on the task's own boards, the project it realized
+        or another board of the task's owner, never another person's agent's board."""
+        return self.editable or self.realized or self.same_owner
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -272,6 +275,7 @@ def read_sub_tasks(
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
                     realized=realized,
+                    same_owner=project.user_id == task_project.user_id,
                 )
             )
         sub_tasks[task_id] = rows
@@ -345,7 +349,17 @@ def _title(sub_task: SubTask) -> str:
     # to name.
     if not sub_task.named:
         return "a sub-task on another board"
-    return f"“{sub_task.ticket.title}”"
+    return f"“{shown_title(sub_task.ticket.title)}”"
+
+
+#: The "(for <agent> T-n)" an agent adds to a step it files on another board, so that
+#: board's workers know whose task it is; it means nothing to the person reading it.
+_FILED_FOR_SUFFIX = re.compile(r"\s*\(for [^()]+ T-\d+\)\s*$")
+
+
+def shown_title(title: str) -> str:
+    """*title* as a person reads it: without the suffix naming the task a step is for."""
+    return _FILED_FOR_SUFFIX.sub("", title) or title
 
 
 def result_brief(progress: TaskProgress, result: str) -> str:

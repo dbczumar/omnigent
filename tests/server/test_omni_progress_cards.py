@@ -1210,6 +1210,79 @@ def test_a_moved_step_shows_its_title_and_another_agents_step_does_not() -> None
     assert _title(other) == "a sub-task on another board"
 
 
+def test_a_step_on_another_board_of_the_same_person_shows_its_title_without_its_suffix() -> None:
+    """A step handed to another of the task owner's agents keeps its title on the card, and
+    the "(for <agent> T-n)" its filer added never shows."""
+    from types import SimpleNamespace
+
+    from omnigent.factory.sub_tasks import SubTask, _title, shown_title
+    from omnigent.factory.ticket_store import TicketRef
+    from omnigent.omni_agents.progress_cards import sub_task_title
+
+    ticket = SimpleNamespace(title="Build the CLI on a new branch (for UX test p27 T-1)")
+    ref = TicketRef("p1", "t1")
+    handed = SubTask(ref, ticket, None, False, None, editable=False, same_owner=True)
+    assert sub_task_title(handed) == "Build the CLI on a new branch"
+    assert _title(handed) == "“Build the CLI on a new branch”"
+    # Someone else's agent's board still shows only the placeholder.
+    others = SubTask(ref, ticket, None, False, None, editable=False)
+    assert sub_task_title(others) == "A sub-task on another board"
+    assert shown_title("Plan (for the launch)") == "Plan (for the launch)"
+    assert shown_title("(for Ship T-1)") == "(for Ship T-1)"
+
+
+async def test_a_question_asked_again_is_not_no_longer_needed_while_it_is_open(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task's question raised again, such as when it's marked stuck, leaves no
+    "No longer needed" card while the task still waits on the person; that card comes only
+    once the question goes away or the task ends."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        factory = client._transport.app.state.factory
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            add_labels=[{"key": "needs-human", "value": "Which repo?"}],
+            comment=f"@{ALICE} Which repo should I work in?",
+        )
+        assert not failed, asked
+        await briefs.sync_cards(board, task)
+        assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "waiting"
+        failed, again = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            add_labels=[{"key": "needs-human", "value": "Stuck: which repo?"}],
+            comment=f"@{ALICE} I'm stuck until I know which repo to work in.",
+        )
+        assert not failed, again
+        await briefs.sync_cards(board, task)
+        states = [entry["card"]["state"] for entry in _cards(db_uri, chat_id)]
+        assert "retired" not in states, states
+        assert states[-1] == "waiting", states
+
+        failed, dropped = await _call(
+            client, office, "ticket_update", ticket_id=task, stage_id="canceled"
+        )
+        assert not failed, dropped
+        await briefs.sync_cards(board, task)
+        asks = [entry["card"] for entry in _cards(db_uri, chat_id) if entry["card"].get("ask")]
+        assert [card["state"] for card in asks].count("retired") == 2, asks
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_an_answer_given_while_a_part_runs_is_not_still_needed_on_the_next_card(
     client_for: Any,  # noqa: F811
     db_uri: str,
