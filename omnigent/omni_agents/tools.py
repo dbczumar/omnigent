@@ -276,8 +276,9 @@ class TaskRecord(BaseModel):
         max_length=160,
         description=(
             "The task in the asker's own words, short enough for a title. An open-ended ask to "
-            "find and fix things, even one that is your whole job, is titled as its first look "
-            '("Initial investigation: …"), never as finding and fixing them.'
+            "find and fix things, even one that is your whole job or starts with setup, is "
+            'titled as its first look ("Initial investigation: …"), never as finding and fixing '
+            "them."
         ),
     )
     details: str = Field(
@@ -431,10 +432,12 @@ _SCHEMA = {
         "for: a check or final-call step they didn't ask for (\"you'll check each grade and "
         'make the final call") is a question you may ask, never stated as the plan. '
         "An open-ended ask, to find what's wrong somewhere and fix it "
-        "with no list yet, even when that is your whole job, is recorded as its first "
+        'with no list yet, even when that is your whole job or it starts with setup ("set '
+        'up the repo, then find the flaky tests and fix them"), is recorded as its first '
         'concrete look, never as the ask or your own job restated: "Initial investigation: '
         'which checkout errors fire and why", with '
-        "their ask in `details`. Its result says what was found and proposes a plan; load "
+        "their ask, and any setup as its first step, in `details`. Its result says what was "
+        "found and proposes a plan; load "
         "`omni-tasks` to size the work. On the person's first task, if someone else manages "
         "the agent, `notice` is the privacy note the chat already shows them; don't repeat "
         "it. With "

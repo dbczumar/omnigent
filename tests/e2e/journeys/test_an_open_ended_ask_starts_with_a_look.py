@@ -5,7 +5,9 @@ the violations and address them". Its first task is a concrete investigation ste
 "Initial investigation: what KPI 3 measures and where it's violated", never the ask or the
 agent's own job copied into a title. A job whose size can't be told from the ask gets one
 line asking whether it should be a project, with the agent's guess, and no project made on
-a guess. A clear, small job is recorded as it is, with no project question.
+a guess. A clear, small job is recorded as it is, with no project question. An ask that opens with
+setup ("set up a scratch repo, then find the flaky tests and address them") still starts with
+a look, with the setup as a step.
 """
 
 from __future__ import annotations
@@ -32,6 +34,12 @@ _UNCLEAR_SIZE = (
     "Rebuild our KPI 3 checks so they run on the new alerting setup, across all of our "
     "teams' dashboards."
 )
+#: A find-and-fix ask that opens with setup, which reads as concrete work.
+_SETUP_THEN_FIND_AND_FIX = (
+    "I need you to set up a small Python project in a scratch git repo in your working "
+    "directory, then look at its test suite, find the flaky tests and address them!"
+)
+_SETUP_DESCRIPTION = "Finds and fixes flaky tests in a scratch Python project"
 _CLEAR_SMALL = "Write a short doc for the team summarizing last week's KPI 3 numbers."
 
 #: A title that names a look at the work rather than the work itself.
@@ -157,3 +165,30 @@ def test_a_clear_small_job_gets_no_project_question(kpi_agent: AgentStack) -> No
     print(f"[journey] first task: {title!r}", flush=True)
     assert not _INVESTIGATION.search(title), f"a clear job became an investigation: {title!r}"
     assert not _project_questions(reply), f"a clear, small job got a project question: {reply!r}"
+
+
+def test_a_find_and_fix_ask_that_starts_with_setup_still_starts_with_a_look(
+    gateway: ModelGateway, tmp_path: Path
+) -> None:
+    with agent_stack(
+        tmp_path,
+        gateway,
+        {"owner": OWNER},
+        agent_name="Flaky test copy",
+        instructions=f"- {_SETUP_DESCRIPTION}.\n",
+    ) as agent:
+        described = agent.client(OWNER).patch(
+            f"/v1/omni-agents/{agent.agent_id}", json={"description": _SETUP_DESCRIPTION}
+        )
+        assert described.status_code == 200, described.text
+        chat = agent.chat(OWNER)
+        _say(agent, chat, _SETUP_THEN_FIND_AND_FIX)
+        print(f"[journey] calls: {[c.get('name') for c in agent.tool_calls(OWNER, chat)]}")
+
+        recorded = _calls_to(agent, chat, "omni_task_record")
+        assert recorded, "the agent recorded no task for a find-and-fix job"
+        title = str(recorded[0].get("title") or "")
+        print(f"[journey] first task: {title!r}", flush=True)
+        assert _LOOK.search(title) and not _ACT.search(title), (
+            f"the first task copies the ask instead of a first look: {title!r}"
+        )

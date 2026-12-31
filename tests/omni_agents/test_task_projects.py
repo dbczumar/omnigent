@@ -149,6 +149,8 @@ def test_an_open_ended_ask_is_recorded_as_its_first_look_and_sized_after() -> No
         "tool:omni_task_record",
         "is recorded as its first concrete look, never as the ask or your own job restated",
         "Its result says what was found and proposes a plan; load `omni-tasks`",
+        "even when that is your whole job or it starts with setup",
+        "their ask, and any setup as its first step, in `details`.",
         "When you can't tell from the ask whether a job you keep needs a project",
         "ask in one line with your guess",
     )
