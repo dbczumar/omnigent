@@ -33,6 +33,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.list_executor import WORKING_POLLS, single_flight
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
@@ -386,7 +387,10 @@ def create_omni_agents_router(
                 now=int(time.time()),
             )
 
-        return {"object": "omni_agents.working", **await asyncio.to_thread(read)}
+        return {
+            "object": "omni_agents.working",
+            **await single_flight(("working", user_id), WORKING_POLLS, read),
+        }
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:
