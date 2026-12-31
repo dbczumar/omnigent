@@ -134,6 +134,7 @@ from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fal
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused, task_chat_or
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -844,6 +845,10 @@ class FailureWatch:
         self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
+        from omnigent.omni_agents.own_failures import OwnFailureWatch
+
+        # An agent's own chat and standing jobs, which fail outside any task.
+        self._own_failures = OwnFailureWatch(factory, conversations, self._flag_stuck, clock)
 
     def note_hand_off(self, workspace: int, project_id: str) -> None:
         """Look at *project_id*'s hand-offs every few seconds until they've started."""
@@ -1026,6 +1031,10 @@ class FailureWatch:
             if not await asyncio.to_thread(self._factory.project_active, project):
                 return
             await self._hand_offs(workspace, project)
+            try:
+                await self._own_failures.check(project)
+            except Exception:
+                _logger.warning("Failure watch skipped an agent's own chat", exc_info=True)
             # An agent at its monthly limit keeps its work paused; a new month resumes it.
             if (
                 self._budget is not None
@@ -2995,10 +3004,12 @@ class FailureWatch:
         )
         if initial is not None:
             self._board_open[project.id] = (initial, list(page.items))
-        if not page.items:
+        # The watch's own notices about the agent's chat or jobs are not work for its roles.
+        open_work = [ticket for ticket in page.items if not is_watch_flag(ticket)]
+        if not open_work:
             return roles
-        anchor = _anchor_ticket(page.items)
-        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in page.items):
+        anchor = _anchor_ticket(open_work)
+        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in open_work):
             _logger.warning(
                 "Every open ticket on %s is flagged, so a board role's line goes on the oldest",
                 project.id,

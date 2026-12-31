@@ -60,6 +60,7 @@ from omnigent.factory.worker_repos import (
 )
 from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
@@ -1185,9 +1186,12 @@ class TicketWorkers:
             or not await asyncio.to_thread(factory.project_active, project)
         ):
             return None
+        ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
+        # The failure watch's notice about an agent's own chat or job is nobody's work.
+        if ticket is not None and is_watch_flag(ticket):
+            return None
         # On its own task, so the ticket's worker never waits on the coordinator's start.
         self._schedule_coordinator(project, ticket_id)
-        ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
         role_id = _assigned_role(ticket)
