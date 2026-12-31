@@ -496,8 +496,8 @@ class AgentIntroduce(BaseModel):
             'implied: what you do and how. A limit, such as a "never", a "without my OK" '
             "or a step where they review or make the final call, only when the person "
             "stated it, in their words: the app's own approval rules apply without being "
-            "written here, and a step you'd only suggest goes to them as a question, never "
-            "here. Write each job as "
+            "written here, and a step you'd only suggest is never saved here: you may offer it "
+            "in your reply. Write each job as "
             'one line with the limits given for that job on the same line ("- Each weekday '
             "at 9, summarize new incidents; don't page anyone after 10pm\"), not on a line "
             "of their own, so they cover only that job. A rule given for all your work gets "
@@ -598,8 +598,8 @@ class AgentCreate(BaseModel):
             "Its starting mandate: what it does and how, from what the person asked. A "
             "limit, or a step where they review or make the final call, only when the "
             "person stated it, in their words: the app's own approval rules apply without "
-            "being written here, and a step you'd only suggest goes to them as a question, "
-            "never here. Write each job as one line with the "
+            "being written here, and a step you'd only suggest is never saved here: you may "
+            "offer it in your reply. Write each job as one line with the "
             'limits given for that job on the same line ("- Each weekday at 9, summarize new '
             "incidents; don't page anyone after 10pm\"), not on a line of their own, so they "
             "cover only that job. A rule given for all its work gets its own line. With "
