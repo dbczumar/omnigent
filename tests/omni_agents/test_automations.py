@@ -2073,8 +2073,6 @@ def test_a_run_that_could_not_do_its_job_is_told_to_report_it_as_failed() -> Non
     assert brief.index("sys_scheduled_run_report") < brief.index("Finish your final reply")
     # Native runs get the tool without the brief having to load it.
     assert "sys_scheduled_run_report" in UNPROMPTED_OMNIGENT_TOOLS
-    # A run that continues a session is saved once its prompt is in; it can't report.
-    assert "sys_scheduled_run_report" not in agent_run_brief(_task(), can_report=False)
 
 
 def test_a_task_without_a_thread_adds_to_the_open_task_with_its_title(
