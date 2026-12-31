@@ -64,7 +64,8 @@ def test_a_helper_is_recognized_with_the_person_it_audits_for() -> None:
 
 @pytest.mark.parametrize(
     "identity",
-    [None, LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID, uuid.uuid4().hex],
+    # A fixed generated-style id, so every test worker collects the same cases.
+    [None, LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID, "3f1c2a9e8b7d4c6fa5e4d3c2b1a09876"],
 )
 def test_other_roles_are_not_audit_callers(identity: str | None) -> None:
     helper = audit_helper_identity_id(PROJECT, "ann@example.com")
