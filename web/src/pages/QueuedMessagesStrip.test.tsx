@@ -2,7 +2,7 @@
 // listing messages queued while the agent is busy. It's a pure prop-driven
 // component (no store access), so we exercise it with plain props.
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -419,10 +419,12 @@ describe("QueuedMessagesStrip", () => {
     );
     for (const [text, label] of [
       ["host held", "Waiting for host"],
-      ["retry me", "Send failed"],
+      ["retry me", "Not sent."],
     ] as const) {
       const column = screen.getByText(text).parentElement!;
-      expect(screen.getByText(label).parentElement, label).toBe(column);
+      expect(screen.getByText(label, { exact: false }).closest("span")!.parentElement, label).toBe(
+        column,
+      );
       expect(column, label).toHaveClass("max-md:flex-col");
     }
   });
@@ -497,21 +499,39 @@ describe("QueuedMessagesStrip", () => {
     expect(screen.queryByTestId("composer-queued-strip")).toBeNull();
   });
 
-  it("marks failed messages and offers an explicit retry", () => {
+  it("marks a failed message as the chat does, with its Retry link in place of Send now", () => {
     const onSteer = vi.fn();
     render(
       <TooltipProvider>
         <QueuedMessagesStrip
-          messages={[{ ...msg("q_failed", "Keep this message"), requiresRetry: true }]}
+          messages={[
+            { ...msg("q_failed", "Keep this message"), requiresRetry: true },
+            msg("q_next", "Queued after it"),
+          ]}
           onDelete={vi.fn()}
           onEdit={vi.fn()}
           onSteer={onSteer}
         />
       </TooltipProvider>,
     );
-    expect(screen.getByText("Send failed")).toBeInTheDocument();
-    expect(screen.getByText("Keep this message")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry queued message" }));
+    const failed = screen
+      .getByText("Keep this message")
+      .closest('[role="listitem"]') as HTMLElement;
+    const status = within(failed).getByText("Not sent.", { exact: false });
+    expect(status).toHaveClass("text-[11px]", "leading-4", "text-destructive");
+    const retry = within(failed).getByRole("button", { name: "Retry sending this message" });
+    expect(retry).toHaveTextContent("Retry");
+    expect(status).toContainElement(retry);
+    // A phone gets a 44px tap area around the small link.
+    expect(retry).toHaveClass("max-md:after:size-11");
+    // The arrow reads as Send now, so a failed row has only Retry, edit and remove.
+    expect(within(failed).queryByRole("button", { name: "Send queued message now" })).toBeNull();
+    expect(within(failed).getByRole("button", { name: "Edit queued message" })).toBeVisible();
+    expect(within(failed).getByRole("button", { name: "Remove queued message" })).toBeVisible();
+    const next = screen.getByText("Queued after it").closest('[role="listitem"]') as HTMLElement;
+    expect(within(next).getByRole("button", { name: "Send queued message now" })).toBeVisible();
+    expect(within(next).queryByText("Not sent.", { exact: false })).toBeNull();
+    fireEvent.click(retry);
     expect(onSteer).toHaveBeenCalledWith("q_failed");
   });
 

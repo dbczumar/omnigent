@@ -156,7 +156,7 @@ def test_a_message_sent_during_a_long_server_restart_is_answered_once(
     expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=120_000)
     expect(page.get_by_text(_WAITING_TITLE)).to_have_count(0)
     expect(page.get_by_text("Something went wrong")).to_have_count(0)
-    expect(page.get_by_text("Send failed")).to_have_count(0)
+    expect(page.get_by_text("Not sent.")).to_have_count(0)
     poll_until(lambda: _stored_user_turns(base_url, session_id, _MARKER) == 1, timeout_s=60)
     expect(page.get_by_test_id("working-indicator")).to_have_count(0, timeout=60_000)
     _shot(page, viewport, "long-answered")
