@@ -77,6 +77,20 @@ function useCardChat(): CardChat {
   return { chat, resultProjectId, queryClient };
 }
 
+// A list, heading, quote, table or code block must start its own line to render as one.
+const MARKDOWN_BLOCK_START_RE = /^\s{0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|```|~~~|\||<)/;
+
+/** A Done card's first line, led by its result. */
+function doneLine(take: string): string {
+  return MARKDOWN_BLOCK_START_RE.test(take) ? `Done:\n\n${take}` : `Done: ${take}`;
+}
+
+/** A Done card's first line when it has no result to lead with; never just "Finished". */
+function doneFallbackLine(total: number): string | undefined {
+  if (total === 0) return undefined;
+  return `Done: ${total === 1 ? "its step is" : `all ${total} steps are`} finished`;
+}
+
 export function TaskProgressCard({
   card,
   detail,
@@ -96,6 +110,9 @@ export function TaskProgressCard({
   const ask = card.ask;
   const waiting = card.state === "waiting" && ask !== undefined;
   const accent = waiting || (card.waitingOnYou === true && card.state !== "done");
+  // A Done card leads with its result, so the result isn't said again below it.
+  const doneTake = card.state === "done" ? card.take.trim() : "";
+  const change = card.state === "done" ? doneFallbackLine(card.total) : card.change;
   const open = () => {
     if (!chat) return;
     void openAgentChatTask(
@@ -158,10 +175,22 @@ export function TaskProgressCard({
           </time>
         )}
       </div>
-      {card.change && (
-        <p className="m-0 min-w-0 pl-5 break-words" data-testid="task-progress-change">
-          {card.change}
-        </p>
+      {doneTake ? (
+        <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-change">
+          <TaskNoticeResult
+            text={card.title}
+            detail={doneLine(doneTake)}
+            projectId={resultProjectId}
+            ticketId={card.ticketId}
+            queryClient={queryClient}
+          />
+        </div>
+      ) : (
+        change && (
+          <p className="m-0 min-w-0 pl-5 break-words" data-testid="task-progress-change">
+            {change}
+          </p>
+        )
       )}
       {card.state === "done" && card.doer && (
         <div className="min-w-0 pl-5 text-muted-foreground" data-testid="task-progress-doer">
@@ -232,7 +261,7 @@ export function TaskProgressCard({
           )}
         </>
       )}
-      {card.take && (
+      {card.take.trim() && card.state !== "done" && (
         <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-take">
           <TaskNoticeResult
             text={card.title}
