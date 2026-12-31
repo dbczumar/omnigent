@@ -5,7 +5,7 @@ does, and run from a scrubbed environment so nothing of the developer's leaks in
 
     env -i PATH="$PATH" LANG=C.UTF-8 HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)" \\
         .venv/bin/python -m pytest tests/e2e/learning -m live \\
-        --llm-api-key "$KEY" --profile <profile> --model <model>
+        --llm-api-key "$KEY" --profile <profile> --model databricks-claude-opus-5-5
 
 Without ``--llm-api-key`` and ``--profile`` every case skips: a mocked model can't show
 that the agent learns. Each case boots its own stack, so a lesson can't leak from one

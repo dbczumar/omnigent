@@ -7,9 +7,11 @@ suite, from a scrubbed environment::
 
     env -i PATH="$PATH" LANG=C.UTF-8 HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)" \\
         .venv/bin/python -m pytest tests/e2e/journeys -m live \\
-        --llm-api-key "$KEY" --profile <profile> --model <model>
+        --llm-api-key "$KEY" --profile <profile> --model databricks-claude-opus-5-5
 
-Without a real model every case skips. A case whose fix hasn't merged is a strict xfail
+Every agent runs on the app's model and effort (``APP_MODEL``, ``APP_EFFORT``); another
+``--model`` fails the run, and each case's log prints the model it ran on. Without a real
+model every case skips. A case whose fix hasn't merged is a strict xfail
 naming its ticket, so it fails the run once it starts passing, and moves out then.
 """
 

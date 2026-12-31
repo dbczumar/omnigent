@@ -18,13 +18,11 @@ from typing import Any
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack
+from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack, pin_app_model
 
 #: How soon the work on the whole ask has to start.
 _START_S = 120.0
 _POLL_S = 5.0
-#: The effort the agent was on when the ask was held.
-_EFFORT = "medium"
 
 _RELIABILITY = "Managed Omnigent Reliability"
 _KPI_DASHBOARDS = "KPI Dashboards"
@@ -117,14 +115,6 @@ _TICKET_BEYOND = re.compile(
 )
 
 
-def _set_effort(stack: AgentStack, gateway: ModelGateway) -> None:
-    """Start the agent's chats and workers on the model and effort it held the ask on."""
-    saved = stack.client(OWNER).patch(
-        f"/v1/omni-agents/{stack.project_id}", json={"model": gateway.model, "effort": _EFFORT}
-    )
-    assert saved.status_code == 200, saved.text
-
-
 def _create_agent(stack: AgentStack, name: str, instructions: str) -> dict[str, Any]:
     """Make and activate an agent as the owner, the way the Agents page does."""
     created = stack.client(OWNER).post(
@@ -133,6 +123,7 @@ def _create_agent(stack: AgentStack, name: str, instructions: str) -> dict[str, 
     assert created.status_code == 200, created.text
     activated = stack.client(OWNER).post(f"/v1/omni-agents/{created.json()['id']}/activate")
     assert activated.status_code == 200, activated.text
+    pin_app_model(stack.client(OWNER), str(created.json()["id"]), stack.gateway)
     return dict(created.json())
 
 
@@ -142,7 +133,6 @@ def scoped_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[tuple[AgentS
     with agent_stack(
         tmp_path, gateway, {"owner": OWNER}, agent_name="Omni test copy", instructions=_MANDATE
     ) as stack:
-        _set_effort(stack, gateway)
         (stack.stack.workspace / "dashboard.json").write_text(json.dumps(_DASHBOARD, indent=2))
         boards = [
             str(_create_agent(stack, name, about)["project_id"])
@@ -230,7 +220,6 @@ def limited_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]
         agent_name="KPI 1 owner",
         instructions=_LIMITED_MANDATE,
     ) as stack:
-        _set_effort(stack, gateway)
         (stack.stack.workspace / "dashboard.json").write_text(json.dumps(_DASHBOARD, indent=2))
         yield stack
 

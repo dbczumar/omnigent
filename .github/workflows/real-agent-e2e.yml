@@ -126,7 +126,7 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL }}
+          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL || 'databricks-claude-opus-5-5' }}
           E2E_TMP_BASE: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}
         run: |
           mkdir -p "$E2E_TMP_BASE"

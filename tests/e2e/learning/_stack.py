@@ -52,6 +52,11 @@ from tests.e2e.helpers import model_base_url
 from tests.e2e.learning._fake_mcp import FakeMcp, FakeMcpService, fake_mcp
 
 #: Slow real-model turns; a whole task can take several.
+#: The model and effort the app's agents run on. Every real-agent case runs on the same
+#: pair, so a pass means what it would on the app; a different ``--model`` fails fast.
+APP_MODEL = "databricks-claude-opus-5-5"
+APP_EFFORT = "medium"
+
 TURN_TIMEOUT_S = 600.0
 TASK_TIMEOUT_S = 1800.0
 _POLL_S = 2.0
@@ -698,7 +703,28 @@ def agent_stack(
         built.project_id = str(created.json()["project_id"])
         activated = clients[owner].post(f"/v1/omni-agents/{built.agent_id}/activate")
         assert activated.status_code == 200, activated.text
+        pin_app_model(clients[owner], built.agent_id, gateway)
         yield built
+
+
+def pin_app_model(client: httpx.Client, agent_id: str, gateway: ModelGateway) -> None:
+    """Start the agent's chats and workers on the app's model and effort, and say so.
+
+    Reads the agent back so a pin the server dropped fails here, not as a model-dependent
+    miss later. ``client`` is a person who can change the agent's model.
+    """
+    saved = client.patch(
+        f"/v1/omni-agents/{agent_id}", json={"model": gateway.model, "effort": APP_EFFORT}
+    )
+    assert saved.status_code == 200, saved.text
+    agent = client.get(f"/v1/omni-agents/{agent_id}")
+    assert agent.status_code == 200, agent.text
+    model, effort = agent.json().get("model"), agent.json().get("effort")
+    assert (model, effort) == (gateway.model, APP_EFFORT), (
+        f"agent {agent_id} runs on {model!r} at {effort!r},"
+        f" not {gateway.model!r} at {APP_EFFORT!r}"
+    )
+    print(f"[real-agent] agent {agent_id}: model={model} effort={effort}", flush=True)
 
 
 def gateway_from_options(profile: str, api_key: str | None, model: str) -> ModelGateway | None:
@@ -730,6 +756,11 @@ def real_model_gateway(config: Any, suite: str) -> ModelGateway:
         config.getoption("--llm-api-key"),
         config.getoption("--model"),
     )
+    if found is not None and found.model != APP_MODEL:
+        pytest.fail(
+            f"the {suite} suite runs on the app's model: pass --model {APP_MODEL}"
+            f" (got {found.model!r})"
+        )
     if found is None:
         missing = f"the {suite} suite needs a real model: pass --llm-api-key and --profile"
         if os.environ.get("CI"):
