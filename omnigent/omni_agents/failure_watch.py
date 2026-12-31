@@ -836,6 +836,10 @@ class FailureWatch:
         self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
+        from omnigent.omni_agents.own_failures import OwnFailureWatch
+
+        # An agent's own chat and standing jobs, which fail outside any task.
+        self._own_failures = OwnFailureWatch(factory, conversations, self._flag_stuck, clock)
 
     def note_hand_off(self, workspace: int, project_id: str) -> None:
         """Look at *project_id*'s hand-offs every few seconds until they've started."""
@@ -1018,6 +1022,10 @@ class FailureWatch:
             if not await asyncio.to_thread(self._factory.project_active, project):
                 return
             await self._hand_offs(workspace, project)
+            try:
+                await self._own_failures.check(project)
+            except Exception:
+                _logger.warning("Failure watch skipped an agent's own chat", exc_info=True)
             # An agent at its monthly limit keeps its work paused; a new month resumes it.
             if (
                 self._budget is not None
