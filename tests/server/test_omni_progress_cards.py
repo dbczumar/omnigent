@@ -31,7 +31,11 @@ from omnigent.omni_agents.progress_cards import (
     sync_task_cards,
 )
 from omnigent.omni_agents.task_briefs import MARKER_KEY, TaskBriefs
-from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
+from omnigent.omni_agents.task_outcomes import (
+    TASK_OUTCOME_EVENT_TYPE,
+    post_outcome,
+    task_result,
+)
 from omnigent.planes.project_records import EventActor, factory_settings
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -68,6 +72,17 @@ _SECOND_NOTE = (
     "Wrote the second note to fe6-d3-two.md. It lists the rollback steps in the order to run "
     "them, with the command for each step and where its output is kept for the on-call person."
 )
+
+
+_START_NOTE = (
+    "I've started on the first note. When it's done, I'll ask you which color the second "
+    "note should use, and I won't pick one for you."
+)
+_CLOSING_NOTE = (
+    "Both notes are written, and the rollback steps are the ones to check first. Tell me if "
+    "anything in them needs changing."
+)
+_GREETED_SECOND_NOTE = f"Thanks, Sam! {_SECOND_NOTE}"
 
 
 class _Delivery:
@@ -826,6 +841,148 @@ async def test_a_done_take_is_the_agents_own_final_update_when_it_wrote_one(
     finally:
         for remove in unregister:
             remove()
+
+
+def _closing_event(factory: Any, board: str, task: str) -> Any:
+    """The event that moved *task* to done."""
+    return next(
+        event
+        for event in factory.tickets.list_events(board, task, newest_first=True).items
+        if event.kind == "updated"
+        and (event.payload.get("changes") or {}).get("stage_id") == "done"
+    )
+
+
+async def test_a_note_the_agent_left_when_it_started_is_not_the_done_result(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a promise the agent left the person before any work started isn't appended
+    to the result of a task its parts closed: only what it said after the work is."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, started = await _call(
+            client, office, "ticket_update", ticket_id=task, comment=_START_NOTE, audience="human"
+        )
+        assert not failed, started
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _SECOND_NOTE)
+        await briefs.heard(board, second)
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, task)
+        assert ticket is not None
+        assert ticket.stage_id == "done", "the parts should have closed the task"
+        result = task_result(factory, project, ticket, "done")
+        assert _START_NOTE not in result, result
+        assert result == "; ".join(note.rstrip(" .") for note in (_FIRST_NOTE, _SECOND_NOTE))
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_note_the_agent_left_after_the_parts_finished_is_the_done_result(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a note the agent leaves once its parts are done still follows their results
+    in the Done result, and that the start note before the work stays out of it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, started = await _call(
+            client, office, "ticket_update", ticket_id=task, comment=_START_NOTE, audience="human"
+        )
+        assert not failed, started
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _SECOND_NOTE)
+        await briefs.heard(board, second)
+        failed, closing = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            comment=_CLOSING_NOTE,
+            audience="human",
+        )
+        assert not failed, closing
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, task)
+        assert ticket is not None
+        result = task_result(factory, project, ticket, "done")
+        assert _START_NOTE not in result, result
+        delivered = "; ".join(note.rstrip(" .") for note in (_FIRST_NOTE, _SECOND_NOTE))
+        assert result == f"{delivered}\n\n{_CLOSING_NOTE}", result
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_part_update_opening_with_a_greeting_gives_its_delivered_sentence_as_the_take(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a part whose update opens with a greeting to the person gives the sentence
+    saying what it delivered as the Done take, not the greeting."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _GREETED_SECOND_NOTE)
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=task, stage_id="done"
+        )
+        assert not failed, moved
+        project = factory.project(board, refresh_gate=False)
+        closed = _closing_event(factory, board, task)
+        post_outcome(factory, project, closed)
+        done = _cards(db_uri, chat_id)[-1]["card"]
+        assert done["state"] == "done"
+        assert done["take"] == (
+            "Wrote the first note to fe6-d3-one.md; Wrote the second note to fe6-d3-two.md"
+        ), done["take"]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+@pytest.mark.parametrize(
+    ("update", "take"),
+    [
+        ("Thanks, Sam! Wrote the note to fe6-d3-one.md.", "Wrote the note to fe6-d3-one.md"),
+        (
+            "Thanks, Sam! Wrote the note. It has three lines.",
+            "Wrote the note",
+        ),
+    ],
+)
+def test_a_greeting_before_the_delivered_sentence_is_skipped(update: str, take: str) -> None:
+    """Guards that the delivered sentence is the take even when it's the update's last one."""
+    from omnigent.omni_agents.task_briefs import _first_sentence
+
+    assert _first_sentence(update) == take
 
 
 async def test_a_part_whose_result_lands_after_a_later_parts_card_still_gets_its_own(

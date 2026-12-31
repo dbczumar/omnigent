@@ -98,6 +98,9 @@ _ABBREVIATIONS = frozenset(
 )
 #: Initials and dotted abbreviations such as "U.S.".
 _DOTTED = re.compile(r"^(?:[A-Za-z]\.)+$")
+#: A sentence that only greets the person by name, such as "Thanks, Sam!": it says nothing
+#: about what was delivered, so a take skips it.
+_GREETING_SENTENCE = re.compile(r"^[A-Z][a-z]+,\s+[A-Z][\w'’-]*[.!?]$")
 #: A line that only titles what follows: a markdown heading, or bold words alone.
 _HEADING_LINE = re.compile(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|__[^_]+__:?)\s*$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -299,6 +302,7 @@ def _first_sentence(text: str, *, keep_code: bool = False) -> str:
         if _LIST_ITEM.match(line):
             break
     flat = _DONE_PREFIX.sub("", _flat("\n".join(first), keep_code=keep_code))
+    stops: list[int] = []
     for end in _SENTENCE_END.finditer(flat):
         head = flat[: end.start() + 1]
         # A stop inside a code span is part of the file or command it names.
@@ -306,9 +310,21 @@ def _first_sentence(text: str, *, keep_code: bool = False) -> str:
             continue
         word = head.rsplit(None, 1)[-1].lstrip('("“')
         if word.lower() not in _ABBREVIATIONS and not _DOTTED.match(word):
-            flat = flat[: end.start() + 1]
-            break
+            stops.append(end.start() + 1)
+    if stops:
+        flat = _delivering_sentence(flat, stops)
     return _clip(flat.rstrip(" ."), _RESULT_CHARS)
+
+
+def _delivering_sentence(flat: str, stops: list[int]) -> str:
+    """The first sentence of *flat* that isn't a greeting to the person, else its first one."""
+    begin = 0
+    # The text after the last stop is a sentence too.
+    for stop in [*stops, len(flat)]:
+        if flat[begin:stop].strip() and not _GREETING_SENTENCE.match(flat[begin:stop].strip()):
+            return flat[begin:stop].lstrip()
+        begin = stop
+    return flat[: stops[0]]
 
 
 def _visible(sub_task: SubTask) -> bool:

@@ -468,8 +468,7 @@ def _closed_by_parts_result(
     ``""`` when they closed it and neither they nor its agent said what was delivered.
 
     That close's brief is clipped, so the result is what they delivered, in full, then the
-    note its agent left the person. While a part on another board was out, the agent could
-    only say it was waiting, so then only what it said after the close counts.
+    note its agent left the person. Notes its agent wrote while its parts ran don't count.
     """
     from omnigent.factory.tickets import names_a_session
     from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
@@ -496,9 +495,26 @@ def _closed_by_parts_result(
     ):
         return None
     elsewhere = any(board.id != project.id for board, _ in finished)
+    # Newest first. A note between the first placement and the close was written while the
+    # parts ran: it says only where the work stood, so it is out.
+    placed = [
+        index
+        for index, event in enumerate(events)
+        if event.kind == "updated"
+        and isinstance(event.payload.get("changes"), dict)
+        and isinstance((children := event.payload["changes"].get("children")), dict)
+        and children.get("action") == "added"
+    ]
+    if elsewhere or not placed:
+        kept = events[:close] if elsewhere else events
+    else:
+        first_placed = max(placed)
+        kept = [
+            event for index, event in enumerate(events) if index < close or index > first_placed
+        ]
     said = [
         event
-        for event in (events[:close] if elsewhere else events)
+        for event in kept
         if event.kind == "comment"
         and event.payload.get("text")
         and not event.payload.get("system_actor")
