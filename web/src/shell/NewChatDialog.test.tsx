@@ -12691,6 +12691,101 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     );
   });
 
+  it("sends the first message when Send comes a while after the model menu closes", async () => {
+    authenticatedFetchMock.mockImplementation(async (url, init) => {
+      if (url === "/v1/sessions" && init?.method === "POST")
+        return Response.json({ id: "conv_new" });
+      return new Response(null, { status: 404 });
+    });
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveTextContent("repo"),
+    );
+    openPicker();
+    clickAgentConfig("a2");
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "GPT-5.6" }));
+    closeMenu();
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+    });
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "start a session" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const { body } = await readCreateBody();
+    expect(body).toMatchObject({ agent_id: "a2" });
+  });
+
+  it("keeps a failed first send on screen with Retry on a phone", async () => {
+    let creates = 0;
+    authenticatedFetchMock.mockImplementation(async (url, init) => {
+      if (url === "/v1/sessions" && init?.method === "POST") {
+        creates += 1;
+        return creates === 1
+          ? Response.json({ detail: "bad request" }, { status: 400 })
+          : Response.json({ id: "conv_new" });
+      }
+      return new Response(null, { status: 404 });
+    });
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveTextContent("repo"),
+    );
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "start a session" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const card = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(card).toHaveTextContent("Couldn't start the chat");
+    expect(card).toHaveTextContent("bad request");
+    expect(screen.getAllByTestId("new-chat-landing-error")).toHaveLength(1);
+    expect(screen.getByTestId("new-chat-landing-input")).toHaveValue("start a session");
+
+    // The landing a failed create lands back on still shows it.
+    cleanup();
+    renderLanding();
+    const kept = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.click(within(kept).getByRole("button", { name: /retry/i }));
+    await waitFor(() => expect(creates).toBe(2));
+    await waitFor(() => expect(document.querySelector("[data-create-failed]")).toBeNull());
+  });
+
+  it("drops a failed send's card when Retry has nothing left to send", async () => {
+    authenticatedFetchMock.mockImplementation(async (url, init) => {
+      if (url === "/v1/sessions" && init?.method === "POST")
+        return Response.json({ detail: "bad request" }, { status: 400 });
+      return new Response(null, { status: 404 });
+    });
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveTextContent("repo"),
+    );
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "start a session" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    const card = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), { target: { value: "" } });
+    fireEvent.click(within(card).getByRole("button", { name: /retry/i }));
+    expect(document.querySelector("[data-create-failed]")).toBeNull();
+  });
+
   it.each(["cursor", "antigravity", "opencode"])(
     "selects %s without an empty mobile config page and can return to Claude models",
     (key) => {
