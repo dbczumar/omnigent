@@ -635,3 +635,17 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
         "never write it, or any rule to answer or reply for them, into your mandate or an "
         "automation's prompt.",
     )
+
+
+def test_a_short_ask_with_no_source_reads_against_the_agents_own_job() -> None:
+    # A dashboard agent compared its task list for "this week vs last", and answered
+    # "sessions started yesterday" with a count of its own sessions.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "is about your own job: read it against your description, mandate and the sources "
+        "and recent work they name before anything else.",
+        "saying in one line what you took the ask to mean, or ask one short question before "
+        "any lookup.",
+        'never reply "nothing to compare" or with a count of your own work when your job\'s '
+        "source has the figure.",
+    )
