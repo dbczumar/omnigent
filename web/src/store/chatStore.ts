@@ -7494,7 +7494,10 @@ async function bindStream(
           })
         : candidatePending;
       const syntheticError: ErrorBlock | null =
-        session.status === "failed" && session.lastTaskError != null && !hasErrorBlock
+        session.status === "failed" &&
+        session.lastTaskError != null &&
+        !hasErrorBlock &&
+        !launchRetriedByQueuedSend(undefined, session.lastTaskError.code, snapshotPending)
           ? {
               type: "error",
               ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "", itemId: null },
@@ -11120,20 +11123,28 @@ function isSavedSend(p: PendingUserMessage): boolean {
 }
 
 /**
+ * Whether the server holds this message for a launch it hasn't made yet. A send it
+ * forwarded to a running pane, or one a turn already outlived, is not retried.
+ */
+function awaitsLaunchDelivery(p: PendingUserMessage): boolean {
+  return isSavedSend(p) && p.outlivedTurn !== true && p.sentMidTurn !== true;
+}
+
+/**
  * Whether a `failed` status is a terminal launch the server will retry: a harness
- * refusal outside any turn while a sent message waits for that launch. Delivering
- * the message starts the terminal again and stores any failure with the message,
- * so the refusal alone is not the session's verdict.
+ * refusal outside any turn while a message waits for that launch. Delivering the
+ * message starts the terminal again and stores any failure with the message, so
+ * the refusal alone is not the session's verdict.
  */
 function launchRetriedByQueuedSend(
   responseId: string | undefined,
-  code: string,
+  code: string | undefined,
   pending: readonly PendingUserMessage[],
 ): boolean {
   return (
     responseId === undefined &&
     code === "harness_not_configured" &&
-    pending.some((p) => p.posted === true || isSavedSend(p))
+    pending.some(awaitsLaunchDelivery)
   );
 }
 
@@ -11560,6 +11571,20 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       emitBrowserActionRequest(event, sourceConversationId);
       return;
     case "session_status": {
+      // The session is still starting: the queued message's delivery decides the outcome.
+      if (event.status === "failed" && event.conversationId === sourceConversationId) {
+        const target =
+          setterForState(event.conversationId) ??
+          (useChatStore.getState().conversationId === event.conversationId
+            ? useChatStore.getState()
+            : null);
+        if (
+          target !== null &&
+          launchRetriedByQueuedSend(event.responseId, event.error?.code, target.pendingUserMessages)
+        ) {
+          return;
+        }
+      }
       // Captured BEFORE the patch below adopts event.responseId, so a
       // running/waiting status carrying an unseen id marks a new turn.
       const prevResponseId = useChatStore.getState().activeResponse?.responseId;
@@ -11761,12 +11786,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
               block.code === statusError.code &&
               block.message === statusError.message,
           );
-        if (
-          event.status === "failed" &&
-          statusError != null &&
-          !hasMatchingStatusError &&
-          !launchRetriedByQueuedSend(event.responseId, statusError.code, s.pendingUserMessages)
-        ) {
+        if (event.status === "failed" && statusError != null && !hasMatchingStatusError) {
           const responseAgents = new Set(
             s.blocks.flatMap((block) =>
               event.responseId &&
