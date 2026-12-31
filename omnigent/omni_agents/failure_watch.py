@@ -2649,8 +2649,8 @@ class FailureWatch:
             return
         if found.health == "prompt":
             assert worker is not None
+            action = _prompt_action(worker.id)
             if cycle.prompt_session != worker.id:
-                action = _prompt_action(worker.id)
                 paused = await self._record_event(
                     ticket,
                     cycle,
@@ -2661,6 +2661,10 @@ class FailureWatch:
                 )
                 if paused is not None:
                     await self._ask_for_prompt(project, ticket, worker.id, paused, action, actor)
+            elif action and asks_only_for_prompt(ticket.labels):
+                # Answering one prompt can raise the next before any pass sees the worker
+                # past it, so the question may still name the prompt already answered.
+                await self._reword_prompt_ask(project, ticket, action, actor)
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
@@ -3905,18 +3909,41 @@ class FailureWatch:
         """Ask a person to answer the worker's permission prompt, marked as the watch's own.
 
         The marker names the worker and the paused line, so taking it back later leaves any
-        other question alone. A question already open stands, and none is added.
+        other question alone. Someone else's open question stands, and none is added; the
+        watch's own ask about an earlier prompt is replaced.
         """
-        question = f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
+        question = _prompt_ask_question(action)
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            if needs_human(locked.labels) is not None:
+            if needs_human(locked.labels) is not None and not asks_only_for_prompt(locked.labels):
                 return TicketChange()
             return TicketChange(
                 labels=[
-                    *(label for label in locked.labels if label.get("key") != PROMPT_ASK_LABEL),
+                    *(label for label in locked.labels if not _prompt_ask_label(label)),
                     {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
                     {"key": PROMPT_ASK_LABEL, "value": f"{worker_id}:{paused.position}"},
+                ],
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _reword_prompt_ask(
+        self, project: Project, ticket: Ticket, action: str, actor: EventActor
+    ) -> None:
+        """Make the watch's own ask name the prompt the worker is waiting on now."""
+        question = _prompt_ask_question(action)[:200]
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not asks_only_for_prompt(locked.labels) or needs_human(locked.labels) == question:
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    *(label for label in locked.labels if label.get("key") != NEEDS_HUMAN_LABEL),
+                    {"key": NEEDS_HUMAN_LABEL, "value": question},
                 ],
             )
 
@@ -4368,6 +4395,10 @@ def _prompt_action(worker_id: str) -> str:
 
     pending = pending_elicitations.snapshot_for(worker_id)
     return f" to {approval_action(pending[0])}" if pending else ""
+
+
+def _prompt_ask_question(action: str) -> str:
+    return f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
 
 
 def _prompt_line(action: str) -> str:
