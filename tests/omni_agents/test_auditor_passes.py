@@ -58,9 +58,12 @@ class _Identities:
     def __init__(self, store: Store) -> None:
         self._store = store
 
-    def projects_with_identity(self, identity_id: str, *, limit: int) -> list[str]:
+    def projects_with_identity_page(
+        self, identity_id: str, *, after: tuple[int, str] | None, limit: int
+    ) -> list[tuple[int, str]]:
         assert identity_id == AUDITOR_IDENTITY_UUID
-        return sorted(self._store.auditors)[:limit]
+        pairs = [(0, project_id) for project_id in sorted(self._store.auditors)]
+        return [pair for pair in pairs if after is None or pair > after][:limit]
 
     def get_identity(self, project_id: str, identity_id: str) -> Any:
         if project_id not in self._store.auditors:
@@ -87,11 +90,18 @@ class _Settings:
         return True
 
 
+class _Tickets:
+    def notification_owner_generation(self, owner: str | None) -> None:
+        return None
+
+
 class _Factory:
     def __init__(self, store: Store) -> None:
         self._store = store
         self.identities = _Identities(store)
         self.settings = _Settings(store)
+        self.tickets = _Tickets()
+        self.conversation_store = None
 
     def background_enabled(self) -> bool:
         return True
@@ -240,7 +250,8 @@ async def test_an_on_demand_request_is_due_once_the_tick_is_quiet() -> None:
     await loops.check_once()
     assert len(delivery.sent) == 1
     text = _text(delivery.sent[0][1])
-    assert text.startswith("Audit pass (a task went quiet): review what's new since ")
+    assert text.startswith("Audit pass (requested): review what's new since ")
+    assert "a task went quiet" in text
     assert "https://example.invalid/ticket/1" in text
     assert "Audit pass (scheduled)" not in text
 
@@ -256,7 +267,8 @@ async def test_a_burst_of_requests_makes_one_pass() -> None:
     await loops.check_once()
     await loops.check_once()
     assert len(delivery.sent) == 1
-    assert _text(delivery.sent[0][1]).startswith("Audit pass (sign 4):")
+    assert _text(delivery.sent[0][1]).startswith("Audit pass (requested):")
+    assert "sign 4" in _text(delivery.sent[0][1])
 
 
 async def test_a_request_that_keeps_arriving_still_passes_within_the_max_wait() -> None:

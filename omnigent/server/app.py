@@ -4153,6 +4153,7 @@ def create_app(
                 app.state.turn_delivery,
                 ticket_workers.start_role,
                 owned_projects=factory_owned_projects,
+                owner_scope=resolved_factory_owner_scope,
             )
             if app.state.factory is not None
             and ticket_workers is not None

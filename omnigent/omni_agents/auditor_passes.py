@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from omnigent.db.db_models import current_workspace_id
+from omnigent.factory.background import background_scope, project_owner_scope
 from omnigent.factory.instructions import fenced_data
 from omnigent.factory.project_settings import AUDIT_LAST_PASS_SETTING
 from omnigent.factory.ticket_store import parse_id
@@ -37,6 +38,8 @@ from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.planes.api import TurnDelivery
@@ -103,6 +106,7 @@ class AuditorPasses:
         start_role: Callable[[Project, str], Awaitable[str | None]],
         *,
         owned_projects: Callable[[list[str]], Awaitable[list[str]]] | None = None,
+        owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
         interval_s: float | None = None,
         tick_s: float | None = None,
         clock: Callable[[], float] = time.time,
@@ -111,6 +115,8 @@ class AuditorPasses:
         self._delivery = delivery
         self._start_role = start_role
         self._owned_projects = owned_projects
+        self._owner_scope = owner_scope
+        self._cursor: tuple[int, str] | None = None
         self._interval = interval_s if interval_s is not None else pass_interval_seconds()
         self._tick = tick_s if tick_s is not None else min(PASS_TICK_S, self._interval)
         self._clock = clock
@@ -151,23 +157,41 @@ class AuditorPasses:
             self._requests[key] = _Request(text, named, first_at=first, last_at=now)
 
     async def check_once(self) -> None:
-        """Run the passes that are due now, one project at a time."""
+        """Run the passes that are due now, one bounded page of projects per tick."""
         if not self._factory.background_enabled():
             return
         now = self._clock()
-        ids = await asyncio.to_thread(
-            self._factory.identities.projects_with_identity,
+        page = await asyncio.to_thread(
+            self._factory.identities.projects_with_identity_page,
             AUDITOR_IDENTITY_UUID,
+            after=self._cursor,
             limit=PASS_PROJECTS_MAX,
         )
-        if self._owned_projects is not None and ids:
-            owned = set(await self._owned_projects(ids))
-            ids = [project_id for project_id in ids if project_id in owned]
-        if not ids:
+        # A short page ends the rotation; the next tick starts again from the first project.
+        self._cursor = page[-1] if len(page) == PASS_PROJECTS_MAX else None
+        if not page:
             return
-        projects = await asyncio.to_thread(self._agent_projects, ids)
-        for project in projects:
-            await self._pass_for(project, now)
+        if self._owned_projects is not None:
+            owned = set(await self._owned_projects([project_id for _, project_id in page]))
+            page = [
+                (workspace, project_id) for workspace, project_id in page if project_id in owned
+            ]
+        by_workspace: dict[int, list[str]] = {}
+        for workspace, project_id in page:
+            by_workspace.setdefault(workspace, []).append(project_id)
+        for workspace, ids in by_workspace.items():
+            # Each workspace's projects are read and passed in that workspace's scope.
+            with background_scope(workspace):
+                try:
+                    projects = await asyncio.to_thread(self._agent_projects, ids)
+                except Exception:
+                    _logger.warning("Auditor passes skipped a workspace", exc_info=True)
+                    continue
+                for project in projects:
+                    try:
+                        await self._pass_for(project, now)
+                    except Exception:
+                        _logger.warning("Auditor passes skipped a project", exc_info=True)
 
     def _agent_projects(self, ids: list[str]) -> list[Project]:
         """The Omni Agent projects among *ids* with Factory on, their auditor not retired,
@@ -195,6 +219,12 @@ class AuditorPasses:
         return now - last >= self._interval
 
     async def _pass_for(self, project: Project, now: float) -> None:
+        # The pass acts as the project's owner, as the other background loops do.
+        scope = await project_owner_scope(self._factory, project, self._owner_scope)
+        with scope:
+            await self._pass_for_owner(project, now)
+
+    async def _pass_for_owner(self, project: Project, now: float) -> None:
         last = factory_settings(project.config).get(AUDIT_LAST_PASS_SETTING)
         if not isinstance(last, int) or isinstance(last, bool):
             # The first look starts the interval, so an existing agent doesn't pass at once.
@@ -210,7 +240,7 @@ class AuditorPasses:
             session_id = await self._session_for(project)
             if session_id is None:
                 return
-            kind = pending.reason if pending is not None else "scheduled"
+            reason = pending.reason if pending is not None else None
             links = pending.links if pending is not None else ()
             # One id per recorded pass: a retry of this pass is the same turn.
             stable_id = hashlib.sha256(
@@ -218,12 +248,14 @@ class AuditorPasses:
             ).hexdigest()[:32]
             accepted = await self._delivery.deliver(
                 session_id,
-                _request(project, stable_id, _pass_text(kind, last, links)),
+                _request(project, stable_id, _pass_text(reason, last, links)),
             )
         except Exception:
             _logger.warning("Couldn't deliver an auditor pass to %s", project.id, exc_info=True)
             return
-        if accepted is None:
+        if accepted is None and not await asyncio.to_thread(
+            _pass_saved, self._factory, session_id, stable_id
+        ):
             # Deferred: nothing was taken, so the next tick sends the same pass again.
             return
         # Saved, or refused (as at the spend limit, which starting it again wouldn't fix).
@@ -265,12 +297,25 @@ def _request(project: Project, stable_id: str, text: str) -> TurnDeliveryRequest
     )
 
 
-def _pass_text(kind: str, last: int, links: Sequence[str]) -> str:
+def _pass_saved(factory: FactoryRuntime, session_id: str, stable_id: str) -> bool:
+    """Whether the session's store holds the pass although delivery returned ``None``: the
+    plane saves a turn it holds for the host to wake, and that is not a deferral."""
+    store = factory.conversation_store
+    if store is None:
+        return False
+    return store.get_item(session_id, stable_id) is not None or store.factory_delivery_saved(
+        session_id, stable_id
+    )
+
+
+def _pass_text(reason: str | None, last: int, links: Sequence[str]) -> str:
     since = datetime.fromtimestamp(last, UTC).isoformat(timespec="seconds")
     lines = [
-        f"Audit pass ({kind}): review what's new since {since}. Follow your auditor "
-        "guidance for this pass."
+        f"Audit pass ({'requested' if reason is not None else 'scheduled'}): review what's new "
+        f"since {since}. Follow your auditor guidance for this pass."
     ]
+    if reason is not None:
+        lines.append(fenced_data("AUDIT_REASON", "What asked for this pass", reason))
     if links:
         lines.append(fenced_data("AUDIT_LINKS", "Links the sign named", "\n".join(links)))
     return "\n\n".join(lines)

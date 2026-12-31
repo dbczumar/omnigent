@@ -138,8 +138,11 @@ async def test_the_pass_loop_seeds_then_passes_an_activated_auditor(
     factory = client._transport.app.state.factory
     project_id = _agent_project(db_uri)
     await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
-    assert project_id in factory.identities.projects_with_identity(
-        AUDITOR_IDENTITY_UUID, limit=1000
+    assert any(
+        pid == project_id
+        for _, pid in factory.identities.projects_with_identity_page(
+            AUDITOR_IDENTITY_UUID, after=None, limit=1000
+        )
     )
 
     clock = {"now": 1_700_000_000.0}
