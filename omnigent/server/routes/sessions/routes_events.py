@@ -327,6 +327,7 @@ from omnigent.server.routes._sessions.helpers import (
 )
 from omnigent.server.routes._sessions.orchestration import (
     WAKE_LABEL_KEYS,
+    NativeDeliveryProgress,
     _await_exit_report,
     _best_effort_stop,
     _build_native_terminal_message_event,
@@ -349,7 +350,6 @@ from omnigent.server.routes._sessions.orchestration import (
     _native_message_queues_pending,
     _native_message_stable_id,
     _native_pane_harness,
-    _native_send_in_background,
     _NativeTerminalCheck,
     _opens_codex_side_chat,
     _persist_external_antigravity_subagent_start,
@@ -366,13 +366,13 @@ from omnigent.server.routes._sessions.orchestration import (
     _release_approval_hold,
     _resolve_elicitation,
     _runner_live_on_another_replica_from_conversations,
-    _schedule_native_background_send,
     _session_is_moving,
     _side_chat_source_id,
     _stop_host_runner_intentionally,
     _wait_for_host_bound_runner_client,
     _wait_for_host_reconnect,
     ensure_runner_connected,
+    native_send_queue,
 )
 from omnigent.server.scheduled import session_triggers
 from omnigent.server.scheduled.telemetry import start_fire_stage
@@ -500,6 +500,10 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
+# Stored with a taken native message whose delivery the server stopped before its forward.
+_NATIVE_SEND_INTERRUPTED_MESSAGE = (
+    "The server restarted before this message reached the agent. Send it again."
+)
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
 # Orders a turn's recovery start against turn ends that land while its mirror is written.
 _RECOVERY_TURN_ORDER_LOCK = threading.Lock()
@@ -5788,7 +5792,10 @@ def register_events_routes(
         assert runner_client is not None
         ready_runner_client = runner_client
 
-        async def deliver(reserved_pending_id: str | None) -> dict[str, Any]:
+        async def deliver(
+            reserved_pending_id: str | None,
+            delivery_progress: NativeDeliveryProgress | None = None,
+        ) -> dict[str, Any]:
             """Ready the runner and its native terminal, then hand it the event."""
             runner_client = ready_runner_client
             native_terminal_ready = False
@@ -6039,6 +6046,11 @@ def register_events_routes(
                     if reserved_pending_id is not None
                     else {}
                 ),
+                **(
+                    {"delivery_progress": delivery_progress}
+                    if delivery_progress is not None
+                    else {}
+                ),
             )
             if noted_forward is not None:
                 from omnigent.factory.session_messaging import note_forward
@@ -6065,12 +6077,13 @@ def register_events_routes(
                 return {**response, **_rejected_reply(dispatch.item_id, dispatch.rejected)}
             return response
 
+        send_queue = native_send_queue(request.app)
         if (
             human_input
             and body.type == "message"
             and forwarding_source_id is None
             and native_harness == "claude-native"
-            and (needs_session_init or _native_send_in_background(session_id))
+            and (needs_session_init or send_queue.busy(session_id))
             and await native_terminal(conv)
             and _native_message_queues_pending(native_harness, body)
         ):
@@ -6093,40 +6106,80 @@ def register_events_routes(
                 created_by=created_by,
                 background_titles_enabled=background_session_titles_enabled(request.headers),
             )
+            progress = NativeDeliveryProgress()
 
-            async def deliver_reserved() -> None:
-                try:
-                    await deliver(reserved)
-                except BaseException:
-                    pending_inputs.resolve(session_id, reserved)
-                    raise
-
-            async def record_failure(exc: Exception) -> None:
+            async def record_failure(message: str) -> None:
                 # Delivery no longer answers the sender, so the failure is stored
                 # with the message, as a terminal that cannot start is.
-                message = (
-                    exc.message
-                    if isinstance(exc, OmnigentError)
-                    else "Your message could not be delivered. Send it again."
-                )
-                await _persist_native_terminal_failure(
-                    session_id,
-                    conv,
-                    body,
-                    conversation_store,
-                    ErrorData(
-                        source="execution",
-                        code=_NATIVE_TERMINAL_ENSURE_FAILED_CODE,
-                        message=message,
-                    ),
-                    runner_router,
-                    created_by=created_by,
-                    cleared_pending_id=reserved,
-                )
+                pending_inputs.resolve(session_id, reserved)
+                try:
+                    await _persist_native_terminal_failure(
+                        session_id,
+                        conv,
+                        body,
+                        conversation_store,
+                        ErrorData(
+                            source="execution",
+                            code=_NATIVE_TERMINAL_ENSURE_FAILED_CODE,
+                            message=message,
+                        ),
+                        runner_router,
+                        created_by=created_by,
+                        cleared_pending_id=reserved,
+                    )
+                except Exception:
+                    _logger.exception(
+                        "Could not record the failed native message for session=%s",
+                        session_id,
+                        extra={"session_id": session_id},
+                    )
 
-            _schedule_native_background_send(session_id, deliver_reserved, record_failure)
+            async def deliver_reserved(wait_turn: Callable[[], Awaitable[None]]) -> None:
+                try:
+                    await wait_turn()
+                    await deliver(reserved, progress)
+                except Exception as exc:
+                    if progress.forwarded:
+                        # The pane has the message; its mirror clears the bubble.
+                        _logger.warning(
+                            "A native message was delivered but its follow-up failed "
+                            "for session=%s",
+                            session_id,
+                            exc_info=True,
+                            extra={"session_id": session_id},
+                        )
+                        return
+                    _logger.warning(
+                        "Background delivery of a native message failed for session=%s",
+                        session_id,
+                        exc_info=True,
+                        extra={"session_id": session_id},
+                    )
+                    await record_failure(
+                        exc.message
+                        if isinstance(exc, OmnigentError)
+                        else "Your message could not be delivered. Send it again."
+                    )
+                except BaseException:
+                    if not progress.forwarded:
+                        await record_failure(_NATIVE_SEND_INTERRUPTED_MESSAGE)
+                    raise
+
+            try:
+                send_queue.enqueue(session_id, deliver_reserved)
+            except BaseException:
+                pending_inputs.resolve(session_id, reserved)
+                raise
             activity.attributes["outcome"] = "accepted"
             return {"queued": True, "pending_id": reserved}
+        if send_queue.busy(session_id):
+            # Later inputs wait behind the queued messages, so none starts a turn first.
+
+            async def deliver_in_turn(wait_turn: Callable[[], Awaitable[None]]) -> dict[str, Any]:
+                await wait_turn()
+                return await deliver(None)
+
+            return await send_queue.enqueue(session_id, deliver_in_turn)
         return await deliver(None)
 
     if register_startup_dispatch is not None:

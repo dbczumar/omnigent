@@ -2032,7 +2032,7 @@ async def test_a_stalled_setup_expires_and_the_next_message_starts_fresh(
                 json=person_message(text),
             )
             # A cold Claude send answers before it is delivered.
-            while orchestration._native_send_in_background(env.router):
+            while orchestration.native_send_queue(env.app).busy(env.router):
                 await asyncio.sleep(0.02)
             return response
 

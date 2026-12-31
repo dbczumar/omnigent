@@ -19,6 +19,7 @@ from fastapi import FastAPI
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import pending_inputs
+from omnigent.server.routes._sessions.orchestration import native_send_queue
 from tests._helpers.polling import poll_until_async
 from tests.budgets import budget
 from tests.server.integration.test_session_host_launch import (
@@ -42,10 +43,14 @@ def app(runtime_init: None, db_uri: str, tmp_path: Path) -> FastAPI:
 class _ColdRunner:
     """A runner whose session init (its Claude launch) waits until released."""
 
-    def __init__(self, *, terminal_refused: bool = False) -> None:
+    def __init__(self, *, terminal_refused: bool = False, terminal_held: bool = False) -> None:
         self.launched = asyncio.Event()
         self.messages: list[str] = []
         self.terminal_refused = terminal_refused
+        # Held: init leaves the terminal to the message, and the first ensure waits.
+        self.terminal_held = terminal_held
+        self.ensuring = asyncio.Event()
+        self.terminal_up = asyncio.Event()
         self.client = httpx.AsyncClient(
             transport=httpx.MockTransport(self._handle), base_url="http://runner"
         )
@@ -57,9 +62,18 @@ class _ColdRunner:
             if self.terminal_refused:
                 return httpx.Response(503, json={"error": "starting"})
             return httpx.Response(
-                201, json={"session_init_protocol_version": 2, "terminal_ready": True}
+                201,
+                json={
+                    "session_init_protocol_version": 2,
+                    "terminal_ready": not self.terminal_held,
+                },
             )
         if request.method == "POST" and path.endswith("/resources/terminals"):
+            if self.terminal_held:
+                if not self.ensuring.is_set():
+                    self.ensuring.set()
+                    await self.terminal_up.wait()
+                return httpx.Response(201, json={})
             return httpx.Response(
                 500,
                 json={"error": {"code": "native_terminal_start_failed", "message": "no claude"}},
@@ -236,6 +250,106 @@ async def test_failed_launch_is_stored_with_the_message(
         assert await _pending_ids(client, session_id) == []
         snapshot = (await client.get(f"/v1/sessions/{session_id}")).json()
         assert snapshot["status"] == "failed"
+    finally:
+        runner.launched.set()
+        await runner.client.aclose()
+
+
+async def test_a_restart_stores_a_taken_message_it_did_not_deliver(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    runner = _ColdRunner()
+    try:
+        async with app.router.lifespan_context(app):
+            comm = await _connect_host(app)
+            session = await _inline_launch_session(client, comm, harness="claude-native")
+            session_id = session["id"]
+            _route_to(monkeypatch, session_id, runner)
+            response = await _first_send(client, app, session_id, session["runner_id"], "hi")
+            assert response.status_code == 202, response.text
+            assert await _pending_ids(client, session_id) == [response.json()["pending_id"]]
+        # The server stopped while Claude was still launching.
+        items = SqlAlchemyConversationStore(db_uri).list_items(session_id).data
+        stored = [item for item in items if item.type in {"message", "error"}]
+        assert [item.type for item in stored] == ["message", "error"]
+        assert stored[0].data.content[0]["text"] == "hi"
+        assert stored[1].data.message == (
+            "The server restarted before this message reached the agent. Send it again."
+        )
+        assert pending_inputs.snapshot_for(session_id) == []
+        runner.launched.set()
+        await asyncio.sleep(0.1)
+        assert runner.messages == []
+    finally:
+        runner.launched.set()
+        await runner.client.aclose()
+        pending_inputs.reset_for_tests()
+
+
+async def test_an_input_sent_after_a_queued_message_waits_its_turn(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    cold_session: tuple[str, str],
+) -> None:
+    # /btw is answered in an overlay, so it is delivered while its request waits.
+    session_id, runner_id = cold_session
+    runner = _ColdRunner(terminal_held=True)
+    runner.launched.set()
+    _route_to(monkeypatch, session_id, runner)
+    first = asyncio.create_task(_send(client, session_id, "first"))
+    side = None
+    try:
+        await _wait_for_runner_connect_waiter(app, runner_id)
+        app.state.tunnel_registry.register(runner_id, _NoopRunnerWS(), _runner_hello())
+        await asyncio.wait_for(runner.ensuring.wait(), budget(5.0))
+        side = asyncio.create_task(_send(client, session_id, "/btw what changed?"))
+        await asyncio.sleep(0.3)
+        assert runner.messages == []
+
+        runner.terminal_up.set()
+        await poll_until_async(lambda: len(runner.messages) == 2, timeout_s=budget(5.0))
+        assert runner.messages == ["first", "/btw what changed?"]
+        assert (await asyncio.wait_for(side, budget(5.0))).is_success
+    finally:
+        runner.terminal_up.set()
+        await asyncio.gather(first, *([side] if side else []), return_exceptions=True)
+        await runner.client.aclose()
+
+
+async def test_a_failure_after_the_forward_keeps_the_delivered_message(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    cold_session: tuple[str, str],
+) -> None:
+    session_id, runner_id = cold_session
+    runner = _ColdRunner()
+    _route_to(monkeypatch, session_id, runner)
+    mark_delivery_stage = pending_inputs.mark_delivery_stage
+
+    def fail_after_forward(conversation_id: str, pending_id: str, stage: str) -> None:
+        if stage == "forward_accepted":
+            raise RuntimeError("bookkeeping failed")
+        mark_delivery_stage(conversation_id, pending_id, stage)
+
+    monkeypatch.setattr(pending_inputs, "mark_delivery_stage", fail_after_forward)
+    try:
+        response = await _first_send(client, app, session_id, runner_id, "hi")
+        assert response.status_code == 202, response.text
+        runner.launched.set()
+        await poll_until_async(lambda: runner.messages == ["hi"], timeout_s=budget(5.0))
+        await poll_until_async(
+            lambda: not native_send_queue(app).busy(session_id), timeout_s=budget(5.0)
+        )
+        # Claude has the message: no failed copy, and its mirror clears the bubble.
+        assert await _stored_turn(client, session_id) == []
+        assert await _pending_ids(client, session_id) == [response.json()["pending_id"]]
     finally:
         runner.launched.set()
         await runner.client.aclose()

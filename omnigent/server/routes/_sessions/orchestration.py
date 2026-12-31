@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 import httpx
 from fastapi import (
@@ -12139,67 +12139,103 @@ def _mark_dispatch_in_flight(conversation_id: str) -> contextlib.AbstractContext
     return _count_in_flight(_dispatch_in_flight, conversation_id)
 
 
-# The latest background native send per session. Each waits for the one before
-# it, so a later message never reaches the pane ahead of an earlier one.
-_native_background_sends: WorkspaceScopedCache[str, asyncio.Task[None]] = WorkspaceScopedCache()
+_T = TypeVar("_T")
 
 
-def _native_send_in_background(conversation_id: str) -> bool:
-    """Whether an earlier message to *conversation_id* is still being delivered in the background.
-
-    :param conversation_id: Session/conversation identifier.
+class NativeSendQueue:
     """
-    task = _native_background_sends.get(conversation_id)
-    return task is not None and not task.done()
+    One app's native deliveries that run after their request answered, in send order per session.
 
-
-def _schedule_native_background_send(
-    conversation_id: str,
-    send: Callable[[], Awaitable[object]],
-    on_failure: Callable[[Exception], Awaitable[None]],
-) -> asyncio.Task[None]:
+    A session with queued deliveries runs every later input behind them too, so
+    nothing reaches its pane ahead of a message already taken. The lifespan
+    shuts the queue down, so no taken message outlives the server unrecorded.
     """
-    Deliver a native message after the earlier ones for its session, off the request.
 
-    :param conversation_id: Session/conversation identifier.
-    :param send: Readies the runner and forwards the message.
-    :param on_failure: Records a failure of *send* on the session.
-    :returns: The delivery task.
+    def __init__(self) -> None:
+        self._tails: dict[str, asyncio.Task[Any]] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._closed = False
+
+    def busy(self, conversation_id: str) -> bool:
+        """Whether a delivery for *conversation_id* is still queued or running.
+
+        :param conversation_id: Session/conversation identifier.
+        """
+        tail = self._tails.get(conversation_id)
+        return tail is not None and not tail.done()
+
+    def enqueue(
+        self,
+        conversation_id: str,
+        run: Callable[[Callable[[], Awaitable[None]]], Awaitable[_T]],
+    ) -> asyncio.Task[_T]:
+        """
+        Run *run* after every delivery already queued for *conversation_id*.
+
+        :param conversation_id: Session/conversation identifier.
+        :param run: The delivery. It receives a coroutine function to await
+            before it touches the runner: that returns once the earlier
+            deliveries finished. Awaiting inside *run* lets *run* handle a
+            cancellation that arrives while it waits.
+        :returns: The delivery task.
+        :raises OmnigentError: When the server is shutting down.
+        """
+        if self._closed:
+            raise OmnigentError(
+                "The server is restarting. Send your message again.",
+                code=ErrorCode.RUNNER_UNAVAILABLE,
+            )
+        previous = self._tails.get(conversation_id)
+
+        async def wait_turn() -> None:
+            if previous is not None and not previous.done():
+                # wait() leaves the earlier delivery running if this one is cancelled.
+                await asyncio.wait({previous})
+
+        async def _run() -> _T:
+            with _mark_dispatch_in_flight(conversation_id):
+                return await run(wait_turn)
+
+        task = asyncio.create_task(_run(), name=f"native-send:{conversation_id}")
+        self._tails[conversation_id] = task
+        self._tasks.add(task)
+
+        def _forget(done: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done)
+            if self._tails.get(conversation_id) is done:
+                self._tails.pop(conversation_id, None)
+
+        task.add_done_callback(_forget)
+        return task
+
+    async def shutdown(self) -> None:
+        """Cancel queued and running deliveries and wait until each recorded its outcome."""
+        self._closed = True
+        tasks = tuple(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def native_send_queue(app: Any) -> NativeSendQueue:
+    """Return *app*'s native send queue, creating it on first use.
+
+    :param app: The FastAPI app the request belongs to.
     """
-    previous = _native_background_sends.get(conversation_id)
+    queue = getattr(app.state, "native_send_queue", None)
+    if queue is None:
+        queue = NativeSendQueue()
+        app.state.native_send_queue = queue
+    return queue
 
-    async def _run() -> None:
-        if previous is not None and not previous.done():
-            # wait() leaves the earlier delivery running if this one is cancelled.
-            await asyncio.wait({previous})
-        with _mark_dispatch_in_flight(conversation_id):
-            try:
-                await send()
-            except Exception as exc:  # noqa: BLE001 - every failure is recorded on the session.
-                _logger.warning(
-                    "Background delivery of a native message failed for session=%s",
-                    conversation_id,
-                    exc_info=True,
-                    extra={"session_id": conversation_id},
-                )
-                try:
-                    await on_failure(exc)
-                except Exception:  # noqa: BLE001 - nothing awaits this task to raise to.
-                    _logger.exception(
-                        "Could not record the failed native message for session=%s",
-                        conversation_id,
-                        extra={"session_id": conversation_id},
-                    )
 
-    task = asyncio.create_task(_run(), name=f"native-send:{conversation_id}")
-    _native_background_sends[conversation_id] = task
+@dataclass
+class NativeDeliveryProgress:
+    """How far a queued native message got, so a failure is recorded only before its forward."""
 
-    def _forget(done: asyncio.Task[None]) -> None:
-        if _native_background_sends.get(conversation_id) is done:
-            _native_background_sends.pop(conversation_id, None)
-
-    task.add_done_callback(_forget)
-    return task
+    #: Set once the runner accepted the forward; after that the pane has the message.
+    forwarded: bool = False
 
 
 def _native_message_queues_pending(native_harness: str | None, body: SessionEventInput) -> bool:
@@ -12461,6 +12497,7 @@ async def _dispatch_session_event_to_runner_impl(
     runs_genie: bool = False,
     connection_delivery: dict[str, str] | None = None,
     reserved_pending_id: str | None = None,
+    delivery_progress: NativeDeliveryProgress | None = None,
 ) -> _SessionEventDispatchResult:
     """
     Forward an item-event to the runner with harness-aware dispatch.
@@ -12544,6 +12581,8 @@ async def _dispatch_session_event_to_runner_impl(
     :param reserved_pending_id: The pending-input entry the caller already
         recorded for this native message when it answered before delivering it.
         The entry is used instead of recording one, and its owner clears it.
+    :param delivery_progress: Marked once the runner accepted the forward, for
+        a caller that records failures itself.
     :returns: A :class:`_SessionEventDispatchResult` carrying the
         persisted item id (non-native) or the pending-input id
         (claude-native message bypass).
@@ -12932,6 +12971,8 @@ async def _dispatch_session_event_to_runner_impl(
                 ),
             )
             forwarded = True
+            if delivery_progress is not None:
+                delivery_progress.forwarded = True
             if pending_budget_switch is not None:
                 await clear_budget_moved_model(session_id, conversation_store)
             fresh_attempt = input_delivery.get("delivery_attempt_id")

@@ -203,14 +203,21 @@ async def test_shared_factory_project_messages_keep_the_turn_author(
         )
         assert initial.status_code == 202, initial.text
         if harness != "claude-sdk":
+            from omnigent.server.routes._sessions.orchestration import native_send_queue
             from tests._helpers.statements import is_write_statement, recorded_statements
 
+            # A cold Claude send answers before it is delivered.
+            def delivered() -> bool:
+                return not native_send_queue(app).busy(source_id)
+
+            await poll_until_async(delivered, timeout_s=5)
             with recorded_statements(db_uri) as statements:
                 repeated = await client.post(
                     f"/v1/sessions/{source_id}/events",
                     headers={"X-Forwarded-Email": actor},
                     json=_message("Please include the test results"),
                 )
+                await poll_until_async(delivered, timeout_s=5)
             assert repeated.status_code == 202, repeated.text
             assert (
                 sum(
@@ -643,7 +650,7 @@ async def test_native_factory_actor_io(
     from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
     from omnigent.server.routes import sessions as sessions_mod
     from omnigent.server.routes._sessions.common import _TURN_ACTOR_LABEL
-    from omnigent.server.routes._sessions.orchestration import _native_send_in_background
+    from omnigent.server.routes._sessions.orchestration import native_send_queue
     from omnigent.server.schemas import SessionEventInput
     from tests._helpers.statements import is_write_statement, recorded_statements
     from tests.server.routes.test_factory_identity_sessions import HEADERS, _message
@@ -712,7 +719,7 @@ async def test_native_factory_actor_io(
         )
         assert response.status_code == 202, response.text
         # A cold Claude send answers before it is delivered.
-        await poll_until_async(lambda: not _native_send_in_background(source_id), timeout_s=5)
+        await poll_until_async(lambda: not native_send_queue(app).busy(source_id), timeout_s=5)
     assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == (
         {_TURN_ACTOR_LABEL: "alice@example.com"} if scope == "active" else {}
     )
