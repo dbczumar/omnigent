@@ -7,10 +7,10 @@ shown to have been delivered to that board for that chat. A hand-off sent before
 carried a reference is linked from the agent's acknowledgement, or from the one candidate filed
 after it. Once the chat's ticket is linked to that receiver it records it as
 ``project:ticket`` under HAND_OFF_TASK_LABEL, which survives the cross-project related_ids
-drop. From then on the chat's ticket closes when the receiver
-finishes or is cancelled, and a Stuck flag saying it hasn't started is cleared. Its stage
-otherwise stays where the chat left it, and the Tasks row reads the link for the agent's start
-and for any question the agent asks.
+drop. From then on the chat's ticket closes when the receiver finishes or is cancelled,
+with the receiver's result as its latest update, and a Stuck flag saying it hasn't started is
+cleared. Its stage otherwise stays where the chat left it, and the Tasks row reads the link for
+the agent's start and for any question the agent asks.
 
 The failure watch's pass links what filing didn't, which also heals tickets recorded before
 the link existed. The receiver's own event path only copies the state onto tickets already
@@ -70,6 +70,8 @@ _logger = logging.getLogger(__name__)
 
 #: On a chat's ticket: the receiving agent's ticket for it, as ``project:ticket``.
 HAND_OFF_TASK_LABEL = "omni-via-task"
+#: Who the board shows for the receiver's result copied onto the chat's ticket.
+HAND_OFF_REPORT_ACTOR_NAME = "hand-off-result"
 #: The ``kind`` of the marker a sync writes, so its own close doesn't also post a chat line.
 _SYNCED_KIND = "hand_off_synced"
 #: Recent events read to tell a ticket has genuine activity on it.
@@ -702,7 +704,63 @@ def _sync(
     if written is None or not written[1]:
         return False
     factory.ticket_events_written(written[0], written[1])
-    return close is not None and written[0].stage_id == close
+    closed = close is not None and written[0].stage_id == close
+    if closed:
+        _report_result(
+            factory, sender_project, written[0], receiver_board, receiver, written[1][0]
+        )
+    return closed
+
+
+def _report_result(
+    factory: FactoryRuntime,
+    sender_project: Project,
+    sender: Ticket,
+    receiver_board: Project,
+    receiver: Ticket,
+    close: TicketEvent,
+) -> None:
+    """Put what the receiver found on the chat's ticket its sync just closed, as its latest update.
+
+    Written after the close, so it is the ticket's newest entry. The chat already has the
+    receiver's done line, so the comment wakes no one. A failure is logged: the close stands.
+    """
+    from omnigent.omni_agents.filed_reports import report_event_id, write_report
+    from omnigent.server.auth import LEVEL_READ
+
+    # The result is copied for good onto the chat's board, so only while its owner can
+    # still read the board it comes from.
+    try:
+        level = project_access(
+            factory, receiver_board.id, sender_project.user_id, project=receiver_board
+        ).level
+    except OmnigentError:
+        return
+    if not factory_enabled(receiver_board.config) or (level or 0) < LEVEL_READ:
+        return
+    stage = project_stages(factory_settings(receiver_board.config)).get(receiver.stage_id)
+    cancelled = stage is not None and stage.outcome == CANCELLED
+    agent = _value(sender, HANDED_OFF_LABEL) or receiver_board.name
+    reference = f", as its T-{receiver.number}" if receiver.number else ""
+    verb = "cancelled" if cancelled else "finished"
+    try:
+        write_report(
+            factory,
+            receiver_board,
+            receiver,
+            sender_project,
+            sender,
+            intro=f"{agent} {verb} the work handed to it for this task{reference}.",
+            cancelled=cancelled,
+            stage_id=receiver.stage_id,
+            audience="human",
+            system_actor=HAND_OFF_REPORT_ACTOR_NAME,
+            event_id=report_event_id(sender.project_id, receiver.id, receiver.stage_id, close.id),
+            latest_prefix=f"{agent} {verb} it: ",
+            notify=False,
+        )
+    except Exception:
+        _logger.warning("Could not copy a hand-off's result to its chat's task", exc_info=True)
 
 
 def sync_hand_off(

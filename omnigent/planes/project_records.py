@@ -26,6 +26,7 @@ from omnigent.factory.project_settings import (
 )
 from omnigent.factory.ticket_store import (
     FILTER_NULL,
+    NOTIFICATION_PENDING,
     NOTIFICATION_SKIPPED,
     EventActor,
     PendingNotification,
@@ -44,6 +45,7 @@ __all__ = [
     "BACK_OFFICE_NAME",
     "FILTER_NULL",
     "LEAD_IDENTITY_UUID",
+    "NOTIFICATION_PENDING",
     "NOTIFICATION_SKIPPED",
     "PROJECT_MANDATE_MAX_BYTES",
     "EventActor",
