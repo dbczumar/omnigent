@@ -189,22 +189,30 @@ function assistantBubbleText(bubble: Extract<Bubble, { kind: "assistant" }>): st
   return bubble.items.map((item) => (item.kind === "text" ? item.text : "")).join("\n");
 }
 
-// Questions agents end a turn with by rote; one of these asks the person nothing specific.
+// Questions agents end a turn with by rote, matched from a short question's start; one of
+// these asks the person nothing specific.
 const STOCK_CLOSING_QUESTIONS: readonly RegExp[] = [
-  /\banything else\b/i,
-  /\blet me know if\b/i,
-  /\b(can|could|may) i help\b/i,
-  /\bhow can i help\b/i,
+  /^((and|so|also),? )?(is there |was there )?anything else\b/i,
+  /^((and|so|also),? )?(please )?let me know if\b/i,
+  /^((and|so|also),? )?(how )?(can|could|may) i help\b/i,
 ];
+const STOCK_CLOSING_QUESTION_MAX_WORDS = 10;
+
+function isStockClosingQuestion(question: string): boolean {
+  return (
+    question.split(/\s+/).length <= STOCK_CLOSING_QUESTION_MAX_WORDS &&
+    STOCK_CLOSING_QUESTIONS.some((closer) => closer.test(question))
+  );
+}
 
 /** Whether *text* asks the person something specific, not just a stock closing question. */
 function asksSpecificQuestion(text: string): boolean {
-  const questions = text.match(/[^.!?\n]*\?/g) ?? [];
-  return questions.some(
-    (question) =>
-      question.replace(/[\s?\u200b-\u200d\u2060\ufeff]/g, "") !== "" &&
-      !STOCK_CLOSING_QUESTIONS.some((closer) => closer.test(question)),
-  );
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((sentence) => sentence.replace(/[\u200b-\u200d\u2060\ufeff]/g, "").trim())
+    .some(
+      (sentence) => sentence.endsWith("?") && sentence !== "?" && !isStockClosingQuestion(sentence),
+    );
 }
 
 /** Whether *bubble* is a message the person typed, not a wake, notice or another session's. */
@@ -212,6 +220,8 @@ function isPersonMessageBubble(bubble: Bubble): boolean {
   return (
     bubble.kind === "user" &&
     !bubble.origin &&
+    // A `!` command gets its output, never a reply.
+    bubble.shellCommand === undefined &&
     userMessageOrigin(bubble.content) === null &&
     parseSystemMessage(extractUserText(bubble.content)) === null
   );

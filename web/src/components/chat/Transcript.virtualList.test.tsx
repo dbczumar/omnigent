@@ -1063,6 +1063,14 @@ test("still shows an answer the person is owed when a change of plan wakes the a
   const earlier = said("r-earlier", "Friday, most likely.");
   const filler = said("r-filler", "Release Crew has it now.");
   expect([...changeOfPlanReplyIds([asked, earlier, wake, filler])]).toEqual(["r-filler"]);
+  // A `!` command gets its output, not a reply, so it leaves no answer owed.
+  const command: Bubble = {
+    kind: "user",
+    itemId: "u-command",
+    shellCommand: "git status",
+    content: [{ type: "input_text", text: "!git status" }],
+  };
+  expect([...changeOfPlanReplyIds([command, wake, filler])]).toEqual(["r-filler"]);
 });
 
 test("shows a change of plan reply that asks the person something specific", () => {
@@ -1087,5 +1095,16 @@ test("shows a change of plan reply that asks the person something specific", () 
   const letMeKnow = said("r-know", "Let me know if you need more?");
 
   expect(changeOfPlanReplyIds([wake, question]).size).toBe(0);
+  // A closer's words inside a longer, specific question still ask the person something.
+  for (const text of [
+    "Could you let me know if the deploy key was rotated?",
+    "Is there anything else in the diff you want me to revert before I merge?",
+    "Should I ship the fix in app.py now?",
+  ]) {
+    expect(changeOfPlanReplyIds([wake, said("r-specific", text)]).size).toBe(0);
+  }
+  expect([
+    ...changeOfPlanReplyIds([wake, said("r-py", "Anything else to fix in app.py?")]),
+  ]).toEqual(["r-py"]);
   expect([...changeOfPlanReplyIds([wake, closer, letMeKnow])]).toEqual(["r-closer", "r-know"]);
 });
