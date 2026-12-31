@@ -794,8 +794,8 @@ def hand_off_ask(number: int | str) -> str:
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
         "its first concrete piece; each new item it finds then becomes its own task, which its "
         "workers do. Report-only only when the person asks. In a job, send in the person's name "
-        "yourself, except to a director, VP, Senior Staff or above, or anyone whose level you "
-        "can't confirm: draft those on the task. Outside a job, nothing is sent as the person. "
+        "yourself, unless their words, preferences or your mandate limit it. Outside a job, "
+        "nothing is sent as the person. "
         "Other outside writes wait for their OK unless they approved that write for the job. "
         "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
