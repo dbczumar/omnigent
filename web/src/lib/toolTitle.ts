@@ -292,6 +292,14 @@ const FORMATTERS: Record<string, ArgFormatter> = {
   },
 };
 
+// Omnigent's board MCP service under each spelling a harness records; its tools are built in.
+const BOARD_SERVICE = "_omnigent_factory";
+const OMNIGENT_BOARD_SERVERS = new Set([
+  BOARD_SERVICE,
+  "omnigent_factory",
+  "omnigent___omnigent_factory",
+]);
+
 /**
  * Compute the title shown in a tool-call trigger row. Tries the per-tool
  * formatter first; otherwise humanizes the tool name and lists its key
@@ -315,9 +323,6 @@ export function formatToolTitle(name: string, args: Record<string, unknown>): To
   };
 }
 
-// Omnigent's own board MCP service, as each harness names it; its tools are built in.
-const OMNIGENT_BOARD_SERVERS = new Set(["omnigent_factory", "omnigent___omnigent_factory"]);
-
 // `server__tool`, as Claude Code names MCP tools after an `mcp__` prefix and
 // SDK harnesses name a spec-declared MCP server's tools without one.
 const SERVER_TOOL_RE = /^([A-Za-z0-9](?:[\w-]*?[A-Za-z0-9])?)__([A-Za-z0-9][\s\S]*)$/;
@@ -330,6 +335,10 @@ const SERVER_TOOL_RE = /^([A-Za-z0-9](?:[\w-]*?[A-Za-z0-9])?)__([A-Za-z0-9][\s\S
  */
 export function splitToolName(name: string): { server?: string; tool: string } {
   const bare = name.startsWith("mcp__") ? name.slice("mcp__".length) : name;
+  // The server's gateway names board tools `_omnigent_factory__tool`, which the pattern can't start.
+  if (bare.startsWith(`${BOARD_SERVICE}__`)) {
+    return { server: BOARD_SERVICE, tool: bare.slice(BOARD_SERVICE.length + 2) };
+  }
   const match = SERVER_TOOL_RE.exec(bare);
   if (match === null) return { tool: name };
   const [, server, tool] = match;
