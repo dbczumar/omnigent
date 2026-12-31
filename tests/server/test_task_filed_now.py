@@ -181,7 +181,7 @@ def test_a_scan_that_straddles_a_forget_does_not_cache_its_stale_answer(
         scans.append(len(scans))
         if len(scans) == 1:
             # The filing lands while this read is still running.
-            working.forget_board_busy("board")
+            working.forget_board_busy("board", filed=True)
             return {"data": []}
         return {"data": [{"project_id": "board", "spinning": True, "mine": True, "id": "t"}]}
 
@@ -192,6 +192,33 @@ def test_a_scan_that_straddles_a_forget_does_not_cache_its_stale_answer(
     assert working._board_read(factory, agent, ALICE).busy is False
     assert working._board_read(factory, agent, ALICE).busy is True
     assert len(scans) == 2
+    clear_busy_cache()
+
+
+def test_a_stage_move_after_a_filing_in_one_scan_still_drops_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage move's grace must not let a scan that began before a filing cache the idle
+    answer it read before the task existed."""
+    from omnigent.omni_agents import working
+
+    clear_busy_cache()
+    scans: list[int] = []
+
+    def list_tasks(*_args: object, **_kwargs: object) -> dict[str, list[dict[str, object]]]:
+        scans.append(len(scans))
+        if len(scans) == 1:
+            working.forget_board_busy("board", filed=True)
+            working.forget_board_busy("board")
+            return {"data": []}
+        return {"data": [{"project_id": "board", "spinning": True, "mine": True, "id": "t"}]}
+
+    monkeypatch.setattr(working, "list_tasks", list_tasks)
+    agent = SimpleNamespace(id="agent", project=SimpleNamespace(id="board"), access="owner")
+    factory = object()  # Only passed through to the stubbed read.
+
+    assert working._board_read(factory, agent, ALICE).busy is False
+    assert working._board_read(factory, agent, ALICE).busy is True
     clear_busy_cache()
 
 
@@ -238,3 +265,30 @@ def test_a_factory_with_the_listener_installed_is_collected_once_dropped() -> No
     del factory
     gc.collect()
     assert ref() is None
+
+
+def test_a_filing_forgets_the_busy_answer_at_once_and_a_stage_move_keeps_the_grace() -> None:
+    """A new task must spin on the next poll, while a burst of stage moves still shares one
+    scan per grace window."""
+    from omnigent.factory import task_filed
+    from omnigent.factory.runtime import TicketActivityChange
+
+    class Factory:
+        def on_ticket_events(self, listener: Any) -> Any:
+            self.listener = listener
+            return lambda: None
+
+    forgets: list[tuple[str, bool]] = []
+    factory = Factory()
+    task_filed.install_task_filed(
+        factory, announce=None, forget_busy=lambda board, filed: forgets.append((board, filed))
+    )
+
+    def change(kind: str, payload: dict[str, Any]) -> TicketActivityChange:
+        event = SimpleNamespace(kind=kind, payload=payload)
+        return TicketActivityChange(1, "board", "t", 1, events=(event,))  # type: ignore[arg-type]
+
+    factory.listener(change("created", {}))
+    factory.listener(change("updated", {"stage": "done"}))
+    factory.listener(change("updated", {"title": "renamed"}))
+    assert forgets == [("board", True), ("board", False)]
