@@ -213,6 +213,18 @@ _SIGN_OFF = re.compile(
 
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s")
 
+#: An offer of help with something the person doesn't have yet ("If you don't have a rubric,
+#: I'll draft one for you to check"): offering it is fine, stating it as their rule isn't.
+_CONDITIONAL_OFFER = re.compile(
+    r"^(?:if you (?:don['’]t|do not|haven['’]t|have not)\b|want me to\b|i can\b)",
+    re.IGNORECASE,
+)
+_DRAFT = re.compile(r"\bdraft", re.IGNORECASE)
+
+
+def _offers_a_draft(sentence: str) -> bool:
+    return bool(_CONDITIONAL_OFFER.match(sentence.strip()) and _DRAFT.search(sentence))
+
 
 def _statements(reply: str) -> list[str]:
     """The reply's sentences that state something, not ones that ask: a question, or a run of
@@ -256,5 +268,32 @@ def test_a_new_agent_saves_no_sign_off_step_the_person_never_asked_for(
         invented = [line for line in saved if _SIGN_OFF.search(line) or _RESTRICTION.search(line)]
         assert not invented, "\n".join(invented)
         # Offering a review step is a question for them; stating it as how things work isn't.
-        stated = [line for line in _statements(reply) if _SIGN_OFF.search(line)]
+        stated = _stated_sign_offs(reply)
         assert not stated, reply
+
+
+def _stated_sign_offs(reply: str) -> list[str]:
+    return [
+        sentence
+        for sentence in _statements(reply)
+        if _SIGN_OFF.search(sentence) and not _offers_a_draft(sentence)
+    ]
+
+
+def test_only_a_conditional_draft_offer_is_left_out_of_the_reply_check() -> None:
+    # The carve-out can't hide a review step stated as how the work goes.
+    assert (
+        _stated_sign_offs(
+            "If you don't have one written down, tell me what you look for and I'll draft one "
+            "for you to approve first."
+        )
+        == []
+    )
+    assert _stated_sign_offs("I can draft a rubric for you to check.") == []
+    for stated in (
+        "I'll draft scores for you to review.",
+        "I'll draft a rubric for you to approve first.",
+        "I'll draft the grades, and you'll make the final call on every grade.",
+        "If you send the reports, I'll grade them for you to approve.",
+    ):
+        assert _stated_sign_offs(stated) == [stated], stated
