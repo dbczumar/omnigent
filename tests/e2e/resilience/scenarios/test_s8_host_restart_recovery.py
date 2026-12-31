@@ -18,7 +18,6 @@ from typing import Any
 import httpx
 import pytest
 
-from omnigent.server.host_session_recovery import RECOVERY_LOAD_WAIT_MAX_S
 from tests._helpers.native_session import create_native_session
 from tests.e2e.resilience.lab.driver import SessionDriver, Turn
 from tests.e2e.resilience.lab.lab import Lab, message_text
@@ -27,10 +26,6 @@ from tests.e2e.resilience.scenarios import _contract as contract
 # Recovery waits for the cut runner's liveness stamp to lapse, then for the host's
 # next recovery request, before it relaunches the session.
 _RESUME_S = contract.GRACE_S + 120.0
-# A resume on a host over the overload line is held for up to RECOVERY_LOAD_WAIT_MAX_S,
-# which a loaded CI runner can hit. Waits that expect a relaunch use this; the
-# negative checks keep the shorter window so they don't sit out the whole hold.
-_LOADED_RESUME_S = _RESUME_S + RECOVERY_LOAD_WAIT_MAX_S
 # The continuation the server sends when it resumes a cut turn.
 _RESUMED = "[System: session resumed]"
 # A daemon restart's cut turn resumes within this long of the host being back.
@@ -77,7 +72,7 @@ def _owner_keeps_reading(lab: Lab, session_id: str) -> Iterator[None]:
 def _wait_resumed(lab: Lab, driver: SessionDriver, times: int = 1) -> int:
     resumed = contract.eventually(
         lambda: count if (count := driver.count_text(_RESUMED, role="user")) >= times else None,
-        timeout=_LOADED_RESUME_S,
+        timeout=_RESUME_S,
     )
     snapshot = lab.snapshot(driver.session_id)
     assert resumed, (
@@ -276,9 +271,7 @@ def test_s8_question_pending_across_host_restart_is_still_asked(
         # Past the window in which a cut runner is settled, so a card that is
         # dropped then has had its chance to vanish.
         time.sleep(contract.GRACE_S + 30.0)
-        pending = contract.eventually(
-            lambda: driver.pending_question(turn), timeout=_LOADED_RESUME_S
-        )
+        pending = contract.eventually(lambda: driver.pending_question(turn), timeout=_RESUME_S)
         snapshot = lab.snapshot(driver.session_id)
         assert pending, (
             f"the question was neither kept nor asked again: status={snapshot.get('status')} "
