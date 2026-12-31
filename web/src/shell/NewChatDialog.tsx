@@ -1757,9 +1757,7 @@ export function AgentHarnessPicker({
   const isMobile = useIsMobileViewport();
   const hasSelectedConfig = selectedConfigContent != null;
   const modelsFirst = modelsFirstLayout && hasSelectedConfig;
-  const [menuPage, setMenuPage] = useState<"more" | "custom" | "config" | "harness" | null>(
-    null,
-  );
+  const [menuPage, setMenuPage] = useState<"more" | "custom" | "config" | "harness" | null>(null);
   const [configAgentId, setConfigAgentId] = useState<string | null>(null);
   const [focusConfigAgentId, setFocusConfigAgentId] = useState<string | null>(null);
   const [inlineHarnessId, setInlineHarnessId] = useState(effectiveAgentId);
@@ -2125,155 +2123,156 @@ export function AgentHarnessPicker({
   );
 
   const entryList = curated ? (
-        // One flat list: the agents this deployment offers, in its order.
-        <div data-testid="new-chat-landing-curated">
-          {visibleCuratedEntries?.length === 0 ? (
-            <div
-              data-testid="new-chat-landing-no-agents"
-              role="status"
-              // The menu is whitespace-nowrap; this copy is a sentence and has to wrap.
-              className="px-2 py-3 text-ui whitespace-normal text-muted-foreground"
-            >
-              {curatedEmptyState.title}
-              <div className="text-xs leading-4">{curatedEmptyState.detail}</div>
-            </div>
-          ) : (
-            visibleCuratedEntries?.map(renderEntry)
-          )}
-        </div>
-      ) : allEntriesHidden ? (
+    // One flat list: the agents this deployment offers, in its order.
+    <div data-testid="new-chat-landing-curated">
+      {visibleCuratedEntries?.length === 0 ? (
         <div
-          data-testid="new-chat-landing-all-hidden"
+          data-testid="new-chat-landing-no-agents"
           role="status"
+          // The menu is whitespace-nowrap; this copy is a sentence and has to wrap.
           className="px-2 py-3 text-ui whitespace-normal text-muted-foreground"
         >
-          Every entry is hidden.
-          <div className="text-xs leading-4">Turn some back on in Settings, under Appearance.</div>
+          {curatedEmptyState.title}
+          <div className="text-xs leading-4">{curatedEmptyState.detail}</div>
         </div>
       ) : (
-        <>
-          {/* Smart Routing sits in its own unlabeled group above the
+        visibleCuratedEntries?.map(renderEntry)
+      )}
+    </div>
+  ) : allEntriesHidden ? (
+    <div
+      data-testid="new-chat-landing-all-hidden"
+      role="status"
+      className="px-2 py-3 text-ui whitespace-normal text-muted-foreground"
+    >
+      Every entry is hidden.
+      <div className="text-xs leading-4">Turn some back on in Settings, under Appearance.</div>
+    </div>
+  ) : (
+    <>
+      {/* Smart Routing sits in its own unlabeled group above the
             harnesses: it routes over them rather than being one of them. */}
-          {autoHarnessAvailable && (
-            <>
-              <DropdownMenuItem
-                data-testid="new-chat-landing-harness-smart-routing"
-                data-active={autoHarnessActive ? "true" : undefined}
-                onSelect={() => {
-                  if (!autoHarnessAvailable) return;
-                  onSelectAutoHarness?.();
-                }}
-                className="mobile-touch-target group/routing items-center text-13 data-[active=true]:bg-muted data-[active=true]:text-foreground dark:data-[active=true]:bg-muted/50"
-              >
-                <WandSparklesIcon className="size-4" aria-hidden="true" />
-                {/* The name keeps its width; only the hover hint gives way. */}
-                <span data-harness-menu-choice-label="" className="shrink-0 text-left">
-                  {SMART_ROUTING_LABEL}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground opacity-0 group-hover/routing:opacity-100 group-focus/routing:opacity-100">
-                  Harness + model
-                </span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          )}
-          {/* Primary harnesses and the selected harness stay inline;
+      {autoHarnessAvailable && (
+        <>
+          <DropdownMenuItem
+            data-testid="new-chat-landing-harness-smart-routing"
+            data-active={autoHarnessActive ? "true" : undefined}
+            onSelect={() => {
+              if (!autoHarnessAvailable) return;
+              onSelectAutoHarness?.();
+            }}
+            className="mobile-touch-target group/routing items-center text-13 data-[active=true]:bg-muted data-[active=true]:text-foreground dark:data-[active=true]:bg-muted/50"
+          >
+            <WandSparklesIcon className="size-4" aria-hidden="true" />
+            {/* The name keeps its width; only the hover hint gives way. */}
+            <span data-harness-menu-choice-label="" className="shrink-0 text-left">
+              {SMART_ROUTING_LABEL}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground opacity-0 group-hover/routing:opacity-100 group-focus/routing:opacity-100">
+              Harness + model
+            </span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
+      {/* Primary harnesses and the selected harness stay inline;
             the remaining harnesses fold into Other. */}
-          {(readyHarnessEntries.length > 0 || moreHarnessEntries.length > 0) && (
-            <>
-              <PickerSectionHeader>Harnesses</PickerSectionHeader>
-              {readyHarnessEntries.map(renderEntry)}
-              {moreHarnessEntries.length > 0 &&
-                (isMobile ? (
-                  // Touch: drill into a "More" page in place (with Back).
-                  <DropdownMenuItem
-                    data-testid="new-chat-landing-harness-more"
-                    onSelect={(e) => {
-                      e.preventDefault();
-                      onPrefetchEntries?.(moreHarnessEntries.map((agent) => agent.id));
-                      setMenuPage("more");
-                    }}
-                    className="mobile-touch-target items-center"
-                  >
-                    <HarnessMenuNavigationLabel>{otherHarnessLabel}</HarnessMenuNavigationLabel>
-                    <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground/70" />
-                  </DropdownMenuItem>
-                ) : (
-                  // Desktop: hover flyout submenu.
-                  <DropdownMenuSub
-                    onOpenChange={(next) => {
-                      if (next) onPrefetchEntries?.(moreHarnessEntries.map((agent) => agent.id));
-                    }}
-                  >
-                    <DropdownMenuSubTrigger
-                      data-testid="new-chat-landing-harness-more"
-                      className="mobile-touch-target cursor-pointer items-center"
-                      onPointerLeave={(event) => {
-                        const target = event.relatedTarget;
-                        if (
-                          target instanceof Element &&
-                          target.closest('[role="menu"]')?.getAttribute("aria-labelledby") ===
-                            event.currentTarget.id
-                        ) {
-                          event.preventDefault();
-                        }
-                      }}
-                    >
-                      <HarnessMenuNavigationLabel>{otherHarnessLabel}</HarnessMenuNavigationLabel>
-                    </DropdownMenuSubTrigger>
-                    <HarnessPickerSubContent
-                      sideOffset={-4}
-                      className="composer-agent-menu max-h-[var(--radix-dropdown-menu-content-available-height)] w-[17.5rem] min-w-0 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
-                    >
-                      {moreHarnessEntries.map(renderEntry)}
-                    </HarnessPickerSubContent>
-                  </DropdownMenuSub>
-                ))}
-              {/* Only when something follows it. A trimmed deployment can have
-                no bundle agents and no custom group, and a rule closing the
-                menu with nothing under it is the same leftover the Agents
-                header below avoids. */}
-              {hasAgentsGroup && <DropdownMenuSeparator />}
-            </>
-          )}
-          {/* Agents group — bundle agents inline; header only when the group
-            has content, like "Harnesses" above. */}
-          {hasAgentsGroup && <PickerSectionHeader>Agents</PickerSectionHeader>}
-          {bundleEntries.map(renderEntry)}
-          {/* Existing custom agents and the pending upload fold into an
-            "Other..." submenu, which renders only when it holds one. */}
-          {hasCustomAgents &&
+      {(readyHarnessEntries.length > 0 || moreHarnessEntries.length > 0) && (
+        <>
+          <PickerSectionHeader>Harnesses</PickerSectionHeader>
+          {readyHarnessEntries.map(renderEntry)}
+          {moreHarnessEntries.length > 0 &&
             (isMobile ? (
-              // Touch: drill into the custom-agent page in place (with Back).
+              // Touch: drill into a "More" page in place (with Back).
               <DropdownMenuItem
-                data-testid="new-chat-landing-custom-agents"
+                data-testid="new-chat-landing-harness-more"
                 onSelect={(e) => {
                   e.preventDefault();
-                  setMenuPage("custom");
+                  onPrefetchEntries?.(moreHarnessEntries.map((agent) => agent.id));
+                  setMenuPage("more");
                 }}
                 className="mobile-touch-target items-center"
               >
-                <HarnessMenuNavigationLabel>Other...</HarnessMenuNavigationLabel>
+                <HarnessMenuNavigationLabel>{otherHarnessLabel}</HarnessMenuNavigationLabel>
                 <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground/70" />
               </DropdownMenuItem>
             ) : (
               // Desktop: hover flyout submenu.
-              <DropdownMenuSub>
+              <DropdownMenuSub
+                onOpenChange={(next) => {
+                  if (next) onPrefetchEntries?.(moreHarnessEntries.map((agent) => agent.id));
+                }}
+              >
                 <DropdownMenuSubTrigger
-                  data-testid="new-chat-landing-custom-agents"
+                  data-testid="new-chat-landing-harness-more"
                   className="mobile-touch-target cursor-pointer items-center"
+                  onPointerLeave={(event) => {
+                    const target = event.relatedTarget;
+                    if (
+                      target instanceof Element &&
+                      target.closest('[role="menu"]')?.getAttribute("aria-labelledby") ===
+                        event.currentTarget.id
+                    ) {
+                      event.preventDefault();
+                    }
+                  }}
                 >
-                  <HarnessMenuNavigationLabel>Other...</HarnessMenuNavigationLabel>
+                  <HarnessMenuNavigationLabel>{otherHarnessLabel}</HarnessMenuNavigationLabel>
                 </DropdownMenuSubTrigger>
                 <HarnessPickerSubContent
                   sideOffset={-4}
                   className="composer-agent-menu max-h-[var(--radix-dropdown-menu-content-available-height)] w-[17.5rem] min-w-0 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
                 >
-                  {customAgentsBody}
+                  {moreHarnessEntries.map(renderEntry)}
                 </HarnessPickerSubContent>
               </DropdownMenuSub>
             ))}
-        </>;
+          {/* Only when something follows it. A trimmed deployment can have
+                no bundle agents and no custom group, and a rule closing the
+                menu with nothing under it is the same leftover the Agents
+                header below avoids. */}
+          {hasAgentsGroup && <DropdownMenuSeparator />}
+        </>
+      )}
+      {/* Agents group — bundle agents inline; header only when the group
+            has content, like "Harnesses" above. */}
+      {hasAgentsGroup && <PickerSectionHeader>Agents</PickerSectionHeader>}
+      {bundleEntries.map(renderEntry)}
+      {/* Existing custom agents and the pending upload fold into an
+            "Other..." submenu, which renders only when it holds one. */}
+      {hasCustomAgents &&
+        (isMobile ? (
+          // Touch: drill into the custom-agent page in place (with Back).
+          <DropdownMenuItem
+            data-testid="new-chat-landing-custom-agents"
+            onSelect={(e) => {
+              e.preventDefault();
+              setMenuPage("custom");
+            }}
+            className="mobile-touch-target items-center"
+          >
+            <HarnessMenuNavigationLabel>Other...</HarnessMenuNavigationLabel>
+            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground/70" />
+          </DropdownMenuItem>
+        ) : (
+          // Desktop: hover flyout submenu.
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger
+              data-testid="new-chat-landing-custom-agents"
+              className="mobile-touch-target cursor-pointer items-center"
+            >
+              <HarnessMenuNavigationLabel>Other...</HarnessMenuNavigationLabel>
+            </DropdownMenuSubTrigger>
+            <HarnessPickerSubContent
+              sideOffset={-4}
+              className="composer-agent-menu max-h-[var(--radix-dropdown-menu-content-available-height)] w-[17.5rem] min-w-0 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
+            >
+              {customAgentsBody}
+            </HarnessPickerSubContent>
+          </DropdownMenuSub>
+        ))}
+    </>
+  );
   // A curated list offers no create row, as its own menu doesn't.
   const pinnedCreateAgentItem =
     createAgentItem && !curated ? (
@@ -5679,14 +5678,23 @@ function NewChatLandingContent({
       ? nestEffortsUnderModels({
           models: modelSection,
           effortsFor: (choice) => {
+            // The Default row runs the harness's default model, so it takes that model's levels.
             const option = pickerModelOptions.find((model) => model.id === choice.key);
-            if (option === undefined || option.fusion !== undefined) return undefined;
-            const levels = effortOptionsForModel(option.id);
+            if (
+              choice.key !== "__default__" &&
+              (option === undefined || option.fusion !== undefined)
+            )
+              return undefined;
+            const model = option?.id ?? "";
+            const levels = effortOptionsForModel(model);
             if (levels.length === 0) return undefined;
             return choice.checked
-              ? buildPickerEffortSection(levels, option.id, pickedEffort, selectPickerEffort)
-              : buildPickerEffortSection(levels, option.id, null, (effort) =>
-                  selectPickerModel(option.isDefault ? MODEL_SELECT_DEFAULT : option.id, effort),
+              ? buildPickerEffortSection(levels, model, pickedEffort, selectPickerEffort)
+              : buildPickerEffortSection(levels, model, null, (effort) =>
+                  selectPickerModel(
+                    option === undefined || option.isDefault ? MODEL_SELECT_DEFAULT : option.id,
+                    effort,
+                  ),
                 );
           },
           currentHint: pickerEffortOptions.find((option) =>

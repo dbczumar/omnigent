@@ -792,36 +792,36 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           listTestId="composer-agent-config-menu"
           harnessRow={
             harnessLockedReason !== null ? (
-            <LockedHarnessRow
-              currentLabel={harnessRowLabel}
-              currentIcon={<ComposerAgentIcon agent={iconAgent} />}
-              reason={harnessLockedReason}
-            />
-          ) : isMobile ? (
-            <HarnessPickerConfigRow
-              label="Harness"
-              value={harnessRowLabel}
-              valueIcon={<ComposerAgentIcon agent={iconAgent} />}
-              open={harnessOpen}
-              onOpenChange={setHarnessOpen}
-              isMobile
-              disabled={busy}
-              testId="composer-harness-row"
-              valueTestId="composer-harness-current"
-              configTestId="composer-harness-menu"
-            >
-              {null}
-            </HarnessPickerConfigRow>
-          ) : (
-            <HarnessSwitchRow
-              sessionId={conversationId ?? null}
-              hostId={modelLabelHostId ?? null}
-              onSwitched={closeMenu}
-              current={nativeAgent}
-              currentLabel={harnessRowLabel}
-              currentIcon={<ComposerAgentIcon agent={iconAgent} />}
-            />
-          )
+              <LockedHarnessRow
+                currentLabel={harnessRowLabel}
+                currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+                reason={harnessLockedReason}
+              />
+            ) : isMobile ? (
+              <HarnessPickerConfigRow
+                label="Harness"
+                value={harnessRowLabel}
+                valueIcon={<ComposerAgentIcon agent={iconAgent} />}
+                open={harnessOpen}
+                onOpenChange={setHarnessOpen}
+                isMobile
+                disabled={busy}
+                testId="composer-harness-row"
+                valueTestId="composer-harness-current"
+                configTestId="composer-harness-menu"
+              >
+                {null}
+              </HarnessPickerConfigRow>
+            ) : (
+              <HarnessSwitchRow
+                sessionId={conversationId ?? null}
+                hostId={modelLabelHostId ?? null}
+                onSwitched={closeMenu}
+                current={nativeAgent}
+                currentLabel={harnessRowLabel}
+                currentIcon={<ComposerAgentIcon agent={iconAgent} />}
+              />
+            )
           }
         >
           {renderConfigContent(!isMobile)}

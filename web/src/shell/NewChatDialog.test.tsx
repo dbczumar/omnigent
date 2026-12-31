@@ -12018,7 +12018,9 @@ describe("NewChatLandingScreen model menu matches the chat's", () => {
     const harnessRow = within(menu).getByTestId("new-chat-landing-harness-row");
     expect(harnessRow).toHaveTextContent("Claude Code");
     const list = within(menu).getByTestId("new-chat-landing-agent-config-menu");
-    expect(list.compareDocumentPosition(harnessRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      list.compareDocumentPosition(harnessRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(list).not.toContainElement(harnessRow);
     expectEveryModelReachable(menu);
 
@@ -12067,7 +12069,7 @@ describe("NewChatLandingScreen model menu matches the chat's", () => {
         "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
       );
       const efforts = within(menu).getByTestId("new-chat-landing-agent-efforts");
-      expect(within(efforts).getByRole("radiogroup", { name: "Effort" })).toBeVisible();
+      expect(within(efforts).getByRole("group", { name: "Effort" })).toBeVisible();
       expect(
         within(efforts)
           .getAllByRole("menuitemradio")
