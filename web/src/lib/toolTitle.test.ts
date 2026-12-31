@@ -34,6 +34,32 @@ describe("formatToolTitle", () => {
     });
   });
 
+  it.each([
+    "omni_agent_introduce",
+    "mcp__omnigent___omnigent_factory__omni_agent_introduce",
+    "mcp__omnigent__omnigent_factory__omni_agent_introduce",
+    "omnigent_factory__omni_agent_introduce",
+    "_omnigent_factory__omni_agent_introduce",
+    "mcp___omnigent_factory__omni_agent_introduce",
+  ])("names a new agent's introduce step in plain words for %s", (name) => {
+    // WHY: the raw name read "Omni agent introduce" on a new agent's first reply.
+    expect(formatToolTitle(name, { name: "Ada", description: "Plans trips" })).toEqual({
+      verb: "Introducing itself",
+      body: "",
+    });
+  });
+
+  it("names a new agent's describe step and keeps other board tools' fallback", () => {
+    expect(
+      formatToolTitle("mcp__omnigent___omnigent_factory__omni_agent_describe", {
+        description: "Plans trips",
+      }),
+    ).toEqual({ verb: "Describing itself", body: "" });
+    expect(
+      formatToolTitle("mcp__omnigent___omnigent_factory__ticket_get", { ticket_id: "T-1" }),
+    ).toMatchObject({ verb: "Get ticket", server: "omnigent___omnigent_factory" });
+  });
+
   it("links the image path reported by Codex view_image", () => {
     expect(formatToolTitle("view_image", { path: "/repo/screenshot.png" })).toEqual({
       verb: "View image",
@@ -519,6 +545,7 @@ describe("splitToolName", () => {
     ["mcp__linear__get_issue", { server: "linear", tool: "get_issue" }],
     ["mcp__databricks-v2__list_files", { server: "databricks-v2", tool: "list_files" }],
     ["mcp__omnigent__sys_os_read", { tool: "sys_os_read" }],
+    ["_omnigent_factory__ticket_get", { server: "_omnigent_factory", tool: "ticket_get" }],
     // SDK harnesses name a spec-declared MCP server's tools `server__tool`; the
     // model sees them proxied through Omnigent's MCP server.
     ["linear__get_issue", { server: "linear", tool: "get_issue" }],

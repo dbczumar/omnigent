@@ -87,6 +87,9 @@ const FORMATTERS: Record<string, ArgFormatter> = {
     return id === null ? verbOnly("Download agent") : { verb: "Download agent:", body: id };
   },
   sys_agent_list: () => verbOnly("List agents"),
+  // A new agent's first-turn setup, served by Omnigent's board MCP service.
+  omni_agent_introduce: () => verbOnly("Introducing itself"),
+  omni_agent_describe: () => verbOnly("Describing itself"),
 
   // Async dispatch + inbox.
   sys_call_async: (args) => {
@@ -289,6 +292,14 @@ const FORMATTERS: Record<string, ArgFormatter> = {
   },
 };
 
+// Omnigent's board MCP service under each spelling a harness records; its tools are built in.
+const BOARD_SERVICE = "_omnigent_factory";
+const OMNIGENT_BOARD_SERVERS = new Set([
+  BOARD_SERVICE,
+  "omnigent_factory",
+  "omnigent___omnigent_factory",
+]);
+
 /**
  * Compute the title shown in a tool-call trigger row. Tries the per-tool
  * formatter first; otherwise humanizes the tool name and lists its key
@@ -296,7 +307,8 @@ const FORMATTERS: Record<string, ArgFormatter> = {
  */
 export function formatToolTitle(name: string, args: Record<string, unknown>): ToolTitle {
   const { server, tool } = splitToolName(name);
-  const formatter = server === undefined ? ownValue(FORMATTERS, tool) : undefined;
+  const builtIn = server === undefined || OMNIGENT_BOARD_SERVERS.has(server);
+  const formatter = builtIn ? ownValue(FORMATTERS, tool) : undefined;
   if (formatter !== undefined) {
     const title = formatter(args);
     if (title !== null && (title.verb !== null || title.body.length > 0)) {
@@ -323,6 +335,10 @@ const SERVER_TOOL_RE = /^([A-Za-z0-9](?:[\w-]*?[A-Za-z0-9])?)__([A-Za-z0-9][\s\S
  */
 export function splitToolName(name: string): { server?: string; tool: string } {
   const bare = name.startsWith("mcp__") ? name.slice("mcp__".length) : name;
+  // The server's gateway names board tools `_omnigent_factory__tool`, which the pattern can't start.
+  if (bare.startsWith(`${BOARD_SERVICE}__`)) {
+    return { server: BOARD_SERVICE, tool: bare.slice(BOARD_SERVICE.length + 2) };
+  }
   const match = SERVER_TOOL_RE.exec(bare);
   if (match === null) return { tool: name };
   const [, server, tool] = match;
