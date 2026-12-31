@@ -169,6 +169,22 @@ async def test_create_posts_payload() -> None:
 
 
 @pytest.mark.asyncio
+async def test_create_forwards_a_paused_state_to_the_server() -> None:
+    client = _RecordingClient(_Resp(body={"id": "t1", "name": "nightly", "state": "paused"}))
+    await execute_tool(
+        tool_name="sys_scheduled_task_create",
+        arguments=json.dumps(
+            {**_REVIEW_FIELDS, "name": "nightly", "prompt": "go", "state": "paused"}
+        ),
+        server_client=client,
+        conversation_id="conv_source",
+    )
+    verb, url, body = client.calls[-1]
+    assert (verb, url) == ("POST", "/v1/scheduled-tasks")
+    assert body["state"] == "paused"
+
+
+@pytest.mark.asyncio
 async def test_create_forwards_a_trigger_template_without_a_prompt() -> None:
     """The server writes a watched service's prompt and schedule, so neither is sent."""
     template = {

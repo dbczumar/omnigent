@@ -376,6 +376,16 @@ class SysScheduledTaskCreateTool(Tool):
                                 "host's own MCP servers: a run on a host already has them."
                             ),
                         },
+                        "state": {
+                            "type": "string",
+                            "enum": ["active", "paused"],
+                            "description": (
+                                "Optional. 'active' (default) fires on its schedule. 'paused' "
+                                "stores the automation held from the start, so nothing runs "
+                                "until it is resumed: use it when the person still has to "
+                                "answer something before the runs should start."
+                            ),
+                        },
                         "max_cost_usd": {
                             "type": "number",
                             "description": (
