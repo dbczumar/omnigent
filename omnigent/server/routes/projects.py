@@ -29,6 +29,7 @@ from omnigent.factory.access import project_access
 from omnigent.factory.project_settings import factory_enabled, project_config_view
 from omnigent.factory.session_overlay import auto_compact_window_value
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.task_projects import TASK_PROJECT_CONFIG_KEY
 from omnigent.runner.identity import PROJECT_MOVE_TARGET_HEADER
 from omnigent.server.agent_session_scope import agent_scope_enabled
 from omnigent.server.auth import LEVEL_MANAGE, AuthProvider
@@ -63,6 +64,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 _DEFAULT_PROJECT_PAGE = 50
 _MAX_PROJECT_PAGE = 200
+# Config keys only a person may change, as agent-origin PATCHes are refused for them.
+_AGENT_PROTECTED_CONFIG_KEYS = (FACTORY_CONFIG_KEY, TASK_PROJECT_CONFIG_KEY)
 
 
 def _to_response(
@@ -264,6 +267,13 @@ def create_projects_router(
                 {"project_id": ""},
             )
         _check_auto_compact_window(body.config)
+        if body.config and TASK_PROJECT_CONFIG_KEY in body.config and request_from_agent(request):
+            # Only scaling a task up links a project to it; otherwise an agent could make a
+            # project naming any task and then point that task's label at it.
+            raise OmnigentError(
+                "Only a person can change a project's rules, approvals or task link",
+                code=ErrorCode.FORBIDDEN,
+            )
         if body.factory_enabled:
             await _validate_factory_runtime(request, user_id, body.config)
         project = await asyncio.to_thread(
@@ -412,12 +422,16 @@ def create_projects_router(
         expected_runtime_config: dict[str, Any] | None = None
         _check_auto_compact_window(body.config)
         if body.config is not None and request_from_agent(request):
-            # The factory block holds the mandate and approvals; an agent's session may
-            # change its project's name and icon, not those.
+            # The factory block holds the mandate and approvals, and the task link is set
+            # only by scaling a task up; an agent's session may change its project's name
+            # and icon, not those.
             current = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-            if current is not None and body.config.get("factory") != current.config.get("factory"):
+            if current is not None and any(
+                body.config.get(key) != current.config.get(key)
+                for key in _AGENT_PROTECTED_CONFIG_KEYS
+            ):
                 raise OmnigentError(
-                    "Only a person can change a project's rules or approvals",
+                    "Only a person can change a project's rules, approvals or task link",
                     code=ErrorCode.FORBIDDEN,
                 )
         if body.config is not None:

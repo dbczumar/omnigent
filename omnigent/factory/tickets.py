@@ -1419,6 +1419,9 @@ def create_ticket(
     validated_labels = _labels(factory, caller.project, labels)
     filed = _scanned_labels(caller, validated_labels, found)
     stored = _without_decisions_checked(filed)
+    from omnigent.omni_agents import task_projects
+
+    task_projects.check_label_edit(factory, caller.project.id, None, stored)
     _refuse_repeat_rule_conflict(factory, caller, [], stored, None)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
     if level:
