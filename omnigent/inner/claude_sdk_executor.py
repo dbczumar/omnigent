@@ -76,6 +76,7 @@ from omnigent.models import model_catalog
 from omnigent.models.claude_model_vocabulary import (
     ALIAS_MODEL_ENV_VARS,
     CLAUDE_MODEL_REFUSED_CODE,
+    forbidden_claude_model,
     model_refused_message,
     refused_claude_model,
     served_alias_pins,
@@ -1884,6 +1885,11 @@ def _find_bundled_claude() -> str | None:
     return str(path) if path.is_file() else None
 
 
+# Catalog models a launch on each profile was refused for, lowercased. The catalog lists
+# ids the caller may not be allowed to call, so the next resolution passes them over.
+_REFUSED_CATALOG_MODELS: dict[str | None, set[str]] = {}
+
+
 # DATABRICKS-PATCH(claude-sdk-live-model-discovery)
 def _resolve_databricks_claude_model(profile: str | None) -> str:
     """Resolve the launch model from what the workspace serves.
@@ -1893,9 +1899,13 @@ def _resolve_databricks_claude_model(profile: str | None) -> str:
     Unity Catalog model services (v3)``. Resolve from the live Unity Catalog
     listing as claude-native does, using the catalog only if discovery fails.
 
+    A catalog model this process saw the gateway refuse for the profile is passed
+    over, so the next tier in precedence order launches instead.
+
     :param profile: Databricks CLI profile backing the gateway.
     :returns: The model id to launch on.
     """
+    refused = _REFUSED_CATALOG_MODELS.get(profile, set())
     try:
         from omnigent.models.databricks_model_discovery import discover_databricks_claude_catalog
         from omnigent.runtime.credentials.databricks import resolve_databricks_workspace
@@ -1905,7 +1915,7 @@ def _resolve_databricks_claude_model(profile: str | None) -> str:
         # The precedence claude-native itself falls back to.
         for tier in ("opus", "sonnet", "haiku", "fable"):
             servable = families.get(tier)
-            if servable:
+            if servable and servable.lower() not in refused:
                 logger.warning(
                     "claude-sdk: no model pinned for this session; resolved %r "
                     "from the %r workspace catalog (%s precedence). Pin a model "
@@ -5571,6 +5581,14 @@ class ClaudeSDKExecutor(Executor):
                                 error_status in {401, 403}
                                 or retry_error == "authentication_failed"
                             ):
+                                refused_model = forbidden_claude_model(
+                                    retry_error, error_status, model
+                                )
+                                if refused_model is not None:
+                                    self._note_launch_refusal(refused_model, model)
+                                    terminal_error = model_refused_message(refused_model)
+                                    terminal_model_refused = True
+                                    break
                                 terminal_error = (
                                     "Claude SDK provider authentication failed"
                                     f" ({retry_error}, status={error_status}). "
@@ -5790,6 +5808,19 @@ class ClaudeSDKExecutor(Executor):
             if framework_context.injected
             else None,
         )
+
+    def _note_launch_refusal(self, refused: str, launched: str | None) -> None:
+        """Pass over a catalog-resolved launch model the gateway refused, for later launches."""
+        if (
+            self._model_override is None
+            and self._databricks_profile is not None
+            and launched is not None
+            and refused == launched
+            and launched == self._resolved_default_model
+        ):
+            _REFUSED_CATALOG_MODELS.setdefault(self._databricks_profile, set()).add(
+                launched.lower()
+            )
 
     async def _spec_or_default_model(self) -> str | None:
         """

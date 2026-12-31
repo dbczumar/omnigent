@@ -573,6 +573,31 @@ def refused_claude_model(text: str | None) -> str | None:
     return next((model for model in named if _is_claude_family(model)), None)
 
 
+def forbidden_claude_model(
+    text: str | None, status: int | None, launched: str | None
+) -> str | None:
+    """The launched Claude model a bare 403 refused, when its text names no model.
+
+    A gateway 403 that names no model still refuses the one the session started on, so
+    that model is the one it is about. A 401, budget or rate-limit text, and caller
+    wording (IP, ACL, scope, token) keep their own failures, as in :func:`refused_claude_model`.
+
+    :param text: The failure text, e.g. ``"authentication_failed"``.
+    :param status: The HTTP status the failure carried.
+    :param launched: The model the session launched with, e.g. ``"system.ai.claude-opus-5-6"``.
+    :returns: *launched* when it refused, else ``None``.
+    """
+    if status != 403 or not launched or not _is_claude_family(launched):
+        return None
+    if text and (
+        _UNAUTHENTICATED_STATUS.search(text)
+        or _BUDGET_OR_LIMIT_WORDING.search(text)
+        or _CALLER_NOT_MODEL_WORDING.search(text)
+    ):
+        return None
+    return launched
+
+
 def _is_claude_family(model: str) -> bool:
     return bool(_CLAUDE_FAMILIES & set(re.split(r"[^a-z]+", model.lower())))
 

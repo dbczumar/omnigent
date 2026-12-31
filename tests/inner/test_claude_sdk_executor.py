@@ -10383,3 +10383,179 @@ async def test_403_that_is_not_a_model_refusal_keeps_its_own_failure(failure: st
     error = await _only_executor_error(ClaudeSDKExecutor(), _failed_result_sdk(failure))
 
     assert error.code != "model_refused"
+
+
+def _api_retry_sdk(error_status: int, retry_error: str):
+    """Scripted SDK whose only message is one ``api_retry`` system message."""
+    from claude_agent_sdk.types import ClaudeAgentOptions as SDKClaudeAgentOptions
+    from claude_agent_sdk.types import StreamEvent as SDKStreamEvent
+    from claude_agent_sdk.types import SystemMessage as SDKSystemMessage
+
+    class _Sentinel:
+        pass
+
+    class _FakeSDK(_sdk_types()):
+        AssistantMessage = _Sentinel
+        ResultMessage = _Sentinel
+        UserMessage = _Sentinel
+        SystemMessage = SDKSystemMessage
+        StreamEvent = SDKStreamEvent
+        ClaudeAgentOptions = SDKClaudeAgentOptions
+        messages = [
+            SDKSystemMessage(
+                subtype="api_retry",
+                data={
+                    "type": "system",
+                    "subtype": "api_retry",
+                    "attempt": 3,
+                    "max_retries": 7,
+                    "retry_delay_ms": 500,
+                    "error_status": error_status,
+                    "error": retry_error,
+                },
+            )
+        ]
+
+        class ClaudeSDKClient(_SDKClient):
+            async def receive_response(self):
+                for message in _FakeSDK.messages:
+                    yield message
+
+    return _FakeSDK
+
+
+# The text the executor builds for a 403 that names no model, as the deployed app showed it.
+_DEPLOYED_403_TEXT = (
+    "Claude SDK provider authentication failed (authentication_failed, status=403). "
+    "Check your selected ~/.databrickscfg profile; re-authenticate with "
+    "`databricks auth login --profile <profile>`."
+)
+
+
+def _gateway_executor(model: str | None = None) -> ClaudeSDKExecutor:
+    from unittest.mock import patch
+
+    with patch(
+        "omnigent.inner.claude_sdk_executor._resolve_gateway_env",
+        return_value={
+            "ANTHROPIC_BASE_URL": "https://host/ai-gateway/anthropic",
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "900000",
+            "OMNIGENT_CLAUDE_API_KEY_HELPER": "databricks auth token ...",
+        },
+    ):
+        return ClaudeSDKExecutor(gateway=True, databricks_profile="my-profile", model=model)
+
+
+@pytest.mark.asyncio
+async def test_403_without_a_model_in_its_text_is_refused_for_the_launched_model() -> None:
+    """A bare 403 on a launched model is that model's refusal, not a sign-in failure."""
+    from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
+    from omnigent.models.claude_model_vocabulary import model_refused_message
+
+    executor = _gateway_executor(model="system.ai.claude-opus-5-6")
+    with patch(
+        "omnigent.inner.claude_sdk_executor._ensure_sdk",
+        return_value=_api_retry_sdk(403, "authentication_failed"),
+    ):
+        events = [e async for e in executor.run_turn([{"role": "user", "content": "hi"}], [], "")]
+    errors = [e for e in events if isinstance(e, ExecutorError)]
+
+    assert len(errors) == 1
+    assert errors[0].code == "model_refused"
+    assert errors[0].code != CLAUDE_AUTH_FAILED_CODE
+    assert errors[0].message == model_refused_message("system.ai.claude-opus-5-6")
+    assert "claude-opus-5-6 isn't available" in errors[0].message
+    assert errors[0].remediation is None
+
+
+@pytest.mark.asyncio
+async def test_auto_picked_403_records_the_refused_model_for_the_next_pick() -> None:
+    """The refusal the executor reports is the one the auto-pick reads to skip the model."""
+    from types import SimpleNamespace as NS
+
+    from omnigent.omni_agents.launch_defaults import note_budget_refusal, skipped_models
+
+    executor = _gateway_executor(model="system.ai.claude-opus-5-6")
+    with patch(
+        "omnigent.inner.claude_sdk_executor._ensure_sdk",
+        return_value=_api_retry_sdk(403, "authentication_failed"),
+    ):
+        events = [e async for e in executor.run_turn([{"role": "user", "content": "hi"}], [], "")]
+    error = next(e for e in events if isinstance(e, ExecutorError))
+
+    conv = NS(id="s1", host_id="host-a", model_override=None, labels={})
+    note_budget_refusal(conv, None, "claude-native", error.message)
+
+    assert "claude-opus-5-6" in skipped_models("host-a", "claude-native")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_status", "retry_error"),
+    [
+        (401, "authentication_failed"),
+        (403, "authentication_failed (token not authorized)"),
+    ],
+)
+async def test_401_and_caller_wording_keep_the_sign_in_copy(
+    error_status: int, retry_error: str
+) -> None:
+    """A 401, or a 403 whose text names a token, IP or scope, is not a model refusal."""
+    from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
+
+    executor = _gateway_executor(model="system.ai.claude-opus-5-6")
+    with patch(
+        "omnigent.inner.claude_sdk_executor._ensure_sdk",
+        return_value=_api_retry_sdk(error_status, retry_error),
+    ):
+        events = [e async for e in executor.run_turn([{"role": "user", "content": "hi"}], [], "")]
+    error = next(e for e in events if isinstance(e, ExecutorError))
+
+    assert error.code == CLAUDE_AUTH_FAILED_CODE
+    assert error.remediation is not None
+    assert "~/.databrickscfg" in error.remediation
+    assert error.message.startswith("Claude SDK provider authentication failed")
+
+
+@pytest.mark.asyncio
+async def test_refused_catalog_model_is_passed_over_by_precedence() -> None:
+    """A catalog-resolved model refused for the caller is skipped by the next launch."""
+    from omnigent.inner.claude_sdk_executor import _REFUSED_CATALOG_MODELS
+
+    families = {"opus": "system.ai.claude-opus-5-6", "sonnet": "system.ai.claude-sonnet-5-5"}
+    catalog = Mock(families=families)
+    creds = Mock(host="https://host", token="t")
+
+    with (
+        patch.dict(_REFUSED_CATALOG_MODELS, clear=True),
+        patch(
+            "omnigent.models.databricks_model_discovery.discover_databricks_claude_catalog",
+            return_value=catalog,
+        ),
+        patch(
+            "omnigent.runtime.credentials.databricks.resolve_databricks_workspace",
+            return_value=creds,
+        ),
+    ):
+        from omnigent.inner.claude_sdk_executor import _resolve_databricks_claude_model
+
+        assert _resolve_databricks_claude_model("my-profile") == "system.ai.claude-opus-5-6"
+
+        # The executor's 403 on the catalog-picked opus is recorded for this profile.
+        executor = _gateway_executor()
+        with (
+            patch(
+                "omnigent.inner.claude_sdk_executor._resolve_databricks_claude_model",
+                return_value="system.ai.claude-opus-5-6",
+            ),
+            patch(
+                "omnigent.inner.claude_sdk_executor._ensure_sdk",
+                return_value=_api_retry_sdk(403, "authentication_failed"),
+            ),
+        ):
+            events = [
+                e async for e in executor.run_turn([{"role": "user", "content": "hi"}], [], "")
+            ]
+        assert next(e for e in events if isinstance(e, ExecutorError)).code == "model_refused"
+
+        assert _resolve_databricks_claude_model("my-profile") == "system.ai.claude-sonnet-5-5"
