@@ -15,7 +15,6 @@ Nothing new is stored.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import time
@@ -39,6 +38,7 @@ from omnigent.factory.assignees import (
     project_roles_many,
     shown_labels,
 )
+from omnigent.factory.list_executor import LIST_READS
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.recovery_asks import not_started_asks
@@ -1580,7 +1580,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
         phases = ListPhases()
-        listed = await asyncio.to_thread(
+        listed = await LIST_READS.run(
             list_tasks,
             factory,
             user_id,

@@ -236,7 +236,13 @@ export function TaskProgressCard({
       )}
       {card.take && (
         <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-take">
-          <FilePathAwareMessageResponse mode="static">{card.take}</FilePathAwareMessageResponse>
+          <TaskNoticeResult
+            text={card.title}
+            detail={card.take}
+            projectId={resultProjectId}
+            ticketId={card.ticketId}
+            queryClient={queryClient}
+          />
         </div>
       )}
       {card.next && <p className="m-0 min-w-0 pl-5 text-muted-foreground">Next: {card.next}</p>}
