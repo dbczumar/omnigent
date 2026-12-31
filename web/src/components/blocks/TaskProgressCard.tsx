@@ -121,14 +121,15 @@ export function TaskProgressCard({
         TOOL_SURFACE_WIDTH_CLASS,
       )}
     >
-      <div className="flex min-w-0 items-start gap-1.5">
+      {/* On a phone the title takes its own row, with status and time on the row below. */}
+      <div className="flex min-w-0 items-start gap-1.5 max-md:flex-wrap">
         {card.state === "done" ? (
           // The status after the title says Done, so the icon isn't read twice.
           <TaskStateIcon state="done" className="mt-0.5 size-3.5" decorative />
         ) : (
           <ListTodoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         )}
-        <span className="min-w-0">
+        <span className="min-w-0 max-md:flex-1 max-md:basis-0">
           {chat ? (
             <AgentTaskLink
               conversationId={chat.conversationId}
@@ -142,23 +143,32 @@ export function TaskProgressCard({
             <span className={cn("font-medium", CARD_TITLE_CLASS)}>{card.title}</span>
           )}
         </span>
-        {status && (
+        {(status || card.postedAt !== null) && (
+          // A desktop lays these out in the header's own row; a phone gives them one below it.
           <span
-            className={cn("shrink-0", accent ? "text-brand-accent" : "text-muted-foreground")}
-            data-testid="task-progress-status"
+            className="flex min-w-0 items-start gap-1.5 max-md:basis-full max-md:pl-5 md:contents"
+            data-testid="task-progress-meta"
           >
-            · {status}
+            {status && (
+              <span
+                className={cn("shrink-0", accent ? "text-brand-accent" : "text-muted-foreground")}
+                data-testid="task-progress-status"
+              >
+                <span className="max-md:hidden">· </span>
+                {status}
+              </span>
+            )}
+            {card.postedAt !== null && (
+              <time
+                className="ml-auto shrink-0 pl-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                dateTime={new Date(card.postedAt * 1000).toISOString()}
+                title={formatWhenFull(card.postedAt)}
+                data-testid="task-progress-time"
+              >
+                {formatWhen(card.postedAt)}
+              </time>
+            )}
           </span>
-        )}
-        {card.postedAt !== null && (
-          <time
-            className="ml-auto shrink-0 pl-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
-            dateTime={new Date(card.postedAt * 1000).toISOString()}
-            title={formatWhenFull(card.postedAt)}
-            data-testid="task-progress-time"
-          >
-            {formatWhen(card.postedAt)}
-          </time>
         )}
       </div>
       {card.state === "done" && card.doer && (
