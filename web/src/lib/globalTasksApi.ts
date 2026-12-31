@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { apiErrorFromResponse } from "@/lib/apiError";
 import {
   approveTicketSignOff,
@@ -156,7 +157,7 @@ export interface TaskApproval {
    * but can't open the worker's session, which runs as the agent.
    */
   through_agent?: boolean;
-  /** Whether Approve or Deny answers it, with nothing to fill in. */
+  /** Whether Approve or Reject answers it, with nothing to fill in. */
   yes_no?: boolean;
   /** A native harness's delivery attempt, sent back with the answer as the card sends it. */
   native_delivery_attempt?: string | null;
@@ -168,7 +169,7 @@ export interface TaskApproval {
   remember_fingerprint?: string | null;
 }
 
-/** Approve or deny a task's prompt through its agent, for someone who can't open the worker. */
+/** Approve or reject a task's prompt through its agent, for someone who can't open the worker. */
 export async function answerTaskPrompt(
   approval: TaskApproval,
   action: "accept" | "decline",
@@ -481,6 +482,16 @@ export function agentBoardScope(
   filter: AgentTaskFilter = "mine",
 ): TaskListScope {
   return { project: projectId, filter, doneDays: TASKS_DONE_DAYS };
+}
+
+/**
+ * Seeds a brand-new agent's Mine board as empty. Nothing has run on it yet, so its Tasks panel
+ * shows its empty state at once instead of loading; a board already cached is left alone.
+ */
+export function seedNewAgentTasks(queryClient: QueryClient, projectId: string): void {
+  const key = globalTaskKeys.scope(agentBoardScope(projectId, "mine"));
+  if (queryClient.getQueryData(key) !== undefined) return;
+  queryClient.setQueryData<GlobalTaskList>(key, { data: [], projects: [], truncated: false });
 }
 
 /**

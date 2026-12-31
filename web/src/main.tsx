@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.tsx";
 import { PageLoading } from "./components/PageLoading";
+import { SignedOutPage } from "./components/SignedOutPage";
 import { ThemeProvider } from "./components/theme/ThemeProvider";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { ImageLightboxProvider } from "./components/ImageLightbox";
@@ -22,7 +23,12 @@ import { CapabilitiesProvider } from "./lib/CapabilitiesContext";
 import { followPullRequestMetadataGate } from "./lib/pullRequestMetadata/lifecycle";
 import { ExtensionProvider } from "./extensions/ExtensionProvider";
 import { createBootServerInfo, followServerInfo, withBootTimeout } from "./lib/bootCapabilities";
-import { isLoginRedirectPending, resolveIdentity, setSessionHostResolver } from "./lib/identity";
+import {
+  isLoginRedirectPending,
+  onSignInLost,
+  resolveIdentity,
+  setSessionHostResolver,
+} from "./lib/identity";
 import { hideNativeChatTerminalBar } from "./lib/nativeChatTerminalBar";
 import { applyDesktopAppAttribute } from "./lib/desktopAppLayout";
 import { markMissingHighlightInheritance } from "./lib/highlightInheritance";
@@ -210,4 +216,12 @@ root.render(
 // a proxy-less deploy is unaffected.
 void bootIdentityGate.then(() => {
   if (isLoginRedirectPending()) root.render(<PageLoading label="Opening sign-in…" />);
+});
+
+// Without a login page, a refused sign-in would leave the shell's pollers and
+// sockets asking the server for as long as the tab stays open. Unmounting the
+// shell stops them.
+onSignInLost(() => {
+  void queryClient.cancelQueries();
+  root.render(<SignedOutPage />);
 });

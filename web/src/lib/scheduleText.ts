@@ -224,6 +224,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     reason: "The check didn't run: its service couldn't be reached.",
   },
   check_step_failed: { stage: "Check", reason: "The check didn't finish: a step failed." },
+  cost_budget_reached: {
+    stage: "Budget",
+    reason: "Stopped at its cost budget. Its outcome says what it filed first.",
+  },
   owner_identity_unavailable: {
     stage: "Owner",
     // Recurrence-neutral: a one-time automation, such as a reminder, has no next run.

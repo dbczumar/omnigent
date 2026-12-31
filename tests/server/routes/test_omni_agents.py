@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
+from omnigent.factory.agent_worker_harness import saved_worker_harness
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
 from omnigent.server.auth import LEVEL_OWNER, UnifiedAuthProvider
@@ -247,6 +248,42 @@ async def test_update_keeps_block_keys_it_does_not_own(
         "Ship it.",
         "codex",
     )
+
+
+async def test_an_agent_created_on_codex_saves_codex_for_settings_and_chat(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    created = await client.post(
+        "/v1/omni-agents",
+        json={
+            "chosen_name": "Reviewer",
+            "worker_harness": "codex-native",
+            "chat_agent_id": "ag_codex",
+        },
+        headers=_as(ALICE),
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    assert (agent["worker_harness"], agent["name"]) == ("codex-native", "Reviewer")
+
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None
+    # The settings row reads the saved harness; the chat composer seeds from the project's
+    # saved agent. Both come from the create, so neither falls back to the default.
+    assert saved_worker_harness(project.config) == "codex-native"
+    assert project.config["agent_id"] == "ag_codex"
+
+
+async def test_a_create_naming_a_non_native_harness_is_refused(client: httpx.AsyncClient) -> None:
+    before = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    refused = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Builder", "worker_harness": "claude-sdk", "chat_agent_id": "ag_sdk"},
+        headers=_as(ALICE),
+    )
+    assert refused.status_code == 400, refused.text
+    after = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    assert [a["id"] for a in after] == [a["id"] for a in before]
 
 
 async def test_omni_comes_back_after_its_marker_is_dropped(

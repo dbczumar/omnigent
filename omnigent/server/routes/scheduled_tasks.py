@@ -359,7 +359,8 @@ class TriggerTemplateInput(BaseModel):
 
     source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar", "gmail"]
     event: str = Field(min_length=1, max_length=64)
-    scope: str = Field(max_length=2000)
+    # Left out for an event that watches everything sent to the person, such as Slack's dm_to_me.
+    scope: str | None = Field(default=None, max_length=2000)
     scope_operator: Literal["is", "in", "contains"] | None = None
     conditions: list[TriggerTemplateConditionInput] = Field(default_factory=list, max_length=20)
     # The event's inline value, e.g. the reviewer of a GitHub review request.
@@ -3470,6 +3471,7 @@ def create_scheduled_tasks_router(
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None
+        next_cursor: str | None = None
         if project is not None and omni_agent_automations.is_agent_project(project):
             # An agent's Managers see every automation aimed at it, whoever made it.
             if not await asyncio.to_thread(
@@ -3533,14 +3535,15 @@ def create_scheduled_tasks_router(
                 raise HTTPException(
                     status_code=422, detail="Invalid shared automations cursor"
                 ) from exc
-            principals = await asyncio.to_thread(permission_store.caller_principals, owner)
-            task_ids, next_cursor = await asyncio.to_thread(
-                permission_store.list_scheduled_tasks_shared_with,
-                principals,
-                limit=limit,
-                after_scheduled_task_id=cursor,
-            )
-            loaded = await asyncio.to_thread(store.get_many, task_ids)
+            sharing = permission_store
+
+            def read_shared_page() -> tuple[list[str], str | None, dict[str, ScheduledTask]]:
+                ids, continuation = sharing.list_scheduled_tasks_shared_with(
+                    sharing.caller_principals(owner), limit=limit, after_scheduled_task_id=cursor
+                )
+                return ids, continuation, store.get_many(ids) if ids else {}
+
+            task_ids, next_cursor, loaded = await asyncio.to_thread(read_shared_page)
         tasks = [
             task
             for task_id in task_ids
@@ -3550,16 +3553,26 @@ def create_scheduled_tasks_router(
             and task.user_id != owner
             and not is_proactive_task(task)
         ]
+        # Each worker-thread hop waits its turn in a shared pool, so an empty page
+        # returns before the per-task reads, and those share one hop.
+        if not tasks:
+            return JSONResponse({"scheduled_tasks": [], "next_cursor": next_cursor})
         tasks = await _without_deleted_agents(request, tasks)
         ids = [task.id for task in tasks]
-        # Reads one run per automation; a stale running run fails when its history is read.
-        latest_runs = await asyncio.to_thread(store.list_latest_runs_for_tasks, ids)
-        running_checks = await asyncio.to_thread(
-            _running_check_task_ids, conversation_store, tasks
-        )
+
+        def read_task_details() -> tuple[
+            dict[str, LatestRunSummary], frozenset[str], dict[str, dict[str, Any]]
+        ]:
+            # Reads one run per automation; a stale running run fails when its history is read.
+            return (
+                store.list_latest_runs_for_tasks(ids),
+                _running_check_task_ids(conversation_store, tasks),
+                request_managed_tasks(request, tasks),
+            )
+
+        latest_runs, running_checks, ownership = await asyncio.to_thread(read_task_details)
         names = await _owner_display_names(tasks)
         hide_trigger_rrule = _hides_trigger_rrule(request)
-        ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
         shared_responses = [
             _to_response(
                 task,

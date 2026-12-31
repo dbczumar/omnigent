@@ -92,8 +92,25 @@ vi.mock("./useFactoryProject", async (importOriginal) => {
 
 // The chips fetch the team themselves; these tests only check where the heading places them.
 vi.mock("./ProjectTeamChips", () => ({
-  ProjectTeamChips: ({ projectId, canManage }: { projectId: string; canManage: boolean }) => (
-    <div data-testid="team-chips" data-project={projectId} data-manage={String(canManage)} />
+  ProjectTeamChips: ({
+    projectId,
+    canManage,
+    folded,
+  }: {
+    projectId: string;
+    canManage: boolean;
+    folded?: boolean;
+  }) => (
+    <div
+      data-testid="team-chips"
+      data-project={projectId}
+      data-manage={String(canManage)}
+      data-folded={String(folded ?? false)}
+    >
+      <div data-fit-team data-width={folded ? 60 : 300} />
+      <span data-fit-team-open data-width={300} />
+      <span data-fit-team-folded data-width={60} />
+    </div>
   ),
 }));
 
@@ -1554,6 +1571,92 @@ describe("ProjectHomeTitle", () => {
     expect(document.querySelector("[data-factory-project-title]")).toHaveClass(
       "@container/project-title",
     );
+    // The chips give way before the title, and clip rather than push the actions.
+    expect(screen.getByTestId("project-header-meta")).toHaveClass(
+      "min-w-0",
+      "overflow-x-clip",
+      "shrink-[1000]",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).parentElement).not.toHaveClass(
+      "shrink-[1000]",
+    );
+  });
+
+  it("folds the team when the row squeezes the chips, and opens it again when there's room", async () => {
+    serveProject({ ownerId: "sam.lee@example.com" });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    // jsdom has no layout: each marked part reports its `data-width`, and the meta clips whatever
+    // of the team doesn't fit in the `allowance` it leaves the team.
+    let allowance = 200;
+    const width = (element: HTMLElement) => Number(element.dataset.width ?? 0);
+    const widths = [
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element,
+      ) {
+        return { width: width(this as HTMLElement) } as DOMRect;
+      }),
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (
+        this: Element,
+      ) {
+        if (this.getAttribute("data-testid") !== "project-header-meta") return 0;
+        const team = this.querySelector<HTMLElement>("[data-fit-team]");
+        return Math.max(0, (team ? width(team) : 0) - allowance);
+      }),
+    ];
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      renderTitle({ factoryAvailable: true });
+      const chips = await screen.findByTestId("team-chips");
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "true"));
+      // Folded, the row has room to spare; once that would fit the open team, it opens again.
+      allowance = 400;
+      const slack = document.querySelector<HTMLElement>("[data-fit-slack]")!;
+      slack.dataset.width = "243";
+      act(() => {
+        for (const callback of resized) callback();
+      });
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "false"));
+      // Content the chips load themselves, with no render of the header, folds them again.
+      allowance = 200;
+      slack.dataset.width = "0";
+      act(() => {
+        chips.append(document.createElement("span"));
+      });
+      await waitFor(() => expect(chips).toHaveAttribute("data-folded", "true"));
+      // Even folded it can't fit, so the title gives way first.
+      expect(screen.getByRole("heading", { level: 1 }).parentElement).not.toHaveClass(
+        "shrink-[1000]",
+      );
+      allowance = -100;
+      act(() => {
+        chips.append(document.createElement("span"));
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("heading", { level: 1 }).parentElement).toHaveClass(
+          "shrink-[1000]",
+        ),
+      );
+      expect(screen.getByTestId("project-header-meta")).toHaveClass("shrink");
+      expect(screen.getByTestId("project-header-meta")).not.toHaveClass("shrink-[1000]");
+      // The date and lead chips have nothing left to give but their labels.
+      expect(screen.getByTestId("project-lead-chip").querySelector("[data-fit-give]")).toHaveClass(
+        "max-w-0",
+      );
+    } finally {
+      for (const spy of widths) spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {

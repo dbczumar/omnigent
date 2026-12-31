@@ -105,7 +105,7 @@ import {
 } from "./FactoryTicketAttachments";
 import { BudgetAskSpend, FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
-import { FactoryTicketDecision, STORED_QUESTION_LIMIT } from "./FactoryTicketDecisionPanel";
+import { FactoryTicketDecision, storedQuestionMayBeCut } from "./FactoryTicketDecisionPanel";
 import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
@@ -590,7 +590,8 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
-  const source = sourceFromLabels(ticket.labels);
+  // The server's source object when it sends one; a ticket's labels record it otherwise.
+  const source = ticket.source ?? sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -1357,9 +1358,9 @@ function SubtaskAsk({
   const loadedEvents = useLoadedTicketEvents(subProjectId, subTicketId);
   const position = typeof ask.position === "number" ? ask.position : null;
   const loadedText = position !== null ? askCommentText(loadedEvents, position) : null;
-  // A question at the stored limit may be cut; its raising comment, just before the ask, has
-  // the rest, and the sub-task's timeline isn't loaded here.
-  const cut = Array.from(ask.question ?? "").length >= STORED_QUESTION_LIMIT;
+  // An older ask at the old stored limit may be cut; its raising comment, just before the ask,
+  // has the rest, and the sub-task's timeline isn't loaded here.
+  const cut = storedQuestionMayBeCut(ask.question);
   const askComment = useQuery({
     queryKey: [...factoryKeys.ticket(subProjectId, subTicketId), "ask-comment", position],
     queryFn: () =>

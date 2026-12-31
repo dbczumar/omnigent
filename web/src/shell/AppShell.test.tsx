@@ -36,6 +36,7 @@ import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
 import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { recordLaunchedAgent } from "@/lib/launchedHarness";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -1737,6 +1738,32 @@ describe("AppShell header", () => {
 
     expect(document.querySelector("[data-factory-lead-avatar='round']") !== null).toBe(orbShown);
     expect(screen.queryByRole("img", { name: "Scout agent" }) !== null).toBe(orbShown);
+  });
+
+  it("names a just-sent new agent's chat from the send, before its session or the chat list load", async () => {
+    mockConversations([]);
+    useSessionMock.mockReturnValue({ session: null, isLoading: true, error: null });
+    recordLaunchedAgent("conv_launched", "omni_pager");
+
+    renderShell("/c/conv_launched", undefined, {
+      seedQueryClient: (client) =>
+        client.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+          {
+            id: "omni_pager",
+            project_id: "omni_pager",
+            name: "Pager Pal",
+            description: "",
+            instructions: "",
+            icon: "ducky",
+            builtin: null,
+            owner: null,
+            worker_harness: null,
+          },
+        ]),
+    });
+
+    expect(screen.getAllByText("Pager Pal").length).toBeGreaterThan(0);
+    expect(screen.queryByText("New agent")).toBeNull();
   });
 
   it("defaults to chat view on a native Claude session", () => {

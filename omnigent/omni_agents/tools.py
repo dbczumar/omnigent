@@ -36,6 +36,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -128,15 +129,21 @@ from omnigent.omni_agents.mandate_edits import (
     worker_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
-from omnigent.omni_agents.notice import record_first_task_notice
+from omnigent.omni_agents.notice import (
+    post_recording_notice,
+    post_recording_settled,
+    record_first_task_notice,
+    recording_line,
+)
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.progress_cards import (
     NEXT_MAX_CHARS,
     TAKE_MAX_CHARS,
     build_card,
-    last_card_done,
+    card_chats,
     post_card,
     post_new_card,
+    shown_done_ids,
 )
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
@@ -170,6 +177,49 @@ if TYPE_CHECKING:
 _DESCRIPTION_MAX_CHARS = 2800
 
 _logger = logging.getLogger(__name__)
+
+
+def _receipt_id(result: dict[str, Any]) -> str | None:
+    """The task id in a record call's receipt, or ``None`` when it has none."""
+    output = result.get("result", {}).get("output")
+    try:
+        receipt = json.loads(output) if isinstance(output, str) else None
+    except ValueError:
+        return None
+    task_id = receipt.get("id") if isinstance(receipt, dict) else None
+    return task_id if isinstance(task_id, str) else None
+
+
+class _RecordStages:
+    """How long each step of one record call took, logged as a single line.
+
+    The chat waits on the whole call before its reply shows, so a slow record is found by
+    which step holds it up.
+    """
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+        self._last = self._start
+        self._stages: list[tuple[str, float]] = []
+
+    def mark(self, stage: str) -> None:
+        """End *stage*, timed from the previous mark."""
+        now = time.monotonic()
+        self._stages.append((stage, now - self._last))
+        self._last = now
+
+    def log(self, conversation_id: str, outcome: str) -> None:
+        """Log every stage's time and the total, in milliseconds."""
+        stages = " ".join(f"{name}={seconds * 1000:.0f}" for name, seconds in self._stages)
+        total = (time.monotonic() - self._start) * 1000
+        _logger.info(
+            "Task record timing: chat=%s outcome=%s total_ms=%.0f %s",
+            conversation_id,
+            outcome,
+            total,
+            stages,
+        )
+
 
 #: Names the agent doing an Omni task when it isn't the agent that recorded it.
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
@@ -377,6 +427,11 @@ _SCHEMA = {
         "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
         "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
         "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
+        "Exception: when the person says the job itself spans weeks with several people, "
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next with their "
+        "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
+        "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
+        "never count as people, and wanting more agents or parallel work never counts. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
@@ -456,7 +511,8 @@ def _introduce_schema() -> dict[str, Any]:
             "Set your own name, icon, one-line description and starting instructions. The "
             "person's header and Agents list show the name and icon at once. Only in a "
             "person's chat with you, for its owner or a Manager. Returns your new name and "
-            "icon. If your purpose is ongoing and you have no watches yet, set them up now "
+            "icon. Call it right after your first line to the person, never before it. "
+            "If your purpose is ongoing and you have no watches yet, set them up now "
             "(load the `omni-new-agent` skill). "
             "Only works in an Omni Agent's sessions."
         ),
@@ -785,10 +841,11 @@ class TaskScaleUp(BaseModel):
 _SCALE_UP_SCHEMA = {
     "name": SCALE_UP_TOOL_NAME,
     "description": (
-        "Make a task on this agent's board that has grown into a project: its own page, "
-        "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. Only for a large effort over weeks that needs its own plan, team and "
-        "page; never because the person wants more agents, speed or parallel work on it, "
+        "Make a task on this agent's board that has grown into a project, or one just "
+        "recorded that already is that large: its own page, board and lead, owned by "
+        "this agent's owner, with the task's outcome as its mandate. Only for a large "
+        "effort over weeks that needs its own plan, team and page; never because the "
+        "person wants more agents, speed or parallel work on it, "
         "which its workers split into sub-tasks on this board. The task links to the "
         "project, its open sub-tasks move to the project's board with their roles, and "
         "the project's lead starts with them and `handoff` and coordinates them from then "
@@ -843,8 +900,8 @@ def hand_off_ask(number: int | str) -> str:
         "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
-        "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
-        "done or waiting."
+        "`needs-human`, not only here, so it reaches their Tasks page. Reply again only when "
+        "it's waiting on the person: the chat gets the card when it's done."
     )
 
 
@@ -1241,6 +1298,7 @@ class OmniTaskTools:
             return await to_thread_joined(self._post_progress, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
+        stages = _RecordStages()
         try:
             record = TaskRecord.model_validate(arguments)
         except ValidationError as exc:
@@ -1262,6 +1320,7 @@ class OmniTaskTools:
         )
         if project is None or agent_block(project.config) is None:
             return _error(f"{TASK_TOOL_NAME} only works in an Omni Agent's sessions")
+        stages.mark("project")
         # An automation run's task is filed from its reply, which labels it with the
         # automation and links it from the run; a task filed here would have neither. Handing
         # work to another agent has no reply form, so it still goes through here.
@@ -1276,6 +1335,7 @@ class OmniTaskTools:
                     conversation, project, record.take_over, actor, request
                 )
         in_run = await to_thread_joined(self._in_agent_run, conversation.id)
+        stages.mark("run_check")
         if record.handed_to is None and in_run:
             return _error(
                 "Nothing was filed: this is an automation run, and the server files its task "
@@ -1299,6 +1359,7 @@ class OmniTaskTools:
                 labels.append({"key": HAND_OFF_REF_LABEL, "value": record.hand_off_ref})
             # The person reads the description; the session id stays in the label.
             details = f"Asked by {asker}.\n\n{details}" if details else f"Asked by {asker}."
+            stages.mark("asker")
         elif record.hand_off_ref is not None:
             return _error("hand_off_ref needs asked_by_session")
         if record.wait_for_go:
@@ -1327,14 +1388,53 @@ class OmniTaskTools:
             # What the Tasks list and the failure watch read to tell whether it has started.
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
-        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
-        labels.extend(source.labels())
-        # One chat's records are checked and filed one at a time, so two calls at once can't
-        # both file a task, and a repeat sees how the first one's hand-off went.
-        async with self._recording_lock(conversation.id):
-            return await self._file_task(
-                conversation, project, record, title, details, labels, handed, actor, request
+            stages.mark("hand_off_target")
+        # Said before the slow part, since the agent's own reply waits for the whole call.
+        store = self._factory.conversation_store
+        recording_id = (
+            await to_thread_joined(
+                post_recording_notice,
+                store,
+                conversation.id,
+                recording_line(title, handed["name"] if handed else None),
             )
+            if store is not None
+            else None
+        )
+        stages.mark("acknowledged")
+        outcome = "error"
+        filed_id: str | None = None
+        # Everything after the line is inside, so whatever ends the call settles it.
+        try:
+            source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+            labels.extend(source.labels())
+            stages.mark("source")
+            # One chat's records are checked and filed one at a time, so two calls at once
+            # can't both file a task, and a repeat sees how the first one's hand-off went.
+            async with self._recording_lock(conversation.id):
+                stages.mark("lock_wait")
+                result = await self._file_task(
+                    conversation,
+                    project,
+                    record,
+                    title,
+                    details,
+                    labels,
+                    handed,
+                    actor,
+                    request,
+                    stages=stages,
+                )
+            outcome = "failed" if result.get("isError") else "filed"
+            if outcome == "filed":
+                filed_id = _receipt_id(result)
+            return result
+        finally:
+            stages.log(conversation.id, outcome)
+            if store is not None and recording_id is not None:
+                await to_thread_joined(
+                    post_recording_settled, store, conversation.id, recording_id, filed_id
+                )
 
     async def _take_over(
         self,
@@ -1471,13 +1571,17 @@ class OmniTaskTools:
         handed: dict[str, Any] | None,
         actor: dict[str, str] | None,
         request: Request | None,
+        *,
+        stages: _RecordStages | None = None,
     ) -> dict[str, Any]:
         """File *record* as checked by :meth:`call`, or return the task it repeats."""
+        stages = stages or _RecordStages()
         # A model sometimes records the same request twice; the second call gets the
         # first task back rather than a copy for workers to do again.
         existing = await to_thread_joined(
             self._recorded_duplicate, conversation, project, title, record, handed
         )
+        stages.mark("duplicate_check")
         if existing is not None:
             receipt = _existing_receipt(existing, handed)
             return {"result": {"output": json.dumps(receipt)}, "isError": False}
@@ -1486,6 +1590,7 @@ class OmniTaskTools:
         back_office = handed is None and await to_thread_joined(
             ensure_back_office, self._factory, project
         )
+        stages.mark("back_office")
         if back_office:
             labels.append(
                 {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
@@ -1499,6 +1604,7 @@ class OmniTaskTools:
             and await self._hand_off_refusal(conversation, actor) is None
             and await self._at_limit(project)
         )
+        stages.mark("limit_check")
         if held:
             labels.append({"key": HAND_OFF_HELD_LABEL, "value": omni_budget.PAUSED_BUDGET})
         in_use = await to_thread_joined(self._categories_in_use, conversation, project.id)
@@ -1513,6 +1619,7 @@ class OmniTaskTools:
             if back_office and not record.wait_for_go
             else None
         )
+        stages.mark("category_and_stage")
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -1526,6 +1633,7 @@ class OmniTaskTools:
             actor,
             request=request,
         )
+        stages.mark("create")
         if created.get("isError"):
             return created
         output = created.get("result", {}).get("output")
@@ -1545,6 +1653,7 @@ class OmniTaskTools:
                 actor,
                 request=request,
             )
+        stages.mark("after_create")
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
         receipt: dict[str, Any] = {
@@ -1604,6 +1713,8 @@ class OmniTaskTools:
                 self._settle_in_background(
                     delivery, project, conversation, ticket["id"], handed, actor, request
                 )
+        if handed is not None:
+            stages.mark("hand_off")
         if receipt.get("delivered", True) and isinstance(receipt["id"], str):
             # Said at once, rather than "started" until the failure watch notices the limit.
             doer = project if handed is None or held else handed["id"]
@@ -1616,10 +1727,12 @@ class OmniTaskTools:
                     held=held,
                 )
                 receipt["paused"] = BUDGET_PAUSED_NOTE
+            stages.mark("kickoff_pause_check")
         # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
         )
+        stages.mark("first_task_notice")
         if notice is not None:
             receipt["notice"] = notice
         if handed is None and back_office and isinstance(receipt["id"], str):
@@ -1629,6 +1742,7 @@ class OmniTaskTools:
                 post_new_card, self._factory, project, conversation.id, receipt["id"]
             )
             receipt["card_posted"] = card is not None
+            stages.mark("card")
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     def _track_delivery(
@@ -2348,13 +2462,15 @@ class OmniTaskTools:
             ),
             None,
         )
-        if ticket is None or chat != conversation.id:
+        # The recording chat, or the person's own chat about the task once they've opened one.
+        chats = card_chats(factory, project, ticket.id, chat) if ticket and chat else []
+        if ticket is None or conversation.id not in chats:
             return _error(f"{spec.task} isn't a task this chat recorded")
         stages = project_stages(factory_settings(project.config))
         stage = stages.get(ticket.stage_id)
         if stage is not None and stage.is_complete:
             return _error(f"{spec.task} is finished; its Done card is posted for it")
-        shown = last_card_done(store, conversation.id, ticket.id)
+        shown = shown_done_ids(store, chats, ticket.id)
         card = build_card(
             factory,
             project,
@@ -2367,7 +2483,7 @@ class OmniTaskTools:
         # Only a completion is news: between them, a card would say nothing new.
         if not card["finished"]:
             return _error(f"Nothing of {spec.task} finished since its last card; post nothing")
-        if not post_card(factory, project, conversation.id, card):
+        if not post_card(factory, project, chats[0], card):
             return _error(f"{spec.task}'s card for these parts is already posted")
         summary = {key: card[key] for key in ("done", "total", "finished", "next")}
         return {"result": {"output": json.dumps({"posted": True, **summary})}, "isError": False}

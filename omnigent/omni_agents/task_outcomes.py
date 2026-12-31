@@ -48,6 +48,7 @@ from omnigent.omni_agents.progress_cards import (
     creating_thread,
     done_card,
     persons_chat,
+    shows_done_card,
     wake_saved,
 )
 from omnigent.omni_agents.wakes import is_agent_board
@@ -134,6 +135,8 @@ _MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
 #: Markdown marks the one-line text drops: code ticks, emphasis, and a line's heading,
 #: list or quote marker. The full result keeps them and renders them.
 _INLINE_MARKS = re.compile(r"`+|\*\*|__")
+#: The same marks, except inline code, which a card's take renders as a file link.
+_EMPHASIS_MARKS = re.compile(r"\*\*|__")
 _LINE_MARKER = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)", re.MULTILINE)
 #: The longest full result a done line carries for the chat to expand.
 _DETAIL_CHARS = 20_000
@@ -141,9 +144,13 @@ _DETAIL_CHARS = 20_000
 FINAL_UPDATE_ACTOR_NAME = "task-outcome"
 
 
-def _flat(text: str) -> str:
-    """*text* as plain words on one line, with any wrapper tag it carries defused."""
-    plain = _INLINE_MARKS.sub("", _LINE_MARKER.sub("", _MARKDOWN_LINK.sub(r"\1", text)))
+def _flat(text: str, *, keep_code: bool = False) -> str:
+    """*text* as plain words on one line, with any wrapper tag it carries defused.
+
+    With *keep_code*, inline code keeps its backticks, so a card's take links the file it names.
+    """
+    marks = _EMPHASIS_MARKS if keep_code else _INLINE_MARKS
+    plain = marks.sub("", _LINE_MARKER.sub("", _MARKDOWN_LINK.sub(r"\1", text)))
     return " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
 
 
@@ -210,10 +217,13 @@ def _says_what_was_delivered(text: str) -> bool:
     )
 
 
-def final_update_text(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+def final_update_text(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, agent_only: bool = False
+) -> str:
     """The ticket's newest final update since it was last reopened that says what it delivered.
 
-    Empty when it has none: its other notes may say what it was still waiting on.
+    Empty when it has none: its other notes may say what it was still waiting on. With
+    *agent_only*, the server's own final update of the task (its full detail) doesn't count.
     """
     events = _since_reopened(
         factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
@@ -223,6 +233,7 @@ def final_update_text(factory: FactoryRuntime, project: Project, ticket: Ticket)
         if (
             event.kind == "comment"
             and event.payload.get("final") is True
+            and not (agent_only and event.payload.get("system_actor") == FINAL_UPDATE_ACTOR_NAME)
             and not _worktree_notice(text)
             and _says_what_was_delivered(text)
         ):
@@ -352,31 +363,55 @@ def _final_update(
 ) -> str:
     """What the task delivered, in its own words or, failing those, its sub-tasks'.
 
-    A task closed by its sub-tasks gets only a count as its update, so the finished
-    sub-tasks' own outcomes say what was delivered. With none, the task's title does.
-    A cancelled task's reason is only ever its own.
+    A task with finished sub-tasks says what they delivered: its own final update if it wrote
+    one, else their results. A comment or latest update it left while a part was still
+    running describes only the parts done then. A cancelled task's reason is only ever its own.
     """
-    text = _own_update(factory, project, ticket, full=full)
     if outcome != "done":
+        text = _own_update(factory, project, ticket, full=full)
         return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
-    if not text:
-        stages = project_stages(factory_settings(project.config))
-        family = factory.tickets.get_family(project.id, ticket.id)
-        children = [
-            child.ticket_id
-            for child in (family.children if family is not None else [])
-            if child.project_id == project.id
-        ]
-        found = factory.tickets.get_tickets(project.id, children) if children else {}
-        finished: list[tuple[Project, Ticket]] = []
-        for child_id in children:
-            child = found.get(child_id)
-            stage = stages.get(child.stage_id) if child is not None else None
-            if child is not None and stage is not None and stage.is_complete:
-                if stage.outcome != CANCELLED:
-                    finished.append((project, child))
-        text = delivered_text(factory, finished, full=full)
+    finished = _finished_parts(factory, project, ticket)
+    if full:
+        # Show result keeps the agent's own note (see _note_under_close) and the server's
+        # saved final update, so only the card take below changes.
+        text = _own_update(factory, project, ticket, full=True)
+        if not text and finished:
+            text = delivered_text(factory, finished, full=True)
+    elif finished:
+        # The server writes the task's own final update from its parts (see _write_final_update),
+        # so the agent's final is the one that wins; the card's take is one sentence per part.
+        from omnigent.omni_agents.task_briefs import delivered_sentences
+
+        text = final_update_text(factory, project, ticket, agent_only=True)
+        if not text:
+            text = delivered_sentences(factory, finished, keep_code=True) or delivered_text(
+                factory, finished
+            )
+    else:
+        text = _own_update(factory, project, ticket, full=False)
     return _DONE_PREFIX.sub("", text) or ticket.title
+
+
+def _finished_parts(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> list[tuple[Project, Ticket]]:
+    """The sub-tasks of *ticket* on this board that finished with a result, not cancelled."""
+    stages = project_stages(factory_settings(project.config))
+    family = factory.tickets.get_family(project.id, ticket.id)
+    children = [
+        child.ticket_id
+        for child in (family.children if family is not None else [])
+        if child.project_id == project.id
+    ]
+    found = factory.tickets.get_tickets(project.id, children) if children else {}
+    finished: list[tuple[Project, Ticket]] = []
+    for child_id in children:
+        child = found.get(child_id)
+        stage = stages.get(child.stage_id) if child is not None else None
+        if child is not None and stage is not None and stage.is_complete:
+            if stage.outcome != CANCELLED:
+                finished.append((project, child))
+    return finished
 
 
 def delivered_text(
@@ -397,6 +432,33 @@ def delivered_text(
     return "; ".join(parts)
 
 
+def task_chat_or(factory: FactoryRuntime, project: Project, ticket_id: str, chat_id: str) -> str:
+    """The chat about *ticket_id* of whoever owns *chat_id* once they've opened it, else *chat_id*.
+
+    A task's lines go where its person talks with the agent about it.
+    """
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+    from omnigent.server.routes._auth_helpers import get_session_owner_id
+
+    store = factory.conversation_store
+    agent = OmniAgent.from_project(project)
+    if store is None or agent is None:
+        return chat_id
+    permissions = (
+        getattr(factory, "permission_store", None)
+        if getattr(factory, "authenticated", False)
+        else None
+    )
+    try:
+        owner = get_session_owner_id(chat_id, permissions) if permissions is not None else None
+        if permissions is not None and owner is None:
+            return chat_id
+        return OmniAgentThreads(store, permissions).task_chat(owner, agent, ticket_id) or chat_id
+    except Exception:
+        _logger.warning("Couldn't look up the chat about task %s", ticket_id, exc_info=True)
+        return chat_id
+
+
 def _chat_for(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, direct_only: bool
 ) -> tuple[str, str | None] | None:
@@ -410,7 +472,7 @@ def _chat_for(
         chat_id = _label(current, HAND_OFF_CHAT_LABEL)
         if chat_id:
             part_of = None if current.id == ticket.id else f"T-{current.number}"
-            return chat_id, part_of
+            return task_chat_or(factory, project, current.id, chat_id), part_of
         if direct_only:
             return None
         family = factory.tickets.get_family(project.id, current.id)
@@ -435,7 +497,7 @@ def _filed_chat(
     if family is not None and family.parent is not None:
         return None
     chat_id = creating_thread(factory, project, ticket)
-    return (chat_id, None) if chat_id else None
+    return (task_chat_or(factory, project, ticket.id, chat_id), None) if chat_id else None
 
 
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
@@ -671,6 +733,24 @@ def _post_to_asker(
     board = factory.project(asker.project_id, refresh_gate=False)
     if board is None:
         return
+    if outcome == "done" and shows_done_card(store, asker.id, handed.id):
+        # The chat closed its task itself, and that Done card already says so.
+        return
+    # The chat's task reads as done by the agent that did it, on its card rather than a
+    # second line about the same result.
+    card = (
+        done_card(
+            factory,
+            board,
+            asker.id,
+            handed,
+            reason,
+            # The name the chat was shown at hand-off, which a rename since doesn't change.
+            doer=_label(handed, HANDED_OFF_LABEL) or project.name,
+        )
+        if outcome == "done"
+        else None
+    )
     _write_line(
         factory,
         board,
@@ -680,6 +760,7 @@ def _post_to_asker(
         outcome_item_id(handed.id, key),
         outcome=outcome,
         detail=detail,
+        card=card,
     )
 
 

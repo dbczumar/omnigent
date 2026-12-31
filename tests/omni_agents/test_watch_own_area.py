@@ -71,8 +71,6 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
         "An incident, rollout or ramp the agent is working on gets its own watch while it lasts",
         "In the agent's own chat leave `project_id` out",
         "a `TASK:` line and a `THREAD:` line naming the situation",
-        "watching and investigating need no approval",
-        "anything beyond them waits for the person's OK",
         "the run deletes this automation with `sys_scheduled_task_delete`",
         "an `UNTIL` 7 days out, not `trigger_template`, so every run can read",
         "delete its watch with `sys_scheduled_task_delete` in that same turn",
@@ -88,3 +86,25 @@ def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:
         "A sweep run that finds nothing ends in one short turn",
     )
     assert_lives_in("skill:omni-automations", "Pass `max_cost_usd` 1, the default per run")
+
+
+def test_a_one_off_review_given_to_a_specialist_sets_up_no_automation() -> None:
+    # A reusable specialist's purpose is the work it does when asked, not an area to watch.
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "when the person stated that purpose for it",
+        "A specialist that does one piece of work when asked, such as a review or a deploy, is "
+        "reusable but has no ongoing purpose: it sets up none of these, even when it was made "
+        "for a request like that.",
+    )
+    assert_lives_in(
+        "skill:omni-automations",
+        "when the person asked for that watch",
+        "A task you're handed to do once (one review, one lookup) is not that ask: do it, and "
+        "set up no automation, watch, sweep or schedule for it.",
+    )
+    assert_lives_in(
+        "tool:sys_scheduled_task_create",
+        "Create one only when a person, or your requester, asked for a schedule or a watch: a "
+        "one-off task is not that ask.",
+    )

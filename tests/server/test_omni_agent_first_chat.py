@@ -524,6 +524,23 @@ async def test_an_agents_icon_changes_from_its_settings_and_omni_keeps_the_starf
     assert refused.status_code in (400, 422), refused.text
 
 
+@pytest.mark.asyncio
+async def test_a_field_the_agent_does_not_keep_is_refused_not_dropped(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    agent_id = (
+        await client.post("/v1/omni-agents", headers=HEADERS, json={"name": "Deploys"})
+    ).json()["id"]
+    # Each chat picks its host, so an agent has none to save.
+    refused = await client.patch(
+        f"/v1/omni-agents/{agent_id}", headers=HEADERS, json={"host_id": "host_1"}
+    )
+    assert refused.status_code == 422, refused.text
+    assert "host_id" in refused.text
+
+
 def test_naming_itself_never_stops_the_chat_on_a_permission_prompt() -> None:
     assert any(
         name.endswith(f"__{INTRODUCE_TOOL_NAME}") for name in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS

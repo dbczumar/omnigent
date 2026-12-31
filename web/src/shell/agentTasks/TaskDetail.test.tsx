@@ -557,15 +557,17 @@ it("shows where the task came from after Updated, with its quote and a link to i
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
-  const row = await within(panel).findByTestId("factory-ticket-source");
+  const row = await within(panel).findByTestId("task-detail-source");
   expect(within(row).getByText("Source").tagName).toBe("DT");
   const updated = within(panel).getByText("Updated").parentElement as HTMLElement;
   expect(updated.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(within(row).getByTestId("factory-ticket-source-line")).toHaveTextContent(
-    "Slack · #deploys · Sam, 3 hours ago",
+  expect(within(row).getByTestId("task-detail-source-where")).toHaveTextContent(
+    /^Slack · #deploys$/,
   );
+  expect(within(row).getByTestId("task-detail-source-who")).toHaveTextContent(/^Sam$/);
+  expect(within(row).getByTestId("task-detail-source-when")).toHaveTextContent(/^3 hours ago$/);
   expect(row.querySelector("[data-source-kind='slack'] svg")).not.toBeNull();
-  const quote = within(row).getByTestId("factory-ticket-source-quote");
+  const quote = within(row).getByTestId("task-detail-source-quote");
   expect(quote).toHaveTextContent("Can someone look at the failing deploy?");
   expect(quote).toHaveClass("line-clamp-4", "border-l-2");
   const open = within(row).getByRole("link", { name: "Open in Slack" });
@@ -580,7 +582,7 @@ it("shows no Source row for a task filed before sources were kept", async () => 
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
   await within(panel).findByText("Updated");
-  expect(within(panel).queryByTestId("factory-ticket-source")).toBeNull();
+  expect(within(panel).queryByTestId("task-detail-source")).toBeNull();
   expect(within(panel).queryByText("Source")).toBeNull();
 });
 
@@ -1122,6 +1124,33 @@ it("calls a canceled sub-task Canceled, as its task's lane does", async () => {
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("task-subtask-status-m1")).toHaveTextContent("Canceled");
+});
+
+it("previews only a waiting sub-task's question, clamped to 3 lines", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  const context = "Your two local checkouts have unpushed work.";
+  const question =
+    "Should I stash it and rebase both onto main before I start, or leave them as they are " +
+    "and work in a fresh worktree?";
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "waiting" },
+    data: [
+      subtask("m1", "Checkouts ready", {
+        status: "waiting",
+        needs_you: true,
+        question: `${context} ${question} Waiting: the rebase. Meanwhile: I'll read the tests.`,
+        project_id: "agent2",
+      }),
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const preview = await screen.findByTestId("task-subtask-question");
+  // As on the Tasks row: the question itself, without its lead-in or "Waiting: … Meanwhile: …".
+  expect(preview).toHaveTextContent(question);
+  expect(preview).not.toHaveTextContent(/unpushed work|Waiting:|Meanwhile:/);
+  // A long question ends in the app's line clamp, with its ellipsis, not mid-word.
+  expect(preview).toHaveClass("line-clamp-3", "wrap-anywhere");
 });
 
 it("lists the task's sub-tasks, adds one by title with +, and moves, drops and opens them", async () => {

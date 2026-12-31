@@ -136,7 +136,7 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "linear: 'created' (teams); label, status, priority, project, assignee, creator, text. "
         "slack: 'posted' (#channels; also follows replies in their threads for a day), 'dm' "
         "(@sender; no author condition), 'group_dm' (@people), 'dm_to_me' and 'mention' (both "
-        "with scope ''): direct messages and group DMs sent to you by anyone, and messages that "
+        "with no scope): direct messages and group DMs sent to you by anyone, and messages that "
         "mention you; text, topic, author. Slack sessions always reply in the message's thread. "
         "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
         "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
@@ -167,8 +167,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "scope": {
             "type": "string",
             "description": (
-                "Comma-separated, e.g. 'Checkout API, Payments'. Empty for Slack 'dm_to_me' and "
-                "'mention'."
+                "Comma-separated, e.g. 'Checkout API, Payments'. Leave out for Slack 'dm_to_me' "
+                "and 'mention'."
             ),
         },
         "scope_operator": {
@@ -232,7 +232,8 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
             ),
         },
     },
-    "required": ["source", "event", "scope", "instructions"],
+    # A scope is required except for the events that take none, which the server checks.
+    "required": ["source", "event", "instructions"],
     "additionalProperties": False,
 }
 
@@ -258,7 +259,9 @@ class SysScheduledTaskCreateTool(Tool):
             "all three. A watch's sessions only read and report what they find, and a job's "
             "sessions do the work on each new item. A Slack watch's reply goes in the message's "
             "thread. Put a post to the service in instructions, or set link_back true, only when "
-            "the person asked for a post; posts are made as the person. "
+            "the person asked for a post; posts are made as the person. Create one only when a "
+            "person, or your requester, asked for a schedule or a watch: a one-off task is not "
+            "that ask. "
             "The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "

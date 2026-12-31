@@ -22,7 +22,8 @@ import {
   taskSubtaskKeys,
 } from "@/lib/globalTasksApi";
 import { cn } from "@/lib/utils";
-import { questionForViewer } from "@/projectHome/factoryTicketLabels";
+import { questionSentence } from "@/pages/globalTasks/TaskList";
+import { questionForViewer, splitAskContext } from "@/projectHome/factoryTicketLabels";
 import { formatTargetDate } from "./taskDates";
 import { TICKET_SECTION_HEADING_CLASS } from "@/projectHome/factoryBoardStyles";
 
@@ -244,8 +245,17 @@ export function TaskSubtasks({
 
 function SubtaskQuestion({ question }: { question: string }) {
   const viewerId = useViewerId();
+  // Only the question, as the Tasks row shows it; the rest of the ask stays on the sub-task,
+  // which the row opens.
+  const shown = questionSentence(splitAskContext(questionForViewer(question, viewerId)).question);
+  if (!shown) return null;
   return (
-    <p className="pl-6 text-xs text-muted-foreground">{questionForViewer(question, viewerId)}</p>
+    <p
+      data-testid="task-subtask-question"
+      className="line-clamp-3 pl-6 text-xs wrap-anywhere text-muted-foreground"
+    >
+      {shown}
+    </p>
   );
 }
 

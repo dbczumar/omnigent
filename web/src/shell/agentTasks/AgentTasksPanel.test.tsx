@@ -4,11 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import { type GlobalTask, seedNewAgentTasks } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { OMNI_AGENT_TASK_CHAT_LABEL } from "@/lib/omniAgentsApi";
 import {
   getFocusedTask,
+  openTask,
   resetTaskFocusForTesting,
+  showTaskDetail,
   useTaskDetailHostedByPanel,
 } from "@/store/taskFocus";
 import { AgentTasksPanel } from "./AgentTasksPanel";
@@ -167,7 +170,7 @@ function renderPanel(
         status: 200,
       });
     }
-    const thread = /^\/v1\/omni-agents\/([^/]+)\/thread$/.exec(url);
+    const thread = /^\/v1\/omni-agents\/([^/]+)\/(?:thread|tasks\/[^/]+\/chat)$/.exec(url);
     if (thread) {
       const chat = threads[thread[1]!];
       // An agent the viewer can't chat with reads as missing.
@@ -227,8 +230,9 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
-// The viewer's thread with each agent: its chat id, null before its first message, or
-// "forbidden" when the viewer can't chat with the agent.
+// The viewer's chat with each agent, read for its thread and for its chat about any task:
+// the chat's id, null before there is one, or "forbidden" when the viewer can't chat with
+// the agent.
 let threads: Record<string, string | null | "forbidden"> = { "p-agent": "conv_1" };
 
 afterEach(() => {
@@ -880,6 +884,23 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("global-tasks-list")).toBeNull();
   });
 
+  it("shows No tasks yet at once on a brand-new agent's board, with no loading state", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedNewAgentTasks(client, "p-agent");
+    // The task list never answers, so only the seeded board can show.
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentTasksPanel projectId="p-agent" conversationId="conv_1" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("Loading tasks…")).toBeNull();
+    expect(screen.getByTestId("agent-tasks-empty")).toHaveTextContent("No tasks yet");
+  });
+
   it("shows a question addressed to the viewer as a sentence, not an @address", async () => {
     const question = "@me@example.com Which color should @me@example.com pick?";
     renderPanel([
@@ -1314,5 +1335,55 @@ describe("AgentTasksPanel", () => {
   it("hosts the task detail for its chat while shown", async () => {
     renderPanel();
     expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
+  });
+});
+
+describe("AgentTasksPanel over a chat about one task", () => {
+  const TASK_REF = { projectId: "p-agent", ticketId: "t-work", number: 1, title: "Work" };
+
+  function renderTaskChatDetail(ticketId: string, onCloseToChat?: () => void) {
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_task"], {
+      id: "conv_task",
+      projectId: "p-agent",
+      labels: { [OMNI_AGENT_TASK_CHAT_LABEL]: ticketId },
+    });
+    openTask("conv_task", TASK_REF);
+    showTaskDetail("conv_task");
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentTasksPanel
+            projectId="p-agent"
+            conversationId="conv_task"
+            onCloseToChat={onCloseToChat}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("goes back to the chat from the task it is about", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-work", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(closeToChat).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
+  });
+
+  it("goes back to the task a sub-task was opened from, still in the panel", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-work", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Open related" }));
+    await userEvent.click(screen.getByRole("button", { name: "Work" }));
+    expect(closeToChat).not.toHaveBeenCalled();
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+  });
+
+  it("goes back to the list from another task, or where nothing closes the panel", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-other", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(closeToChat).not.toHaveBeenCalled();
   });
 });

@@ -55,7 +55,11 @@ from omnigent.server.startup_inputs import (
 )
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
-from omnigent.stores.conversation_store import MAX_PENDING_INPUTS, PENDING_INPUT_RESPONSE_ID
+from omnigent.stores.conversation_store import (
+    MAX_PENDING_INPUTS,
+    PENDING_INPUT_RESPONSE_ID,
+    PendingInputCancellation,
+)
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
 from omnigent.stores.host_store import HostStore
@@ -1492,9 +1496,16 @@ async def test_stop_before_host_ready_cancels_all_saved_inputs(
         assert followup.status_code == 202, followup.text
     assert len(env.conv_store.list_pending_inputs(session_id)) == 3
     entry = env.conv_store.list_pending_inputs(session_id)[0]
+    saved_ids = [
+        pending_inputs.make_pending_id(session_id, item.id)
+        for item in env.conv_store.list_pending_inputs(session_id)
+    ]
     response = await env.client.post(f"/v1/sessions/{session_id}/events", json={"type": control})
     assert response.status_code == 202, response.text
     assert env.conv_store.list_pending_inputs(session_id) == []
+    if control == "interrupt":
+        # The client clears exactly these bubbles.
+        assert sorted(response.json()["cancelled_pending_ids"]) == sorted(saved_ids)
     # SDK startup/reconnect loads this endpoint and resumes a trailing user item.
     history = await env.client.get(f"/v1/sessions/{session_id}/items")
     assert history.status_code == 200, history.text
@@ -1537,16 +1548,15 @@ async def test_stop_cancels_local_dispatch_and_clears_saved_input(
     delivery = asyncio.create_task(startup._deliver(env.app, session_id, entry))
     await asyncio.wait_for(entered.wait(), timeout=5)
     settlement_entered, release_settlement = threading.Event(), threading.Event()
-    settle = env.conv_store.settle_pending_inputs
+    cancel_inputs = env.conv_store.cancel_pending_inputs
 
-    def held_settlement(session: str, *, cancel: bool = False) -> list[str]:
-        if cancel:
-            settlement_entered.set()
-            assert release_settlement.wait(10)
-        return settle(session, cancel=cancel)
+    def held_settlement(session: str) -> PendingInputCancellation:
+        settlement_entered.set()
+        assert release_settlement.wait(10)
+        return cancel_inputs(session)
 
     if recover_during_settlement:
-        monkeypatch.setattr(env.conv_store, "settle_pending_inputs", held_settlement)
+        monkeypatch.setattr(env.conv_store, "cancel_pending_inputs", held_settlement)
     request = asyncio.create_task(
         env.client.post(f"/v1/sessions/{session_id}/events", json={"type": "interrupt"})
     )
@@ -1650,34 +1660,37 @@ async def test_stop_rechecks_a_claim_that_committed_after_its_initial_snapshot(
         session_id, [{"type": "input_text", "text": _TEXT}], stable_id=entry.id
     )
     assert [item["pending_id"] for item in pending_inputs.snapshot_for(session_id)] == [pending_id]
-    settle = env.conv_store.settle_pending_inputs
+    cancel_inputs = env.conv_store.cancel_pending_inputs
     late_inputs: list[str] = []
 
-    def claim_before_cleanup(session: str, *, cancel: bool = False) -> list[str]:
-        if cancel:
-            assert env.conv_store.transition_pending_input(
-                session, entry.id, expected="in_progress", status="incomplete"
-            )
-            late = env.conv_store.append(
-                session,
-                [
-                    NewConversationItem(
-                        type="message",
-                        response_id=entry.response_id,
-                        status="in_progress",
-                        stable_id=uuid4().hex,
-                        data=MessageData(
-                            role="user", content=[{"type": "input_text", "text": "Late input"}]
-                        ),
-                    )
-                ],
-            )[0]
-            late_inputs.append(late.id)
-        return settle(session, cancel=cancel)
+    def claim_before_cleanup(session: str) -> PendingInputCancellation:
+        assert env.conv_store.transition_pending_input(
+            session, entry.id, expected="in_progress", status="incomplete"
+        )
+        late = env.conv_store.append(
+            session,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=entry.response_id,
+                    status="in_progress",
+                    stable_id=uuid4().hex,
+                    data=MessageData(
+                        role="user", content=[{"type": "input_text", "text": "Late input"}]
+                    ),
+                )
+            ],
+        )[0]
+        late_inputs.append(late.id)
+        return cancel_inputs(session)
 
-    monkeypatch.setattr(env.conv_store, "settle_pending_inputs", claim_before_cleanup)
+    monkeypatch.setattr(env.conv_store, "cancel_pending_inputs", claim_before_cleanup)
     startup = env.app.state.startup_inputs
-    await startup.cancel(session_id)
+    cancelled = await startup.cancel(session_id)
+    # The input saved after the Stop's first read is deleted, so the client is told to clear it.
+    assert sorted(cancelled) == sorted(
+        [pending_id, pending_inputs.make_pending_id(session_id, late_inputs[0])]
+    )
     assert pending_inputs.snapshot_for(session_id) == []
     assert set(startup._receipt_watches) == {(current_workspace_id(), session_id, entry.id)}
     assert len(late_inputs) == 1

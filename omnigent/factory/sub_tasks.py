@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_projects import linked_task, task_project_id
 from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
@@ -62,6 +64,13 @@ DROPPED_BY_LABEL = "dropped-by"
 CANCELLED_WITH_LABEL = "cancelled-with"
 STUCK_LABEL = "stuck"
 DROP_REASON_MAX = 500
+#: Longest brief, in code points; a longer one ends at a word with "…".
+BRIEF_MAX_CHARS = 500
+#: Furthest a clipped brief backs up to end at a word; text without spaces nearby
+#: (CJK, a long URL) is cut where it is instead of losing all of it.
+_WORD_BACKOFF_MAX = 40
+_LAST_BREAK = re.compile(r"\s\S*$")
+_TRAILING_BREAK = re.compile(r"[\s.,;:]+$")
 
 _logger = logging.getLogger(__name__)
 
@@ -78,6 +87,10 @@ class SubTask:
         task's project or one of the agents that project created.
     :param hidden: Whether the reader can't see it: it's on another agent's board they
         can't read, so only its status shows.
+    :param realized: Whether it's on the project the task scaled up into, which the same
+        person owns; a step moved there keeps its title.
+    :param same_owner: Whether its board is owned by the person who owns the task's, such
+        as a step handed to another of their agents.
     """
 
     ref: TicketRef
@@ -88,6 +101,14 @@ class SubTask:
     editable: bool
     project: Project | None = None
     hidden: bool = False
+    realized: bool = False
+    same_owner: bool = False
+
+    @property
+    def named(self) -> bool:
+        """Whether its title may be shown: on the task's own boards, the project it realized
+        or another board of the task's owner, never another person's agent's board."""
+        return (self.editable or self.realized or self.same_owner) and not self.hidden
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -217,6 +238,16 @@ def read_sub_tasks(
                 settings=settings,
             )
             found[TicketRef(project.id, ticket.id)] = (ticket, stages, project, ask)
+    task_links: dict[str, str | None] = {}
+
+    def names_project(task_id: str, project: Project) -> bool:
+        # Both ends must name each other, as elsewhere: the project's config alone
+        # could be set to point at any task.
+        if task_id not in task_links:
+            task = factory.tickets.get_tickets(task_project.id, [task_id]).get(task_id)
+            task_links[task_id] = task_project_id(task) if task is not None else None
+        return task_links[task_id] == project.id
+
     sub_tasks: dict[str, list[SubTask]] = {}
     for task_id, family in families.items():
         rows = []
@@ -227,6 +258,12 @@ def read_sub_tasks(
                 continue
             ticket, stages, project, ask = entry
             internal = _internal(task_project, project)
+            realized = (
+                project.id != task_project.id
+                and project.user_id == task_project.user_id
+                and linked_task(project) == (task_project.id, task_id)
+                and names_project(task_id, project)
+            )
             rows.append(
                 SubTask(
                     ref,
@@ -237,6 +274,9 @@ def read_sub_tasks(
                     internal,
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
+                    realized=realized,
+                    same_owner=task_project.user_id is not None
+                    and project.user_id == task_project.user_id,
                 )
             )
         sub_tasks[task_id] = rows
@@ -308,9 +348,19 @@ def _title(sub_task: SubTask) -> str:
     assert sub_task.ticket is not None
     # Everyone reading the task reads its brief; another agent's ticket isn't theirs
     # to name.
-    if not sub_task.editable:
+    if not sub_task.named:
         return "a sub-task on another board"
-    return f"“{sub_task.ticket.title}”"
+    return f"“{shown_title(sub_task.ticket.title)}”"
+
+
+#: The "(for <agent> T-n)" an agent adds to a step it files on another board, so that
+#: board's workers know whose task it is; it means nothing to the person reading it.
+_FILED_FOR_SUFFIX = re.compile(r"\s*\(for [^()]+ T-\d+\)\s*$")
+
+
+def shown_title(title: str) -> str:
+    """*title* as a person reads it: without the suffix naming the task a step is for."""
+    return _FILED_FOR_SUFFIX.sub("", title) or title
 
 
 def result_brief(progress: TaskProgress, result: str) -> str:
@@ -327,6 +377,17 @@ def result_brief(progress: TaskProgress, result: str) -> str:
     return f"{result}."
 
 
+def _clipped(text: str, limit: int) -> str:
+    """*text*, or as much of it as fits before a closing "…", ending at a word when one is near."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit - 1]
+    if not text[limit - 1].isspace() and (last_break := _LAST_BREAK.search(head)):
+        if len(head) - last_break.start() <= _WORD_BACKOFF_MAX:
+            head = head[: last_break.start()]
+    return _TRAILING_BREAK.sub("", head) + "…"
+
+
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
     count = f"{progress.done} of {_sub_tasks(progress.total)} done"
@@ -336,7 +397,7 @@ def brief(progress: TaskProgress) -> str:
         # Everyone reading the task sees its brief, so it names the question, not who.
         where = f"Question on {_title(progress.waiting_on)}" if progress.waiting_on else "Question"
         question = (progress.question.question or "waiting for an answer").strip()
-        return f"{where}: {question}"[:500]
+        return _clipped(f"{where}: {question}", BRIEF_MAX_CHARS)
     if progress.state == "stuck" and progress.stuck_on is not None:
         return f"Stuck on {_title(progress.stuck_on)}. {count}."
     if progress.next_up is not None:

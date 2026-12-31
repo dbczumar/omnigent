@@ -88,7 +88,7 @@ import {
 import { useReportLocalTimezone } from "@/hooks/useReportLocalTimezone";
 import { readFilesPanelPreferences, writeFilesPanelPreferences } from "@/lib/filesPanelPreferences";
 import { useOptimisticTitle } from "@/lib/optimisticTitles";
-import { useLaunchedHarness } from "@/lib/launchedHarness";
+import { useLaunchedAgentId, useLaunchedHarness } from "@/lib/launchedHarness";
 import {
   canReadLevel,
   derivePermissionLevel,
@@ -129,7 +129,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
-import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
+import { agentOfChat, OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
@@ -440,6 +440,8 @@ function sessionActionGates({
 
 function useHeaderConversation(conversationId: string | undefined, conversationsLoading: boolean) {
   const serverInfo = useServerInfo();
+  // A new agent's chat names its agent from send, before its session or the chat list loads.
+  const launchedAgentId = useLaunchedAgentId(conversationId);
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const serverConversationId = isTempConvId(conversationId) ? undefined : conversationId;
   // By-id reads, so other sessions' row updates skip the shell.
@@ -601,19 +603,24 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     serverConversationId,
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
-    agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
+    agentSettingsTo: agentThreadSettingsPath(
+      activeSession?.labels ?? activeConv?.labels,
+      activeSession?.projectId ?? activeConv?.project_id,
+    ),
     agentThreadId:
-      activeSession?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
-      activeConv?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
+      agentOfChat(activeSession?.labels, activeSession?.projectId) ??
+      agentOfChat(activeConv?.labels, activeConv?.project_id) ??
+      launchedAgentId ??
       null,
   };
 }
 
-/** The Settings page of the agent whose thread this is, from the thread's label. */
+/** The Settings page of the agent this chat talks with, from its labels. */
 export function agentThreadSettingsPath(
   labels: Record<string, string> | undefined | null,
+  projectId?: string | null,
 ): string | undefined {
-  const agentId = labels?.[OMNI_AGENT_THREAD_LABEL];
+  const agentId = agentOfChat(labels, projectId);
   return agentId ? omniAgentSettingsPath(agentId) : undefined;
 }
 
@@ -1194,8 +1201,11 @@ function AppShellImpl() {
     [activeConv?.labels, activeSession?.labels],
   );
   // A person's thread with an agent: its right panel shows the agent's board, not this session's work.
-  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
-  const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
+  const launchedAgentId = useLaunchedAgentId(conversationId);
+  const agentOfThisChat =
+    agentOfChat(sessionLabels, activeSession?.projectId ?? activeConv?.project_id) ??
+    launchedAgentId;
+  const agentBoardId = agentOfThisChat ? (activeSession?.projectId ?? agentOfThisChat) : null;
   const agentFilesOpen = openFiles.length > 0;
   // An agent chat's own plan shows in a Plan tab beside the agent's Tasks.
   const agentChatTasks = useSessionTasks(
@@ -1213,6 +1223,7 @@ function AppShellImpl() {
     setRightPanelOpenImmediately(true);
   }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
   // A Tasks page click on the agent's task, made before this thread existed, focuses it here.
+  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
   const threadCreatedAt = activeConv?.created_at;
   useEffect(() => {
     if (!serverConversationId || !agentThreadLabel || threadCreatedAt == null) return;
