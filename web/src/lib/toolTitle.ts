@@ -87,6 +87,9 @@ const FORMATTERS: Record<string, ArgFormatter> = {
     return id === null ? verbOnly("Download agent") : { verb: "Download agent:", body: id };
   },
   sys_agent_list: () => verbOnly("List agents"),
+  // A new agent's first-turn setup, served by Omnigent's board MCP service.
+  omni_agent_introduce: () => verbOnly("Introducing itself"),
+  omni_agent_describe: () => verbOnly("Describing itself"),
 
   // Async dispatch + inbox.
   sys_call_async: (args) => {
@@ -296,7 +299,8 @@ const FORMATTERS: Record<string, ArgFormatter> = {
  */
 export function formatToolTitle(name: string, args: Record<string, unknown>): ToolTitle {
   const { server, tool } = splitToolName(name);
-  const formatter = server === undefined ? ownValue(FORMATTERS, tool) : undefined;
+  const builtIn = server === undefined || OMNIGENT_BOARD_SERVERS.has(server);
+  const formatter = builtIn ? ownValue(FORMATTERS, tool) : undefined;
   if (formatter !== undefined) {
     const title = formatter(args);
     if (title !== null && (title.verb !== null || title.body.length > 0)) {
@@ -310,6 +314,9 @@ export function formatToolTitle(name: string, args: Record<string, unknown>): To
     ...(server === undefined ? {} : { server }),
   };
 }
+
+// Omnigent's own board MCP service, as each harness names it; its tools are built in.
+const OMNIGENT_BOARD_SERVERS = new Set(["omnigent_factory", "omnigent___omnigent_factory"]);
 
 // `server__tool`, as Claude Code names MCP tools after an `mcp__` prefix and
 // SDK harnesses name a spec-declared MCP server's tools without one.

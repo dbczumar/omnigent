@@ -34,6 +34,30 @@ describe("formatToolTitle", () => {
     });
   });
 
+  it.each([
+    "omni_agent_introduce",
+    "mcp__omnigent___omnigent_factory__omni_agent_introduce",
+    "mcp__omnigent__omnigent_factory__omni_agent_introduce",
+    "omnigent_factory__omni_agent_introduce",
+  ])("names a new agent's introduce step in plain words for %s", (name) => {
+    // WHY: the raw name read "Omni agent introduce" on a new agent's first reply.
+    expect(formatToolTitle(name, { name: "Ada", description: "Plans trips" })).toEqual({
+      verb: "Introducing itself",
+      body: "",
+    });
+  });
+
+  it("names a new agent's describe step and keeps other board tools' fallback", () => {
+    expect(
+      formatToolTitle("mcp__omnigent___omnigent_factory__omni_agent_describe", {
+        description: "Plans trips",
+      }),
+    ).toEqual({ verb: "Describing itself", body: "" });
+    expect(
+      formatToolTitle("mcp__omnigent___omnigent_factory__ticket_get", { ticket_id: "T-1" }),
+    ).toMatchObject({ verb: "Get ticket", server: "omnigent___omnigent_factory" });
+  });
+
   it("links the image path reported by Codex view_image", () => {
     expect(formatToolTitle("view_image", { path: "/repo/screenshot.png" })).toEqual({
       verb: "View image",

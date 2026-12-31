@@ -473,6 +473,28 @@ describe("ToolCard rendering", () => {
     expect(screen.getByText(/Waiting for output/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["desktop", 1440],
+    ["phone", 390],
+  ])("titles a new agent's running introduce step in plain words on %s", (_label, width) => {
+    // WHY: before its result arrives, the row read the raw "Omni agent introduce".
+    const originalWidth = window.innerWidth;
+    window.innerWidth = width;
+    window.dispatchEvent(new Event("resize"));
+    onTestFinished(() => {
+      window.innerWidth = originalWidth;
+    });
+    renderCard({
+      name: "mcp__omnigent___omnigent_factory__omni_agent_introduce",
+      arguments: { name: "Ada", description: "Plans trips" },
+      output: null,
+      state: "input-available",
+    });
+    expect(screen.getByText("Introducing itself")).toBeInTheDocument();
+    expect(screen.queryByText(/Omni agent introduce/i)).toBeNull();
+    expect(screen.queryByText(/omnigent_factory/)).toBeNull();
+  });
+
   it.each(["Agent", "Task"])("distinguishes a pending %s request from a started agent", (name) => {
     const props = {
       name,
