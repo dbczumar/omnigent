@@ -27,18 +27,22 @@ def test_worker_ticket_id_is_the_label_value_for_ticket_workers_only(
         # The bare checkpoint shortcut resolves to the ticket's own checkpoint.
         ("working-state", "/identities/R/tickets/T/working-state"),
         ("/working-state", "/identities/R/tickets/T/working-state"),
-        # Other paths resolve as a role's path, and are then checked for reach.
-        ("/identities/R/working-state", "/identities/R/working-state"),
+        # The role's own area, named in full or by a relative path, is the ticket's folder.
+        ("/identities/R/working-state", "/identities/R/tickets/T/working-state"),
+        ("/identities/R/notes", "/identities/R/tickets/T/notes"),
+        ("notes", "/identities/R/tickets/T/notes"),
+        ("/elsewhere/note", "/identities/R/tickets/T/elsewhere/note"),
         ("tickets/T/notes", "/identities/R/tickets/T/notes"),
+        # Another ticket's folder and other roles stay put, and are then checked for reach.
         ("/identities/R/tickets/U/working-state", "/identities/R/tickets/U/working-state"),
+        ("/identities/S/notes", "/identities/S/notes"),
         ("/project/notes", "/project/notes"),
-        ("notes", "/identities/R/notes"),
     ],
 )
 def test_ticket_worker_checkpoint_shortcut_resolves_to_its_ticket(
     path: str, expected: str
 ) -> None:
-    """Only the bare checkpoint shortcut moves to the ticket; reach is checked separately."""
+    """A worker's own-area paths move to its ticket; reach is checked separately."""
     assert _ticket_memory_path(path, "R", "T") == expected
 
 

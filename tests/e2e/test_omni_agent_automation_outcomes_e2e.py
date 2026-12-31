@@ -169,6 +169,13 @@ def test_a_problem_reported_again_without_a_thread_adds_to_its_open_task(
     _with_server_and_host(tmp_path, mock_llm_server_url, _same_title_joins_open_task)
 
 
+@pytest.mark.timeout(900)
+def test_a_fresh_session_run_is_told_what_the_previous_run_reported(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _second_run_hears_the_first)
+
+
 def _with_server_and_host(
     tmp_path: Path,
     mock_llm_server_url: str,
@@ -543,3 +550,61 @@ def _same_title_joins_open_task(
         assert repeat["agent_ticket"]["id"] == ticket_id, repeat
     tickets = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))
     assert [ticket["id"] for ticket in tickets["data"]] == [ticket_id], tickets
+
+
+def _second_run_hears_the_first(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    """Each run of a new-session watch starts with no history, so the server's brief carries
+    the previous run's report. The second run over an unchanged source then knows what was
+    already reported instead of re-listing it as new. The report is read from the run
+    records when the run fires, so a restart in between doesn't lose it.
+    """
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+    marker = f"watch-{uuid.uuid4().hex[:10]}"
+    task_id = _create_automation(
+        http_client,
+        name=f"Chat watch {suffix}",
+        prompt=f"automation run {marker}: what needs the owner since the previous run?",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+    )
+    first_reply = (
+        "Two items need you: the review on PR 12, and the question in the deploy thread.\n"
+        "OUTCOME: Listed 2 asks for the owner."
+    )
+    configure_mock_llm(
+        mock_llm_url,
+        [
+            {"text": first_reply},
+            {"text": "Nothing new.\nOUTCOME: Nothing new since the last run."},
+        ],
+        match=marker,
+    )
+
+    _run_now(http_client, task_id)
+    first = _settled_run(http_client, task_id)
+    assert first["status"] == "succeeded", first
+    first_prompt = _items_mentioning(http_client, first["conversation_id"], _BRIEF_MARKER)
+    assert first_prompt and "this automation's first run" in json.dumps(first_prompt[0])
+
+    _run_now(http_client, task_id)
+    runs: list[dict[str, Any]] = []
+
+    def both_settled() -> bool:
+        runs[:] = _runs(http_client, task_id)
+        return len(runs) == 2 and all(run["status"] not in _UNFINISHED for run in runs)
+
+    poll_until(both_settled, timeout_s=300, interval_s=2.0)
+    second = next(run for run in runs if run["id"] != first["id"])
+    assert second["conversation_id"] != first["conversation_id"], second
+    prompt = _items_mentioning(http_client, second["conversation_id"], _BRIEF_MARKER)
+    assert prompt, second
+    text = json.dumps(prompt[0])
+    assert "previous run started" in text, text
+    assert "the review on PR 12" in text, text
+    assert "don't report it again as new" in text, text

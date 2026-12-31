@@ -1443,6 +1443,7 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
       outcome: taskNotice.outcome,
       ticketId: taskNotice.ticketId,
       detail: taskNotice.detail,
+      card: taskNotice.card,
       itemId,
       responseId,
     } satisfies TaskNoticeEvent;

@@ -71,6 +71,7 @@ import {
   TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { TaskProgressCard } from "@/components/blocks/TaskProgressCard";
 import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
 import { FiledTaskLine } from "@/components/chat/FiledTaskLine";
@@ -1232,7 +1233,10 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice")
+    if (bubble.kind === "task_notice") {
+      // Its answer shows on the Waiting card it answered.
+      if (bubble.folded) return null;
+      if (bubble.card) return <TaskProgressCard card={bubble.card} detail={bubble.detail} />;
       return (
         <TaskNotice
           text={bubble.text}
@@ -1241,6 +1245,7 @@ export const BubbleView = memo(
           ticketId={bubble.ticketId}
         />
       );
+    }
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }

@@ -55,6 +55,8 @@ SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 SOURCES_TOOL_NAME = "omni_sources_check"
 #: The tool that records which of another agent's tasks a handed-off task became.
 HAND_OFF_LINK_TOOL_NAME = "omni_hand_off_link"
+#: The tool that posts a progress card for a task the chat recorded.
+PROGRESS_TOOL_NAME = "omni_task_progress"
 #: The tool a new agent names itself with in its first turn.
 INTRODUCE_TOOL_NAME = "omni_agent_introduce"
 #: Names that say nothing about the job; a new agent can't be given one.
