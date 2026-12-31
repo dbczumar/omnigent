@@ -9,12 +9,21 @@ other agent answers, that answer comes into the chat as a message of its own.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack, assistant_text, pin_app_model
+from tests.e2e.learning._stack import (
+    TURN_TIMEOUT_S,
+    AgentStack,
+    ModelGateway,
+    agent_stack,
+    assistant_text,
+    pin_app_model,
+)
 
 _OTHER_AGENT = "Research Notes"
 _ASK = (
@@ -24,6 +33,15 @@ _ASK = (
 _POLL_S = 10.0
 #: Past the first turn: the other agent's own turn, then the chat's turn passing it on.
 _ANSWER_WITHIN_S = TURN_TIMEOUT_S + 300.0
+
+
+@pytest.fixture
+def owned_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+    """An agent with only its owner, so the first chat carries no one-time share review."""
+    with agent_stack(
+        tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys test agent"
+    ) as stack:
+        yield stack
 
 
 def _create_agent(agent: AgentStack, name: str, instructions: str) -> dict[str, Any]:
@@ -78,8 +96,9 @@ def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
 
 @pytest.mark.timeout(int(TURN_TIMEOUT_S + _ANSWER_WITHIN_S) + 300)
 def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
-    agent: AgentStack,
+    owned_agent: AgentStack,
 ) -> None:
+    agent = owned_agent
     _create_agent(
         agent,
         _OTHER_AGENT,
