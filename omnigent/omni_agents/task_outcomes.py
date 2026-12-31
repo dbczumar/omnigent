@@ -19,6 +19,7 @@ import hashlib
 import logging
 import re
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -939,6 +940,28 @@ def change_of_plan_line(agent: str, reference: str, *, part: bool = False) -> st
 
 #: Events read per page while looking for who wrote a link or label on a task.
 _EVENT_PAGE = 100
+#: Sub-tasks remembered as placed by the chat that recorded their task.
+_PLACED_MEMO_MAX = 4096
+
+
+class DoerMemo:
+    """What a server remembers between writes about who placed a task's sub-tasks.
+
+    A link's author never changes, so a sub-task the chat placed itself is read back
+    through the task's events once, not on every write.
+    """
+
+    def __init__(self, size: int = _PLACED_MEMO_MAX) -> None:
+        self._size = size
+        self._placed: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+
+    def placed(self, task_id: str, ref: TicketRef) -> bool:
+        return (task_id, ref.project_id, ref.ticket_id) in self._placed
+
+    def remember(self, task_id: str, ref: TicketRef) -> None:
+        self._placed[(task_id, ref.project_id, ref.ticket_id)] = None
+        while len(self._placed) > self._size:
+            self._placed.popitem(last=False)
 
 
 def post_doer_changes(
@@ -947,6 +970,7 @@ def post_doer_changes(
     ticket_id: str,
     workspace_id: int,
     family: TicketFamily | None = None,
+    memo: DoerMemo | None = None,
 ) -> list[tuple[str, TurnDeliveryRequest]]:
     """Tell the chat that recorded a task when another agent does it, or part of it, now.
 
@@ -958,9 +982,12 @@ def post_doer_changes(
     nor of sub-tasks the agent's own roles do.
 
     :param family: The task's links when the caller already read them.
+    :param memo: What the caller keeps across writes; a fresh one when omitted.
     """
     try:
-        return _post_doer_changes(factory, project_id, ticket_id, workspace_id, family)
+        return _post_doer_changes(
+            factory, project_id, ticket_id, workspace_id, family, memo or DoerMemo()
+        )
     except Exception:  # noqa: BLE001 -- The task and its own update stand either way.
         _logger.warning("Could not tell a chat who does its task now", exc_info=True)
         return []
@@ -972,6 +999,7 @@ def _post_doer_changes(
     ticket_id: str,
     workspace_id: int,
     family: TicketFamily | None,
+    memo: DoerMemo,
 ) -> list[tuple[str, TurnDeliveryRequest]]:
     store = factory.conversation_store
     project = factory.project(project_id, refresh_gate=False)
@@ -984,7 +1012,7 @@ def _post_doer_changes(
     stage = project_stages(factory_settings(project.config)).get(task.stage_id)
     if stage is None or stage.is_complete:
         return []
-    doers = _candidate_doers(factory, project, task, family)
+    doers = _candidate_doers(factory, project, task, chat_id, family, memo)
     if not doers:
         return []
     chat = factory.session_conversation(chat_id)
@@ -997,8 +1025,8 @@ def _post_doer_changes(
     for doer in doers:
         if doer.key in told or (own is not None and doer.key == own.id):
             continue
-        if doer.ref is None and (own is None or _via_set_by(factory, project, task, own, chat_id)):
-            # No proven hand-off to compare with, or the chat named this agent itself.
+        if doer.ref is None and own is None:
+            # A re-assignment only of a hand-off the chat is proven to have sent.
             continue
         told.add(doer.key)
         stable_id = outcome_item_id(task.id, f"doer:{doer.key}")
@@ -1013,6 +1041,7 @@ def _post_doer_changes(
             continue
         if doer.ref is not None and _placed_by(factory, project, task, doer.ref, chat_id):
             # The chat placed it there itself, so it already said who does it.
+            memo.remember(task.id, doer.ref)
             continue
         if _write_line(factory, project, chat_id, task, line, stable_id, outcome="rerouted"):
             wakes.append((chat_id, _doer_wake(workspace_id, project, wake_id, line)))
@@ -1031,7 +1060,12 @@ class _Doer:
 
 
 def _candidate_doers(
-    factory: FactoryRuntime, project: Project, task: Ticket, family: TicketFamily | None
+    factory: FactoryRuntime,
+    project: Project,
+    task: Ticket,
+    chat_id: str,
+    family: TicketFamily | None,
+    memo: DoerMemo,
 ) -> list[_Doer]:
     """Other agents the task's labels and sub-tasks name, read without any session."""
     from omnigent.factory.ticket_store import TICKET_READ_MAX
@@ -1039,16 +1073,26 @@ def _candidate_doers(
 
     doers: list[_Doer] = []
     via = _label(task, HANDED_OFF_LABEL)
-    if via and _label(task, HAND_OFF_THREAD_LABEL) and not _linked_to(factory, task, via):
-        doers.append(_Doer(_name_key(via), via, False, None))
+    if (
+        via
+        and _label(task, HAND_OFF_THREAD_LABEL)
+        and _reassigned(factory, project, task, chat_id)
+    ):
+        doers.append(_doer_named(factory, project, via, False, None))
     if family is None:
         family = factory.tickets.get_family(project.id, task.id)
-    children = family.children if family is not None else []
-    part = len(children) > 1
-    # Its own scaled-up project is the task's own workspace, not another agent.
+    children = [
+        ref
+        for ref in (family.children if family is not None else [])
+        if not memo.placed(task.id, ref)
+    ]
+    part = len(family.children if family is not None else []) > 1
+    # Its own scaled-up project is the task's own workspace, not another agent, and the
+    # agent its hand-off is linked to is the one the chat already named.
     scaled_to = _label(task, TASK_PROJECT_LABEL)
+    linked = (_label(task, HAND_OFF_TASK_LABEL) or "").split(":", 1)[0]
     for ref in children:
-        if ref.project_id == project.id or ref.project_id == scaled_to:
+        if ref.project_id in (project.id, scaled_to, linked):
             continue
         board = factory.project(ref.project_id, refresh_gate=False)
         if board is not None and is_agent_board(board):
@@ -1061,15 +1105,53 @@ def _candidate_doers(
             # One of this board's: another agent's only when a worker handed it on.
             name = _label(child, HANDED_OFF_LABEL) if child is not None else None
             if name:
-                doers.append(_Doer(_name_key(name), name, part, TicketRef(project.id, ticket_id)))
+                doers.append(
+                    _doer_named(factory, project, name, part, TicketRef(project.id, ticket_id))
+                )
     return doers
 
 
-def _linked_to(factory: FactoryRuntime, task: Ticket, via: str) -> bool:
-    """Whether *via* still names the agent whose task the hand-off is linked to."""
-    linked = _label(task, HAND_OFF_TASK_LABEL)
-    board = factory.project(linked.split(":", 1)[0], refresh_gate=False) if linked else None
-    return board is not None and _name_key(board.name) == _name_key(via)
+def _reassigned(factory: FactoryRuntime, project: Project, task: Ticket, chat_id: str) -> bool:
+    """Whether the task's via label names another agent than the chat filed it for.
+
+    The label the chat filed, not the agent's current name: its board may be renamed
+    since, which changes no label. One read of the task's first event.
+    """
+    first = factory.tickets.list_events(project.id, task.id, limit=1).items
+    created = first[0] if first and first[0].kind == "created" else None
+    labels = created.payload.get("labels") if created is not None else None
+    if created is None or created.actor.session_id != chat_id or not isinstance(labels, list):
+        # Not filed by the chat as a hand-off: nothing it named to compare with.
+        return False
+    filed = next(
+        (
+            label.get("value") or None
+            for label in labels
+            if isinstance(label, dict) and label.get("key") == HANDED_OFF_LABEL
+        ),
+        None,
+    )
+    via = _label(task, HANDED_OFF_LABEL)
+    return filed is not None and via is not None and _name_key(filed) != _name_key(via)
+
+
+def _doer_named(
+    factory: FactoryRuntime, project: Project, name: str, part: bool, ref: TicketRef | None
+) -> _Doer:
+    """The doer a label names: keyed by its agent's board when one has that name, so one
+    agent is one doer however it's reached."""
+    store = factory.project_store
+    key = _name_key(name)
+    boards = (
+        [
+            board.id
+            for board in store.list(user_id=project.user_id)
+            if is_agent_board(board) and _name_key(board.name) == key
+        ]
+        if store is not None
+        else []
+    )
+    return _Doer(boards[0] if len(boards) == 1 else key, name, part, ref)
 
 
 def _name_key(name: str) -> str:
@@ -1111,34 +1193,6 @@ def _updated_events(factory: FactoryRuntime, project: Project, task: Ticket) -> 
         cursor = page.next_cursor
         if not cursor:
             return
-
-
-def _via_set_by(
-    factory: FactoryRuntime, project: Project, task: Ticket, own: _OwnHandOff, chat_id: str
-) -> bool:
-    """Whether the task's via label still names the agent *chat_id* filed it for.
-
-    What the chat filed, not the agent's current name: its board may be renamed since,
-    which changes no label.
-    """
-    via = _label(task, HANDED_OFF_LABEL)
-    if via is not None and _name_key(via) == _name_key(own.name):
-        return True
-    first = factory.tickets.list_events(project.id, task.id, limit=1).items
-    created = first[0] if first and first[0].kind == "created" else None
-    labels = created.payload.get("labels") if created is not None else None
-    if created is None or created.actor.session_id != chat_id or not isinstance(labels, list):
-        # Not filed by the chat as a hand-off: nothing it named to compare with.
-        return True
-    filed = next(
-        (
-            label.get("value") or None
-            for label in labels
-            if isinstance(label, dict) and label.get("key") == HANDED_OFF_LABEL
-        ),
-        None,
-    )
-    return via is None or (filed is not None and _name_key(filed) == _name_key(via))
 
 
 def _placed_by(

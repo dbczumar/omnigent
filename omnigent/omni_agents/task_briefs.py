@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
     from omnigent.factory.ticket_store import TicketFamily
+    from omnigent.omni_agents.task_outcomes import DoerMemo
     from omnigent.planes.api import TurnDelivery
     from omnigent.planes.project_records import TicketEvent
 
@@ -360,6 +361,7 @@ class TaskBriefs:
         # Change-of-plan turns the chat is done with, newest last, so a refused one isn't
         # sent on every write; the chat's saved turn covers the rest after a restart.
         self._doers_told: OrderedDict[str, None] = OrderedDict()
+        self._doer_memo: DoerMemo | None = None
 
     def start(self) -> None:
         """Listen for ticket writes; call on the server's loop."""
@@ -445,7 +447,10 @@ class TaskBriefs:
         self, tasks: list[tuple[TicketRef, TicketFamily | None]], workspace: int
     ) -> None:
         """Tell the chat that recorded each of *tasks* when another agent does it now."""
-        from omnigent.omni_agents.task_outcomes import post_doer_changes
+        from omnigent.omni_agents.task_outcomes import DoerMemo, post_doer_changes
+
+        if self._doer_memo is None:
+            self._doer_memo = DoerMemo()
 
         for task, family in tasks:
             with background_scope(workspace):
@@ -456,6 +461,7 @@ class TaskBriefs:
                     task.ticket_id,
                     workspace,
                     family,
+                    self._doer_memo,
                 )
                 for chat_id, request in wakes:
                     # Done with stays done: one refused for good isn't sent on every write.

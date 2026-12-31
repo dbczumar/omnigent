@@ -335,6 +335,8 @@ async def test_a_hand_off_re_assigned_on_the_board_tells_the_chat(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
+    from omnigent.omni_agents.task_outcomes import post_doer_changes
+
     client = client_for("factory")
     unregister = _register(client)
     try:
@@ -350,8 +352,41 @@ async def test_a_hand_off_re_assigned_on_the_board_tells_the_chat(
         await briefs.heard(omni_id, sent["id"])
         assert _lines(db_uri, chat_id) == []
 
-        # Someone on the board names another agent on the hand-off.
+        # An ordinary write to the hand-off, not yet linked, reads no session to say nothing.
+        reads: list[str] = []
+        session_conversation = factory.session_conversation
+
+        def counted(session_id: str, **kwargs: Any) -> Any:
+            reads.append(session_id)
+            return session_conversation(session_id, **kwargs)
+
+        office = _session(db_uri, omni_id, ALICE, role=True)
+        failed, noted = await _call(
+            client, office, "ticket_comment", ticket_id=sent["id"], text="Still waiting"
+        )
+        assert not failed, noted
+        factory.session_conversation = counted
+        try:
+            assert post_doer_changes(factory, omni_id, sent["id"], 0) == []
+        finally:
+            del factory.session_conversation
+        assert reads == []
+
+        # A step on this board handed to Deploys, the agent the chat named, is the same doer.
         tickets = SqlAlchemyProjectTicketStore(db_uri)
+        step = tickets.create_ticket(
+            omni_id,
+            title="Tag the release",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id="open",
+            labels=[{"key": HANDED_OFF_LABEL, "value": "Deploys"}],
+        )
+        await _place(client, omni_id, sent["id"], step.id, omni_id)
+        await briefs.heard(omni_id, sent["id"])
+        assert _lines(db_uri, chat_id) == [] and delivery.sent == []
+
+        # Someone on the board names another agent on the hand-off.
         task = tickets.get_ticket(omni_id, sent["id"])
         assert task is not None
         labels = [
@@ -363,6 +398,8 @@ async def test_a_hand_off_re_assigned_on_the_board_tells_the_chat(
         [line] = _lines(db_uri, chat_id)
         assert line["text"] == f"Change of plan: Release Crew is doing T-{sent['number']} now."
         assert len(delivery.sent) == 1
+        await briefs.heard(omni_id, sent["id"])
+        assert len(_lines(db_uri, chat_id)) == 1 and len(delivery.sent) == 1
     finally:
         for stop in unregister:
             stop()
@@ -407,6 +444,23 @@ async def test_a_sub_task_the_chat_placed_itself_says_nothing(
                 description=f"Later {number}",
             )
         await briefs.heard(omni_id, kept["id"])
+        assert _lines(db_uri, chat_id) == [] and delivery.sent == []
+
+        # Its author never changes, so the next write reads no updates back for it.
+        store = client._transport.app.state.factory.tickets
+        paged: list[tuple[Any, ...]] = []
+        list_events_of_kind = store.list_events_of_kind
+
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            paged.append(args)
+            return list_events_of_kind(*args, **kwargs)
+
+        store.list_events_of_kind = counted  # type: ignore[method-assign]
+        try:
+            await briefs.heard(omni_id, kept["id"])
+        finally:
+            del store.list_events_of_kind
+        assert (omni_id, kept["id"], "updated") not in paged
         assert _lines(db_uri, chat_id) == [] and delivery.sent == []
     finally:
         for stop in unregister:
