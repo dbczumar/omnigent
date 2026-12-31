@@ -493,7 +493,7 @@ async def test_a_host_task_says_its_hosts_own_mcp_servers_need_no_saving(
     assert result["mcp_services"] == saved
     if noted:
         assert "github" in result["mcp_services_note"]
-        assert "every run on this host starts with them" in result["mcp_services_note"]
+        assert "starts with every MCP server the host itself has" in result["mcp_services_note"]
     else:
         assert "mcp_services_note" not in result
 

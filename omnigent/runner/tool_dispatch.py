@@ -6784,8 +6784,8 @@ def _with_host_mcp_note(args: dict[str, object], task: object) -> object:
     return {
         **task,
         "mcp_services_note": (
-            f"Not saved, and not needed: {names} are the host's own MCP servers here, and "
-            "every run on this host starts with them. The task's runs will have them."
+            f"Not saved, and not needed: {names}. A run on this host starts with every MCP "
+            "server the host itself has, so it has any of these the host has."
         ),
     }
 
