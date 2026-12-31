@@ -1593,7 +1593,7 @@ function UserBubble({
           data-testid="message-cancelled"
         >
           <XIcon className="size-3" aria-hidden="true" />
-          <span>Interrupted</span>
+          <span>Not sent</span>
         </p>
       )}
       {bubble.rateLimited !== undefined && <RateLimitedSendNotice send={bubble.rateLimited} />}

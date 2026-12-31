@@ -318,7 +318,7 @@ describe("UserBubble system messages", () => {
     expect(screen.getByTestId("message-waiting")).toBeInTheDocument();
   });
 
-  it("shows a message a Stop cancelled during startup as interrupted, above what was sent after it", () => {
+  it("shows a message a Stop cancelled during startup as not sent, above what was sent after it", () => {
     const later = {
       tempId: "pend_hi",
       pendingId: "pending_hi",
@@ -348,7 +348,7 @@ describe("UserBubble system messages", () => {
 
     renderBubble(bubbles[0]!);
     expect(screen.getByTestId("message-bubble")).toHaveTextContent("Count slowly to 60");
-    expect(screen.getByTestId("message-cancelled")).toHaveTextContent(/^Interrupted$/);
+    expect(screen.getByTestId("message-cancelled")).toHaveTextContent(/^Not sent$/);
     expect(screen.queryByTestId("message-waiting")).toBeNull();
   });
 
