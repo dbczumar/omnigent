@@ -75,6 +75,18 @@ describe("taskChatCard", () => {
     });
   });
 
+  it("shows a step filed on another board without the task it's for", () => {
+    const card = taskChatCard(
+      TICKET,
+      subtasks(
+        subtask("Build the CLI on a new branch (for UX test p27 T-1)", "not_started"),
+        subtask("Merge it (for Ship T-12)", "not_started"),
+      ),
+    );
+    expect(card.planned).toEqual(["Build the CLI on a new branch", "Merge it"]);
+    expect(card.next).toBe("Build the CLI on a new branch");
+  });
+
   it("names the task itself as next before it has sub-tasks", () => {
     expect(taskChatCard(TICKET, undefined)).toMatchObject({ state: "new", next: "Ship it" });
   });
