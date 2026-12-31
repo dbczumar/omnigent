@@ -1329,7 +1329,7 @@ it("shows a sub-task's question in full on a task that asks nothing itself, and 
   await user.click(within(card).getByRole("button", { name: "Drop them now" }));
   await waitFor(() =>
     expect(server.subtaskComments).toEqual([
-      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Decision: Drop them now" },
+      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Drop them now" },
     ]),
   );
   expect(server.comments).toEqual([]);
@@ -1478,7 +1478,7 @@ it("shows the question asked down a task's hand-off, naming its board, and answe
   await user.click(within(card).getByRole("button", { name: "Drop them now" }));
   await waitFor(() =>
     expect(server.subtaskComments).toEqual([
-      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Decision: Drop them now" },
+      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Drop them now" },
     ]),
   );
   expect(server.comments).toEqual([]);

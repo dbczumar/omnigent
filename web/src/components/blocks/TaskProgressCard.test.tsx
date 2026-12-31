@@ -227,6 +227,24 @@ describe("TaskProgressCard", () => {
     );
   });
 
+  it("quotes a tapped option exactly as offered", () => {
+    renderCard({
+      ...ANSWERED,
+      ask: { ...ANSWERED.ask!, options: ["3.11", "3.12"], answer: "3.11" },
+    });
+    expect(screen.getByTestId("task-progress-answer").textContent).toBe("You answered: “3.11”");
+  });
+
+  it.each(["Decision: go with 3.12", "Use the staging one, then retry"])(
+    "quotes a typed reply verbatim: %s",
+    (typed) => {
+      renderCard({ ...ANSWERED, ask: { ...ANSWERED.ask!, answer: typed } });
+      expect(screen.getByTestId("task-progress-answer").textContent).toBe(
+        `You answered: “${typed}”`,
+      );
+    },
+  );
+
   it("reads No longer needed, with no reply, for a question nothing answered", () => {
     renderCard({ ...WAITING, state: "retired" });
     expect(screen.getByTestId("task-progress-status").textContent).toBe("· No longer needed");

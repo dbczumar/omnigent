@@ -13,7 +13,7 @@ import { SessionUpdatedLabel } from "@/shell/sessionRowMeta";
 import type { LoadedTicketPullRequests } from "./FactoryTicketPullRequests";
 import { TicketMarkdown } from "./FactoryTicketMarkdown";
 import { rolesBySession } from "./FactoryTicketRoles";
-import { askAudience, askAttentionText, decisionComment } from "./factoryTicketDecision";
+import { askAudience, askAttentionText } from "./factoryTicketDecision";
 import { personLabel, questionForViewer } from "./factoryTicketLabels";
 
 const QUESTION_REASON = "question";
@@ -302,8 +302,9 @@ export function FactoryTicketDecision({
               variant="outline"
               className="h-auto min-h-8 w-full justify-start gap-2 py-1.5 text-left whitespace-normal"
               disabled={answer.isPending || answered}
+              // The choice is posted as offered, so the answered card quotes exactly it.
               onClick={() =>
-                answer.mutate(decisionComment(option), {
+                answer.mutate(option, {
                   onSuccess: () => setAnsweredAsk(askKey),
                 })
               }

@@ -1,5 +1,4 @@
-// Reading a ticket's open ask: whom it waits on, from the viewer's side, and the
-// comment that one of the agent's offered choices posts.
+// Reading a ticket's open ask: whom it waits on, from the viewer's side.
 
 import type { TicketAsk } from "@/lib/factoryApi";
 import { personName } from "./factoryTicketLabels";
@@ -46,9 +45,4 @@ export function waitingOnText(audience: AskAudience, prefix = "Waiting on"): str
   const [first, ...rest] = audience.names;
   if (rest.length === 0) return `${prefix} ${first}`;
   return `${prefix} ${first} and ${rest.length} ${rest.length === 1 ? "other" : "others"}`;
-}
-
-/** The comment a one-click answer posts; the server routes it. */
-export function decisionComment(option: string): string {
-  return `Decision: ${option}`;
 }
