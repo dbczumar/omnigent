@@ -929,7 +929,9 @@ def _closing_records(lines: list[str]) -> list[str]:
         end -= 1
     closing = lines[end:]
     anchor = None
-    if end > 0 and (_OUTCOME_LINE.match(lines[end - 1]) or _NOT_CHECKED_LINE.match(lines[end - 1])):
+    if end > 0 and (
+        _OUTCOME_LINE.match(lines[end - 1]) or _NOT_CHECKED_LINE.match(lines[end - 1])
+    ):
         anchor = end - 1
     else:
         # A TASK line's description follows it; a HANDLED line there is content.

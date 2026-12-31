@@ -2720,7 +2720,9 @@ def test_a_handled_line_names_finished_items_and_is_not_the_outcome() -> None:
 def test_only_the_closing_block_s_handled_lines_name_finished_items() -> None:
     pr5 = "https://github.com/example/repo/pull/5"
     pr6 = "https://github.com/example/repo/pull/6"
-    trailing = f"Answered both.\nHANDLED: {pr5}\nHANDLED: {pr6}\nTHREAD: {pr5}\nOUTCOME: Answered 2"
+    trailing = (
+        f"Answered both.\nHANDLED: {pr5}\nHANDLED: {pr6}\nTHREAD: {pr5}\nOUTCOME: Answered 2"
+    )
     assert parse_handled(trailing) == [pr5, pr6]
     after_outcome = f"Answered it.\nOUTCOME: Answered 1\nHANDLED: {pr5}\n"
     assert parse_handled(after_outcome) == [pr5]
