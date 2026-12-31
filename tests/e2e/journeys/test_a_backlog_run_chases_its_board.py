@@ -85,12 +85,16 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
         baseline = {ticket_id: len(_events(stack, ticket_id)) for ticket_id in done_ids}
 
         client = stack.client(OWNER)
+        # Runs start the agent a chat with it runs, as the Automations page names it.
+        chat = client.get(f"/v1/sessions/{stack.chat(OWNER)}")
+        assert chat.status_code == 200, chat.text
         created = client.post(
             "/v1/scheduled-tasks",
             json={
                 "name": "Polish backlog",
                 "prompt": _PROMPT,
                 "rrule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29",
+                "agent_id": chat.json()["agent_id"],
                 "omni_agent_id": stack.agent_id,
                 "host_id": stack.start_host(OWNER),
                 "workspace": str(stack.stack.workspace),
