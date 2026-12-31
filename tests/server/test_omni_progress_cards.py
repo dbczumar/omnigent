@@ -182,6 +182,11 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert new["card"]["state"] == "new"
         assert (new["card"]["done"], new["card"]["total"]) == (0, 2)
         assert new["card"]["next"] == "Merge the ramp to 0%"
+        # Each card leads with what changed, and its state is the task's own.
+        assert (new["card"]["change"], new["card"]["task_state"]) == (
+            "Planned 2 steps",
+            "in_progress",
+        )
         assert new["card"]["number"] == receipt["number"]
         assert isinstance(new["card"]["posted_at"], int)
         assert new["text"] == card_line(new["card"])
@@ -221,6 +226,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         # The part's own result, from its final update, is the card's take.
         assert progress["take"] == "The export is at 0% (merged at 11:43 AM)"
         assert progress["questions"] == 0
+        assert progress["change"] == "Finished 1 step"
         assert progress["planned"] == []
         assert len(_cards(db_uri, chat_id)) == 2
         # Heard again, it isn't posted twice.
@@ -268,6 +274,10 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert (done["card"]["done"], done["card"]["total"]) == (2, 2)
         assert done["card"]["finished"] == ["Check new exports skip the old queue"]
         assert done["card"]["next"] is None
+        assert (done["card"]["change"], done["card"]["task_state"]) == (
+            "Finished the task",
+            "done",
+        )
         assert done["card"]["take"]
         failed, finished = await _call(
             client,
@@ -401,7 +411,12 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         planned = cards[-1]["card"]
         assert (planned["done"], planned["total"]) == (0, 2)
         assert planned["planned"] == ["Write the notes", "Tag the release"]
-        assert cards[-1]["text"].startswith(f"T-{receipt['number']}: New, 0 of 2 done.")
+        # The task is being worked on, so the line says what happened, not "New".
+        assert planned["task_state"] == "in_progress"
+        assert planned["change"] == "Planned 2 steps"
+        assert cards[-1]["text"].startswith(
+            f"T-{receipt['number']}: 0 of 2 done. Planned 2 steps."
+        )
 
         failed, asked = await _call(
             client,
@@ -494,7 +509,8 @@ async def test_a_task_opened_in_its_own_chat_gets_its_waiting_card_there(
         )
         assert not failed, asked
         await briefs.heard(board, notes)
-        assert [entry["card"]["state"] for entry in _cards(db_uri, own_id)] == ["new", "waiting"]
+        # The task's own chat opens on its live card, so its plan gets no New card there.
+        assert [entry["card"]["state"] for entry in _cards(db_uri, own_id)] == ["waiting"]
     finally:
         for remove in unregister:
             remove()
@@ -1151,6 +1167,49 @@ async def test_a_plan_that_goes_back_to_an_earlier_one_still_updates_the_new_car
         assert news[-1]["planned"] == ["Write the notes", "Tag the release"]
         await briefs.sync_cards(board, task)
         assert len(_cards(db_uri, chat_id)) == 3
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_plan_that_reads_the_same_posts_no_second_card_and_a_started_step_says_so(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a card is posted only for a change the person can read, and that a plan
+    whose first step is already underway says it started rather than that it's new."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        tag = await _sub_task(client, office, board, task, "Tag the release")
+        await briefs.sync_cards(board, task)
+        assert [card["card"]["change"] for card in _cards(db_uri, chat_id)] == ["Planned 2 steps"]
+        # The same step filed again: the plan's ids change, but nothing the card says does.
+        removed = await client.delete(
+            f"/v1/projects/{board}/tickets/{task}/children/{tag}", headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _sub_task(client, office, board, task, "Tag the release")
+        await briefs.sync_cards(board, task)
+        assert len(_cards(db_uri, chat_id)) == 1
+
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=notes, stage_id="in_progress"
+        )
+        assert not failed, moved
+        project = factory.project(board, refresh_gate=False)
+        started = build_card(factory, project, factory.tickets.get_ticket(board, task), "new")
+        assert (started["change"], started["task_state"]) == (
+            "Started: Write the notes",
+            "in_progress",
+        )
+        assert "New" not in card_line(started)
     finally:
         for remove in unregister:
             remove()
