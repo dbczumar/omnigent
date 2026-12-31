@@ -585,7 +585,7 @@ def test_a_task_the_chat_re_routed_reads_as_moved_not_failed(db_uri: str, named:
     moved_to = _handed(tickets, project.id, chat_id, "Write the note for B", "Helper B")
     reason = "Moved to Helper B." if named == "agent" else f"Moved to T-{moved_to.number}."
     # The chat says why in its closing comment, as its ticket update does.
-    _comment(tickets, project.id, first.id, reason)
+    _comment(tickets, project.id, first.id, reason, by=chat_id)
     _move(tickets, project.id, first.id, "canceled")
     post_outcome(factory, project, _last_event(tickets, project.id, first.id))
 
@@ -596,7 +596,17 @@ def test_a_task_the_chat_re_routed_reads_as_moved_not_failed(db_uri: str, named:
 
 
 @pytest.mark.parametrize(
-    "other", ["unnamed", "same agent", "another chat", "cancelled", "before it", "in a word"]
+    "other",
+    [
+        "unnamed",
+        "same agent",
+        "another chat",
+        "cancelled",
+        "before it",
+        "in a word",
+        "said by its worker",
+        "said before a reopen",
+    ],
 )
 def test_a_cancel_that_names_no_replacement_keeps_the_usual_line(db_uri: str, other: str) -> None:
     project = _omni_project(db_uri)
@@ -621,9 +631,32 @@ def test_a_cancel_that_names_no_replacement_keeps_the_usual_line(db_uri: str, ot
         "unnamed": "Not needed any more.",
         "same agent": "Moved to Helper A.",
         "in a word": "The vendor stops supporting it.",
+        "said by its worker": "Blocked until Ops lands its part.",
     }.get(other, "Moved to Ops.")
     # The chat says why in its closing comment, as its ticket update does.
-    _comment(tickets, project.id, first.id, reason)
+    _comment(
+        tickets,
+        project.id,
+        first.id,
+        reason,
+        by=uuid.uuid4().hex if other == "said by its worker" else chat_id,
+    )
+    if other == "said before a reopen":
+        _move(tickets, project.id, first.id, "canceled")
+        # Reopened as the ticket tool records it, with both stages.
+        tickets.edit_ticket(
+            project.id,
+            first.id,
+            actor=EventActor(),
+            edit=lambda _p, _locked, _latest: TicketChange(
+                stage_id="open",
+                payload={
+                    "changes": {"stage_id": "open"},
+                    "stage": {"id": "open", "is_complete": False},
+                    "previous_stage": {"id": "canceled", "is_complete": True},
+                },
+            ),
+        )
     _move(tickets, project.id, first.id, "canceled")
     post_outcome(factory, project, _last_event(tickets, project.id, first.id))
 
@@ -688,13 +721,15 @@ def test_a_repeat_is_found_on_a_busy_board_past_its_newest_tickets(
     ]
 
 
-def _comment(tickets: Any, project_id: str, ticket_id: str, text: str, **extra: Any) -> None:
+def _comment(
+    tickets: Any, project_id: str, ticket_id: str, text: str, by: str | None = None, **extra: Any
+) -> None:
     tickets.append_event(
         project_id,
         ticket_id,
         kind="comment",
         payload={"text": text, "audience": "agents", **extra},
-        actor=EventActor(),
+        actor=EventActor(session_id=by),
     )
 
 

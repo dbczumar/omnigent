@@ -30,7 +30,12 @@ from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
-from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL, is_sync_close, reference_of
+from omnigent.omni_agents.hand_off_link import (
+    HAND_OFF_TASK_LABEL,
+    is_sync_close,
+    receives_hand_off,
+    reference_of,
+)
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     DUPLICATE_MATCH_LABELS,
@@ -576,7 +581,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         else None
     )
     if replacement is not None:
-        # A move, not a failure: the replacement's own lines answer the asker.
+        # A move, not a failure, in the chat that made it. The asker still hears as
+        # before: the replacement may answer another asker, or none.
         moved_to, agent = replacement
         _write_line(
             factory,
@@ -587,8 +593,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             outcome_item_id(ticket.id, key),
             outcome="rerouted",
         )
-        return
-    if original is not None:
+    elif original is not None:
         # Closing a repeat of a task the chat still has, open or done, isn't a failure.
         # The kept task has the same asker, so the asker hears from that one.
         _write_line(
@@ -601,26 +606,29 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             outcome=outcome,
         )
         return
-    _write_line(
-        factory,
-        project,
-        chat_id,
-        ticket,
-        outcome_line(
-            f"T-{ticket.number}",
-            outcome,
-            reason,
-            part_of=part_of,
-            sub_tasks=_cancelled_with(factory, project, ticket) if outcome == "cancelled" else 0,
-        ),
-        outcome_item_id(ticket.id, key),
-        outcome=outcome,
-        detail=detail,
-        # The task's last completion is its Done card, in place of a progress card.
-        card=done_card(factory, project, chat_id, ticket, reason)
-        if outcome == "done" and part_of is None
-        else None,
-    )
+    else:
+        _write_line(
+            factory,
+            project,
+            chat_id,
+            ticket,
+            outcome_line(
+                f"T-{ticket.number}",
+                outcome,
+                reason,
+                part_of=part_of,
+                sub_tasks=_cancelled_with(factory, project, ticket)
+                if outcome == "cancelled"
+                else 0,
+            ),
+            outcome_item_id(ticket.id, key),
+            outcome=outcome,
+            detail=detail,
+            # The task's last completion is its Done card, in place of a progress card.
+            card=done_card(factory, project, chat_id, ticket, reason)
+            if outcome == "done" and part_of is None
+            else None,
+        )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
         _post_to_asker(
@@ -639,21 +647,23 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
 _CLOSING_EVENTS = 10
 
 
-def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
-    """What was written as *ticket* closed: its newest comments and its latest update.
+def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket, chat_id: str) -> str:
+    """What *chat_id* itself wrote on *ticket* since it was last reopened.
 
-    Read raw: "Moved to …", which a reason drops as the board's own summary, is how a
-    re-route says where the task went.
+    Only the chat's own words say where it moved the task: a worker's or a person's
+    comment naming another task may be about anything. The latest update is left out:
+    on a plain cancel it is the board's own "Moved to …" summary.
     """
     events = factory.tickets.list_events(
         project.id, ticket.id, newest_first=True, limit=_CLOSING_EVENTS
     ).items
-    texts = [
+    return " ".join(
         str(event.payload.get("text") or "")
-        for event in events
-        if event.kind == "comment" and not event.payload.get("system_actor")
-    ]
-    return " ".join([ticket.latest_update or "", *texts])
+        for event in _since_reopened(events)
+        if event.kind == "comment"
+        and event.actor.session_id == chat_id
+        and not event.payload.get("system_actor")
+    )
 
 
 def _names(text: str, words: str) -> bool:
@@ -675,10 +685,10 @@ def _replacement(
     """The task *chat_id* recorded for another agent in place of the cancelled *ticket*.
 
     Recorded after *ticket* and before its cancel, not cancelled itself, and named by the
-    words it closed with, by its agent or its reference: a later hand-off alone may be
+    chat's own closing words, by its agent or its reference: a later hand-off alone may be
     other work. The newest such, with its agent's name.
     """
-    said = _name_key(_closing_words(factory, project, ticket))
+    said = _name_key(_closing_words(factory, project, ticket, chat_id))
     if not said:
         return None
     was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
@@ -1305,7 +1315,11 @@ def _receives_another_hand_off(
     if source is None or source[0] != project.id or source[1] == task.id:
         return False
     sender = factory.tickets.get_ticket(project.id, source[1])
-    return sender is not None and _label(sender, HAND_OFF_CHAT_LABEL) == chat_id
+    return (
+        sender is not None
+        and _label(sender, HAND_OFF_CHAT_LABEL) == chat_id
+        and receives_hand_off(factory, child, sender)
+    )
 
 
 def _reassigned(factory: FactoryRuntime, project: Project, task: Ticket, chat_id: str) -> bool:
