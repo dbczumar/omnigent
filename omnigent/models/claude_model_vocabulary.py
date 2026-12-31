@@ -578,9 +578,9 @@ def forbidden_claude_model(
 ) -> str | None:
     """The launched Claude model a bare 403 refused, when its text names no model.
 
-    A gateway 403 that names no model still refuses the one the session started on, so
-    that model is the one it is about. A 401, budget or rate-limit text, and caller
-    wording (IP, ACL, scope, token) keep their own failures, as in :func:`refused_claude_model`.
+    The caller must have established that the credential works for *launched* (see the
+    executor). A 401, budget or rate-limit text, and caller wording (IP, ACL, scope,
+    token) keep their own failures, as in :func:`refused_claude_model`.
 
     :param text: The failure text, e.g. ``"authentication_failed"``.
     :param status: The HTTP status the failure carried.
