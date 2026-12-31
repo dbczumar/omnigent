@@ -962,9 +962,12 @@ describe("GlobalTasksPage", () => {
     });
     expect(screen.getByTestId("detail-shown").textContent).toBe("true");
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni-task");
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/projects/p-omni"))).toBe(
-      false,
-    );
+    // Opening it reads nothing of the board; the list reads its stages ahead for the row menu.
+    expect(
+      fetchMock.mock.calls.some(
+        ([path]) => String(path).includes("/projects/p-omni") && !String(path).endsWith("/factory"),
+      ),
+    ).toBe(false);
   });
 
   it("starts a chat with the agent when you have no thread with it yet", async () => {

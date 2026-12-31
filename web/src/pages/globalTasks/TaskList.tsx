@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
-import { TaskRowMenu } from "@/pages/globalTasks/TaskRowMenu";
+import { TaskRowMenu, usePrefetchTaskRowMoves } from "@/pages/globalTasks/TaskRowMenu";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
@@ -71,6 +71,7 @@ export function useTaskList(scope: TaskListScope | null) {
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
   useTaskTicketUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  usePrefetchTaskRowMoves(scope != null ? query.data?.data : undefined);
   // A task filed or moved on this board shows now; the poll stays as the fallback.
   useTaskFiledUpdates(() => {
     void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
@@ -715,7 +716,12 @@ export function TaskRow({
               </span>
             )}
           </span>
-          <TaskRowMenu task={task} viewerId={viewerId} />
+          <TaskRowMenu
+            task={task}
+            viewerId={viewerId}
+            // The end of a narrow row's second line, however much of it the time takes.
+            className="@max-[640px]:ml-auto"
+          />
         </span>
       </div>
       {question != null && (

@@ -10,6 +10,7 @@ import type { FactoryStage } from "@/lib/factoryApi";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 
 import { TaskRow } from "./TaskList";
+import { usePrefetchTaskRowMoves } from "./TaskRowMenu";
 
 const { getFactorySettings, updateTicket, toast } = vi.hoisted(() => ({
   getFactorySettings: vi.fn(),
@@ -138,6 +139,43 @@ describe("TaskRowMenu", () => {
     await waitFor(() =>
       expect(updateTicket).toHaveBeenCalledWith("p-1", "t-1", { stage_id: "doing" }),
     );
+  });
+
+  it("opens with its moves on the first tap once the list has read its boards", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const row = task();
+    function ListedRow() {
+      usePrefetchTaskRowMoves([row, task({ id: "t-2" })]);
+      return <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ListedRow />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    // One read for the board both rows are on, before anyone taps.
+    await waitFor(() => expect(getFactorySettings).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    await openMenu(row);
+    expect(screen.queryByRole("menuitem", { name: /Loading/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+  });
+
+  it("sits at the end of a narrow row's second line, with a phone-sized hit area", () => {
+    // A row with no "+N more", where the ⋯ used to follow the time.
+    renderRow(task());
+    const trigger = screen.getByRole("button", { name: "Actions for Plan the trip" });
+    expect(trigger).toHaveClass("mobile-hit-area");
+    const slot = trigger.closest("span.size-6");
+    expect(slot).toHaveClass("@max-[640px]:ml-auto");
+    expect(screen.queryByTestId("task-row-more-questions-meta-t-1")).toBeNull();
+    // Last on the line, after the time.
+    expect(slot?.previousElementSibling).toBe(screen.getByTestId("task-row-when-t-1"));
+    expect(slot?.nextElementSibling).toBeNull();
   });
 
   it("opens the cancel confirm instead of writing, and a click in the menu does not open the task", async () => {
