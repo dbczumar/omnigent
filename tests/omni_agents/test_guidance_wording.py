@@ -642,3 +642,20 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
         "A job of reaching out to people for the person, such as chasing them, gets none of "
         "these either",
     )
+
+
+def test_a_sweep_is_announced_with_its_real_sources_and_how_to_stop_it() -> None:
+    # A step line guessed "email and calendar" before the check, and the sweep also read
+    # Slack; the reply never said how to turn it off.
+    for skill in ("skill:omni-standing-jobs", "skill:omni-new-agent"):
+        assert_lives_in(skill, "the sweep will read")
+        assert_lives_in(skill, "on its chip or tell me")
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "names every source the automations read, how often the sweep runs, and how to turn "
+        "it off",
+    )
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "naming every source they read, how often, and how to turn them off",
+    )
