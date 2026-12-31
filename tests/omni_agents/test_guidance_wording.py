@@ -568,6 +568,7 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     )
     for tool in ("omni_agent_introduce", "omni_agent_create"):
         assert_lives_in(f"tool:{tool}", "A limit given for one job goes on that job's line")
-    assert "A limit on one job's line covers only that job, not a new ask: do the new ask." in (
-        flat(mandate_block("- Check the TODO file hourly.", agent=True))
+    assert (
+        "A limit on one job's line binds only that job; a request for other work isn't "
+        "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
     )
