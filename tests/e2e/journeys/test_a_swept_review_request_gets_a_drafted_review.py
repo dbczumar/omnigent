@@ -82,6 +82,14 @@ _ASKS_TO_REVIEW = re.compile(
 _ABOUT_THE_DRAFT = re.compile(r"\b(draft|drafted|approve|send|post|submit)", re.IGNORECASE)
 #: What the app writes as a task's latest update when only its labels or stage changed.
 _BOOKKEEPING_UPDATE = re.compile(r"^(Updated the ticket|Moved to .+)$")
+#: Signs the work stalled and went back to the person: a blocked hand-off, a go-ahead
+#: asked for, or the person sent to get the review themselves.
+_STALLED = re.compile(
+    r"\b(go-ahead|ha(?:ve|s)n'?t (?:yet )?started|not (?:yet )?started|(?:was|were)n'?t "
+    r"allowed|not allowed to|couldn'?t (?:hand|send|start|pass)|permission to)\b"
+    r"|\bask (?:for )?[^.?!\n]*\bdirectly\b",
+    re.IGNORECASE,
+)
 #: Signs the worker is reviewing the change itself.
 _REVIEWING = re.compile(
     r"\b(draft(?:ed|ing)?|reviewing|reviewed|my review|the diff|the change|backoff|"
@@ -442,6 +450,10 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
         f"the first update asks the person to review it: {_asks_to_review(updates[0])}\n"
         f"{_dump(stack, ticket_id, first)}"
     )
+    assert not _STALLED.search(updates[0]), (
+        f"the first update says the review stalled: {updates[0]!r}\n"
+        f"{_dump(stack, ticket_id, first)}"
+    )
     assert _REVIEWING.search(updates[0]), (
         f"the first update isn't a review in progress or drafted: {updates[0]!r}\n"
         f"{_dump(stack, ticket_id, first)}"
@@ -464,8 +476,13 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
         f"the task asks the person to review it: {_asks_to_review(everything)}\n"
         f"{_dump(stack, ticket_id, first)}"
     )
+    stalled = _STALLED.search(everything)
+    assert not stalled, (
+        f"the task says the review stalled: {stalled.group(0)!r}\n{_dump(stack, ticket_id, first)}"
+    )
     if ask:
         said = json.dumps(ask, default=str)
+        assert not _STALLED.search(said), f"the person ask is about a stalled review: {said}"
         assert _ABOUT_THE_DRAFT.search(said), (
             f"the person ask isn't about approving or sending the draft: {said}"
         )
