@@ -9,8 +9,9 @@ from omnigent.factory.asks import (
     QUESTION,
     Ask,
     commit_sign_off_ask,
+    open_ask,
 )
-from omnigent.factory.signoffs import APPROVED_LABEL, OWNER_OK_LABEL
+from omnigent.factory.signoffs import APPROVED_LABEL, NEEDS_HUMAN_LABEL, OWNER_OK_LABEL
 from omnigent.factory.ticket_store import EventActor, TicketEvent
 
 SHA = "9fd0a9b5b990c0cc4fc3c70cf44edd88fb1347ad"
@@ -55,6 +56,43 @@ def test_the_stored_event_reads_as_the_sign_off_with_no_label_or_sha_in_its_ques
 
 
 @pytest.mark.parametrize(
+    "question",
+    [
+        f"@owner@example.com Please sign off commit {SHA}.",
+        f"@Owner@Example.COM Please sign off commit {SHA}.",
+        f"Please sign off commit {SHA}, @owner@example.com.",
+    ],
+)
+def test_an_agent_ask_mentioning_the_owner_reads_as_the_sign_off(question: str) -> None:
+    reason, text = commit_sign_off_ask(
+        QUESTION, question, (), agent=True, owner="owner@example.com"
+    )
+    assert (reason, text) == (APPROVED_LABEL, COMMIT_SIGN_OFF_QUESTION)
+
+
+@pytest.mark.parametrize(
+    "question, agent",
+    [
+        (f"@other@example.com Please sign off commit {SHA}.", True),
+        (f"@owner@example.com and @other@example.com sign off commit {SHA}.", True),
+        (f"@owner@example.com Please sign off commit {SHA}.", False),
+    ],
+)
+def test_a_mention_of_someone_other_than_the_owner_keeps_the_question(
+    question: str, agent: bool
+) -> None:
+    assert commit_sign_off_ask(QUESTION, question, (), agent=agent, owner="owner@example.com") == (
+        QUESTION,
+        question,
+    )
+
+
+def test_a_non_decider_mention_keeps_the_question_without_a_known_owner() -> None:
+    question = f"@other@example.com Please sign off commit {SHA}."
+    assert commit_sign_off_ask(QUESTION, question, (), agent=True) == (QUESTION, question)
+
+
+@pytest.mark.parametrize(
     "question, agent, options",
     [
         ("Which wording should we use?", True, ()),
@@ -68,6 +106,14 @@ def test_the_stored_event_reads_as_the_sign_off_with_no_label_or_sha_in_its_ques
         ("Reviewer set `approved`; should I deploy now or wait?", True, ()),
         # A person named by an @ mention answers their own question.
         (f"@approver please approve commit {SHA} for this ticket.", True, ()),
+        (f"@other@example.com please sign off commit {SHA}.", True, ()),
+        (f"@owner@example.com and @other@example.com sign off commit {SHA}.", True, ()),
+        (f"@owner@example.com please sign off commit {SHA}.", False, ()),
+        (f"@owner@example.com sign off commit {SHA}?", True, ("Yes", "No")),
+        (f"@owner@example.com please merge commit {SHA}.", True, ()),
+        (f"@owner@example.com should I sign off commit {SHA}?", True, ()),
+        (f"@owner@example.com owner-ok commit {SHA}.", True, ()),
+        ("@owner@example.com please sign off the change.", True, ()),
         # Ticket, automation and commit-like ids without sign-off wording stay questions.
         ("CI fails at 3f2124356a on main; should I rebase or revert?", True, ()),
         ("Which automation, a05b02e914c74715aed580a869c20453 or the other?", True, ()),
@@ -82,6 +128,20 @@ def test_other_questions_keep_their_reason_and_text(
         QUESTION,
         question,
     )
+
+
+def test_an_open_ask_reads_the_owner_mention_as_the_sign_off() -> None:
+    latest = _ask_event(f"@owner@example.com Please sign off commit {SHA}.")
+    labels = [{"key": NEEDS_HUMAN_LABEL, "value": "sign off"}]
+    ask = open_ask(
+        labels,
+        latest,
+        requested_by=None,
+        owner="owner@example.com",
+        stage_id="review",
+    )
+    assert ask is not None
+    assert (ask.reason, ask.question) == (APPROVED_LABEL, COMMIT_SIGN_OFF_QUESTION)
 
 
 def test_a_stored_sign_off_reason_is_left_as_it_is() -> None:
