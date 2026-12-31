@@ -6,12 +6,17 @@ import {
   getOmniAgentTaskChat,
   getOmniAgentThread,
 } from "@/lib/omniAgentsApi";
-import { createSession, getSession } from "@/lib/sessionsApi";
+import { archiveConversation } from "@/hooks/useConversations";
+import { createSession, getSession, launchRunner } from "@/lib/sessionsApi";
+import { useChatStore } from "@/store/chatStore";
+import { isTaskChatLaunching, resetTaskChatLaunchesForTesting } from "@/store/taskChatLaunches";
 import {
   getFocusedTask,
   resetTaskFocusForTesting,
   takeNextAgentThreadFocus,
 } from "@/store/taskFocus";
+import type * as ConversationsModule from "@/hooks/useConversations";
+import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { openGlobalTask } from "./openGlobalTask";
 
 // The thread and task-chat lookups and the chat's create are server calls; each test picks
@@ -22,7 +27,16 @@ vi.mock("@/lib/omniAgentsApi", () => ({
   getOmniAgentTaskChat: vi.fn(),
   getOmniAgentThread: vi.fn(),
 }));
-vi.mock("@/lib/sessionsApi", () => ({ createSession: vi.fn(), getSession: vi.fn() }));
+vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionsApiModule>()),
+  createSession: vi.fn(),
+  getSession: vi.fn(),
+  launchRunner: vi.fn(),
+}));
+vi.mock("@/hooks/useConversations", async (importOriginal) => ({
+  ...(await importOriginal<typeof ConversationsModule>()),
+  archiveConversation: vi.fn(),
+}));
 
 const TASK = {
   id: "t-1",
@@ -56,6 +70,7 @@ describe("openGlobalTask", () => {
   });
   afterEach(() => {
     resetTaskFocusForTesting();
+    resetTaskChatLaunchesForTesting();
     vi.resetAllMocks();
   });
 
@@ -92,8 +107,6 @@ describe("openGlobalTask", () => {
     await openGlobalTask(TASK, navigate);
     expect(createSession).toHaveBeenCalledWith("claude-native", [], {
       projectId: "p-board",
-      hostId: "host-1",
-      workspace: "/work/agent",
       terminalLaunchArgs: ["--permission-mode", "auto"],
       // The thread's own label stays on the thread.
       labels: { "omnigent.ui": "terminal", "omnigent.wrapper": "claude-native" },
@@ -103,6 +116,47 @@ describe("openGlobalTask", () => {
     expect(navigate).toHaveBeenCalledWith("/c/chat_new");
     expect(getFocusedTask("chat_new")).toEqual(FOCUSED);
     expect(getFocusedTask("thread_1")).toBeNull();
+    // On the thread's host and folder, once the chat is open.
+    expect(launchRunner).toHaveBeenCalledWith("host-1", "chat_new", "/work/agent");
+  });
+
+  it("opens a first chat before its runner has started, holding what is sent until it has", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    vi.mocked(claimOmniAgentTaskChat).mockResolvedValue({ conversation_id: "chat_new" } as never);
+    let started!: () => void;
+    vi.mocked(launchRunner).mockReturnValue(
+      new Promise((resolve) => {
+        started = () => resolve({ runnerId: "runner_1" });
+      }),
+    );
+    const store = useChatStore.getState();
+    const release = vi.spyOn(store, "releaseHostHeldMessages").mockImplementation(() => {});
+    const flush = vi.spyOn(store, "maybeFlushQueuedHead").mockImplementation(() => {});
+    const navigate = vi.fn();
+    await openGlobalTask(TASK, navigate);
+    expect(navigate).toHaveBeenCalledWith("/c/chat_new");
+    expect(getFocusedTask("chat_new")).toEqual(FOCUSED);
+    expect(isTaskChatLaunching("chat_new")).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+    started();
+    await vi.waitFor(() => expect(isTaskChatLaunching("chat_new")).toBe(false));
+    expect(release).toHaveBeenCalledWith("chat_new");
+    expect(flush).toHaveBeenCalledWith("chat_new");
+  });
+
+  it("archives a started chat whose claim fails, and opens the thread", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    vi.mocked(claimOmniAgentTaskChat).mockRejectedValue(new Error("offline"));
+    vi.mocked(archiveConversation).mockResolvedValue({} as never);
+    const navigate = vi.fn();
+    await openGlobalTask(TASK, navigate);
+    expect(archiveConversation).toHaveBeenCalledWith("chat_new", true);
+    expect(launchRunner).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith("/c/thread_1");
   });
 
   it("opens the chat another tab claimed first", async () => {
@@ -117,6 +171,8 @@ describe("openGlobalTask", () => {
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith("/c/chat_first");
     expect(getFocusedTask("chat_first")).toEqual(FOCUSED);
+    // The losing chat is the server's to archive, and never starts.
+    expect(launchRunner).not.toHaveBeenCalled();
   });
 
   it("opens the chat with the agent a task was handed to, the one its row names", async () => {

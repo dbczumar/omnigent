@@ -519,3 +519,32 @@ it("drops a recorded decision on a membership update at the same ticket position
   expect(screen.queryByText("Approved by sam")).toBeNull();
   expect(requests).toEqual(["GET", "GET", "GET"]);
 });
+
+it("keeps the approvals on screen while a moved ticket's are read again", async () => {
+  let reads = 0;
+  let finish = () => {};
+  const { client, rerender } = setup(async () => {
+    reads += 1;
+    if (reads === 1) return [200, initial];
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return [200, { ...initial, last_position: 2 }];
+  });
+  await screen.findByRole("button", { name: "Approve Risk approval" });
+  rerender(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Panel position={2} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  expect(screen.queryByText("Loading approvals…")).toBeNull();
+  // Not signable until the newer read is in.
+  expect(screen.getByRole("button", { name: "Approve Risk approval" })).toBeDisabled();
+  finish();
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Approve Risk approval" })).toBeEnabled(),
+  );
+});

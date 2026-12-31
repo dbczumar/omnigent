@@ -51,6 +51,7 @@ import {
   type QueuedMessage,
 } from "./chatStore";
 import { conversationRegistry } from "./conversationRegistry";
+import { isTaskChatLaunching, launchTaskChat } from "./taskChatLaunches";
 import { receiveLaunchNote } from "@/shell/floatingComposer/floatingLaunch";
 import {
   hasCommittedUserMessage,
@@ -2204,6 +2205,50 @@ describe("chatStore — send (first-send ordering)", () => {
       expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual(["earlier", "hi"]);
     },
   );
+
+  it("sends a message written while a task's chat starts once its runner is launched", async () => {
+    useChatStore.setState({
+      conversationId: "conv_task",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      status: "idle",
+      sessionStatus: "idle",
+      startupPending: true,
+      blocks: [],
+      pendingUserMessages: [],
+      queuedMessages: [],
+    });
+    const posts: string[] = [];
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input).endsWith("/v1/sessions/conv_task/events")) {
+        posts.push(String(init?.body));
+        return mockResponse({ queued: true, item_id: "item_1" });
+      }
+      return defaultFetchHandler(input, init);
+    });
+    let started!: () => void;
+    const launched = launchTaskChat(
+      "conv_task",
+      () =>
+        new Promise<void>((resolve) => {
+          started = resolve;
+        }),
+    );
+    expect(isTaskChatLaunching("conv_task")).toBe(true);
+    // What ChatPage's send does for a chat still launching.
+    useChatStore
+      .getState()
+      .enqueueMessage("first", undefined, undefined, "conv_task", { waitingForHost: true });
+    useChatStore.getState().maybeFlushQueuedHead();
+    expect(posts).toEqual([]);
+    expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual(["first"]);
+
+    started();
+    await launched;
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toContain("first");
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
 
   it("sends nothing early while a conversation has a message waiting for its host", () => {
     const sendSpy = vi.fn().mockResolvedValue(undefined);

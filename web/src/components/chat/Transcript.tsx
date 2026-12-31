@@ -52,7 +52,8 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
+import { TaskChatLanding } from "./TaskChatLanding";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -665,19 +666,27 @@ function TranscriptImpl({
   const hasPinnedBanner = display.hasTasks;
   // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
   const extensionBanners = useTranscriptBanners({ conversationId });
+  // A chat about one task opens on that task, not on the generic landing.
+  const taskChat = useTaskChatTask(conversationId);
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
-      <ConversationEmptyState>
-        <div className="space-y-1.5">
-          <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
-          <p className="text-muted-foreground text-ui">
-            {agentsError
-              ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
-              : "Send a message to get started."}
-          </p>
-        </div>
-      </ConversationEmptyState>
+      taskChat ? (
+        <ConversationEmptyState>
+          <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+        </ConversationEmptyState>
+      ) : (
+        <ConversationEmptyState>
+          <div className="space-y-1.5">
+            <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
+            <p className="text-muted-foreground text-ui">
+              {agentsError
+                ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
+                : "Send a message to get started."}
+            </p>
+          </div>
+        </ConversationEmptyState>
+      )
     ) : null;
   return (
     <TaskMarkersProvider value={taskMarkers}>

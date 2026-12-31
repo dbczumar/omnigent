@@ -3,6 +3,7 @@ import { clearLocalReviewContexts, usePendingLocalReviewContexts } from "@/lib/l
 import { buildOutgoingMessage, carriesMessageContext } from "@/lib/outgoingComposerMessage";
 import { TaskComposerTray, useTaskFocusLink } from "@/shell/agentTasks/TaskComposerTray";
 import { useFocusedTask } from "@/store/taskFocus";
+import { isTaskChatLaunching } from "@/store/taskChatLaunches";
 import { useWarmSwitchConversationId } from "@/lib/warmSessionSwitch";
 import { ApprovalAnswerableContext } from "@/components/blocks/ApprovalCard";
 import { SelectionPopup } from "@/components/chat/SelectionPopup";
@@ -1113,6 +1114,13 @@ export function ChatPage() {
           replyDraft,
         });
         setResumeDirDialogOpen(true);
+        return;
+      }
+      // A task's new chat opens before its runner is started; its messages wait for the start.
+      if (isTaskChatLaunching(effectiveConvId)) {
+        useChatStore
+          .getState()
+          .enqueueMessage(text, files, replyDraft, effectiveConvId, { waitingForHost: true });
         return;
       }
       // Recover the unreachable host before dispatching another turn.

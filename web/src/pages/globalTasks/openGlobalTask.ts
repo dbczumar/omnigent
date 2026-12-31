@@ -1,3 +1,4 @@
+import { archiveConversation } from "@/hooks/useConversations";
 import { ApiError } from "@/lib/apiError";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY } from "@/lib/nativeCodingAgents";
@@ -7,7 +8,7 @@ import {
   getOmniAgentTaskChat,
   getOmniAgentThread,
 } from "@/lib/omniAgentsApi";
-import { createSession, getSession } from "@/lib/sessionsApi";
+import { createSession, getSession, launchRunner } from "@/lib/sessionsApi";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import {
@@ -16,29 +17,53 @@ import {
   openTask as focusTask,
   showTaskDetail,
 } from "@/store/taskFocus";
+import { launchTaskChat } from "@/store/taskChatLaunches";
 import { markTaskOpened } from "@/store/taskOpened";
 
 /**
  * Start the viewer's chat about *task*, launched as their thread with the agent is (its agent,
  * host, folder and terminal), and claim it. A chat another tab claimed first wins.
+ *
+ * :returns: The task's chat, and its runner's launch when that is left to the caller: a host
+ *   launch takes seconds, so the chat is created unbound and opens before its runner starts.
  */
-async function startTaskChat(agentId: string, threadId: string, task: FocusedTaskRef) {
+async function startTaskChat(
+  agentId: string,
+  threadId: string,
+  task: FocusedTaskRef,
+): Promise<{ chatId: string; launch?: () => Promise<unknown> }> {
   const thread = await getSession(threadId);
   const labels: Record<string, string> = {};
   for (const key of [UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY]) {
     const value = thread.labels?.[key];
     if (value) labels[key] = value;
   }
+  const { hostId, workspace } = thread;
+  const launchOn = hostId && workspace ? { hostId, workspace } : null;
   const chat = await createSession(thread.agentId, [], {
     projectId: thread.projectId ?? agentId,
-    ...(thread.hostId ? { hostId: thread.hostId } : {}),
-    ...(thread.workspace ? { workspace: thread.workspace } : {}),
+    ...(hostId && !launchOn ? { hostId } : {}),
+    ...(workspace && !launchOn ? { workspace } : {}),
     ...(thread.terminalLaunchArgs?.length ? { terminalLaunchArgs: thread.terminalLaunchArgs } : {}),
     labels,
     title: task.title,
   });
-  const { conversation_id: winner } = await claimOmniAgentTaskChat(agentId, task.ticketId, chat.id);
-  return winner ?? chat.id;
+  let winner: string | null | undefined;
+  try {
+    ({ conversation_id: winner } = await claimOmniAgentTaskChat(agentId, task.ticketId, chat.id));
+  } catch (error) {
+    // Unclaimed, nothing would ever open it again.
+    void archiveConversation(chat.id, true).catch(() => {});
+    throw error;
+  }
+  // The server archives a chat that lost the claim.
+  if (winner && winner !== chat.id) return { chatId: winner };
+  return {
+    chatId: chat.id,
+    ...(launchOn
+      ? { launch: () => launchRunner(launchOn.hostId, chat.id, launchOn.workspace) }
+      : {}),
+  };
 }
 
 /**
@@ -68,6 +93,7 @@ export async function openAgentTask(
     },
   );
   let chatId = ownChat;
+  let launch: (() => Promise<unknown>) | undefined;
   if (!chatId) {
     const { conversation_id: threadId } = await getOmniAgentThread(agent.id);
     if (!threadId) {
@@ -77,15 +103,18 @@ export async function openAgentTask(
       navigate(`/?project=${encodeURIComponent(name)}&agent=${encodeURIComponent(agent.id)}`);
       return;
     }
-    chatId =
+    const started =
       ownChat === undefined
-        ? threadId
-        : await startTaskChat(agent.id, threadId, task).catch(() => threadId);
+        ? { chatId: threadId }
+        : await startTaskChat(agent.id, threadId, task).catch(() => ({ chatId: threadId }));
+    chatId = started.chatId;
+    launch = started.launch;
   }
   focusTask(chatId, task);
   showTaskDetail(chatId);
   openTasksTab(chatId);
   if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
+  if (launch) void launchTaskChat(chatId, launch);
 }
 
 /**

@@ -1,6 +1,11 @@
 // Formal sign-offs use their own server contract; an ordinary answer never grants one.
 import { useEffect, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import { TicketAttentionCard } from "./FactoryTicketDecisionPanel";
 import { readFactorySettings } from "./useFactoryProject";
 import { Button } from "@/components/ui/button";
@@ -62,6 +67,9 @@ export function FactoryTicketSignOffs({
     enabled: active,
     retry: false,
     refetchOnWindowFocus: false,
+    // A working task's position moves with each event: keep its approvals on screen while the
+    // newer read runs. `ready` still waits for that read before anything can be signed.
+    placeholderData: keepPreviousData,
   });
   const [signedSnapshot, setSignedSnapshot] = useState<string | null>(null);
   const data = query.data;
