@@ -4196,6 +4196,32 @@ async def test_a_board_back_office_that_is_archived_is_started_again_on_the_time
 
 
 @pytest.mark.asyncio
+async def test_a_revived_back_office_is_not_briefed_to_work_the_board(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    assert board.conversations.archive_conversation_if_project(
+        board.back_office, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    assert starts.calls == [BACK_OFFICE_IDENTITY_UUID]
+    # Each of its tasks has its own session that routes it: a session told to read the
+    # board would try to route them without the right to file their work.
+    assert [request.text for _, request in delivery.sent if request.text == REVIVED_BRIEF] == []
+
+
+@pytest.mark.asyncio
 async def test_a_revived_back_office_is_bookkeeping_for_agents_not_news_for_the_person(
     client_for: Any,  # noqa: F811
     db_uri: str,

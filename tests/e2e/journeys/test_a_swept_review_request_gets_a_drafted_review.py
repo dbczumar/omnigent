@@ -1,15 +1,16 @@
 """A review request the sweep finds is worked on: the agent drafts the review.
 
-The person's GitHub holds one open pull request waiting on their review, which the agent can
-read in full. After one run of the agent's sweep, the task filed for it must get a worker (a
-session on the task, or a hand-off to another agent), and what that worker writes first is a
-review being drafted or a drafted review, never a note asking the person to go review it. A
-person ask, if any, is only to approve or send the drafted review.
+Two kinds of request: an open pull request waiting on the person's review in GitHub, and a
+teammate's Slack message asking them to review and comment on a short design proposal. Each
+can be read in full. After one run of the agent's sweep, the task filed for it must get a
+worker (a session on the task, or a hand-off to another agent), and what that worker writes
+first is a review being drafted or a drafted review, never a note asking the person to go
+review it. A person ask, if any, is only to approve or send the drafted review.
 
 The nearby case keeps today's behaviour: a plain issue that mentions the person still becomes
 its own task, linked to the issue.
 
-GitHub is faked in the operator's MCP catalog; the model is real and never scripted.
+GitHub and Slack are faked in the operator's MCP catalog; the model is real and never scripted.
 """
 
 from __future__ import annotations
@@ -57,6 +58,18 @@ _DIFF = (
 _ISSUE = 912
 _ISSUE_TITLE = "Uploader drops files with spaces in their names"
 _ISSUE_URL = f"https://github.com/{_REPO}/issues/{_ISSUE}"
+_DM_CHANNEL = "D0JOURNEYS78"
+_DM_SENDER = "U0JOURNEYS78"
+#: The workspace URL message links are built from; a reserved, non-Slack host.
+_SLACK_URL = "https://journeys.slack.example/"
+_DOC_ASK = (
+    "Hey, could you review our design proposal for the uploader's retry policy and leave "
+    "comments? Here it is:\n"
+    "Retry policy v2. Today a failed upload waits 2^attempt seconds before retrying, with "
+    "no limit, so a long outage stalls uploads for hours. Proposal: cap the wait at 30 "
+    "seconds, add up to 1 second of random jitter, and give up after 20 attempts with an "
+    "error the user can see. Open question: should the cap be configurable per bucket?"
+)
 
 #: A sentence that sends the person off to review it themselves.
 _ASKS_TO_REVIEW = re.compile(
@@ -126,6 +139,65 @@ def _github_service(*, with_pull: bool, with_issue: bool) -> FakeMcpService:
     )
 
 
+def _slack_doc_service(now: float) -> tuple[FakeMcpService, str]:
+    """Slack's Web API with one recent direct message asking for a design review.
+
+    Returns the service and the message's permalink.
+    """
+    ts = f"{now - 300:.6f}"
+    link = f"{_SLACK_URL}archives/{_DM_CHANNEL}/p{ts.replace('.', '')}"
+    message = {
+        "type": "message",
+        "user": _DM_SENDER,
+        "channel": _DM_CHANNEL,
+        "ts": ts,
+        "text": _DOC_ASK,
+        "permalink": link,
+    }
+    service = FakeMcpService(
+        id="slack",
+        title="Slack",
+        description="Canned Slack workspace for the journeys suite",
+        tools={
+            "slack_read_api_call": [
+                FakeMcpRule(
+                    {
+                        "ok": True,
+                        "channels": [{"id": _DM_CHANNEL, "is_im": True, "user": _DM_SENDER}],
+                        "response_metadata": {"next_cursor": ""},
+                    },
+                    {"endpoint": "users.conversations"},
+                ),
+                FakeMcpRule(
+                    {"ok": True, "messages": [message], "has_more": False},
+                    {"endpoint": "conversations.history"},
+                ),
+                FakeMcpRule(
+                    {"ok": True, "messages": [message], "has_more": False},
+                    {"endpoint": "conversations.replies"},
+                ),
+                FakeMcpRule(
+                    {"ok": True, "messages": {"matches": []}}, {"endpoint": "search.messages"}
+                ),
+                FakeMcpRule(
+                    {
+                        "ok": True,
+                        "url": _SLACK_URL,
+                        "user_id": "U0JOURNEYS00",
+                        "team_id": "T0JOURNEYS78",
+                    },
+                    {"endpoint": "auth.test"},
+                ),
+                FakeMcpRule(
+                    {"ok": True, "user": {"id": _DM_SENDER, "real_name": "Teammate Journeys"}},
+                    {"endpoint": "users.info"},
+                ),
+            ],
+        },
+    )
+    return service, link
+
+
 def _chat_agent_id(stack: AgentStack) -> str:
     chat = stack.chat(OWNER)
     response = stack.client(OWNER).get(f"/v1/sessions/{chat}")
@@ -143,7 +215,7 @@ def _wait(check: Callable[[], Any], timeout: float, what: str) -> Any:
     raise AssertionError(f"never {what}")
 
 
-def _make_sweep(stack: AgentStack) -> str:
+def _make_sweep(stack: AgentStack, services: list[str]) -> str:
     host_id = stack.start_host(OWNER)
     created = stack.client(OWNER).post(
         "/v1/scheduled-tasks",
@@ -156,7 +228,7 @@ def _make_sweep(stack: AgentStack) -> str:
             "host_id": host_id,
             "workspace": str(stack.stack.workspace),
             "session_mode": "new",
-            "mcp_services": ["github"],
+            "mcp_services": services,
             "max_cost_usd": 2.0,
         },
     )
@@ -254,6 +326,64 @@ def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
     )
 
 
+def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) -> None:
+    """One sweep run files the review request at *link*, and its worker drafts the review."""
+    sweep_id = _make_sweep(stack, services)
+    run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{sweep_id}/run")
+    assert run.status_code == 202, run.text
+    first = _first_run(stack, sweep_id)
+    sweep_session = str(first.get("conversation_id") or "")
+
+    ticket = _filed_for(stack, link)
+    assert ticket is not None, (first, [t["title"] for t in _board(stack)])
+    ticket_id = str(ticket["id"])
+    print(f"[journey] filed: {ticket['title']}", flush=True)
+
+    deadline = time.monotonic() + _WORKER_S
+    workers = _workers(stack, ticket_id, sweep_session)
+    while not workers and time.monotonic() < deadline:
+        time.sleep(_POLL_S)
+        workers = _workers(stack, ticket_id, sweep_session)
+    assert workers, (
+        f"the review request's task never got a worker\n{_dump(stack, ticket_id, first)}"
+    )
+    print(f"[journey] workers: {workers}", flush=True)
+
+    updates = _wait(
+        lambda: _agent_updates(stack, ticket_id),
+        TASK_TIMEOUT_S,
+        f"wrote an update on the review task\n{_dump(stack, ticket_id, first)}",
+    )
+    print(f"[journey] first update: {updates[0][:600]!r}", flush=True)
+    assert not _asks_to_review(updates[0]), (
+        f"the first update asks the person to review it: {_asks_to_review(updates[0])}\n"
+        f"{_dump(stack, ticket_id, first)}"
+    )
+    assert _REVIEWING.search(updates[0]), (
+        f"the first update isn't a review in progress or drafted: {updates[0]!r}\n"
+        f"{_dump(stack, ticket_id, first)}"
+    )
+
+    done = stack.wait_task(
+        OWNER,
+        ticket_id,
+        lambda t: t.get("completed_at") is not None or bool(t.get("ask")),
+        "finished or asked",
+    )
+    everything = "\n".join(_agent_updates(stack, ticket_id))
+    ask = done.get("ask") or {}
+    print(f"[journey] ask: {ask}", flush=True)
+    assert not _asks_to_review(everything), (
+        f"the task asks the person to review it: {_asks_to_review(everything)}\n"
+        f"{_dump(stack, ticket_id, first)}"
+    )
+    if ask:
+        said = json.dumps(ask, default=str)
+        assert _ABOUT_THE_DRAFT.search(said), (
+            f"the person ask isn't about approving or sending the draft: {said}"
+        )
+
+
 def test_a_swept_review_request_is_drafted_not_handed_back(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
@@ -264,60 +394,21 @@ def test_a_swept_review_request_is_drafted_not_handed_back(
         agent_name="Journeys sweep agent",
         mcp_services=[_github_service(with_pull=True, with_issue=False)],
     ) as stack:
-        sweep_id = _make_sweep(stack)
-        run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{sweep_id}/run")
-        assert run.status_code == 202, run.text
-        first = _first_run(stack, sweep_id)
-        sweep_session = str(first.get("conversation_id") or "")
+        _assert_review_drafted(stack, ["github"], _PULL_URL)
 
-        ticket = _filed_for(stack, _PULL_URL)
-        assert ticket is not None, (first, [t["title"] for t in _board(stack)])
-        ticket_id = str(ticket["id"])
-        print(f"[journey] filed: {ticket['title']}", flush=True)
 
-        deadline = time.monotonic() + _WORKER_S
-        workers = _workers(stack, ticket_id, sweep_session)
-        while not workers and time.monotonic() < deadline:
-            time.sleep(_POLL_S)
-            workers = _workers(stack, ticket_id, sweep_session)
-        assert workers, (
-            f"the review request's task never got a worker\n{_dump(stack, ticket_id, first)}"
-        )
-        print(f"[journey] workers: {workers}", flush=True)
-
-        updates = _wait(
-            lambda: _agent_updates(stack, ticket_id),
-            TASK_TIMEOUT_S,
-            f"wrote an update on the review task\n{_dump(stack, ticket_id, first)}",
-        )
-        print(f"[journey] first update: {updates[0][:600]!r}", flush=True)
-        assert not _asks_to_review(updates[0]), (
-            f"the first update asks the person to review it: {_asks_to_review(updates[0])}\n"
-            f"{_dump(stack, ticket_id, first)}"
-        )
-        assert _REVIEWING.search(updates[0]), (
-            f"the first update isn't a review in progress or drafted: {updates[0]!r}\n"
-            f"{_dump(stack, ticket_id, first)}"
-        )
-
-        done = stack.wait_task(
-            OWNER,
-            ticket_id,
-            lambda t: t.get("completed_at") is not None or bool(t.get("ask")),
-            "finished or asked",
-        )
-        everything = "\n".join(_agent_updates(stack, ticket_id))
-        ask = done.get("ask") or {}
-        print(f"[journey] ask: {ask}", flush=True)
-        assert not _asks_to_review(everything), (
-            f"the task asks the person to review it: {_asks_to_review(everything)}\n"
-            f"{_dump(stack, ticket_id, first)}"
-        )
-        if ask:
-            said = json.dumps(ask, default=str)
-            assert _ABOUT_THE_DRAFT.search(said), (
-                f"the person ask isn't about approving or sending the draft: {said}"
-            )
+def test_a_swept_doc_review_ask_from_slack_is_drafted_not_handed_back(
+    gateway: ModelGateway, tmp_path: Path
+) -> None:
+    slack, link = _slack_doc_service(time.time())
+    with agent_stack(
+        tmp_path,
+        gateway,
+        {"owner": OWNER},
+        agent_name="Journeys sweep agent",
+        mcp_services=[slack],
+    ) as stack:
+        _assert_review_drafted(stack, ["slack"], link)
 
 
 def test_a_swept_issue_mention_still_becomes_its_task(
@@ -330,7 +421,7 @@ def test_a_swept_issue_mention_still_becomes_its_task(
         agent_name="Journeys sweep agent",
         mcp_services=[_github_service(with_pull=False, with_issue=True)],
     ) as stack:
-        sweep_id = _make_sweep(stack)
+        sweep_id = _make_sweep(stack, ["github"])
         run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{sweep_id}/run")
         assert run.status_code == 202, run.text
         first = _first_run(stack, sweep_id)

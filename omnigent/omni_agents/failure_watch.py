@@ -687,7 +687,7 @@ def _restart_limit(ticket: Ticket) -> int:
     )
 
 
-#: What a revived coordinator or back office is told, since it starts with no context.
+#: What a revived coordinator is told, since it starts with no context.
 REVIVED_BRIEF = (
     f"{watch_notice_header('Session started again')}\n"
     "Your session wasn't running, so it was started again. Nothing is lost: the board is "
@@ -3460,19 +3460,26 @@ class FailureWatch:
         stable_id = hashlib.sha256(
             f"failure-watch-revive-v1:{project.id}:{started}:{attempt}".encode()
         ).hexdigest()[:32]
+        # Each of a back office's tasks gets its own session, the only one that may route it,
+        # so a brief to read the board would set this one routing tasks it can't file.
+        briefed = not (
+            identity_key(identity_id) == BACK_OFFICE_IDENTITY_UUID
+            and ticket_workers_on(project.config)
+        )
         try:
-            await self._delivery.deliver(
-                started,
-                TurnDeliveryRequest(
-                    workspace_id=workspace,
-                    project_id=project.id,
-                    user_id=project.user_id,
-                    stable_id=stable_id,
-                    text=REVIVED_BRIEF,
-                    automatic=FAILURE_WATCH_ORIGIN,
-                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
-                ),
-            )
+            if briefed:
+                await self._delivery.deliver(
+                    started,
+                    TurnDeliveryRequest(
+                        workspace_id=workspace,
+                        project_id=project.id,
+                        user_id=project.user_id,
+                        stable_id=stable_id,
+                        text=REVIVED_BRIEF,
+                        automatic=FAILURE_WATCH_ORIGIN,
+                        label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                    ),
+                )
         except Exception:
             _logger.warning("Failure watch could not brief a revived %s", label, exc_info=True)
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
