@@ -267,8 +267,7 @@ def previous_run_note(
         + "What it reported is already reported: don't report it again as new. Report only "
         "what changed since it started, or what it couldn't check.\n"
         + (
-            PREVIOUS_UNREPORTED_HEAD
-            + "".join(f"  - {item}\n" for item in unhandled)
+            PREVIOUS_UNREPORTED_HEAD + "".join(f"  - {item}\n" for item in unhandled)
             if unhandled
             else ""
         )
@@ -658,6 +657,9 @@ class AgentOutcome:
     task_priority: int = 0
     #: Why the run couldn't do its check, when the agent said it couldn't.
     unchecked: str | None = None
+    #: The one-line result of an item a run finished without a task, when there is one; its
+    #: task starts Done with this as its result.
+    finished: str | None = None
 
 
 def parse_outcome(text: str | None) -> AgentOutcome:
@@ -726,19 +728,47 @@ def item_link(item: str | None) -> str | None:
     return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
 
 
-def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
-    """Make an item the automation found a task, even when the run answered it quickly.
+def item_words(item: str | None) -> str:
+    """The item's words without the links it names, trimmed of the punctuation they leave."""
+    words = " ".join(_ITEM_LINK.sub(" ", item or "").split())
+    return words.strip(" -–—:|()[]<>*`'\".,").strip()
 
-    Without this, an item handled in one line leaves its only record in the run's chat.
-    The one line becomes the task's title, and the item's own text its description.
+
+def item_title(item: str | None) -> str | None:
+    """The item's own title: its words without the link, or the link when it has no words."""
+    words = item_words(item)
+    if words:
+        return words[:_TITLE_MAX_CHARS]
+    return item_link(item)
+
+
+def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
+    """The outcome of a run on an item a check listed, which always leaves the item a task.
+
+    The task is titled by the item's own words, so a run's sentence can't restate the item
+    (an opened pull request called merged). A run that finished the item in one line keeps
+    that line as the result of a task that starts Done. A task the run asked for stays open,
+    its own title becoming the first line of the description.
     """
+    title = item_title(item)
     if outcome.task_title is not None:
-        return outcome
-    title = outcome.line.removesuffix(" No task").strip()[:_TITLE_MAX_CHARS] or "Handled an item"
+        description = outcome.task_description
+        if title is not None and outcome.task_title != title:
+            description = "\n\n".join(part for part in (outcome.task_title, description) if part)
+        title = title or outcome.task_title
+        return AgentOutcome(
+            line=f"Made a task: {title}",
+            task_title=title,
+            task_description=description[:_DESCRIPTION_MAX_CHARS],
+            task_priority=outcome.task_priority,
+        )
+    summary = outcome.line.removesuffix(" No task").strip()[:_TITLE_MAX_CHARS]
+    title = title or summary or "Handled an item"
     return AgentOutcome(
         line=f"Made a task: {title}",
         task_title=title,
         task_description=(item or "").strip()[:_DESCRIPTION_MAX_CHARS],
+        finished=summary or None,
     )
 
 
@@ -838,6 +868,7 @@ def open_thread_ticket(
     thread: str | None,
     *,
     title: str | None = None,
+    include_closed: bool = False,
 ) -> Ticket | None:
     """The open task *task* made on the agent's board for *thread*, or ``None``.
 
@@ -847,7 +878,8 @@ def open_thread_ticket(
 
     Only the automation's owner requests what it files, so their open tasks are read; the
     source label tells this automation's from their others'. A task in an end stage is
-    left out, so a repeat after it closes makes a new one.
+    left out, so a repeat after it closes makes a new one, unless *include_closed* reads
+    end stages too, as an item's task does: an item has one task whatever its state.
     """
     from omnigent.factory.stages import project_stages
     from omnigent.planes.project_records import FILTER_NULL, factory_settings
@@ -855,15 +887,18 @@ def open_thread_ticket(
     # A server without sign-in files tasks without a requester.
     owner = task.user_id if task.user_id is not None else FILTER_NULL
     stages = project_stages(factory_settings(project.config))
-    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
-    if not open_ids:
+    if include_closed:
+        read_ids = [stage.id for stage in stages.stages]
+    else:
+        read_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+    if not read_ids:
         return None
     source = source_label(task)
     after: str | None = None
     read = 0
     while read < _THREAD_SCAN_MAX:
         page = factory.tickets.list_tickets(
-            project.id, owner=owner, stage_ids=open_ids, after=after, limit=100
+            project.id, owner=owner, stage_ids=read_ids, after=after, limit=100
         )
         for ticket in page.items:  # newest first
             labels = {label["key"]: label.get("value", "") for label in ticket.labels}
@@ -901,21 +936,52 @@ def _add_to_task(
 ) -> None:
     """Comment what a repeat found on its open task, as the run's session, which wakes
     the task's owner. With *worked_on*, it's what the item's own run did instead."""
-    from omnigent.factory.access import agent_caller
-    from omnigent.factory.tickets import COMMENT_MAX_CHARS, comment_on_ticket
-
     lead = "Worked on it" if worked_on else "It came up again"
-    if outcome.task_title is not None:
+    if outcome.finished is not None:
+        text = f"{lead}: {outcome.finished}"
+    elif outcome.task_title is not None:
         text = f"{lead}: {outcome.task_title}"
         if outcome.task_description:
             text += f"\n\n{outcome.task_description}"
     else:
         text = f"{lead}: {outcome.line.removesuffix(' No task')}"
+    _comment_as_run(factory, project, ticket.id, text, conversation_id, user_id)
+
+
+def _comment_as_run(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket_id: str,
+    text: str,
+    conversation_id: str,
+    user_id: str | None,
+) -> None:
+    """Comment *text* on a ticket as the run's session, which wakes the task's owner."""
+    from omnigent.factory.access import agent_caller
+    from omnigent.factory.tickets import COMMENT_MAX_CHARS, comment_on_ticket
+
     # The scheduler started the run's session for the automation's owner, so the session's
     # authority on the board is theirs; without sign-in, the agent's owner's.
     principal = user_id if user_id is not None else project.user_id
     caller = agent_caller(factory, project, conversation_id, user_id, credential_owner=principal)
-    comment_on_ticket(factory, caller, ticket.id, text=text[:COMMENT_MAX_CHARS])
+    comment_on_ticket(factory, caller, ticket_id, text=text[:COMMENT_MAX_CHARS])
+
+
+def _task_stage_id(project: Project, *, finished: bool) -> str:
+    """The stage a new task starts in: an item the run finished starts Done, others open.
+
+    A board without a Done end stage starts it open, since another end stage (such as
+    Cancelled) would misstate what the run did.
+    """
+    from omnigent.factory.stages import DONE, project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    stages = project_stages(factory_settings(project.config))
+    if finished:
+        done = next((stage for stage in stages.end_stages if stage.outcome == DONE), None)
+        if done is not None:
+            return done.id
+    return stages.initial.id
 
 
 def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
@@ -982,14 +1048,14 @@ def _file_task(
     item: str | None = None,
 ) -> str:
     """File the run's task on the agent's board, noting its *thread* and *link*; returns the
-    ticket id. Its source is *task*'s service, quoting the *item* the run handled."""
-    from omnigent.factory.stages import project_stages
+    ticket id. Its source is *task*'s service, quoting the *item* the run handled. A finished
+    item's task starts Done, with the run's line as its result."""
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.omni_agents.task_source import automation_source
-    from omnigent.planes.project_records import EventActor, factory_settings
+    from omnigent.planes.project_records import EventActor
 
     assert outcome.task_title is not None
-    stage_id = project_stages(factory_settings(project.config)).initial.id
+    stage_id = _task_stage_id(project, finished=outcome.finished is not None)
     labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
     if thread is not None:
         labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
@@ -997,7 +1063,7 @@ def _file_task(
         labels.append({"key": SOURCE_LINK_TICKET_LABEL_KEY, "value": link})
     when = (run.fired_at or run.scheduled_at) if run is not None else None
     # The item's words, without the link it opens with, which the source keeps on its own.
-    quote = (item or "").replace(link, " ").strip(" -–—:|") if link else item
+    quote = item_words(item) if link else item
     labels.extend(
         automation_source(task, when=when or int(time.time()), url=link, quote=quote).labels()
     )
@@ -1014,6 +1080,15 @@ def _file_task(
         if outcome.task_priority
         else None,
     )
+    if outcome.finished is not None:
+        # The ticket is already filed, so a failed result comment must not fail the recording
+        # and file the task a second time on retry.
+        try:
+            _comment_as_run(
+                factory, project, ticket.id, outcome.finished, conversation_id, task.user_id
+            )
+        except Exception:
+            _logger.warning("omni agent: couldn't post task %s's result", ticket.id, exc_info=True)
     return ticket.id
 
 
@@ -1466,14 +1541,20 @@ def _record_run_outcome(
             conversation_store.set_labels(conversation_id, {outcome_key: outcome.line})
             return True
         link = item_link(item)
+        # The task the sweep filed already carries the item's title, so the run's own words
+        # are what it adds there.
+        run_outcome = outcome
         # A run on an item a check listed leaves a task row, however quickly it ends.
         if source is not None:
             outcome = finding_outcome(outcome, item)
         failed_step = failed_journal_step(conversation_store, run)
         labels = {outcome_key: outcome.line}
-        # An item with no thread line repeats under its own link, so a check that keeps
-        # listing it adds to one task instead of filing one per run.
-        thread = run_thread(run, reply) or (normalize_thread(link) if source is not None else None)
+        if source is None:
+            thread = run_thread(run, reply)
+        else:
+            # An item is keyed by its own link, whatever thread line its reply names, since
+            # the reply's wording can differ from one run of the same item to the next.
+            thread = normalize_thread(link) or run_thread(run, reply) or normalize_thread(item)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
         # A ticket named by an attempt that failed before recording its outcome.
@@ -1485,7 +1566,11 @@ def _record_run_outcome(
             else (False, None)
         )
         open_task = (
-            item_task if prefiled else _find_open_task(factory, project, task, thread, title)
+            item_task
+            if prefiled
+            else _find_open_task(
+                factory, project, task, thread, title, include_closed=source is not None
+            )
         )
         if named is not None and (open_task is None or open_task.id != named):
             labels[ticket_key] = named
@@ -1493,7 +1578,7 @@ def _record_run_outcome(
             factory,
             project,
             open_task,
-            outcome,
+            run_outcome if open_task is item_task else outcome,
             conversation_store,
             conversation_id,
             ticket_key,
@@ -1508,6 +1593,13 @@ def _record_run_outcome(
                 if item_task is not None
                 else "Its task was closed, so nothing was added."
             )[:_LABEL_VALUE_MAX_CHARS]
+        elif open_task is not None and source is not None:
+            # An item has one task, so a repeat that couldn't join it isn't filed again.
+            labels = {
+                outcome_key: f"Couldn't add to {open_task.title}; it has a task already."[
+                    :_LABEL_VALUE_MAX_CHARS
+                ]
+            }
         elif outcome.task_title is not None:
             if factory is None:
                 labels[outcome_key] = (
@@ -1560,14 +1652,21 @@ def _find_open_task(
     task: ScheduledTask,
     thread: str | None,
     title: str | None,
+    *,
+    include_closed: bool = False,
 ) -> Ticket | None:
-    """The open task a repeat of *thread*, or of a threadless *title*, adds to; a failed
-    read files a new one instead."""
+    """The open task a repeat of *thread*, or of a threadless *title*, adds to. A failed
+    read files a new one instead, except for an item (*include_closed*), which has one task
+    and so is recorded again later rather than filed twice."""
     if factory is None or (thread is None and title is None):
         return None
     try:
-        return open_thread_ticket(factory, project, task, thread, title=title)
+        return open_thread_ticket(
+            factory, project, task, thread, title=title, include_closed=include_closed
+        )
     except Exception:
+        if include_closed:
+            raise
         _logger.warning(
             "omni agent: couldn't look for task %s's open task", task.id, exc_info=True
         )
@@ -1648,9 +1747,10 @@ def matches_line(found: int, running: int, filed: int | None = None) -> str:
     else:
         head = f"Found {count} and filed {filed} task{'s' if filed > 1 else ''}"
     if running == found:
-        return f"{head}; each runs on its own."
+        return f"{head}; {'each runs' if found > 1 else 'it runs'} on its own."
     if running == 0:
-        return f"{head}; they couldn't run on their own."
+        who, whose = ("they", "their") if found > 1 else ("it", "its")
+        return f"{head}; {who} couldn't run on {whose} own."
     return f"{head}; the first {running} run on their own."
 
 
