@@ -79,5 +79,7 @@ def test_a_recorded_follow_ups_reply_says_what_was_added_without_done() -> None:
     follow_up = flat(
         skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
     )
-    assert "one line saying what was added to the task" in follow_up
-    assert 'Don\'t open that line with "Done", which is only for finished work' in follow_up
+    assert "When the change went on a task that's still open, say what you added" in follow_up
+    assert 'don\'t open with "Done", which is only for finished work' in follow_up
+    # The finished-task reply still says it's done.
+    assert "say it's done in your final reply" in follow_up
