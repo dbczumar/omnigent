@@ -2122,7 +2122,7 @@ def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
             run_outcome_fields(store, factory_app.state.factory, check, agent_project.id)[
                 "agent_outcome"
             ]
-            == "Found 2 items; each runs on its own."
+            == "Found 2 items and filed a task for each; each runs on its own."
         )
         first = match_source(requested[0])
         assert first is not None and first.conversation_id == conversation_id

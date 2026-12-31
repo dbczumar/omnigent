@@ -1231,10 +1231,11 @@ async def test_manual_run_requires_an_active_current_binding(manager: Any) -> No
 def _fake_runner(
     monkeypatch: pytest.MonkeyPatch,
     sent: list[dict[str, Any]],
-    faults: dict[str, httpx.Response | None] | None = None,
+    faults: dict[str, httpx.Response | tuple[float, httpx.Response] | None] | None = None,
 ) -> httpx.AsyncClient:
     """Answer as a runner at its HTTP boundary, recording each event body in *sent*. A path
-    ending in a key of *faults* gets that answer instead, or never an answer for ``None``."""
+    ending in a key of *faults* gets that answer instead, never an answer for ``None``, or
+    the answer after a delay for a ``(seconds, answer)`` pair."""
 
     async def runner_api(request: httpx.Request) -> httpx.Response:
         if request.method != "GET":
@@ -1243,6 +1244,9 @@ def _fake_runner(
             if request.url.path.endswith(ending):
                 if answer is None:
                     await asyncio.Event().wait()
+                if isinstance(answer, tuple):
+                    await asyncio.sleep(answer[0])
+                    return answer[1]
                 return answer
         if request.method == "GET" and request.url.path.endswith("/stream"):
             # The runner's event stream opens with the heartbeat the server waits for.
@@ -1886,6 +1890,7 @@ async def test_a_slack_answer_becomes_a_capped_lead_comment(
         "agent-removed",
         "older-runtime",
         "terminal-not-ready",
+        "terminal-checks-slowly",
         "setup-stalls",
         "policy-off",
         "archived",
@@ -1917,6 +1922,8 @@ async def test_a_forward_reaches_a_ready_lead_and_is_refused_otherwise(
     faults = {
         # Set up without confirming its terminal, which then fails to start.
         "terminal-not-ready": {"/resources/terminals": httpx.Response(500, json={})},
+        # Starts its terminal only after a settings check longer than the setup budget.
+        "terminal-checks-slowly": {"/resources/terminals": (0.5, httpx.Response(200, json={}))},
         "setup-stalls": {"/v1/sessions": None},  # The runner never answers its setup.
         # Set up without confirming its terminal, which starts with policy enforcement off.
         "policy-off": {"/resources/terminals": httpx.Response(200, json=policy_off)},
@@ -1930,9 +1937,10 @@ async def test_a_forward_reaches_a_ready_lead_and_is_refused_otherwise(
     env.conversations.set_runner_id(env.router, "lead-runner")
     monkeypatch.setattr(orchestration, "_RUNNER_RELAY_READY_TIMEOUT_S", 0.2)
     monkeypatch.setattr(routes_events, "_RUNNER_SESSION_INIT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(routes_events, "_NATIVE_TERMINAL_ENSURE_TIMEOUT_S", 5.0)
     if lead == "starting":
         env.conversations.set_labels(env.router, {STARTUP_LABEL: "pending"})
-    elif lead in ("idle", "policy-off"):
+    elif lead in ("idle", "policy-off", "terminal-checks-slowly"):
         register_test_runner(env.app, "lead-runner", capabilities=[CAP_CONNECTION_DELIVERY_NOTICE])
     elif lead == "older-runtime":
         from omnigent.entities import MessageData, NewConversationItem
@@ -1966,6 +1974,10 @@ async def test_a_forward_reaches_a_ready_lead_and_is_refused_otherwise(
             response = await env.client.post(
                 "/v1/sessions/lead/events", headers=env.headers, json=event
             )
+        if lead == "terminal-checks-slowly":
+            assert response.is_success and "rejected" not in response.json(), response.text
+            assert any("Please investigate." in json.dumps(body) for body in sent)
+            return
         if lead in ("idle", "policy-off"):
             assert response.is_success and "rejected" not in response.json(), response.text
             [body] = [body for body in sent if "Please investigate." in json.dumps(body)]

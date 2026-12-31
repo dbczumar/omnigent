@@ -74,7 +74,13 @@ from omnigent.entities.conversation import (
     without_runtime_origin,
 )
 from omnigent.entities.permission import SessionPermission
-from omnigent.errors import ElicitationDeclinedError, ErrorCode, OmnigentError, WrongReplicaError
+from omnigent.errors import (
+    RUNNER_LOST_DETAIL,
+    ElicitationDeclinedError,
+    ErrorCode,
+    OmnigentError,
+    WrongReplicaError,
+)
 from omnigent.factory.connection_deliveries import CAP_CONNECTION_DELIVERY_NOTICE
 from omnigent.harness_aliases import canonicalize_harness, is_native_harness
 from omnigent.harness_availability import (
@@ -9986,7 +9992,7 @@ async def _ensure_native_terminal_ready(
                 "ensure_native_terminal": True,
                 "persist_resource_event": persist_resource_event,
             },
-            timeout=10.0,
+            timeout=_NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
         )
 
     def _is_tunnel_loss(exc: httpx.HTTPError | ConnectionError) -> bool:
@@ -10019,6 +10025,7 @@ async def _ensure_native_terminal_ready(
             raise OmnigentError(
                 "The runner is unreachable. Reconnect the host and retry your message.",
                 code=ErrorCode.RUNNER_UNAVAILABLE,
+                details={RUNNER_LOST_DETAIL: True},
             ) from exc
         return _NativeTerminalEnsureOutcome(
             error=_native_terminal_ensure_transport_error(exc, display_name=display_name),
@@ -10038,9 +10045,16 @@ async def _ensure_native_terminal_ready(
             conv.runner_id,
             extra={"session_id": session_id},
         )
-        if not await runner_router.wait_for_runner(
-            conv.runner_id, timeout_s=_NATIVE_TERMINAL_ENSURE_RECONNECT_GRACE_S
-        ):
+        waiting_shown = conv.host_id is not None and show_host_reconnecting(session_id)
+        try:
+            reconnected = await runner_router.wait_for_runner(
+                conv.runner_id, timeout_s=_NATIVE_TERMINAL_ENSURE_RECONNECT_GRACE_S
+            )
+        finally:
+            # A saved first message shows the line again while it waits for a new runner.
+            if waiting_shown:
+                clear_host_reconnecting(session_id)
+        if not reconnected:
             return _transport_failure(exc)
         _logger.info(
             "Runner %s reconnected; repeating %s terminal ensure for session=%s",
@@ -10069,6 +10083,24 @@ async def _ensure_native_terminal_ready(
         extra={"session_id": session_id},
     )
     return _native_terminal_failure_from_runner_response(resp, display_name=display_name)
+
+
+def show_host_reconnecting(session_id: str) -> bool:
+    """Show that the session waits for its host's runner, unless a launch already shows.
+
+    :returns: Whether the line was shown, so the caller clears it.
+    """
+    if _session_sandbox_status_cache.get(session_id) is not None:
+        return False
+    _publish_sandbox_status(session_id, "reconnecting")
+    return True
+
+
+def clear_host_reconnecting(session_id: str) -> None:
+    """Clear the waiting line :func:`show_host_reconnecting` showed, and nothing else."""
+    status = _session_sandbox_status_cache.get(session_id)
+    if status is not None and status.stage == "reconnecting":
+        _publish_sandbox_status(session_id, "ready")
 
 
 async def _persist_native_terminal_failure(
@@ -13172,6 +13204,11 @@ _RELAY_DELTA_TYPES = frozenset(
 # stalled and re-registers once it can (observed: 24 s). Hold the message that
 # long before failing it instead of discarding it on a drop the runner outlives.
 _NATIVE_TERMINAL_ENSURE_RECONNECT_GRACE_S: float = 30.0
+# The runner checks the native harness's settings before it starts the
+# terminal, and that check alone may take up to 45 s on a loaded host. A
+# shorter wait here fails the message as an unreachable runner while the
+# runner is still starting the terminal.
+_NATIVE_TERMINAL_ENSURE_TIMEOUT_S: float = 60.0
 # Session statuses that mean a turn was in flight. A runner going away
 # only interrupts work in one of these states; from any other state the
 # departure is a benign disconnect, carried by liveness rather than a

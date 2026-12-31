@@ -7958,8 +7958,12 @@ def create_app(
                             conv.id, conv.pending_elicitation_count, runner_id=runner_id
                         )
                         cached_sandbox = _session_sandbox_status_cache.get(conv.id)
-                        # A reconnect proves readiness only for a launch already marked failed.
-                        if cached_sandbox is not None and cached_sandbox.stage == "failed":
+                        # A reconnect proves readiness only for a launch already marked
+                        # failed, or a chat waiting for its host's runner.
+                        if cached_sandbox is not None and cached_sandbox.stage in (
+                            "failed",
+                            "reconnecting",
+                        ):
                             _publish_sandbox_status(conv.id, "ready")
 
         # Descendants on an offline runner are absent from the bound-session lookup.

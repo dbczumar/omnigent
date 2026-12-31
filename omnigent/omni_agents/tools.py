@@ -427,6 +427,11 @@ _SCHEMA = {
         "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
         "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
         "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
+        "Exception: when the person says the job itself spans weeks with several people, "
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next with their "
+        "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
+        "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
+        "never count as people, and wanting more agents or parallel work never counts. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
@@ -835,10 +840,11 @@ class TaskScaleUp(BaseModel):
 _SCALE_UP_SCHEMA = {
     "name": SCALE_UP_TOOL_NAME,
     "description": (
-        "Make a task on this agent's board that has grown into a project: its own page, "
-        "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. Only for a large effort over weeks that needs its own plan, team and "
-        "page; never because the person wants more agents, speed or parallel work on it, "
+        "Make a task on this agent's board that has grown into a project, or one just "
+        "recorded that already is that large: its own page, board and lead, owned by "
+        "this agent's owner, with the task's outcome as its mandate. Only for a large "
+        "effort over weeks that needs its own plan, team and page; never because the "
+        "person wants more agents, speed or parallel work on it, "
         "which its workers split into sub-tasks on this board. The task links to the "
         "project, its open sub-tasks move to the project's board with their roles, and "
         "the project's lead starts with them and `handoff` and coordinates them from then "

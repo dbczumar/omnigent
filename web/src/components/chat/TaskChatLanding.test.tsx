@@ -8,6 +8,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { factoryKeys, type Ticket } from "@/lib/factoryApi";
 import { taskSubtaskKeys, type Subtask, type TaskSubtasks } from "@/lib/globalTasksApi";
+import type { UserMessageBlock } from "@/lib/blocks";
 import { OMNI_AGENT_TASK_CHAT_LABEL } from "@/lib/omniAgentsApi";
 import { useChatStore } from "@/store/chatStore";
 
@@ -73,6 +74,18 @@ describe("taskChatCard", () => {
       state: "done",
       next: null,
     });
+  });
+
+  it("shows a step filed on another board without the task it's for", () => {
+    const card = taskChatCard(
+      TICKET,
+      subtasks(
+        subtask("Build the CLI on a new branch (for UX test p27 T-1)", "not_started"),
+        subtask("Merge it (for Ship T-12)", "not_started"),
+      ),
+    );
+    expect(card.planned).toEqual(["Build the CLI on a new branch", "Merge it"]);
+    expect(card.next).toBe("Build the CLI on a new branch");
   });
 
   it("names the task itself as next before it has sub-tasks", () => {
@@ -145,6 +158,32 @@ describe("a new task chat's landing", () => {
     expect(within(card).getByText("Write it")).toBeVisible();
     expect(within(card).getByText("Next: Write it")).toBeVisible();
     expect(screen.queryByText("What should we work on?")).toBeNull();
+  });
+
+  it("keeps the task's card as the chat's head, left-aligned, once notices post", () => {
+    const notice: UserMessageBlock = {
+      type: "user_message",
+      ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "n1", itemId: "n1" },
+      content: [{ type: "input_text", text: "Started on Write it" }],
+    };
+    useChatStore.setState({ blocks: [notice] });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(["session", "c1"], {
+      id: "c1",
+      projectId: "p-board",
+      labels: { [OMNI_AGENT_TASK_CHAT_LABEL]: "t-1" },
+    });
+    client.setQueryData(factoryKeys.ticket("p-board", "t-1"), TICKET);
+    client.setQueryData(
+      taskSubtaskKeys.task("p-board", "t-1"),
+      subtasks(subtask("Write it", "in_progress"), subtask("Test it", "not_started")),
+    );
+    renderTranscript(client);
+    const card = screen.getByTestId("task-progress-card");
+    const message = screen.getByText("Started on Write it");
+    expect(card.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card).toHaveClass("text-left");
+    expect(within(card).getByText("Test it")).toBeVisible();
   });
 
   it("keeps the generic landing for a chat that isn't about one task", () => {

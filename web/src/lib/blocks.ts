@@ -560,6 +560,7 @@ const SPECIFIC_ERROR_CODES = new Set([
   "codex_thread_reset",
   "session_agent_missing",
   "harness_not_configured",
+  "harness_check_timed_out",
   "internal_error",
   "wrong_replica",
   "native_policy_not_enforced",
