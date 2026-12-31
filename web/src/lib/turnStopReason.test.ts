@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { AnyBlock } from "./blocks";
 import type { RenderItem } from "./renderItems";
 import {
+  newTurnStillStarting,
   TURN_STOP_REASONS,
   turnEndedWithoutReply,
   turnEndedWithReply,
+  turnReplyStillSettling,
   turnStopCause,
   turnStoppedHeadline,
 } from "./turnStopReason";
@@ -102,6 +104,62 @@ describe("turnEndedWithReply", () => {
     expect(turnEndedWithReply([reply({ interrupted: true }), end("completed")])).toBe(false);
     expect(turnEndedWithReply([reply({ phase: "commentary" }), end("completed")])).toBe(false);
     expect(turnEndedWithReply([reply(), toolCall, end("completed")])).toBe(false);
+  });
+
+  it("says a live, uninterrupted reply is still settling, and a stop is not", () => {
+    const run = {
+      sessionStatus: "idle",
+      activeResponse: { state: "streaming" },
+      interruptedResponseIds: [],
+    };
+    const live = { ctx: { itemId: "live:m1", responseId: "turn" } };
+    expect(turnReplyStillSettling([reply(live)], run)).toBe(true);
+    expect(turnReplyStillSettling([reply(live), end("completed")], run)).toBe(true);
+    expect(turnReplyStillSettling([reply({ ...live, previewInterrupted: true })], run)).toBe(false);
+    expect(turnReplyStillSettling([reply(live), end("cancelled")], run)).toBe(false);
+    expect(turnReplyStillSettling([reply()], run)).toBe(false);
+    expect(turnReplyStillSettling([reply(live)], { ...run, sessionStatus: "failed" })).toBe(false);
+    expect(
+      turnReplyStillSettling([reply(live)], { ...run, activeResponse: { state: "cancelled" } }),
+    ).toBe(false);
+    expect(
+      turnReplyStillSettling([reply(live)], { ...run, interruptedResponseIds: ["turn"] }),
+    ).toBe(false);
+  });
+
+  it("says a newer message waiting for its turn is still starting, and a stop is not", () => {
+    const said = { type: "user_message", ctx, content: [], stableKey: "p0" } as unknown as AnyBlock;
+    const reloaded = { type: "user_message", ctx, content: [] } as unknown as AnyBlock;
+    const run = {
+      sessionStatus: "idle",
+      activeResponse: { state: "completed" },
+      interruptedResponseIds: [],
+      stopRequested: false,
+      pendingUserMessages: [],
+      failedInputs: [],
+    };
+    const queued = { ...run, pendingUserMessages: [{ tempId: "p1", pendingId: "pending-1" }] };
+    expect(newTurnStillStarting([reply(), end("completed")], queued)).toBe(true);
+    expect(newTurnStillStarting([reply(), end("completed"), said, reasoning], run)).toBe(true);
+    expect(newTurnStillStarting([reply(), end("completed")], run)).toBe(false);
+    expect(newTurnStillStarting([reply(), end("completed"), reloaded], run)).toBe(false);
+    const interrupt = {
+      ...(said as object),
+      content: [{ type: "input_text", text: "[Request interrupted by user]" }],
+    } as unknown as AnyBlock;
+    expect(newTurnStillStarting([reply(), interrupt], run)).toBe(false);
+    expect(newTurnStillStarting([said, reply()], run)).toBe(false);
+    expect(newTurnStillStarting([said, end("failed")], run)).toBe(false);
+    expect(newTurnStillStarting([said], { ...run, sessionStatus: "failed" })).toBe(false);
+    expect(newTurnStillStarting([said], { ...run, stopRequested: true })).toBe(false);
+    expect(newTurnStillStarting([], { ...queued, activeResponse: { state: "cancelled" } })).toBe(
+      false,
+    );
+    expect(
+      newTurnStillStarting([], { ...queued, failedInputs: [{ pendingId: "pending-1" }] }),
+    ).toBe(false);
+    const draft = { tempId: "p2", initialDraft: { text: "hi", files: [] } };
+    expect(newTurnStillStarting([], { ...run, pendingUserMessages: [draft] })).toBe(false);
   });
 
   it("is false while a native harness's reply is still a live preview", () => {

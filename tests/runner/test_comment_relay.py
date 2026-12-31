@@ -41,6 +41,7 @@ from omnigent.harnesses.claude_native import bridge
 from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
     bridge_dir_for_bridge_id,
+    claude_connected_to_bridge,
     prepare_bridge_dir,
 )
 from omnigent.inner.datamodel import TerminalEnvSpec
@@ -59,6 +60,7 @@ from omnigent.spec.types import (
 )
 from omnigent.terminals import TerminalListEntry, TerminalRegistry
 from omnigent.terminals.pane_reaper import PaneRef
+from tests._helpers.polling import poll_until_async
 from tests.debug_log_helpers import capture_debug_rows
 from tests.runner.conftest import _FakeProcessManager, _ScriptedHarnessClient, _sse
 from tests.runner.helpers import NullServerClient, make_test_terminal_instance
@@ -581,6 +583,7 @@ async def test_terminal_launch_with_bridge_inject_advertises_comment_tools(
         "sys_session_get_info",
         "sys_session_compact",
         "sys_session_rename",
+        "sys_scheduled_run_report",
         "sys_session_message",
         "sys_project_list",
         "sys_session_update",
@@ -1994,6 +1997,268 @@ async def test_native_relay_discovers_session_mcp_tools_through_gateway(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bridge_taken", [False, True], ids=["owned", "taken-by-clear"])
+async def test_native_relay_publishes_registry_tools_before_a_slow_session_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge_taken: bool,
+) -> None:
+    """A slow session route can't hold back the Factory tools a new agent needs first.
+
+    Its late update never takes back a bridge another session's relay advertises now.
+    """
+    session_route_answers = asyncio.Event()
+    notified: list[str] = []
+
+    class GatewayClient(_SwitchableServerClient):
+        """Answer the registry route at once and the session route only when released."""
+
+        async def post(self, url: str, **kwargs: Any) -> _SwitchableServerClient._Response:
+            """List one tool per route; the session route waits for the test."""
+            if kwargs.get("json", {}).get("method") != "tools/list":
+                return self._Response({})
+            if url.startswith("/v1/sessions/"):
+                await session_route_answers.wait()
+                tool = {"name": "docs__search", "inputSchema": {"type": "object"}}
+            else:
+                tool = {"name": "omni_agent_introduce", "inputSchema": {"type": "object"}}
+            return self._Response({"result": {"tools": [tool]}})
+
+    monkeypatch.setattr(bridge, "post_tools_changed", lambda *args, **kwargs: notified.append(""))
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+        mcp_servers=[
+            MCPServerConfig(name="_omnigent_factory", transport="registry"),
+            MCPServerConfig(name="docs", transport="http", url="https://mcp.example.com"),
+        ],
+    )
+    app = _switch_app(
+        tmp_path,
+        GatewayClient("with-mcp"),
+        {"with-mcp": ResolvedSpec(spec=spec, workdir=tmp_path)},
+    )
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(session_id, workspace=tmp_path)
+    relay_file = bridge_dir / _TOOL_RELAY_FILE
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await asyncio.wait_for(_launch_bridged(client, session_id), timeout=10.0)
+                names = _relay_tool_names(relay_file)
+                assert "_omnigent_factory__omni_agent_introduce" in names
+                assert "docs__search" not in names
+                # The launch's own notice runs in the background; count only later ones.
+                for _ in range(200):
+                    if notified:
+                        break
+                    await asyncio.sleep(0.05)
+                first_notices = len(notified)
+                assert first_notices >= 1
+
+                if bridge_taken:
+                    newer = {**json.loads(relay_file.read_text()), "url": "http://127.0.0.1:1"}
+                    relay_file.write_text(json.dumps(newer))
+                session_route_answers.set()
+                if bridge_taken:
+                    # The late update has run once its task ends; it must leave the bridge be.
+                    late_update = f"relay-remaining-mcp:{session_id}"
+                    await poll_until_async(
+                        lambda: (
+                            not any(task.get_name() == late_update for task in asyncio.all_tasks())
+                        ),
+                        timeout_s=10.0,
+                    )
+                    assert json.loads(relay_file.read_text()) == newer
+                    assert len(notified) == first_notices
+                    return
+                for _ in range(200):
+                    if "docs__search" in _relay_tool_names(relay_file):
+                        break
+                    await asyncio.sleep(0.05)
+                assert {
+                    "_omnigent_factory__omni_agent_introduce",
+                    "docs__search",
+                } <= _relay_tool_names(relay_file)
+                for _ in range(200):
+                    if len(notified) > first_notices:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(notified) > first_notices
+            finally:
+                session_route_answers.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_first_claude_turn_waits_until_claude_lists_the_new_relay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new agent's first prompt reaches Claude only after Claude listed its tools.
+
+    Without the wait Claude reads the prompt with the tools it listed at startup
+    and has to search for the Factory tools before it can call them.
+    """
+    relisted = threading.Event()
+    relist_waits: list[float] = []
+    relisted_at_delivery: list[bool] = []
+
+    def post_tools_changed(*_args: Any, await_relist_s: float = 0.0, **_kwargs: Any) -> bool:
+        """Stand in for the bridge: answer once the test lets Claude list the tools."""
+        relist_waits.append(await_relist_s)
+        return relisted.wait(timeout=await_relist_s) if await_relist_s else False
+
+    monkeypatch.setattr(bridge, "post_tools_changed", post_tools_changed)
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            relisted_at_delivery.append(relisted.is_set())
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    harness = RecordingHarness(
+        [
+            _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+            _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+        ]
+    )
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(bridge_id, workspace=tmp_path)
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                asyncio.get_running_loop().call_later(0.5, relisted.set)
+                response = await client.post(
+                    f"/v1/sessions/{session_id}/events",
+                    json={
+                        "type": "message",
+                        "role": "user",
+                        "agent_id": "agent",
+                        "content": [{"type": "input_text", "text": "Introduce yourself"}],
+                    },
+                )
+                assert response.status_code == 202, response.text
+                turn = app.state.active_turns.get(session_id)
+                if turn is not None:
+                    await asyncio.wait_for(turn, timeout=10.0)
+                assert relisted_at_delivery == [True]
+                assert relist_waits[0] > 0
+            finally:
+                relisted.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_claude_turn_waits_until_claude_connects_to_the_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh Claude's first prompt waits until Claude has connected to serve-mcp.
+
+    Claude Code takes a prompt while its MCP servers still connect, and until then it
+    can't find the Omnigent tools even by search. A Claude that never connects costs
+    one bounded wait, not one per turn.
+    """
+    from omnigent.runner import app as runner_app_mod
+
+    monkeypatch.setattr(runner_app_mod, "CLAUDE_MCP_CONNECT_WAIT_S", 2.0)
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(bridge_id, workspace=tmp_path)
+    connected_at_delivery: list[bool] = []
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            connected_at_delivery.append(claude_connected_to_bridge(bridge_dir))
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    events = [
+        _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+        _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+    ]
+    harness = RecordingHarness(events * 3)
+    registry = _ReapableStubResourceRegistry(tmp_path)
+    claude_pane = make_test_terminal_instance("claude", "main", tmp_path)
+    registry.terminal_registry.get = (  # type: ignore[method-assign]
+        lambda conv, name, key: claude_pane if (conv, name) == (session_id, "claude") else None
+    )
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+        resource_registry=registry,
+    )
+
+    async def send_turn(client: httpx.AsyncClient) -> float:
+        started = asyncio.get_running_loop().time()
+        response = await client.post(
+            f"/v1/sessions/{session_id}/events",
+            json={
+                "type": "message",
+                "role": "user",
+                "agent_id": "agent",
+                "content": [{"type": "input_text", "text": "Introduce yourself"}],
+            },
+        )
+        assert response.status_code == 202, response.text
+        turn = app.state.active_turns.get(session_id)
+        if turn is not None:
+            await asyncio.wait_for(turn, timeout=10.0)
+        return asyncio.get_running_loop().time() - started
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                # serve-mcp is up; Claude answers its first tools/list half a second later.
+                (bridge_dir / "server.json").write_text('{"pid": 4242}')
+                asyncio.get_running_loop().call_later(
+                    0.5, (bridge_dir / "tools_listed.json").write_text, '{"pid": 4242}'
+                )
+                await send_turn(client)
+                assert connected_at_delivery == [True]
+
+                # A restarted serve-mcp that Claude never connects to: one wait, then none.
+                # The first turn took at least half a second, so this start time is newer.
+                (bridge_dir / "server.json").write_text('{"pid": 4343}')
+                assert not claude_connected_to_bridge(bridge_dir)
+                assert await send_turn(client) >= 2.0
+                assert await send_turn(client) < 1.0
+                assert connected_at_delivery[1:] == [False, False]
+            finally:
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "harness_name",
     [
@@ -2855,3 +3120,94 @@ async def test_transfer_start_advertises_before_the_bridge_names_the_new_session
                 with contextlib.suppress(httpx.HTTPError):
                     await client.delete(f"/v1/sessions/{session_id}")
             shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_after_claude_relaunches_still_has_the_relay_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relaunched Claude's bridge dir starts without ``tool_relay.json``; the turn rewrites it.
+
+    The relay binding outlives a pane that died while the runner stayed up, so a turn that
+    trusted it alone left the new Claude with no Omnigent tools.
+    """
+    from omnigent.runner import app as runner_app_mod
+
+    monkeypatch.setattr(runner_app_mod, "CLAUDE_MCP_CONNECT_WAIT_S", 0.5)
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(session_id, bridge_id=bridge_id, workspace=tmp_path)
+    seen: list[list[str]] = []
+
+    def relay_tools() -> list[str]:
+        try:
+            data = json.loads((bridge_dir / "tool_relay.json").read_text())
+        except FileNotFoundError:
+            return []
+        return sorted(t.get("name", "") for t in data.get("tools", []))
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            seen.append(relay_tools())
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    events = [
+        _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+        _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+    ]
+    harness = RecordingHarness(events * 3)
+    registry = _ReapableStubResourceRegistry(tmp_path)
+    claude_pane = make_test_terminal_instance("claude", "main", tmp_path)
+    registry.terminal_registry.get = (  # type: ignore[method-assign]
+        lambda conv, name, key: claude_pane if (conv, name) == (session_id, "claude") else None
+    )
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+        resource_registry=registry,
+    )
+
+    async def send_turn(client: httpx.AsyncClient) -> None:
+        response = await client.post(
+            f"/v1/sessions/{session_id}/events",
+            json={
+                "type": "message",
+                "role": "user",
+                "agent_id": "agent",
+                "content": [{"type": "input_text", "text": "Take this hand-off"}],
+            },
+        )
+        assert response.status_code == 202, response.text
+        turn = app.state.active_turns.get(session_id)
+        if turn is not None:
+            await asyncio.wait_for(turn, timeout=10.0)
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                await send_turn(client)
+                # Claude's pane died and the turn path relaunched it: the relaunch
+                # re-prepares the bridge dir, which deletes tool_relay.json.
+                prepare_bridge_dir(session_id, bridge_id=bridge_id, workspace=tmp_path)
+                await send_turn(client)
+                assert seen[0], "first turn had no relay tools"
+                assert "sys_session_message" in seen[-1], seen[-1]
+                # A relay another session sharing the dir advertised stays that session's.
+                other = {"url": "http://127.0.0.1:9/other", "session_id": "conv_other"}
+                (bridge_dir / "tool_relay.json").write_text(json.dumps({**other, "tools": []}))
+                await send_turn(client)
+                kept = json.loads((bridge_dir / "tool_relay.json").read_text())
+                assert {k: kept.get(k) for k in other} == other
+            finally:
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)

@@ -3,6 +3,7 @@ import type { TicketEvent } from "@/lib/factoryApi";
 import {
   agentScanNote,
   askingComments,
+  eventBody,
   eventSummary,
   groupTicketEvents,
   namedChildTicket,
@@ -48,6 +49,22 @@ describe("groupTicketEvents", () => {
       event(4, "comment", { text: "Retrying", audience: "agents" }, agent),
     ];
     expect(groupTicketEvents(events)).toEqual([[events[0]], events[1], events[2], [events[3]]]);
+  });
+
+  it("folds a person's note for agents with the agents' notes, and keeps a person's comment in view", () => {
+    const wake = event(1, "comment", { text: "@Lead Wake", audience: "agents" });
+    const plain = event(2, "comment", { text: "Thanks", audience: "human" });
+    const stallScan = event(3, "execution", {
+      text: "Stalled",
+      system_actor: "board-stall-scanner",
+    });
+    expect(groupTicketEvents([wake, plain, stallScan])).toEqual([[wake], plain, stallScan]);
+    const answer = event(4, "comment", {
+      text: "Go ahead",
+      audience: "agents",
+      cleared_needs_human: true,
+    });
+    expect(groupTicketEvents([answer])).toEqual([answer]);
   });
 
   it("folds edits at their newest entry and merges adjacent notes without crossing unread", () => {
@@ -173,6 +190,46 @@ describe("askingComments", () => {
 });
 
 describe("eventSummary", () => {
+  it("words a recorded wait as the wait line does, never as the raw label", () => {
+    const before = [{ key: "kind", value: "fix" }];
+    const waiting = (value: string) =>
+      event(2, "updated", { changes: { labels: [...before, { key: "waiting", value }] } });
+    expect(
+      eventSummary(waiting("on a deployed check of acme/app@4f1c2d9e8a7b (#57)"), before),
+    ).toBe("is waiting for the deploy that includes #57");
+    expect(eventSummary(waiting("on a deployed check of acme/app@4f1c2d9e8a7b"), before)).toBe(
+      "is waiting for the deploy of 4f1c2d9",
+    );
+    expect(eventSummary(waiting("on T-12"), before)).toBe("is waiting on T-12");
+    // Without the labels before it, the change lists the rest and still words the wait.
+    expect(eventSummary(waiting("on T-12"))).toBe(
+      "set the labels to kind: fix and is waiting on T-12",
+    );
+    // Other labels keep their wording.
+    const kindChange = event(3, "updated", {
+      changes: { labels: [{ key: "kind", value: "chore" }] },
+    });
+    expect(eventSummary(kindChange, before)).toBe("set kind: chore");
+  });
+
+  it("says the board stopped waiting by itself, and why, while a person's removal stays theirs", () => {
+    const before = [
+      { key: "waiting", value: "on a deployed check of acme/app@4f1c2d9e8a7b (#57)" },
+    ];
+    const reason = "the deploy with #57 is live";
+    const cleared = event(
+      4,
+      "updated",
+      { changes: { labels: [] }, text: `No longer waiting: ${reason}`, wait_cleared: reason },
+      { system: true },
+    );
+    expect(eventSummary(cleared, before)).toBe("stopped waiting");
+    expect(eventBody(cleared)).toBe("No longer waiting: the deploy with #57 is live");
+    const removed = event(5, "updated", { changes: { labels: [] } });
+    expect(eventSummary(removed, before)).toBe("removed waiting");
+    expect(eventBody(removed)).toBeNull();
+  });
+
   const child = (action: string) =>
     event(1, "updated", {
       changes: { children: { action, project_id: "p", ticket_id: "t", position: 0 } },
@@ -203,14 +260,23 @@ describe("eventSummary", () => {
     expect(namedChildTicket(child("added"))).toBeNull();
   });
 
-  it("names the sub-tasks cancelled with their task", () => {
+  it("names the sub-tasks canceled with their task", () => {
     const cancelled = (references: unknown) =>
-      event(1, "updated", { changes: { milestone: { action: "cancelled", references } } });
+      event(1, "updated", { changes: { sub_task: { action: "cancelled", references } } });
     expect(eventSummary(cancelled(["T-3", "T-6"]))).toBe(
-      "cancelled its sub-tasks with it: T-3, T-6",
+      "canceled its sub-tasks with it: T-3, T-6",
     );
-    expect(eventSummary(cancelled(["T-3"]))).toBe("cancelled its sub-task with it: T-3");
-    expect(eventSummary(cancelled(undefined))).toBe("cancelled its open sub-tasks with it");
+    // Events stored before the rename still read the same.
+    const stored = event(1, "updated", {
+      changes: { milestone: { action: "cancelled", references: ["T-3"] } },
+    });
+    expect(eventSummary(stored)).toBe("canceled its sub-task with it: T-3");
+    expect(eventSummary(cancelled(["T-3"]))).toBe("canceled its sub-task with it: T-3");
+    expect(eventSummary(cancelled(undefined))).toBe("canceled its open sub-tasks with it");
+    const dropped = event(1, "updated", {
+      changes: { sub_task: { action: "dropped", reason: "Shipped elsewhere" } },
+    });
+    expect(eventSummary(dropped)).toBe("canceled a sub-task: Shipped elsewhere");
   });
 
   it("says when a child gains or loses its parent", () => {

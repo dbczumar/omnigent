@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { elementScroll, measureElement, useVirtualizer } from "@tanstack/react-virtual";
+import { DisplayedTranscriptContext } from "@/components/chat/displayedTranscript";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import {
   Conversation,
@@ -22,11 +23,22 @@ import {
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
+import { isFinishedBackgroundWakeBubble } from "@/components/chat/finishedBackgroundWake";
+import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
+import { withFiledTaskBubbles, type WatchFiledTask } from "@/shell/agentTasks/agentActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
-import { FAILURE_WATCH_ORIGIN, isSystemUserContent, parseSystemMessage } from "@/lib/systemMessage";
+import {
+  FAILURE_WATCH_ORIGIN,
+  isInterruptMarkerContent,
+  isSystemUserContent,
+  PEER_MESSAGE_WAKE_TEXT,
+  parseSystemMessage,
+  SCHEDULED_WAKE_TEXT,
+} from "@/lib/systemMessage";
+import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
 import {
   type Bubble,
@@ -41,6 +53,8 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
+import { useIsOmniAgentThread, useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
+import { TaskChatLanding } from "./TaskChatLanding";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -57,6 +71,7 @@ import { useUserMessageNav } from "@/hooks/useUserMessageNav";
 import { useQuickPickPaletteEnabled } from "@/shell/screenCommands/useQuickPickPaletteCommands";
 import { ChatTasksPreview, hasTaskPreview } from "@/shell/ChatTasksPreview";
 import { setChatPaneTasksShown, useChatPaneTasksHost } from "@/shell/chatPaneToolbarHost";
+import { useTranscriptBanners } from "@/shell/extensionSlots";
 import {
   RunnerStartingIndicator,
   McpStartupIndicator,
@@ -74,10 +89,13 @@ import {
   LatestTurnSpacer,
   ScrollToBottomOnSend,
   WorkingIndicatorRow,
+  isEmptyAssistantBubble,
+  replyHandoff,
   bubbleKey,
   collectPendingElicitations,
   computeIsWorking,
   extractUserText,
+  isFoldedNoticeBubble,
   isSystemBubble,
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
@@ -88,6 +106,12 @@ import {
   withUncommittedUserBubbles,
 } from "@/components/chat/chatBubbleParts";
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
+import { UnansweredTurnNotice } from "@/components/chat/UnansweredTurnNotice";
+import {
+  StoppedResponsesProvider,
+  StoppedTurnContinueProvider,
+  type StoppedTurnContinue,
+} from "@/components/chat/StoppedTurnLine";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
 import { SCROLL_RESTORE_BUDGET_MS } from "@/shell/useScrollRestore";
 
@@ -115,7 +139,11 @@ export interface TranscriptProps {
   spacerMeasureRef: React.RefObject<(() => void) | null>;
   /** Hides approval verdict actions on pending elicitations (read-only sessions). */
   readOnly?: boolean;
+  /** Tasks an agent's watches filed, each shown as a line in the transcript. */
+  filedTasks?: readonly WatchFiledTask[];
 }
+
+const NO_FILED_TASKS: readonly WatchFiledTask[] = [];
 
 function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
@@ -219,21 +247,53 @@ export function buildTranscriptTurns(
   }
 }
 
+// In an agent chat, a peer wake and a sub-agent's finished return add no answer: the agent's
+// reply already says what happened, so a standalone marker for either only repeats it. A
+// failed or stopped return stays, since the agent may never get to say so.
+function isAgentChatNoiseBubble(bubble: Bubble): boolean {
+  if (bubble.kind === "subagent_activity") {
+    const activity = readSubagentActivity(bubble.data);
+    return (
+      activity?.phase === "returned" &&
+      (activity.status === null || activity.status === "completed")
+    );
+  }
+  // Only what renders as a system line: another session's message or one with attachments
+  // renders as a message, so it stays.
+  if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
+  if (userMessageOrigin(bubble.content) !== null) return false;
+  const text = extractUserText(bubble.content);
+  return text === PEER_MESSAGE_WAKE_TEXT || text === SCHEDULED_WAKE_TEXT;
+}
+
 /**
  * Keep model-facing sub-agent wakes, and notices a task line already covers, out of the
  * visible row geometry.
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
+ * :param hideAgentChatNoise: Also drop the peer and scheduled wake markers and standalone sub-agent
+ *     returns, in an agent's chat only.
+ * :param hideBackgroundWakes: Drop the row of a finished background task's wake, in every
+ *     chat. Pass ``false`` to keep the wake block, which the stopped-response lookup needs.
  */
-export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages = false): Bubble[] {
+export function visibleTranscriptBubbles(
+  bubbles: Bubble[],
+  hideSessionMessages = false,
+  hideAgentChatNoise = false,
+  hideBackgroundWakes = true,
+): Bubble[] {
   let visible: Bubble[] | null = null;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
     if (
+      isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
-      (hideSessionMessages && isSessionMessageBubble(bubble))
+      isFoldedNoticeBubble(bubble) ||
+      (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      (hideBackgroundWakes && isFinishedBackgroundWakeBubble(bubble)) ||
+      (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
     } else {
@@ -241,6 +301,28 @@ export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages 
     }
   }
   return visible ?? bubbles;
+}
+
+/**
+ * Response ids of the assistant bubbles an interrupt marker directly follows.
+ *
+ * :param bubbles: The transcript's bubbles, including the wake blocks that split responses, so a
+ *     stop that lands after a wake is read against that wake and not the answer before it.
+ * :returns: The response ids that were stopped.
+ */
+export function stoppedResponseIds(bubbles: readonly Bubble[]): string[] {
+  const ids: string[] = [];
+  bubbles.forEach((bubble, index) => {
+    const before = bubbles[index - 1];
+    if (
+      before?.kind === "assistant" &&
+      bubble.kind === "user" &&
+      isInterruptMarkerContent(bubble.content)
+    ) {
+      ids.push(before.responseId);
+    }
+  });
+  return ids;
 }
 
 export function isNativeFindShortcut(
@@ -280,6 +362,7 @@ function TranscriptImpl({
   sandboxLaunching,
   spacerMeasureRef,
   readOnly = false,
+  filedTasks = NO_FILED_TASKS,
 }: TranscriptProps) {
   const blocks = useChatStore((s) => s.blocks);
   const loadedItemIds = useChatStore((s) => s.loadedItemIds);
@@ -292,7 +375,10 @@ function TranscriptImpl({
   const activeResponse = useChatStore((s) => s.activeResponse);
   const interruptedResponseIds = useChatStore((s) => s.interruptedResponseIds);
   const sessionStatus = useChatStore((s) => s.sessionStatus);
-  const sandboxFailed = useChatStore((s) => s.sandboxStatus?.stage === "failed");
+  // A failed launch or a message waiting for its host has its own line instead of Working.
+  const sandboxFailed = useChatStore(
+    (s) => s.sandboxStatus?.stage === "failed" || s.sandboxStatus?.stage === "reconnecting",
+  );
   const subagentRoutingOverride = useChatStore((s) => s.subagentRoutingOverride);
   const mcpStartupActive = useChatStore((s) => s.mcpStartup !== null);
   const conversationId = useChatStore((s) => s.conversationId);
@@ -333,17 +419,21 @@ function TranscriptImpl({
   // were sent.
   const bubbleCacheRef = useRef<BubbleCache>(createBubbleCache());
   const bubbles = useMemo<Bubble[]>(() => {
-    const committed = stripGatedSubagentRoutingChips(
-      reorderCommittedRequestElicitations(
-        buildBubbles(
-          blocks,
-          activeResponse,
-          bubbleCacheRef.current,
-          interruptedResponseIds,
-          computeIsWorking(sessionStatus),
+    const committed = withFiledTaskBubbles(
+      stripGatedSubagentRoutingChips(
+        reorderCommittedRequestElicitations(
+          buildBubbles(
+            blocks,
+            activeResponse,
+            bubbleCacheRef.current,
+            interruptedResponseIds,
+            computeIsWorking(sessionStatus),
+          ),
         ),
+        subagentRoutingOverride,
       ),
-      subagentRoutingOverride,
+      filedTasks,
+      hasMoreHistory,
     );
     const author = getCurrentAuthorId();
     return [
@@ -357,7 +447,7 @@ function TranscriptImpl({
       ),
       // Sends a rate limit refused wait to go again where they were sent, after the rest.
       ...buildRateLimitedBubbles(
-        queuedMessages.filter((m) => m.conversationId === conversationId),
+        queuedMessages.filter((m) => m.conversationId === conversationId && m.hidden !== true),
         author,
         { retry: steerMessage, remove: dequeueMessage },
       ),
@@ -367,6 +457,8 @@ function TranscriptImpl({
     loadedItemIds,
     activeResponse,
     interruptedResponseIds,
+    filedTasks,
+    hasMoreHistory,
     pendingUserMessages,
     noteBubble,
     failedUploads,
@@ -384,13 +476,21 @@ function TranscriptImpl({
   const showsUncommitted = useMemo(() => showsUncommittedBelowReply(bubbles), [bubbles]);
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
-  const streamBubbles = useMemo(
+  const agentChat = useIsOmniAgentThread(conversationId);
+  // Keeps the wake block: the stopped-response lookup reads it as the turn boundary it is.
+  const stopSourceBubbles = useMemo(
     () =>
       visibleTranscriptBubbles(
         pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
         hideSessionMessages,
+        agentChat,
+        false,
       ),
-    [bubbles, pendingElicitations.length, hideSessionMessages],
+    [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
+  );
+  const streamBubbles = useMemo(
+    () => stopSourceBubbles.filter((bubble) => !isFinishedBackgroundWakeBubble(bubble)),
+    [stopSourceBubbles],
   );
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
@@ -412,6 +512,7 @@ function TranscriptImpl({
       conversationId,
       bubbles,
       streamBubbles,
+      stopSourceBubbles,
       pendingElicitations,
       blockCount: blocks.length,
       committedUserIds,
@@ -427,6 +528,7 @@ function TranscriptImpl({
       conversationId,
       bubbles,
       streamBubbles,
+      stopSourceBubbles,
       pendingElicitations,
       blocks,
       committedUserIds,
@@ -500,6 +602,16 @@ function TranscriptImpl({
     () => liveCandidateAssistantIndex(display.streamBubbles),
     [display.streamBubbles],
   );
+  const lastStreamBubble = display.streamBubbles.at(-1);
+  const lastStreamBubbleUserTurn =
+    lastStreamBubble && isUserTurnBubble(lastStreamBubble, hideSessionMessages)
+      ? lastStreamBubble
+      : null;
+  const hasPendingInput =
+    pendingUserMessages.length > 0 ||
+    failedUploads.length > 0 ||
+    failedInputs.length > 0 ||
+    queuedMessages.some((message) => message.conversationId === conversationId);
 
   // Message steps: the registry's chords with quick_pick_palette, which leave Ctrl+Alt+Shift+↑/↓
   // to session steps off macOS; otherwise any Cmd+Alt+↑/↓ (Ctrl+Alt on Windows and Linux).
@@ -521,20 +633,65 @@ function TranscriptImpl({
 
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
+  // Joined, so streaming deltas don't hand every bubble a new set and re-render it.
+  const stoppedResponseKey = useMemo(
+    () => stoppedResponseIds(display.stopSourceBubbles).join("\n"),
+    [display.stopSourceBubbles],
+  );
+  const stoppedResponses = useMemo(
+    () => new Set(stoppedResponseKey ? stoppedResponseKey.split("\n") : []),
+    [stoppedResponseKey],
+  );
+  const stoppedTurnContinue = useMemo<StoppedTurnContinue | null>(() => {
+    const id = display.conversationId;
+    if (
+      id === null ||
+      readOnly ||
+      sandboxFailed ||
+      sessionStatus !== "idle" ||
+      showWorkingIndicator ||
+      hasPendingInput ||
+      display.pendingElicitations.length > 0 ||
+      lastStreamBubble?.kind !== "user" ||
+      !isInterruptMarkerContent(lastStreamBubble.content)
+    ) {
+      return null;
+    }
+    return { itemId: lastStreamBubble.itemId, onContinue: () => continueFailedTurn(id) };
+  }, [
+    display.conversationId,
+    display.pendingElicitations.length,
+    hasPendingInput,
+    lastStreamBubble,
+    readOnly,
+    sandboxFailed,
+    sessionStatus,
+    showWorkingIndicator,
+  ]);
   const hasPinnedBanner = display.hasTasks;
+  // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
+  const extensionBanners = useTranscriptBanners({ conversationId });
+  // A chat about one task opens on that task, not on the generic landing.
+  const taskChat = useTaskChatTask(conversationId);
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
-      <ConversationEmptyState>
-        <div className="space-y-1.5">
-          <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
-          <p className="text-muted-foreground text-ui">
-            {agentsError
-              ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
-              : "Send a message to get started."}
-          </p>
-        </div>
-      </ConversationEmptyState>
+      taskChat ? (
+        <ConversationEmptyState>
+          <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+        </ConversationEmptyState>
+      ) : (
+        <ConversationEmptyState>
+          <div className="space-y-1.5">
+            <h3 className="text-2xl font-medium tracking-[-0.02em]">What should we work on?</h3>
+            <p className="text-muted-foreground text-ui">
+              {agentsError
+                ? `Failed to load agents: ${agentsError instanceof Error ? agentsError.message : String(agentsError)}`
+                : "Send a message to get started."}
+            </p>
+          </div>
+        </ConversationEmptyState>
+      )
     ) : null;
   return (
     <TaskMarkersProvider value={taskMarkers}>
@@ -592,30 +749,38 @@ function TranscriptImpl({
             ) : (
               emptyState
             )}
+            {/* Once notices post, the task's card stays as the chat's head above them. */}
+            {taskChat && !empty && !hasMoreHistory && !loadingConversation ? (
+              <TaskChatLanding projectId={taskChat.projectId} ticketId={taskChat.ticketId} />
+            ) : null}
             {empty ? (
               sandboxLaunching || sandboxFailed ? (
                 <RunnerStartingIndicator variant="hero" />
               ) : null
             ) : (
-              <>
+              <DisplayedTranscriptContext.Provider value={display.conversationId ?? null}>
                 {/* Older pages prepend here while their request is in flight. */}
                 {display.loadingMoreHistory && <HistoryLoadingIndicator />}
                 <FactoryTicketLinksProvider sessionId={display.conversationId}>
                   <FactoryCardPinsProvider pins={factoryPins}>
-                    <VirtualBubbleList
-                      bubbles={display.streamBubbles}
-                      scrollEl={scroller?.el ?? null}
-                      lastAssistantIndex={lastAssistantIndex}
-                      showsWorking={display.showsWorking}
-                      sessionIdle={sessionStatus === "idle"}
-                      conversationId={display.conversationId}
-                      hasTasks={display.hasTasks}
-                      loadingMoreHistory={display.loadingMoreHistory}
-                      disableVirtualization={disableVirtualization}
-                      recoveryDisabled={readOnly}
-                      messageId={messageId}
-                      onGeometryChange={onGeometryChange}
-                    />
+                    <StoppedTurnContinueProvider value={stoppedTurnContinue}>
+                      <StoppedResponsesProvider value={stoppedResponses}>
+                        <VirtualBubbleList
+                          bubbles={display.streamBubbles}
+                          scrollEl={scroller?.el ?? null}
+                          lastAssistantIndex={lastAssistantIndex}
+                          showsWorking={display.showsWorking}
+                          sessionIdle={sessionStatus === "idle"}
+                          conversationId={display.conversationId}
+                          hasTasks={display.hasTasks}
+                          loadingMoreHistory={display.loadingMoreHistory}
+                          disableVirtualization={disableVirtualization}
+                          recoveryDisabled={readOnly}
+                          messageId={messageId}
+                          onGeometryChange={onGeometryChange}
+                        />
+                      </StoppedResponsesProvider>
+                    </StoppedTurnContinueProvider>
                     {/* The newest reply's waiting mandate proposal and team, pinned at its end. */}
                     <PinnedFactoryCards pins={factoryPins} />
                   </FactoryCardPinsProvider>
@@ -641,15 +806,27 @@ function TranscriptImpl({
                 ))}
                 {/* Working… shimmer, lit for the whole busy turn. */}
                 <WorkingIndicatorRow
-                  key={display.conversationId ?? "landing"}
+                  key={`working:${display.conversationId ?? "landing"}`}
                   show={showWorkingIndicator}
+                  handoff={replyHandoff(display.streamBubbles)}
+                />
+                <UnansweredTurnNotice
+                  key={`unanswered:${display.conversationId ?? "landing"}`}
+                  conversationId={display.conversationId}
+                  readOnly={readOnly}
+                  sessionStatus={sessionStatus}
+                  lastBubble={lastStreamBubbleUserTurn}
+                  showsWorking={showWorkingIndicator}
+                  hasPendingElicitation={display.pendingElicitations.length > 0}
+                  hasPendingInput={hasPendingInput}
+                  loading={loadingConversation}
                 />
                 {/* Managed-sandbox launch status; only when Working is absent. */}
                 {!showWorkingIndicator && <RunnerStartingIndicator variant="row" />}
                 {/* MCP-server startup band (codex-native); clears once the
                 round settles (failures stay in host logs, not the chat). */}
                 <McpStartupIndicator />
-              </>
+              </DisplayedTranscriptContext.Provider>
             )}
             {/* Frames the initially loaded turn at the top of the viewport. */}
             <LatestTurnSpacer
@@ -688,6 +865,7 @@ function TranscriptImpl({
         <FloatingBannerStack>
           <StreamBudgetBanner />
           <SandboxActionBanner />
+          {extensionBanners.floating}
         </FloatingBannerStack>
         {/* Left-edge minimap: one tick per turn. Desktop-only. */}
         {!isMobileViewport && (
@@ -911,7 +1089,7 @@ function rememberTranscriptView(convId: string, snap: TranscriptViewSnapshot): v
 /** Physical "is this scroll element at (or within a hair of) its bottom". */
 const BOTTOM_EPSILON_PX = 8;
 /** Space between virtualized rows, shared by the virtualizer's offsets and the list's layout. */
-const ROW_GAP_PX = 16;
+const ROW_GAP_PX = 24;
 const RESTORE_CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 function bubbleIndexForItem(bubbles: readonly Bubble[], itemId: string): number {
   const index = bubbles.findIndex(
@@ -1213,8 +1391,9 @@ export function VirtualBubbleList({
   // fade on every page) and react-virtual keeps the measured height.
   // Undelivered copies can stay at the top across history prepends, so they
   // cannot identify the first historical row.
+  // A filed-task line is not history, so a line landing above the first row is not a prepend.
   const firstHistoricalIndex = bubbles.findIndex(
-    (bubble) => bubble.kind !== "user" || !bubble.undelivered,
+    (bubble) => bubble.kind !== "filed_task" && (bubble.kind !== "user" || !bubble.undelivered),
   );
   const firstBubbleKey =
     firstHistoricalIndex < 0 ? undefined : bubbleKey(bubbles[firstHistoricalIndex]!);
@@ -1492,6 +1671,9 @@ export function VirtualBubbleList({
         void c.scrollToBottom("instant");
       };
       pinBottom();
+      // A measurement render before the scroll event can otherwise unmount the latest reply.
+      if (virtualizerRef.current.scrollElement === scrollEl && !prependCommitRef.current)
+        virtualizerRef.current.scrollOffset = scrollEl.scrollTop;
       // Runs after sibling layout effects (notably LatestTurnSpacer) but before
       // the browser's next paint.
       queueMicrotask(() => {

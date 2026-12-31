@@ -42,7 +42,9 @@ from omnigent.inner.terminal import terminal_pane_environment
 if TYPE_CHECKING:
     from omnigent.inner.terminal import TerminalInstance
 
-_VALIDATION_TIMEOUT = 15.0
+# A loaded host can take well over 15 s to run the CLI's startup check, and a timeout
+# is retried later rather than reported as a missing harness.
+_VALIDATION_TIMEOUT = 45.0
 _MAX_OUTPUT_BYTES = 512 * 1024
 # Keep a group leader while descendants hold output pipes, without buffering
 # output outside the bounded readers. Only the supervisor owns the status pipe.
@@ -78,6 +80,7 @@ class CallerSettingsErrorReason(Enum):
     INVALID_HOOKS = "invalid_hooks"
     INVALID_RETENTION = "invalid_retention"
     BRIDGE_HOOKS_DISABLED = "bridge_hooks_disabled"
+    VALIDATION_TIMED_OUT = "validation_timed_out"
 
 
 _CALLER_SETTINGS_MESSAGES = {
@@ -92,8 +95,8 @@ _CALLER_SETTINGS_MESSAGES = {
         "update them or check their startup and sandbox configuration, then retry."
     ),
     CallerSettingsErrorReason.SANDBOX_REQUIRED: (
-        "Caller settings validation requires an active sandbox for this wrapper. "
-        "Use the plain Claude CLI or a supported env wrapper, or configure a sandbox."
+        "Cannot validate caller settings through this opaque wrapper. "
+        "Use a command that resolves to claude, or use the default launch."
     ),
     CallerSettingsErrorReason.INVALID_HOOKS: (
         "Caller hooks must be an object whose event values are lists. Check --settings, "
@@ -109,6 +112,10 @@ _CALLER_SETTINGS_MESSAGES = {
         "Omnigent bridge hooks. Keep these hooks enabled in --settings, then retry; "
         "the launch arguments and bridge settings were left unchanged."
     ),
+    CallerSettingsErrorReason.VALIDATION_TIMED_OUT: (
+        "The host was too busy to check Claude's settings in time. Try again once the "
+        "host is less loaded; the launch arguments and bridge settings were left unchanged."
+    ),
 }
 
 
@@ -119,7 +126,13 @@ class CallerSettingsError(OmnigentError):
         if not isinstance(reason, CallerSettingsErrorReason):
             raise TypeError("reason must be a CallerSettingsErrorReason")
         self.reason = reason
-        super().__init__(self.client_message, code=ErrorCode.HARNESS_NOT_CONFIGURED)
+        # A timeout is a busy host, not a missing harness, so a later attempt may succeed.
+        code = (
+            ErrorCode.HARNESS_CHECK_TIMED_OUT
+            if reason is CallerSettingsErrorReason.VALIDATION_TIMED_OUT
+            else ErrorCode.HARNESS_NOT_CONFIGURED
+        )
+        super().__init__(self.client_message, code=code)
 
     @property
     def client_message(self) -> str:
@@ -318,6 +331,7 @@ async def validate_caller_settings(
         not _is_selected_claude_command(command, selected_command) or prefix
     ):
         raise CallerSettingsError(CallerSettingsErrorReason.SANDBOX_REQUIRED)
+    budget: asyncio.Timeout | None = None
     try:
         if wrapper is not None:
             if sandbox is not None and sandbox.active and sandbox.copy_on_write_namespace:
@@ -326,7 +340,7 @@ async def validate_caller_settings(
                 command = _validation_executable("env", {}, Path("/"))
             else:
                 command = _validation_executable(command, selected_env, cwd)
-        async with asyncio.timeout(_VALIDATION_TIMEOUT):
+        async with asyncio.timeout(_VALIDATION_TIMEOUT) as budget:
             with tempfile.TemporaryDirectory(
                 prefix="claude-settings-check-", dir=instance.private_dir.parent
             ) as temporary:
@@ -526,5 +540,10 @@ async def validate_caller_settings(
         raise
     except _InvalidSettings:
         raise CallerSettingsError(CallerSettingsErrorReason.INVALID_SETTINGS) from None
+    except TimeoutError:
+        # A timeout on the validation budget means a busy host; anything else is unavailable.
+        if budget is not None and budget.expired():
+            raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_TIMED_OUT) from None
+        raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_UNAVAILABLE) from None
     except Exception:  # noqa: BLE001 - vendor errors must not expose caller settings
         raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_UNAVAILABLE) from None

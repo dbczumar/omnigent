@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -13,14 +14,14 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 import { useDraggable } from "@dnd-kit/core";
 import { BotIcon, HandIcon, MessageSquareIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { UrgentMark } from "@/components/TicketPriority";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Link, useSearchParams } from "@/lib/routing";
-import { isUrgent } from "@/lib/ticketPriority";
 import { cn } from "@/lib/utils";
 import type { FactoryWorkRules, Ticket, TicketEscalation, TicketLabel } from "@/lib/factoryApi";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
@@ -37,6 +38,7 @@ import { askAttentionText, askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { CARD_TOOLTIP_GUARDS, TicketLabelChips } from "./FactoryTicketLabelControls";
 import { FactoryTicketNumberLabel } from "./FactoryTicketNumber";
+import { recordedTicketWait } from "./FactoryTicketWaitCard";
 import {
   ASSIGNEE_LABEL,
   AGENT_BOOKKEEPING_LABELS,
@@ -49,6 +51,11 @@ import {
   personName,
   ticketAssignee,
 } from "./factoryTicketLabels";
+import {
+  isTicketPriority,
+  TicketPriorityIcon,
+  TICKET_PRIORITY_NAMES,
+} from "./FactoryTicketPriority";
 import { fitTicketLabels, TICKET_LABEL_MAX_WIDTH_RATIO } from "./factoryTicketLabelFit";
 import { projectTicketPanelSearch } from "./projectHomeNavigation";
 
@@ -84,7 +91,25 @@ interface TicketCardRelations {
   setFocused: RelationSetter;
 }
 
-const TicketCardRelationsContext = createContext<TicketCardRelations | null>(null);
+function createTicketCardRelations() {
+  return createStore<TicketCardRelations>((set) => ({
+    hovered: null,
+    focused: null,
+    setHovered: (update) =>
+      set((state) => {
+        const hovered = typeof update === "function" ? update(state.hovered) : update;
+        return hovered === state.hovered ? state : { hovered };
+      }),
+    setFocused: (update) =>
+      set((state) => {
+        const focused = typeof update === "function" ? update(state.focused) : update;
+        return focused === state.focused ? state : { focused };
+      }),
+  }));
+}
+
+type TicketCardRelationsStore = ReturnType<typeof createTicketCardRelations>;
+const TicketCardRelationsContext = createContext<TicketCardRelationsStore | null>(null);
 
 function relationOf(ticket: Ticket): TicketRelation {
   return { id: ticket.id, relatedIds: new Set(ticket.related_ids ?? []) };
@@ -101,12 +126,7 @@ function refreshing(ticket: Ticket) {
 
 /** Shares hover and focus relations between cards in different stage lanes. */
 export function TicketCardRelationsProvider({ children }: { children: ReactNode }) {
-  const [hovered, setHovered] = useState<TicketRelation | null>(null);
-  const [focused, setFocused] = useState<TicketRelation | null>(null);
-  const relations = useMemo(
-    () => ({ hovered, setHovered, focused, setFocused }),
-    [hovered, focused],
-  );
+  const [relations] = useState(createTicketCardRelations);
   return (
     <TicketCardRelationsContext.Provider value={relations}>
       {children}
@@ -115,7 +135,7 @@ export function TicketCardRelationsProvider({ children }: { children: ReactNode 
 }
 
 /** A lane or grouped cell's cards, with presentation shared by every board view. */
-export function TicketCards({
+export const TicketCards = memo(function TicketCards({
   tickets,
   unread,
   cancelled = false,
@@ -129,15 +149,8 @@ export function TicketCards({
   kinds,
 }: TicketCardsProps) {
   const sharedRelations = useContext(TicketCardRelationsContext);
-  const [localHovered, setLocalHovered] = useState<TicketRelation | null>(null);
-  const [localFocused, setLocalFocused] = useState<TicketRelation | null>(null);
-  const relations = sharedRelations ?? {
-    hovered: localHovered,
-    setHovered: setLocalHovered,
-    focused: localFocused,
-    setFocused: setLocalFocused,
-  };
-  const activeRelation = relations.hovered ?? relations.focused;
+  const [localRelations] = useState(createTicketCardRelations);
+  const relations = sharedRelations ?? localRelations;
   if (tickets.length === 0) {
     return (
       <div className="flex flex-col items-start gap-1">
@@ -156,30 +169,56 @@ export function TicketCards({
           desktopPresentation,
           kinds,
           selected: ticket.id === selectedTicketId,
-          related:
-            activeRelation !== null &&
-            activeRelation.id !== ticket.id &&
-            (activeRelation.relatedIds.has(ticket.id) ||
-              ticket.related_ids?.includes(activeRelation.id) === true),
-          onHover: relations.setHovered,
-          onFocus: relations.setFocused,
         };
         return (
           <li key={ticket.id}>
-            {draggable ? (
-              <DraggableTicketCard {...card} held={dragHeld} suppressClick={suppressClick} />
-            ) : (
-              <TicketCard {...card} />
-            )}
+            <RelatedTicketCard
+              {...card}
+              relations={relations}
+              draggable={draggable}
+              held={dragHeld}
+              suppressClick={suppressClick}
+            />
           </li>
         );
       })}
     </ul>
   );
-}
+});
+
+// A relation change only wakes the cards whose highlight changes, across all stage lanes.
+const RelatedTicketCard = memo(function RelatedTicketCard({
+  relations,
+  draggable,
+  held,
+  suppressClick,
+  ...card
+}: TicketCardProps & {
+  relations: TicketCardRelationsStore;
+  draggable: boolean;
+  held: boolean;
+  suppressClick?: () => boolean;
+}) {
+  const related = useStore(relations, ({ hovered, focused }) => {
+    const active = hovered ?? focused;
+    return (
+      active !== null &&
+      active.id !== card.ticket.id &&
+      (active.relatedIds.has(card.ticket.id) ||
+        card.ticket.related_ids?.includes(active.id) === true)
+    );
+  });
+  const { setHovered, setFocused } = relations.getState();
+  const props = { ...card, related, onHover: setHovered, onFocus: setFocused };
+  return draggable ? (
+    <DraggableTicketCard {...props} held={held} suppressClick={suppressClick} />
+  ) : (
+    <TicketCard {...props} />
+  );
+});
 
 /** A card an Editor drags to another lane; it keeps its link, and a drop doesn't open it. */
-function DraggableTicketCard({
+const DraggableTicketCard = memo(function DraggableTicketCard({
   suppressClick,
   held = false,
   ...card
@@ -193,22 +232,26 @@ function DraggableTicketCard({
     data: { ticket: card.ticket },
     disabled: held,
   });
+  const linkProps = useMemo(
+    () => ({
+      ...listeners,
+      draggable: false,
+      onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+        if (suppressClick?.()) event.preventDefault();
+      },
+    }),
+    [listeners, suppressClick],
+  );
   return (
     <TicketCard
       {...card}
       linkRef={setNodeRef}
       // Listeners only: the card keeps its link semantics rather than dnd-kit's button role.
-      linkProps={{
-        ...listeners,
-        draggable: false,
-        onClick: (event) => {
-          if (suppressClick?.()) event.preventDefault();
-        },
-      }}
+      linkProps={linkProps}
       dragging={isDragging}
     />
   );
-}
+});
 
 export interface TicketCardProps {
   ticket: Ticket;
@@ -231,7 +274,7 @@ export interface TicketCardProps {
 }
 
 /** A compact board card using only data already included in the ticket list response. */
-export function TicketCard({
+export const TicketCard = memo(function TicketCard({
   ticket,
   unread,
   cancelled,
@@ -256,10 +299,10 @@ export function TicketCard({
   const needsYou = statusContext.enabled && askNeedsViewer(ticket.ask, statusContext.viewerId);
   const chipAsk = statusContext.enabled ? ticket.ask : undefined;
   const handOff = handOffWait(ticket, statusContext.enabled);
+  const recordedWait = recordedCardWait(ticket, statusContext.enabled, handOff);
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   // On an agent's board people show only as the person a ticket escalates to.
   const showOwner = Boolean(ticket.owner_id) && !ticket.escalation;
-  const urgent = isUrgent(ticket.priority);
   const commentLabel = `${ticket.comment_count} ${ticket.comment_count === 1 ? "comment" : "comments"}`;
   useEffect(() => {
     onHover?.(refreshing(ticket));
@@ -302,21 +345,22 @@ export function TicketCard({
         ticket={ticket}
         activityMark={!needsYou}
         handOff={handOff}
+        recordedWait={recordedWait}
         linkRef={linkRef}
         to={projectTicketPanelSearch(ticket.id, searchParams)}
         aria-label={ticket.title}
         descriptionId={descriptionId}
         descriptionParts={[
           ticket.number != null && "number",
-          urgent && "urgent",
           showOwner && "owner",
           ticket.escalation && "agent",
           ticket.escalation?.person && "escalation",
+          isTicketPriority(ticket.priority) && ticket.priority !== 0 && "priority",
           cancelled && "cancelled",
           chipAsk && "ask",
           ticket.labels.some((label) => label.key === "kind") && "kind",
           !chipAsk && ticket.labels.some((label) => label.key === NEEDS_HUMAN_LABEL) && "needs",
-          ticket.labels.some((label) => cardChipLabel(ticket, label, handOff)) && "labels",
+          ticket.labels.some((label) => cardChipLabel(ticket, label)) && "labels",
           "updated",
           targetDate && "target",
           (ticket.comment_count > 0 || unread) && "comments",
@@ -332,9 +376,10 @@ export function TicketCard({
         <span id={metadataId("number")} className="contents">
           <FactoryTicketNumberLabel number={ticket.number} />
         </span>
-        {urgent && (
-          <span id={metadataId("urgent")} className="contents">
-            <UrgentMark priority={ticket.priority} />
+        {isTicketPriority(ticket.priority) && ticket.priority !== 0 && (
+          <span id={metadataId("priority")} className="inline-flex">
+            <span className="sr-only">Priority: {TICKET_PRIORITY_NAMES[ticket.priority]}</span>
+            <TicketPriorityIcon priority={ticket.priority} />
           </span>
         )}
         <span id={metadataId("activity")} className="ml-auto inline-flex">
@@ -352,7 +397,7 @@ export function TicketCard({
           {ticket.title}
         </span>
         <span id={metadataId("cancelled")} className="sr-only">
-          {cancelled && "Cancelled"}
+          {cancelled && "Canceled"}
         </span>
       </span>
       <span id={metadataId("ask")} className="contents">
@@ -367,13 +412,13 @@ export function TicketCard({
           // The attention badge already names the question's audience on every pointer type.
           waitChip={chipAsk ? "shown" : undefined}
           handedTo={handOff}
+          recordedWait={recordedWait}
         />
       </span>
       <TicketCardChips
         ticket={ticket}
         kinds={kinds}
         askShown={Boolean(chipAsk)}
-        handOff={handOff}
         descriptionId={descriptionId}
         chipLinkProps={overlayLinkProps}
       />
@@ -462,13 +507,14 @@ export function TicketCard({
       </span>
     </div>
   );
-}
+});
 
 /** Only the link subscribes to the clock that ages its native hover summary. */
 function TicketCardLink({
   ticket,
   activityMark,
   handOff,
+  recordedWait,
   linkRef,
   descriptionId,
   descriptionParts,
@@ -477,6 +523,7 @@ function TicketCardLink({
   ticket: Ticket;
   activityMark: boolean;
   handOff: string | undefined;
+  recordedWait: string | undefined;
   linkRef: TicketCardProps["linkRef"];
   descriptionId: string;
   descriptionParts: string[];
@@ -487,6 +534,7 @@ function TicketCardLink({
     activityMark,
     ticket.ask,
     handOff,
+    recordedWait,
   );
   return (
     <Link
@@ -505,14 +553,12 @@ function TicketCardChips({
   ticket,
   kinds,
   askShown,
-  handOff,
   descriptionId,
   chipLinkProps,
 }: {
   ticket: Ticket;
   kinds: FactoryWorkRules["kinds"] | undefined;
   askShown: boolean;
-  handOff: string | undefined;
   descriptionId: string;
   chipLinkProps: TicketCardChipLinkProps | undefined;
 }) {
@@ -520,11 +566,9 @@ function TicketCardChips({
     const kind = ticket.labels.find((label) => label.key === "kind");
     return [
       ...(kind ? [kind] : []),
-      ...ticket.labels.filter(
-        (label) => label.key !== "kind" && cardChipLabel(ticket, label, handOff),
-      ),
+      ...ticket.labels.filter((label) => label.key !== "kind" && cardChipLabel(ticket, label)),
     ].map((label) => labelWithKindName(label, kinds));
-  }, [ticket, kinds, handOff]);
+  }, [ticket, kinds]);
   const kind = labels[0]?.key === "kind" ? labels[0] : undefined;
   const labelCount = labels.length - (kind ? 1 : 0);
   const needsHuman = ticket.labels.find((label) => label.key === NEEDS_HUMAN_LABEL);
@@ -779,12 +823,12 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
  * board the agent and the person it escalates to show as icons, so their labels don't
  * repeat as chips. Neither does an agent's own bookkeeping.
  */
-function cardChipLabel(ticket: Ticket, label: TicketLabel, handOff?: string): boolean {
+function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
   if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
   if (label.key === TARGET_DATE_LABEL && label.value?.trim()) return false;
   if (AGENT_BOOKKEEPING_LABELS.has(label.key)) return false;
-  // A handed-off task's wait is the status line's "Waiting on <agent>".
-  if (label.key === WAITING_LABEL && handOff) return false;
+  // A recorded wait reads on the status line and in the ticket panel, never as a raw chip.
+  if (label.key === WAITING_LABEL) return false;
   return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
 }
 
@@ -798,6 +842,27 @@ function handOffWait(ticket: Ticket, statusShown: boolean): string | undefined {
   const wait = ticket.labels.find((label) => label.key === WAITING_LABEL)?.value?.trim();
   if (!agent || !wait) return undefined;
   return wait === `on ${agent}` || wait.startsWith(`on ${agent},`) ? agent : undefined;
+}
+
+/**
+ * The wait a ticket's `waiting` label records, for a status line that otherwise says only
+ * "Waiting": statuses show, no one is asked anything, and it isn't a hand-off's wait.
+ */
+function recordedCardWait(ticket: Ticket, statusShown: boolean, handOff: string | undefined) {
+  const wait = ticket.card_status?.wait;
+  if (!statusShown || handOff || ticket.ask || !wait || !waitSaysOnlyWaiting(wait))
+    return undefined;
+  return recordedTicketWait(ticket.labels)?.trim() || undefined;
+}
+
+/** Whether the status line has nothing to say about *wait* beyond "Waiting". */
+function waitSaysOnlyWaiting(wait: NonNullable<NonNullable<Ticket["card_status"]>["wait"]>) {
+  if (wait.kind === "unknown") return true;
+  if (wait.kind === "until") return wait.until === null || !Number.isFinite(wait.until);
+  if (wait.kind === "sign_off") {
+    return !["product-ok", "risk-ok", "owner-ok"].includes(wait.reason ?? "");
+  }
+  return false;
 }
 
 /** What the card says about who a ticket escalates to. */
@@ -821,8 +886,11 @@ function TicketAgentAndEscalation({
   agentId: string;
   escalationId: string;
 }) {
-  const assignee = ticketAssignee(ticket.labels);
-  const agentLabel = assignee ? `Agent: ${assignee.value}` : "Agent";
+  // A handed-off task names the agent doing it, not the board's default assignee.
+  const doing =
+    ticket.labels.find((label) => label.key === HANDED_TO_LABEL)?.value?.trim() ||
+    ticketAssignee(ticket.labels)?.value;
+  const agentLabel = doing ? `Agent: ${doing}` : "Agent";
   const text = escalationText(escalation);
   return (
     <span className="flex shrink-0 items-center gap-1" data-slot="ticket-card-agent">

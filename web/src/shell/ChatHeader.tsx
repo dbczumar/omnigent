@@ -1,3 +1,5 @@
+import { Link } from "@/lib/routing";
+import { useFactorySessionProjectSharePath } from "@/projectHome/useFactorySessionRole";
 import { createPortal } from "react-dom";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { isIndentedSibling } from "@/lib/sessionFamilies";
@@ -79,6 +81,7 @@ import { TerminalSplitControls } from "./TerminalSplitControls";
 import { ViewModeMenuItems, ViewModeToggle } from "./ViewModeToggle";
 import { useChatPaneViewToggleHost } from "./chatPaneToolbarHost";
 import { SidebarOpenButton } from "./SidebarOpenButton";
+import { HeaderLandingMenu } from "./HeaderHarnessMenu";
 import {
   MobileHeaderButton,
   MobileHeaderButtonGroup,
@@ -87,7 +90,9 @@ import {
 import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
-  MobileHeaderTitleSlot,
+  HeaderTitleSlot,
+  useHeaderLandingAgent,
+  useHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
@@ -465,16 +470,28 @@ export function ChatHeader({
   const hasPageTitle = !conversationId && pageTitle !== undefined;
   // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
   const agentChat = agentThreadId !== null && !isChildSession;
+  const offeredHarnessEntry = useHeaderHarnessEntry(conversationId ?? null);
+  // A phone's agent chat keeps its bar for the agent's name: the harness menu opens from ⋯.
+  const harnessEntry = isMobile && agentChat ? offeredHarnessEntry : null;
+  // So does an agent's empty chat, from a ⋯ of its own.
+  const landingHarnessEntry = isMobile && !conversationId ? offeredHarnessEntry : null;
+  const harnessInMenu = (isMobile && agentChat) || landingHarnessEntry !== null;
   const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
+  // An agent's empty chat has no thread yet, so its page offers the agent; phones keep
+  // their own bar.
+  const offeredLanding = useHeaderLandingAgent();
+  const landing = !conversationId && !isMobile ? offeredLanding : null;
+  const chatAgent = agentChat ? threadAgent : landing?.agent;
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
-    agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
-      ? threadAgent
-      : null;
+    chatAgent && chatAgent.builtin !== "omni" && canEditOmniAgent(chatAgent) ? chatAgent : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name. A phone's
+  // menu leaves renaming to the agent's settings.
+  const renamableAgent = agentChat && !isMobile ? shareableAgent : null;
   const [sharingAgent, setSharingAgent] = useState(false);
-  const canShare = agentChat ? shareableAgent !== null : canShareSession;
-  const share = agentChat ? () => setSharingAgent(true) : onShare;
-  const shareDisabled = !agentChat && sessionShareDisabled;
+  const canShare = agentChat || landing ? shareableAgent !== null : canShareSession;
+  const share = agentChat || landing ? () => setSharingAgent(true) : onShare;
+  const shareDisabled = !agentChat && !landing && sessionShareDisabled;
   const shareLabel = shareableAgent ? `Share ${shareableAgent.name}` : "Share session";
   // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
   const sessionTabs = !agentChat;
@@ -499,7 +516,7 @@ export function ChatHeader({
     !mobileMenu.sideChatsPanelOpen &&
     (sessionTabs
       ? hasRailContent || mobileMenu.debugMode
-      : (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
+      : mobileMenu.showTasks || (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
         {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
@@ -577,6 +594,7 @@ export function ChatHeader({
             {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
+        {/* Side chats are a session tool, so an agent chat's menu drops them. */}
         {sessionTabs && mobileMenu.showSideChats && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenSideChats}
@@ -626,7 +644,8 @@ export function ChatHeader({
         )}
       </>
     ) : null;
-  const showShare = !pending && canShare;
+  const projectSharePath = useFactorySessionProjectSharePath(actionConversation);
+  const showShare = !pending && canShare && !projectSharePath;
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -639,7 +658,7 @@ export function ChatHeader({
         workingDirectory={workingDirectory}
         currentProject={projectName}
         projectReadOnly={projectReadOnly}
-        canShare={canShare}
+        canShare={canShare && !projectSharePath}
         canFork={canFork}
         forkDisabledReason={forkDisabledReason}
         shareDisabled={shareDisabled}
@@ -653,6 +672,8 @@ export function ChatHeader({
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
         agentSettingsTo={isChildSession ? null : agentSettingsTo}
+        renameAgent={renamableAgent}
+        harnessEntry={harnessEntry}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -709,7 +730,7 @@ export function ChatHeader({
   // The agent stands in for the session title; a nested-agents switcher still follows it.
   const titleSlot = threadAgent ? (
     <>
-      <AgentChatTitle agent={threadAgent} />
+      <AgentChatTitle agent={threadAgent} renamable={!isMobile && renamableAgent !== null} />
       {familyMenu}
     </>
   ) : !pending && !isMobile && actionConversation && !isChildSession ? (
@@ -724,16 +745,18 @@ export function ChatHeader({
   return (
     <header
       data-page-header={conversationId ? undefined : ""}
+      data-agent-chat={agentChat ? "" : undefined}
       style={
         workspacePanelOffset === undefined
           ? undefined
           : ({ "--workspace-panel-offset": workspacePanelOffset } as CSSProperties)
       }
       className={cn(
-        // Desktop sessions fade scrolling content behind the header.
-        // Mobile keeps only the individual button surfaces, solid over the chat's text.
+        // Desktop sessions fade scrolling content behind the header. On a phone an agent's
+        // chat gets a solid bar (index.css), since its name sits between the buttons; other
+        // phone chats keep only the individual button surfaces, solid over the chat's text.
         "chat-header group/project-header absolute inset-x-0 top-0 z-30 flex h-[76px] md:h-12 items-center justify-between px-4 py-4 md:py-3 md:right-[var(--workspace-panel-offset,0px)]",
-        (conversationId || hasPageTitle) && !isMobile && "session-header-glass",
+        (conversationId || hasPageTitle) && (!isMobile || agentChat) && "session-header-glass",
         conversationId && PHONE_SOLID_SURFACE,
         // Other desktop page titles sit below the sidebar controls.
         hasPageTitle &&
@@ -821,7 +844,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
-        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
+        {!conversationId && !hasPageTitle && !settingsMode && <HeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup
@@ -880,7 +903,16 @@ export function ChatHeader({
           </Tooltip>
         )}
         {isMobile && !settingsMode && (
-          <MobileHeaderControlsSlot sessionId={conversationId ?? null} />
+          <MobileHeaderControlsSlot
+            sessionId={conversationId ?? null}
+            // The agent's bar's tighter gaps, so its name keeps the room.
+            className={cn(
+              (agentChat || landingHarnessEntry) && "max-md:gap-1",
+              // Still mounted, as the anchor the menu opens from, but takes no room.
+              harnessInMenu &&
+                "relative [&>[data-header-harness]]:invisible [&>[data-header-harness]]:absolute [&>[data-header-harness]]:right-0 [&>[data-header-harness]]:bottom-0 [&>[data-header-harness]]:size-0 [&>[data-header-harness]]:overflow-hidden",
+            )}
+          />
         )}
         {/* Other users currently viewing this session (presence).
             Self-contained — reads the chat store directly, renders
@@ -994,7 +1026,7 @@ export function ChatHeader({
                     Fork
                   </SessionActionMenuItem>
                 )}
-                {canShare && (
+                {canShare && !projectSharePath && (
                   <DropdownMenuItem
                     onSelect={
                       shareDisabled
@@ -1031,6 +1063,24 @@ export function ChatHeader({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+        {!pending && canShare && projectSharePath && (
+          // The session's access comes from its project, so the usual Share button opens the
+          // project's Share; it keeps the session Share's look rather than reading as a stray label.
+          <Button
+            asChild
+            aria-label="Share project"
+            title="People get access to this session from its project."
+            componentId="chat.header.project_share"
+            className="share-button-glassy hidden h-6 gap-1 rounded-[6px] px-2 text-ui font-normal text-white md:inline-flex"
+          >
+            <Link to={projectSharePath}>
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                <UserPlusIcon />
+              </span>
+              Share
+            </Link>
+          </Button>
+        )}
         {showShare && shareDisabled && shareDisabledReason ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1082,49 +1132,26 @@ export function ChatHeader({
         {!pending && conversationId && sessionOverviewControl}
         {/* Shown open or closed, after Share and the overview control; the panel's X also closes it. */}
         {conversationId && hasRailContent && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={
-                  rightPanelOpen
-                    ? "Collapse right panel"
-                    : rightPanelWaiting > 0
-                      ? `Expand right panel, ${rightPanelWaiting} waiting on you`
-                      : "Expand right panel"
-                }
-                aria-keyshortcuts={rightSidebarToggleAriaShortcut()}
-                onClick={onToggleRightPanel}
-                componentId="chat.header.toggle_right_panel"
-                className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
-              >
-                {rightPanelOpen ? (
-                  <PanelRightCloseIcon className="size-4" />
-                ) : (
-                  <PanelRightIcon className="size-4" />
-                )}
-                {!rightPanelOpen && rightPanelWaiting > 0 && (
-                  <span
-                    data-testid="right-panel-waiting"
-                    className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
-                  >
-                    {rightPanelWaiting}
-                  </span>
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent shortcut={rightSidebarToggleShortcutKeys()}>
-              <span>{rightPanelOpen ? "Collapse right panel" : "Expand right panel"}</span>
-            </TooltipContent>
-          </Tooltip>
+          <RightPanelToggle
+            open={rightPanelOpen}
+            waiting={rightPanelWaiting}
+            onToggle={onToggleRightPanel}
+          />
+        )}
+        {/* An agent's empty chat shows and hides its Tasks, as its thread's right panel does. */}
+        {landing && (
+          <RightPanelToggle
+            open={landing.tasksOpen}
+            onToggle={landing.onToggleTasks}
+            shortcut={false}
+          />
         )}
         {!conversationId && pageActions}
         {isMobile && conversationId && !pending && onOpenAgentTasks && (
           <MobileAgentTasksButton waiting={rightPanelWaiting} onClick={onOpenAgentTasks} />
         )}
         {isMobile && !conversationId && <MobileHeaderActionsSlot />}
+        {landingHarnessEntry && <HeaderLandingMenu harnessEntry={landingHarnessEntry} />}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}
@@ -1159,5 +1186,59 @@ export function ChatHeader({
       </MobileHeaderButtonGroup>
       {leadPortrait}
     </header>
+  );
+}
+
+/** The header's right-panel toggle, with a count of what waits on the viewer while closed. */
+function RightPanelToggle({
+  open,
+  waiting = 0,
+  onToggle,
+  shortcut = true,
+}: {
+  open: boolean;
+  waiting?: number;
+  onToggle: () => void;
+  /** Whether the right-panel shortcut also toggles this panel. */
+  shortcut?: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={
+            open
+              ? "Collapse right panel"
+              : waiting > 0
+                ? `Expand right panel, ${waiting} waiting on you`
+                : "Expand right panel"
+          }
+          aria-keyshortcuts={shortcut ? rightSidebarToggleAriaShortcut() : undefined}
+          onClick={onToggle}
+          componentId="chat.header.toggle_right_panel"
+          className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
+        >
+          {open ? (
+            <PanelRightCloseIcon className="size-4" />
+          ) : (
+            <PanelRightIcon className="size-4" />
+          )}
+          {!open && waiting > 0 && (
+            <span
+              data-testid="right-panel-waiting"
+              className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+            >
+              {waiting}
+            </span>
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent shortcut={shortcut ? rightSidebarToggleShortcutKeys() : undefined}>
+        <span>{open ? "Collapse right panel" : "Expand right panel"}</span>
+      </TooltipContent>
+    </Tooltip>
   );
 }

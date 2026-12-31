@@ -213,6 +213,9 @@ class ErrorCode:
         rather than 400 (the request is valid against a configured
         host) or 503 (retrying cannot succeed without user action —
         running ``omnigent setup`` on the host machine).
+    :cvar HARNESS_CHECK_TIMED_OUT: The host was too busy to finish checking the
+        harness's settings before the start deadline (HTTP 503). Nothing is
+        misconfigured, so the same start can succeed once the host is less loaded.
     :cvar WORKSPACE_MISSING: The session's bound workspace no longer
         exists on the selected host (HTTP 410). Retrying cannot recreate
         deleted workspace state; the user must start a session in a valid
@@ -280,6 +283,9 @@ class ErrorCode:
     # Keep the string equal to frames.HARNESS_NOT_CONFIGURED_ERROR_CODE —
     # the host's wire error code passes through as the API error code.
     HARNESS_NOT_CONFIGURED = "harness_not_configured"
+    # The host was too busy to finish checking the harness's settings in time. Unlike
+    # HARNESS_NOT_CONFIGURED nothing is missing, so a later attempt can succeed.
+    HARNESS_CHECK_TIMED_OUT = "harness_check_timed_out"
     REFRESH_UNSUPPORTED = "refresh_unsupported"
     LOGIN_UNSUPPORTED = "login_unsupported"
     WORKSPACE_MISSING = "workspace_missing"
@@ -346,6 +352,8 @@ _CODE_TO_HTTP_STATUS: dict[str, int] = {
     # can't satisfy it until the user runs `omnigent setup` there —
     # neither a 400 (input is fine) nor a 503 (a retry won't help).
     ErrorCode.HARNESS_NOT_CONFIGURED: 412,
+    # 503 like HOST_OFFLINE: the same start succeeds once the host's load drops.
+    ErrorCode.HARNESS_CHECK_TIMED_OUT: 503,
     ErrorCode.REFRESH_UNSUPPORTED: 409,
     ErrorCode.LOGIN_UNSUPPORTED: 409,
     ErrorCode.WORKSPACE_MISSING: 410,
@@ -404,6 +412,8 @@ _CODE_TO_CATEGORY: dict[str, ErrorCategory] = {
     ErrorCode.SANDBOX_STARTING: ErrorCategory.CONFIG,
     ErrorCode.RUNNER_CAPABILITY_MISMATCH: ErrorCategory.CONFIG,
     ErrorCode.HARNESS_NOT_CONFIGURED: ErrorCategory.CONFIG,
+    # The host daemon's machine is overloaded; the harness itself is configured.
+    ErrorCode.HARNESS_CHECK_TIMED_OUT: ErrorCategory.HOST,
     ErrorCode.REFRESH_UNSUPPORTED: ErrorCategory.CONFIG,
     ErrorCode.LOGIN_UNSUPPORTED: ErrorCategory.CONFIG,
     # The human deleted their own workspace on the host.
@@ -454,6 +464,7 @@ _CODE_TO_IMPACT: dict[str, ErrorImpact] = {
     ErrorCode.RUNNER_CAPABILITY_MISMATCH: ErrorImpact.BLOCKING,
     ErrorCode.MANAGED_LAUNCH_FAILED: ErrorImpact.BLOCKING,
     ErrorCode.HARNESS_NOT_CONFIGURED: ErrorImpact.BLOCKING,
+    ErrorCode.HARNESS_CHECK_TIMED_OUT: ErrorImpact.TRANSIENT,
     ErrorCode.WORKSPACE_MISSING: ErrorImpact.BLOCKING,
     ErrorCode.SESSION_AGENT_MISSING: ErrorImpact.BLOCKING,
     ErrorCode.SUB_AGENT_UNRESOLVED: ErrorImpact.BLOCKING,
@@ -515,6 +526,7 @@ _CODE_TO_PHASE: dict[str, ErrorPhase] = {
     ErrorCode.SANDBOX_STARTING: ErrorPhase.RUNNER_LAUNCH,
     ErrorCode.RUNNER_CAPABILITY_MISMATCH: ErrorPhase.RUNNER_LAUNCH,
     ErrorCode.HARNESS_NOT_CONFIGURED: ErrorPhase.HARNESS_SETUP,
+    ErrorCode.HARNESS_CHECK_TIMED_OUT: ErrorPhase.HARNESS_SETUP,
     ErrorCode.REFRESH_UNSUPPORTED: ErrorPhase.HARNESS_SETUP,
     ErrorCode.LOGIN_UNSUPPORTED: ErrorPhase.HARNESS_SETUP,
     ErrorCode.WORKSPACE_MISSING: ErrorPhase.HARNESS_SETUP,
@@ -542,6 +554,11 @@ def phase_for_code(code: str) -> ErrorPhase:
         (an active ``phase_scope`` localizes those at log time).
     """
     return _CODE_TO_PHASE.get(code, ErrorPhase.UNKNOWN)
+
+
+#: Set in ``details`` of a ``RUNNER_UNAVAILABLE`` error when the runner's tunnel was lost
+#: before anything was sent, so a new runner on the same host can still take the input.
+RUNNER_LOST_DETAIL = "runner_lost"
 
 
 class OmnigentError(Exception):
@@ -819,11 +836,20 @@ class ElicitationDeclinedError(Exception):
         reason that triggered the elicitation.
     :param policy_name: Name of the deciding policy, e.g.
         ``"intent_based_authorization"``. ``None`` when not available.
+    :param content: The decline's content, e.g. ``{"feedback": "use the other folder"}``
+        when the person typed a note. ``None`` when they gave none.
     """
 
-    def __init__(self, message: str = "", *, policy_name: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        policy_name: str | None = None,
+        content: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.policy_name = policy_name
+        self.content = content
 
 
 # Exception type names (matched across the MRO) treated as a transient upstream

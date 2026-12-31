@@ -251,7 +251,18 @@ def test_switching_back_to_claude_code_restores_its_model_effort_and_auto(
         assert to_codex.status_code == 200, to_codex.text
         on_codex = session_snapshot(client, session_id)
         assert on_codex.get("model_override") is None
-        assert not on_codex.get("terminal_launch_args")
+        # The chat ran in Auto, so Codex starts in its automatic mode, not Ask for approval.
+        assert on_codex.get("terminal_launch_args") == [
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            'approvals_reviewer="auto_review"',
+        ]
+        # The composer names that mode before Codex reports it.
+        codex_labels = on_codex.get("labels") or {}
+        assert codex_labels.get("omnigent.codex_native.approval_mode") == "approve-for-me"
         _run_turn(client, mock_llm_server_url, session_id, f"ON_CODEX_TURN_{marker}")
 
         back = client.post(

@@ -31,7 +31,7 @@ import time
 import traceback
 import urllib.parse
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -621,6 +621,16 @@ class StageTimings:
         """
         stages = {f"{name}_ms": round(seconds * 1000) for name, seconds in self._stages.items()}
         return {**stages, "total_ms": round((self._clock() - self._started_at) * 1000)}
+
+    @staticmethod
+    def summary(attributes: Mapping[str, Any]) -> str:
+        """Return :meth:`attributes` as ``"<stage>_ms=... total_ms=..."`` for a log message.
+
+        Hosts log at INFO without debug-event attributes, so a slow launch's split
+        is only visible if it is in the message text. Takes the attributes rather
+        than reading the clock again, so the text and the event agree.
+        """
+        return " ".join(f"{name}={value}" for name, value in attributes.items())
 
 
 def _stack_trace(record: logging.LogRecord) -> str | None:

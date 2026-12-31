@@ -8,7 +8,7 @@ vi.mock("@/hooks/useScopeCache", () => import("@/test/mockScopeCache"));
 
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { Conversation } from "@/hooks/useConversations";
-import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
 import type * as IdentityModule from "@/lib/identity";
 import { ARIA_MOD_KEY } from "@/components/KeyboardShortcut";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
@@ -85,7 +85,9 @@ vi.mock("@/hooks/useConversations", async () => {
       isError: false,
     }),
     useBulkMoveToProject: () => ({ mutate: bulkMoveMock.mutate, isPending: false, isError: false }),
-    useProjects: () => ({ data: projectsMock.map((name: string) => ({ id: `p_${name}`, name })) }),
+    useProjects: () => ({
+      data: projectsMock.map((name: string) => ({ id: `p_${name}`, name, factory_enabled: true })),
+    }),
     useProjectSessions: (project: string, enabled: boolean) => {
       const override = projectSessionsMock.current[project];
       const rows = !enabled
@@ -473,6 +475,8 @@ describe("Sidebar shift-click selection", () => {
   it.each([false, true])(
     "gates mixed-role bulk filing on Factory availability=%s",
     (factoryAvailable) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       mockConversations([
         conv("role", { labels: { "omnigent.project_identity_id": "reviewer-role" } }),
         conv("ordinary"),

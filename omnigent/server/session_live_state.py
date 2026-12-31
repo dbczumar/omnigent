@@ -51,10 +51,16 @@ from cachetools import LRUCache
 
 from omnigent.db.enum_codecs import SESSION_LIVE_STATUS
 from omnigent.db.workspace_cache import WorkspaceScopedCache
+from omnigent.entities.scheduled_task import (
+    AGENT_REPORTED_ERROR_CODES,
+    AGENT_REPORTED_REASON_MAX_CHARS,
+    agent_reported_failure,
+)
 from omnigent.runtime import pending_elicitations
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+    SCHEDULED_TASK_OUTCOME_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 
@@ -82,7 +88,7 @@ _scheduled_task_store: ScheduledTaskStore | None = None
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
 _run_succeeded_hooks: list[Callable[[ScheduledTaskRun], None]] = []
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
-_turn_ended_hooks: list[Callable[[str], None]] = []
+_turn_ended_hooks: list[Callable[[str, str, str | None], None]] = []
 # Single worker => writes apply in submission order (see module docstring).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-live-state")
 # Last status seen per session, for dedupe — the value whose write was
@@ -481,14 +487,10 @@ def persist_scheduled_run_completion(
         run = store.get_running_run_by_conversation(conversation_id)
         if run is None:
             # Not a scheduled fire, or its run is already terminal — nothing to
-            # do. This is the common case (interactive sessions).
-            if run_status == "succeeded":
-                # A run that continues a session finished at delivery, before its turn ended.
-                for turn_hook in tuple(_turn_ended_hooks):
-                    try:
-                        turn_hook(conversation_id)
-                    except Exception:
-                        _logger.exception("session %s: a turn-ended hook failed", conversation_id)
+            # do. This is the common case (interactive sessions). A run that
+            # continues a session finished at delivery, before its turn ended, so
+            # its turn's end still reaches the hooks.
+            _fire_turn_ended_hooks(conversation_id, run_status, error_code)
             return
         if (
             run_status == "succeeded"
@@ -497,25 +499,47 @@ def persist_scheduled_run_completion(
         ):
             # The agent hasn't started on the run's prompt, so this idle isn't its end.
             return
+        status, code, detail = run_status, error_code, error
+        step_failed = False
+        if status == "succeeded":
+            # A turn that ended normally still failed when its agent reported so.
+            reported = _agent_reported_failure(conversation_id, run.id)
+            if reported is None:
+                reported = _run_step_failure(conversation_id, run.id)
+                step_failed = reported is not None
+            if reported is not None:
+                status, (code, detail) = "failed", reported
         updated = store.update_run(
             run.id,
-            status=run_status,
+            status=status,
             finished_at=int(time.time()),
-            error=error,
-            error_code=error_code,
+            error=detail,
+            error_code=code,
         )
-        if updated is not None and updated.status == "succeeded":
+        # A run failed by its steps still answered, so its reply is recorded like any other.
+        if updated is not None and (updated.status == "succeeded" or step_failed):
             for hook in tuple(_run_succeeded_hooks):
                 try:
                     hook(updated)
                 except Exception:
                     _logger.exception("scheduled run %s: a completion hook failed", run.id)
+        elif updated is not None and updated.status == "failed":
+            _fire_turn_ended_hooks(conversation_id, "failed", error_code)
 
     submit("scheduled_run_completion", _transition)
 
 
+def _fire_turn_ended_hooks(conversation_id: str, run_status: str, error_code: str | None) -> None:
+    for turn_hook in tuple(_turn_ended_hooks):
+        try:
+            turn_hook(conversation_id, run_status, error_code)
+        except Exception:
+            _logger.exception("session %s: a turn-ended hook failed", conversation_id)
+
+
 def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
-    """Call *hook* with each scheduled run the completion path marks ``succeeded``.
+    """Call *hook* with each scheduled run whose turn answered: one the completion path
+    marks ``succeeded``, or ``failed`` only because its agent marked a step failed.
 
     Hooks run on the live-state worker, inside the run's workspace scope, so they
     must return quickly and hand slow work to a thread of their own.
@@ -523,12 +547,59 @@ def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
     _run_succeeded_hooks.append(hook)
 
 
-def add_turn_ended_hook(hook: Callable[[str], None]) -> None:
-    """Call *hook* with a session's id when its turn ends with no running scheduled run.
+def add_turn_ended_hook(hook: Callable[[str, str, str | None], None]) -> None:
+    """Call *hook* with a session's id, run status and error code when its turn ends.
 
+    Fired for a turn that ends with no running scheduled run, the run having finished
+    at delivery, and for a run whose status the completion path just set to failed.
     Hooks run on the live-state worker like :func:`add_run_succeeded_hook`'s.
     """
     _turn_ended_hooks.append(hook)
+
+
+def _agent_reported_failure(conversation_id: str, run_id: str) -> tuple[str, str] | None:
+    """The ``(error_code, reason)`` the run's agent reported with ``sys_scheduled_run_report``."""
+    conversations = _store
+    if conversations is None:
+        return None
+    labels = conversations.get_labels(conversation_id, (SCHEDULED_TASK_OUTCOME_LABEL_KEY,))
+    return agent_reported_failure(labels.get(SCHEDULED_TASK_OUTCOME_LABEL_KEY), run_id)
+
+
+def _run_step_failure(conversation_id: str, run_id: str) -> tuple[str, str] | None:
+    """The run's failure when a step of its plan last stands ``failed``.
+
+    The run prompt has the agent record each step's status, which the run's timeline
+    shows; a run whose agent marked a step failed didn't succeed, whatever its reply says.
+    """
+    from omnigent.server.session_journal import open_store
+
+    conversations = _store
+    journal = None if conversations is None else open_store(conversations)
+    if journal is None:
+        return None
+    try:
+        (plan,) = journal.run_start_plans([(run_id, conversation_id)])
+        if plan is None:
+            return None
+        (latest,) = journal.run_latest_plans([plan])
+        (statuses,) = journal.plan_step_statuses([latest])
+    except Exception:
+        # Best-effort: an unreadable journal leaves the turn's own outcome standing.
+        _logger.warning("scheduled run %s: couldn't read its plan's steps", run_id, exc_info=True)
+        return None
+    names = {
+        step["id"]: step.get("name") or step["id"] for step in latest.content.get("steps", [])
+    }
+    failed = [step for step, entry in statuses.items() if entry.content.get("status") == "failed"]
+    if not failed:
+        return None
+    first = statuses[failed[0]].content.get("text")
+    reason = f"{len(failed)} of {len(names)} steps failed. {names.get(failed[0], failed[0])}"
+    reason = f"{reason}: {first}" if first else reason
+    return AGENT_REPORTED_ERROR_CODES["failed"], " ".join(reason.split())[
+        :AGENT_REPORTED_REASON_MAX_CHARS
+    ]
 
 
 def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:

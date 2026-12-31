@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.bridge import CodexNativeBridgeState
     from omnigent.inner.claude_model_access import ClaudeModelAccess
-    from omnigent.runner.mcp_manager import RunnerMcpManager
+    from omnigent.runner.mcp_manager import McpSchemasResult, RunnerMcpManager
     from omnigent.runner.tool_dispatch import UnknownSessionWorkspace
     from omnigent.terminals.registry import TerminalRegistry
 
@@ -54,6 +54,7 @@ from omnigent.debug_logging import (
     runner_primary_session_id,
     set_current_session_id,
 )
+from omnigent.entities.conversation import SIDE_CHAT_INFO_ORIGIN
 from omnigent.entities.scheduled_task import ScheduledRunLogContext
 from omnigent.entities.session_resources import (
     DEFAULT_ENVIRONMENT_ID,
@@ -196,7 +197,11 @@ from omnigent.runner.native import orchestration as _native_runtime
 from omnigent.runner.native.interrupt import NativeInterruptRunner
 from omnigent.runner.native_controls import build_native_controls
 from omnigent.runner.policy_proxy import _evaluate_policy_via_omnigent
-from omnigent.runner.proxy_mcp_manager import McpTurnContext, ProxyMcpManager
+from omnigent.runner.proxy_mcp_manager import (
+    McpTurnContext,
+    ProxyMcpManager,
+    without_tool_meta,
+)
 from omnigent.runner.resource_registry import (
     SessionResourceRegistry,
     TerminalExitEvent,
@@ -204,7 +209,13 @@ from omnigent.runner.resource_registry import (
     trim_terminal_output,
 )
 from omnigent.runner.resource_routes import register_resource_routes
-from omnigent.runner.session_history import build_session_history, is_cancellation_marker
+from omnigent.runner.session_history import (
+    append_unseen_side_chat_info,
+    build_session_history,
+    is_cancellation_marker,
+    note_side_chat_info_items,
+    turn_trigger_items,
+)
 from omnigent.runner.session_init_protocol import (
     RunnerSessionInitEnvelope,
     parse_runner_session_init_envelope,
@@ -215,8 +226,8 @@ from omnigent.runner.session_instructions import (
     deliver_in_claim_order,
     forget_session_instructions,
     held_instructions,
-    latest_session_instructions,
     latest_session_skills,
+    latest_session_update_instructions,
     launched_instructions,
     mark_delivery_unresolved,
     remember_given_instructions,
@@ -247,6 +258,7 @@ from omnigent.runner.subagent_work import (
     _deliver_subagent_completion,
     _format_async_result_wake_notice,
     _format_subagent_wake_notice,
+    _message_send_holds,
     _post_subagent_wake,
     _session_inboxes_ref,
     _session_status_to_task_status,
@@ -259,14 +271,26 @@ from omnigent.runner.subagent_work import (
     _SubagentWorkEntry,
     _truncate_child_preview,
     arm_subagent_child_start_timeout,
+    deliver_refused_retry,
     get_subagent_work,
+    hold_turn_report,
     latest_wake_eligible_subagent_work,
     list_subagent_work,
     mark_subagent_work_started,
     mark_subagent_work_terminal,
+    native_turn_response_id,
+    note_message_report_refused,
+    note_message_turn_ended,
+    note_message_turn_started,
+    note_report_taken,
     note_subagent_child_start_reported,
     note_subagent_child_turn_settled,
+    refused_retry_needs_own_entry,
+    report_taken_by,
+    settle_refused_retry,
+    stale_message_turn_ack,
     subagent_needs_inbox_wake,
+    undrained_refused_retries,
     unregister_child_session,
     unregister_subagent_work_for_session,
     wrapper_label_from_labels,
@@ -296,6 +320,10 @@ from omnigent.server.schemas import (
 from omnigent.session_event_batch import MAX_SESSION_EVENT_REQUEST_BYTES
 from omnigent.spec.skill_sources import resolve_session_skills
 from omnigent.spec.types import AgentSpec, LocalToolInfo, SkillSpec
+from omnigent.stores.conversation_store import (
+    SCHEDULED_TASK_LAUNCH_LABEL_KEY,
+    SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+)
 from omnigent.util.dedicated_executor import DedicatedExecutor
 from omnigent.util.http_retry import clearly_unaccepted, retry_unaccepted, wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
@@ -303,6 +331,13 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 _logger = logging.getLogger(__name__)
 _CATCH_UP_ACCEPTED_RERUNS = itertools.count(1)
 _BRIDGE_NOTIFICATIONS = DedicatedExecutor(max_workers=2, thread_name_prefix="runner-bridge-notify")
+# How long a Claude-native turn waits for Claude to list a just-published relay's tools.
+RELAY_TOOLS_LISTED_WAIT_S = 5.0
+# How long a Claude-native turn waits for a freshly started Claude to connect to the
+# Omnigent MCP server. Claude Code connects MCP servers in the background and takes a
+# prompt before they finish; until then it can neither see nor search their tools.
+CLAUDE_MCP_CONNECT_WAIT_S = 30.0
+_CLAUDE_MCP_CONNECT_POLL_S = 0.1
 
 # Allow process termination and forwarder cleanup to finish before DELETE proceeds.
 _SESSION_INIT_CANCEL_TIMEOUT_S = 20.0
@@ -2143,6 +2178,13 @@ def create_runner_app(
     _session_tool_schemas_routing: dict[str, tuple[bool, bool]] = {}
     _session_mcp_spec_hash: dict[str, str] = {}  # session_id → last MCP spec hash
     _session_comment_relays: dict[str, _CommentRelayBinding] = {}
+    # session_id → set once Claude has listed its newly published relay's tools, the
+    # announcement ended, or no bridge was up yet (Claude then lists them at startup).
+    # A turn waits on it before its prompt.
+    _relay_tools_listed: dict[str, asyncio.Event] = {}
+    # session_id → the server.json mtime of the serve-mcp a turn already waited on, so a
+    # Claude that never connects costs one wait, not one per turn.
+    _claude_connect_waited: dict[str, int | None] = {}
 
     # Process-lifetime monotonic fill-generation counter per session id.
     # Incremented (never popped) at delete_session so a fill parked across a
@@ -3727,7 +3769,9 @@ def create_runner_app(
         _session_init_envelopes[session_id] = (time.monotonic(), envelope)
         # Save the session's instructions so that every launch after this one adds them.
         # An empty string clears the saved text; a message without the field keeps it.
-        remember_session_instructions(session_id, envelope.session_instructions)
+        remember_session_instructions(
+            session_id, envelope.session_instructions, envelope.session_update_instructions
+        )
         remember_sdk_session_instructions(
             session_id,
             envelope.sdk_session_instructions,
@@ -4022,6 +4066,7 @@ def create_runner_app(
 
         raw_id = body.get("session_id")
         set_current_session_id(raw_id if isinstance(raw_id, str) else None)
+        init_started = time.monotonic()
         _logger.info(
             "Runner session initialization started",
             extra=debug_event("runner_session_init_started", stage="session_init"),
@@ -4140,6 +4185,12 @@ def create_runner_app(
         resource_registry.set_execution_source(
             session_id,
             init_context.envelope.execution_source if init_context.envelope is not None else None,
+        )
+        # An automation's run, or a session it launched.
+        resource_registry.set_scheduled_task_id(
+            session_id,
+            surface_labels.get(SCHEDULED_TASK_ORIGIN_LABEL_KEY)
+            or surface_labels.get(SCHEDULED_TASK_LAUNCH_LABEL_KEY),
         )
         if init_context.envelope is not None and _note_session_harness_override(
             session_id, init_context.envelope.snapshot.harness_override
@@ -4831,11 +4882,13 @@ def create_runner_app(
         recovery_turn = "none"
         if history and not execution_seen and session_id not in _active_turns:
             _session_histories[session_id] = history
-            last = history[-1]
-            last_type = last.get("type")
-            last_role = last.get("role")
+            # A side-chat summary is information, so the turn it follows decides resumption.
+            trigger_items = turn_trigger_items(session_id, history)
+            last = trigger_items[-1] if trigger_items else None
+            last_type = last.get("type") if last is not None else None
+            last_role = last.get("role") if last is not None else None
             # A turn the user stopped ends on its cancellation marker: nothing to resume.
-            needs_turn = (
+            needs_turn = last is not None and (
                 (
                     last_type == "message"
                     and last_role == "user"
@@ -4955,6 +5008,7 @@ def create_runner_app(
                 session_id=session_id,
                 stage="session_init",
                 status_code=201,
+                duration_ms=round((time.monotonic() - init_started) * 1000),
                 harness=harness_name,
                 status=status,
                 recovery_turn=recovery_turn,
@@ -5067,7 +5121,9 @@ def create_runner_app(
             # The shared init saved only the first request's instructions. Save this
             # request's value as well, so that its newer text or clear is not lost, but
             # only when its envelope names the same session, as init itself requires.
-            remember_session_instructions(session_id, envelope.session_instructions)
+            remember_session_instructions(
+                session_id, envelope.session_instructions, envelope.session_update_instructions
+            )
             remember_sdk_session_instructions(
                 session_id,
                 envelope.sdk_session_instructions,
@@ -5399,6 +5455,8 @@ def create_runner_app(
         _session_sub_agent_resolved.pop(session_id, None)
         if _binding := _session_comment_relays.pop(session_id, None):
             _binding.relay.close()
+        _relay_tools_listed.pop(session_id, None)
+        _claude_connect_waited.pop(session_id, None)
         _session_histories.pop(session_id, None)
         _last_server_item_id.pop(session_id, None)
         for pending in pending_elicitations.snapshot_for(session_id):
@@ -5900,6 +5958,7 @@ def create_runner_app(
         turn_inputs = inputs if inputs is not None else [body] if body is not None else []
         _turn_occurrences[conv_id] = _shared_scheduled_run(turn_inputs)
         _turn_bind_epoch[conv_id] = next(_turn_epoch_seq)
+        note_message_turn_started(conv_id, _turn_bind_epoch[conv_id])
         _turn_handoff_state[conv_id] = (_turn_bind_epoch[conv_id], False)
         taken = _turn_pending_ids.setdefault(conv_id, _TakenInputIds())
         taken.clear()
@@ -6138,24 +6197,28 @@ def create_runner_app(
                     conv_id,
                     status="failed",
                     output="Error: sub-agent turn failed: runner turn-context desync.",
+                    turn=_turn_bind_epoch.get(conv_id),
                 )
             else:
                 _mark_subagent_terminal_and_wake(
                     conv_id,
                     status="cancelled",
                     output=None,
+                    turn=_turn_bind_epoch.get(conv_id),
                 )
         elif error is not None:
             _mark_subagent_terminal_and_wake(
                 conv_id,
                 status="failed",
                 output=f"Error: sub-agent turn failed: {error.get('message', 'unknown')}",
+                turn=_turn_bind_epoch.get(conv_id),
             )
         elif not _is_native_harness(conv_id) and not has_buffered:
             _mark_subagent_terminal_and_wake(
                 conv_id,
                 status="completed",
                 output=_extract_last_assistant_text(conv_id),
+                turn=_turn_bind_epoch.get(conv_id),
             )
         elif _is_native_harness(conv_id):
             # A clean native turn end acknowledges prompt submission, so the
@@ -7120,7 +7183,10 @@ def create_runner_app(
         latest_work = latest_wake_eligible_subagent_work(
             [
                 entry
-                for entry in list_subagent_work(session_id)
+                for entry in [
+                    *list_subagent_work(session_id),
+                    *undrained_refused_retries(session_id),
+                ]
                 if entry.delivered
                 and entry.child_session_id in unread
                 and entry.created_by not in not_run_actors
@@ -7258,17 +7324,55 @@ def create_runner_app(
         only_if_work_id: str | None = None,
         confirmed_completion: bool = False,
         confirmed_cancellation: bool = False,
+        turn: int | str | None = None,
+        own_entry: bool = False,
+        taken_by: str | None = None,
+        report_id: str | None = None,
     ) -> _SubagentDeliveryAck:
-        ack = mark_subagent_work_terminal(
-            child_session_id,
-            status=status,
-            output=output,
-            only_if_work_id=only_if_work_id,
-            confirmed_completion=confirmed_completion,
-            confirmed_cancellation=confirmed_cancellation,
-        )
+        # A retried report an earlier dispatch already took must not settle this one.
+        if (stale := stale_message_turn_ack(child_session_id, turn, taken_by)) is not None:
+            return stale
+        if own_entry:
+            # A refused turn's retry settles none of the child's later dispatches: see the route.
+            ack = deliver_refused_retry(child_session_id, status, output)
+        else:
+            ack = mark_subagent_work_terminal(
+                child_session_id,
+                status=status,
+                output=output,
+                only_if_work_id=only_if_work_id,
+                confirmed_completion=confirmed_completion,
+                confirmed_cancellation=confirmed_cancellation,
+            )
+        # An own entry that didn't reach the parent keeps its refusal, for the next retry.
+        if ack.delivered or (ack.entry is not None and not own_entry):
+            note_message_turn_ended(
+                child_session_id, turn, ack.entry.work_id if ack.entry is not None else None
+            )
+        # A dispatch that took the report, delivered yet or not, or its own entry that
+        # delivered it, answers the report's repeat.
+        if report_id is not None and ack.entry is not None and (ack.delivered or not own_entry):
+            note_report_taken(child_session_id, ("report", report_id), ack.entry.work_id)
         if ack.entry is not None and ack.delivered_now:
             _schedule_subagent_wake(ack.entry)
+        if child_session_id in _message_send_holds:
+            # A message send to this child is in flight: it may deliver this as its reply,
+            # unless the report is bound to one dispatch.
+            hold_turn_report(
+                child_session_id,
+                ack,
+                status=status,
+                turn=turn if only_if_work_id is None else None,
+                replay=functools.partial(
+                    _mark_subagent_terminal_and_wake,
+                    child_session_id,
+                    status=status,
+                    output=output,
+                    confirmed_completion=confirmed_completion,
+                    confirmed_cancellation=confirmed_cancellation,
+                    report_id=report_id,
+                ),
+            )
         return ack
 
     # Seam for the entrypoint's launch reaper (and tests): terminal delivery
@@ -7338,7 +7442,52 @@ def create_runner_app(
         if binding is None or binding.relay is not relay:
             return
         del _session_comment_relays[session_id]
+        _relay_tools_listed.pop(session_id, None)
+        _claude_connect_waited.pop(session_id, None)
         relay.close()
+
+    async def _wait_for_claude_mcp_connect(session_id: str) -> None:
+        """Hold a turn until the session's live Claude has connected to its MCP bridge.
+
+        A prompt Claude reads before then finds no Omnigent tools, not even by search.
+        Waits at most ``CLAUDE_MCP_CONNECT_WAIT_S``, once per ``serve-mcp`` start.
+        """
+        from omnigent.harnesses.claude_native.bridge import (
+            claude_bridge_configured,
+            claude_connected_to_bridge,
+            serve_mcp_started_ns,
+        )
+
+        binding = _session_comment_relays.get(session_id)
+        registry = resource_registry.terminal_registry if resource_registry else None
+        if binding is None or registry is None:
+            return
+        pane = registry.get(session_id, "claude", "main")
+        if pane is None or not await pane.is_alive():
+            return
+        bridge_dir = binding.bridge_dir
+        if not claude_bridge_configured(bridge_dir) or claude_connected_to_bridge(bridge_dir):
+            return
+        started = serve_mcp_started_ns(bridge_dir)
+        if session_id in _claude_connect_waited and _claude_connect_waited[session_id] == started:
+            return
+        loop = asyncio.get_running_loop()
+        waited_from = loop.time()
+        deadline = waited_from + CLAUDE_MCP_CONNECT_WAIT_S
+        while loop.time() < deadline and not claude_connected_to_bridge(bridge_dir):
+            await asyncio.sleep(_CLAUDE_MCP_CONNECT_POLL_S)
+        _claude_connect_waited[session_id] = serve_mcp_started_ns(bridge_dir)
+        # The turn sat here, so a slow first reply shows whether Claude's tools were the wait.
+        _logger.info(
+            "Waited for Claude to connect to its tools",
+            extra=debug_event(
+                "claude_mcp_connect_waited",
+                session_id=session_id,
+                stage="turn_start",
+                timed_out=loop.time() >= deadline,
+                duration_ms=round((loop.time() - waited_from) * 1000),
+            ),
+        )
 
     async def _ensure_comment_relay_started(
         session_id: str,
@@ -7350,6 +7499,7 @@ def create_runner_app(
         effective_spec_entry: _SpecEntry | None = None,
         memory_suppressed: bool | None = None,
         bridge_owner_session_ids: frozenset[str] | None = None,
+        relist_failed_mcp: bool = False,
     ) -> None:
         import json as _json
 
@@ -7361,6 +7511,7 @@ def create_runner_app(
             post_tools_changed,
             relay_caller_thread_id,
             start_tool_relay,
+            tool_relay_present,
         )
 
         workflows_enabled = await server_workflows_enabled(server_client)
@@ -7432,7 +7583,11 @@ def create_runner_app(
             and current.child_questions_available == child_questions_stamp()
             and current.host_chrome == host_chrome
             and current.memory_suppressed == memory_suppressed
+            and not (relist_failed_mcp and current.mcp_discovery_failed)
             and known_bridge_dir is None
+            # A Claude relaunched while the runner stayed up starts with no advertisement;
+            # one another session sharing the dir wrote is left to that session.
+            and tool_relay_present(current.bridge_dir)
         ):
             return
 
@@ -7458,7 +7613,9 @@ def create_runner_app(
             and current.child_questions_available == child_questions_stamp()
             and current.host_chrome == host_chrome
             and current.memory_suppressed == memory_suppressed
+            and not (relist_failed_mcp and current.mcp_discovery_failed)
             and current.bridge_dir == bridge_dir
+            and tool_relay_present(current.bridge_dir)
         ):
             return
 
@@ -7495,12 +7652,13 @@ def create_runner_app(
             host_chrome_tools=HOST_CHROME_BROWSER_TOOLS if host_chrome else None,
         )
         # Only the runner's built-ins can receive native memory permissions.
-        managed_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
-        if relay_spec is not None and relay_spec.mcp_servers:
-            # Native terminals consume the persistent relay, not per-turn schemas.
-            mcp = await ProxyMcpManager(session_id, server_client).schemas_for(relay_spec)
-            managed_memory_tools = managed_memory_tools.difference(mcp.tool_names)
-            relay_schemas.extend(mcp.schemas)
+        builtin_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
+        builtin_schemas = list(relay_schemas)
+        managed_memory_tools = frozenset(builtin_memory_tools)
+        remaining_mcp: asyncio.Future[McpSchemasResult] | None = None
+        mcp_discovery_failed = False
+
+        def _with_mcp(mcp: McpSchemasResult) -> tuple[list[_JsonObject], frozenset[str]]:
             for service, error in mcp.failures.items():
                 _logger.warning(
                     "Native relay MCP %r unavailable: %s",
@@ -7508,6 +7666,20 @@ def create_runner_app(
                     error,
                     extra={"session_id": session_id},
                 )
+            return (
+                [*builtin_schemas, *mcp.schemas],
+                frozenset(builtin_memory_tools.difference(mcp.tool_names)),
+            )
+
+        if relay_spec is not None and relay_spec.mcp_servers:
+            # Native terminals consume the persistent relay, not per-turn schemas. The
+            # relay goes up with the Factory tools as soon as they answer; a slow session
+            # route is re-advertised once it lists.
+            mcp, remaining_mcp = await ProxyMcpManager(session_id, server_client).schemas_staged(
+                relay_spec
+            )
+            relay_schemas, managed_memory_tools = _with_mcp(mcp)
+            mcp_discovery_failed = bool(mcp.failures)
             current = _session_comment_relays.get(session_id)
             if (
                 current is not None
@@ -7517,8 +7689,12 @@ def create_runner_app(
                 and current.child_questions_available == child_questions_stamp()
                 and current.host_chrome == host_chrome
                 and current.memory_suppressed == memory_suppressed
+                and not (relist_failed_mcp and current.mcp_discovery_failed)
                 and current.bridge_dir == bridge_dir
+                and tool_relay_present(current.bridge_dir)
             ):
+                if remaining_mcp is not None:
+                    remaining_mcp.cancel()
                 return
 
         _captured_session_id = session_id
@@ -7658,6 +7834,8 @@ def create_runner_app(
                 session_id,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
 
         try:
@@ -7688,9 +7866,11 @@ def create_runner_app(
                 exc_info=True,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
         superseded = _session_comment_relays.get(session_id)
-        _session_comment_relays[session_id] = _CommentRelayBinding(
+        published = _session_comment_relays[session_id] = _CommentRelayBinding(
             relay=relay,
             spec_entry=spec_entry,
             bridge_dir=bridge_dir,
@@ -7699,6 +7879,7 @@ def create_runner_app(
             routing_available=relay_routing,
             child_questions_available=relay_child_questions,
             host_chrome=host_chrome,
+            mcp_discovery_failed=mcp_discovery_failed,
         )
         # Close last: the new advertisement is already written, and
         # ClaudeNativeToolRelay.close only unlinks a tool_relay.json that
@@ -7707,7 +7888,9 @@ def create_runner_app(
         if superseded is not None and superseded.relay is not relay:
             superseded.relay.close()
 
-        async def _notify_tools_changed() -> None:
+        async def _notify_tools_changed(
+            await_relist_s: float = 0.0, settled: asyncio.Event | None = None
+        ) -> None:
             from threading import Event
 
             cancelled = Event()
@@ -7717,10 +7900,16 @@ def create_runner_app(
                 while True:
                     try:
                         await _BRIDGE_NOTIFICATIONS.run(
-                            post_tools_changed, bridge_dir, timeout_s=0.0, cancelled=cancelled
+                            post_tools_changed,
+                            bridge_dir,
+                            timeout_s=0.0,
+                            cancelled=cancelled,
+                            await_relist_s=await_relist_s,
                         )
                         break
                     except ClaudeBridgeNotReady:
+                        if settled is not None:
+                            settled.set()
                         remaining = deadline - loop.time()
                         if remaining <= 0:
                             raise
@@ -7739,16 +7928,70 @@ def create_runner_app(
             finally:
                 # Cancelling an executor future does not stop its worker thread.
                 cancelled.set()
+                if settled is not None:
+                    settled.set()
 
         if await_notify:
             await _notify_tools_changed()
         else:
+            # Only a Claude-native turn waits for the relist. Other harnesses pass
+            # their own bridge dir and would hold a shared notification worker
+            # for nothing.
+            await_relist = explicit_bridge_dir is None
+            tools_listed = asyncio.Event() if await_relist else None
             with scheduled_run_scope(None, session_id=session_id):
                 _notify_task = asyncio.create_task(
-                    _notify_tools_changed(), name=f"tools-changed:{session_id}"
+                    _notify_tools_changed(
+                        RELAY_TOOLS_LISTED_WAIT_S if await_relist else 0.0, tools_listed
+                    ),
+                    name=f"tools-changed:{session_id}",
                 )
             _background_tasks.add(_notify_task)
             _notify_task.add_done_callback(_background_tasks.discard)
+            if tools_listed is not None:
+                _relay_tools_listed[session_id] = tools_listed
+
+        if remaining_mcp is not None:
+            pending_mcp = remaining_mcp
+
+            async def _advertise_remaining_mcp() -> None:
+                full = await pending_mcp
+                tools, memory_tools = _with_mcp(full)
+                # A newer publication, or another session taking the bridge (a clear or
+                # fork), owns the advertisement now. Checked with no await before the write.
+                if (
+                    _session_comment_relays.get(session_id) is not published
+                    or not relay.advertised()
+                    or (
+                        bridge_owner_session_ids is not None
+                        and _bridge_names_other_session(bridge_dir, bridge_owner_session_ids)
+                    )
+                ):
+                    return
+                try:
+                    relay.update_tools(
+                        tools, _relay_tool_executor, managed_memory_tools=memory_tools
+                    )
+                except OSError:
+                    _logger.warning(
+                        "Couldn't advertise the remaining MCP tools: session=%s",
+                        session_id,
+                        exc_info=True,
+                        extra={"session_id": session_id},
+                    )
+                    return
+                if full.failures and _session_comment_relays.get(session_id) is published:
+                    _session_comment_relays[session_id] = dataclasses.replace(
+                        published, mcp_discovery_failed=True
+                    )
+                await _notify_tools_changed()
+
+            with scheduled_run_scope(None, session_id=session_id):
+                _remaining_task = asyncio.create_task(
+                    _advertise_remaining_mcp(), name=f"relay-remaining-mcp:{session_id}"
+                )
+            _background_tasks.add(_remaining_task)
+            _remaining_task.add_done_callback(_background_tasks.discard)
 
     async def _run_turn_bg(
         msg_body: _JsonObject,
@@ -8214,7 +8457,9 @@ def create_runner_app(
                         for t in _session_tool_schemas.get(conv, [])
                         if not _is_mcp_tool_schema(t)
                     ]
-                    _session_tool_schemas[conv] = _builtin_tools + list(mcp_result.schemas)
+                    _session_tool_schemas[conv] = _builtin_tools + without_tool_meta(
+                        list(mcp_result.schemas)
+                    )
                     _session_mcp_spec_hash[conv] = _mcp_hash
                 except (
                     httpx.HTTPError,
@@ -8265,8 +8510,16 @@ def create_runner_app(
             await _ensure_comment_relay_started(
                 conv,
                 await_notify=False,
+                relist_failed_mcp=True,
                 session_labels=startup_labels,
             )
+            await _wait_for_claude_mcp_connect(conv)
+            listed = _relay_tools_listed.pop(conv, None)
+            if listed is not None and not listed.is_set():
+                # A prompt Claude reads before it lists the new relay's tools finds
+                # them only by search, so the first turn after a publish waits.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(listed.wait(), timeout=RELAY_TOOLS_LISTED_WAIT_S)
         elif harness_name == "codex-native":
             from omnigent.harnesses.codex_native.bridge import (
                 CODEX_NATIVE_BRIDGE_ID_LABEL_KEY,
@@ -8284,7 +8537,7 @@ def create_runner_app(
             codex_bdir = codex_bridge_dir_for_id(codex_bid or conv)
             write_mcp_bridge_config(codex_bdir)
             await _ensure_comment_relay_started(
-                conv, explicit_bridge_dir=codex_bdir, await_notify=False
+                conv, explicit_bridge_dir=codex_bdir, await_notify=False, relist_failed_mcp=True
             )
         elif harness_name == "antigravity-native":
             from omnigent.harnesses.antigravity_native.bridge import (
@@ -8306,6 +8559,7 @@ def create_runner_app(
                 conv,
                 explicit_bridge_dir=antigravity_bdir,
                 await_notify=False,
+                relist_failed_mcp=True,
                 session_labels=antigravity_labels,
             )
         elif harness_name == "hermes":
@@ -8317,10 +8571,14 @@ def create_runner_app(
                 conv,
                 explicit_bridge_dir=hermes_bridge_dir_for_session(conv),
                 await_notify=False,
+                relist_failed_mcp=True,
             )
         elif binding := _session_comment_relays.get(conv):
             await _ensure_comment_relay_started(
-                conv, explicit_bridge_dir=binding.bridge_dir, await_notify=False
+                conv,
+                explicit_bridge_dir=binding.bridge_dir,
+                await_notify=False,
+                relist_failed_mcp=True,
             )
 
         try:
@@ -8682,7 +8940,13 @@ def create_runner_app(
         _mcp_schemas: list[_JsonObject] = []
         _mcp_tool_names: set[str] = set()
         _eager_spec_error: tuple[str, str] | None = None
-        if _has_mcp_hint is True and _turn_agent_id:
+        # Claude Code reaches MCP tools through the session's tool relay and ignores
+        # per-turn schemas, so listing them here would only delay its prompt.
+        if (
+            _has_mcp_hint is True
+            and _turn_agent_id
+            and canonicalize_harness(harness_name) != "claude-native"
+        ):
             if _turn_spec_entry is None:
                 _turn_spec_entry = _session_spec_cache.get(
                     conv_id
@@ -8724,7 +8988,7 @@ def create_runner_app(
             if _eager_spec_error is None and _turn_spec is not None:
                 try:
                     _mcp = await _turn_mcp.schemas_for(cast(AgentSpec, _turn_spec))
-                    _mcp_schemas = _mcp.schemas
+                    _mcp_schemas = without_tool_meta(list(_mcp.schemas))
                     _mcp_tool_names = _mcp.tool_names
                     for _srv, _err in _mcp.failures.items():
                         _logger.warning(
@@ -8901,8 +9165,12 @@ def create_runner_app(
             instructions_update = None
             given_instructions = None
             if harness_name == "claude-native" and body.get("role", "user") == "user":
-                given_instructions = latest_session_instructions(conv_id)
+                given_instructions = latest_session_update_instructions(conv_id)
                 instructions_update = session_instructions_update(conv_id)
+                if instructions_update and not (
+                    publication := claim_instructions_publication(conv_id)
+                ):
+                    instructions_update = None
                 if instructions_update:
                     from omnigent.harnesses.claude_native.bridge import (
                         BRIDGE_DIR_ENV_VAR,
@@ -8916,7 +9184,6 @@ def create_runner_app(
                     held = held_instructions(conv_id)
                     # Unresolved until the write returns, so a cancelled or failed write retries.
                     mark_delivery_unresolved(conv_id)
-                    publication = claim_instructions_publication()
                     try:
                         # Joined, so a cancelled turn keeps its slot until the write lands.
                         delivered_inline = await to_thread_joined(
@@ -9468,6 +9735,8 @@ def create_runner_app(
                                             in (
                                                 "sys_scheduled_task_create",
                                                 "sys_scheduled_task_update",
+                                                "sys_watch_set",
+                                                "sys_reminder_set",
                                             )
                                             else None,
                                             factory_role_automation=_factory_role_automation(
@@ -10361,6 +10630,16 @@ def create_runner_app(
 
                 new_item = _history_message_from_body(message_body)
                 if conversation_id in _session_histories:
+                    # A native harness reads only the latest input, so a summary in its
+                    # history reaches nobody; the scan would only hold up the send.
+                    if not _is_native_harness(conversation_id):
+                        await append_unseen_side_chat_info(
+                            server_client,
+                            conversation_id,
+                            _session_histories[conversation_id],
+                            _convert_raw_items_to_input,
+                            _last_server_item_id.get(conversation_id),
+                        )
                     _session_histories[conversation_id].append(new_item)
                 elif _is_native_harness(conversation_id):
                     # Native harnesses mirror their own transcript and take only the latest input.
@@ -10515,20 +10794,73 @@ def create_runner_app(
             delivery_ack: _SubagentDeliveryAck | None = None
             recovered_entry: _SubagentWorkEntry | None = None
             terminal_status = None
+            edge_turn = (
+                native_turn_response_id(data.get("response_id"))
+                if isinstance(data, dict)
+                else None
+            )
+            # The forwarder's id for this report, reused on its retries. A report with none,
+            # from an older forwarder, keeps the legacy settlement behaviour.
+            raw_report_id = data.get("report_id") if isinstance(data, dict) else None
+            report_id = raw_report_id if isinstance(raw_report_id, str) and raw_report_id else None
+            report_response_id = data.get("response_id") if isinstance(data, dict) else None
+            # A report a dispatch took, by any path, is a repeat it answers.
+            taken_by = (
+                report_taken_by(conversation_id, report_id, report_response_id)
+                if report_id is not None
+                else None
+            )
+
+            def needs_own_entry() -> bool:
+                return (
+                    status in ("idle", "failed")
+                    and report_id is not None
+                    and taken_by is None
+                    and refused_retry_needs_own_entry(
+                        conversation_id, report_id, report_response_id
+                    )
+                )
+
+            def owns_entry_after_await() -> bool:
+                # Recovery may have taken this report during the await.
+                nonlocal taken_by
+                if report_id is not None:
+                    taken_by = taken_by or report_taken_by(
+                        conversation_id, report_id, report_response_id
+                    )
+                # A dispatch registered during recovery's read came after this report.
+                late = recovered_entry is None and needs_own_entry()
+                return taken_by is None and (own_entry or late)
+
+            # Decided before recovery, which would give the retry an entry it can settle.
+            own_entry = needs_own_entry()
             if status in ("idle", "failed"):
                 recovered_entry = get_subagent_work(conversation_id)
                 turn_outcome = data.get("turn_outcome") if isinstance(data, dict) else None
                 if turn_outcome in ("completed", "cancelled", "failed"):
-                    recovered_entry = await _ensure_subagent_work_entry(conversation_id)
+                    taken_before_recovery = taken_by
+                    recovered_entry = await _ensure_subagent_work_entry(
+                        conversation_id, keep_newer=report_id is not None
+                    )
+                    own_entry = owns_entry_after_await()
+                    if (
+                        report_id is not None
+                        and taken_before_recovery is None
+                        and taken_by is not None
+                        and stale_message_turn_ack(conversation_id, edge_turn, taken_by)
+                        is not None
+                    ):
+                        return Response(status_code=204)
                     terminal_status = turn_outcome
                 elif (
                     status == "idle"
+                    and not own_entry
                     and recovered_entry is not None
                     and recovered_entry.status == "cancelled"
                     and recovered_entry.cancellation_confirmed
                 ):
-                    # A bare idle retry cannot overwrite a confirmed abort
-                    # while its parent inbox is still unavailable.
+                    # A bare idle retry cannot overwrite a confirmed abort while its parent
+                    # inbox is still unavailable; one on its own entry isn't that dispatch's.
                     terminal_status = "cancelled"
                     output = recovered_entry.output
             if status in ("idle", "failed"):
@@ -10563,6 +10895,7 @@ def create_runner_app(
                         for queued in retained:
                             queue.put_nowait(queued)
                 if status in ("running", "waiting"):
+                    note_message_turn_started(conversation_id, edge_turn)
                     note_subagent_child_start_reported(
                         conversation_id,
                         response_id=data.get("response_id")
@@ -10585,10 +10918,46 @@ def create_runner_app(
                     latest_assistant_text=output,
                     allow_history_preview_fallback=False,
                 )
+            settled = terminal_status or ("completed" if status == "idle" else "failed")
+            # A report an entry of its own took, still unread, ranks on that entry, as on a
+            # dispatch's: a failure replaces its completion. The child's dispatch is left.
+            retry_ack = (
+                settle_refused_retry(
+                    conversation_id,
+                    taken_by,
+                    status=settled,
+                    output=output or "Error: native sub-agent turn failed"
+                    if settled == "failed"
+                    else output,
+                )
+                if status in ("idle", "failed") and report_id is not None
+                else None
+            )
+            if retry_ack is not None:
+                if retry_ack.entry is not None and retry_ack.delivered_now:
+                    _schedule_subagent_wake(retry_ack.entry)
+                return _subagent_delivery_not_confirmed_response(
+                    retry_ack, is_runner_known_subagent=True
+                ) or Response(status_code=204)
+            if (
+                status in ("idle", "failed")
+                and report_id is not None
+                and stale_message_turn_ack(conversation_id, edge_turn, taken_by) is not None
+            ):
+                # A repeat of a report or turn a since-replaced dispatch answered settles
+                # nothing and leaves the current dispatch's pending interrupt alone.
+                return Response(status_code=204)
             turn_completed = data.get("turn_completed") if isinstance(data, dict) else None
             interrupt_pending = False
             interrupt_work_id: str | None = None
-            if status == "idle" and terminal_status is None and turn_completed is not True:
+            # A report on its own entry isn't the current dispatch's, so it leaves that
+            # dispatch's pending interrupt and cancellation fallback alone.
+            if (
+                status == "idle"
+                and terminal_status is None
+                and turn_completed is not True
+                and not own_entry
+            ):
                 # An unconfirmed idle following an interrupt settles the
                 # dispatch: the turn stopped early, so report ``cancelled``
                 # with whatever output the edge carried instead of guessing
@@ -10612,7 +10981,8 @@ def create_runner_app(
                 and _native_turn_outcome_is_forwarder_confirmed(conversation_id)
             )
             if terminal_status is not None:
-                _native_interrupt_runner.clear_pending_interrupt(conversation_id)
+                if not own_entry:
+                    _native_interrupt_runner.clear_pending_interrupt(conversation_id)
                 if terminal_status == "cancelled":
                     output = output or "[System: sub-agent interrupted]"
                 elif terminal_status == "failed":
@@ -10623,6 +10993,10 @@ def create_runner_app(
                     output=output if output is not None else "",
                     confirmed_completion=terminal_status == "completed",
                     confirmed_cancellation=terminal_status == "cancelled",
+                    turn=edge_turn,
+                    own_entry=own_entry,
+                    taken_by=taken_by,
+                    report_id=report_id,
                 )
             elif ambiguous_idle:
                 # This harness's forwarder marks genuine turn completions
@@ -10643,7 +11017,19 @@ def create_runner_app(
                     _schedule_subagent_wake(entry)
             else:
                 if status in ("idle", "failed"):
-                    recovered_entry = await _ensure_subagent_work_entry(conversation_id)
+                    taken_before_recovery = taken_by
+                    recovered_entry = await _ensure_subagent_work_entry(
+                        conversation_id, keep_newer=report_id is not None
+                    )
+                    own_entry = owns_entry_after_await()
+                    if (
+                        report_id is not None
+                        and taken_before_recovery is None
+                        and taken_by is not None
+                        and stale_message_turn_ack(conversation_id, edge_turn, taken_by)
+                        is not None
+                    ):
+                        return Response(status_code=204)
                 if status == "idle" and interrupt_pending:
                     # Interrupt with no confirming edge, resolved to the CURRENT
                     # dispatch (``resolve_pending_interrupt`` only reports pending
@@ -10654,9 +11040,12 @@ def create_runner_app(
                         status="cancelled",
                         output=output,
                         only_if_work_id=interrupt_work_id,
+                        taken_by=taken_by,
+                        report_id=report_id,
                     )
                 elif status == "idle":
-                    _native_interrupt_runner.clear_pending_interrupt(conversation_id)
+                    if not own_entry:
+                        _native_interrupt_runner.clear_pending_interrupt(conversation_id)
                     # Only a confirmed turn-end (``turn_completed``) may correct an
                     # optimistic grace-timer cancellation; a legacy harness's bare
                     # idle is unconfirmed and must not overturn it.
@@ -10665,17 +11054,29 @@ def create_runner_app(
                         status="completed",
                         output=output if output is not None else "",
                         confirmed_completion=turn_completed is True,
+                        turn=edge_turn,
+                        own_entry=own_entry,
+                        taken_by=taken_by,
+                        report_id=report_id,
                     )
                 elif status == "failed":
-                    _native_interrupt_runner.clear_pending_interrupt(conversation_id)
+                    if not own_entry:
+                        _native_interrupt_runner.clear_pending_interrupt(conversation_id)
                     delivery_ack = _mark_subagent_terminal_and_wake(
                         conversation_id,
                         status="failed",
                         output=output or "Error: native sub-agent turn failed",
+                        turn=edge_turn,
+                        own_entry=own_entry,
+                        taken_by=taken_by,
+                        report_id=report_id,
                     )
             if delivery_ack is not None:
+                # An own entry is kept nowhere, so one not delivered is refused as entry-less.
+                own_undelivered = own_entry and not delivery_ack.delivered
                 if (
-                    delivery_ack.entry is not None
+                    not own_undelivered
+                    and delivery_ack.entry is not None
                     and delivery_ack.reason == _SUBAGENT_DELIVERY_MISSING_PARENT_INBOX
                     and await _parent_is_nested_subagent(delivery_ack.entry)
                 ):
@@ -10684,13 +11085,20 @@ def create_runner_app(
                     # only if this runner ever creates the parent's inbox.
                     return Response(status_code=204)
                 is_known = (
-                    conversation_id in _session_sub_agent_names or recovered_entry is not None
+                    own_undelivered
+                    or conversation_id in _session_sub_agent_names
+                    or recovered_entry is not None
                 )
                 not_confirmed = _subagent_delivery_not_confirmed_response(
-                    delivery_ack,
+                    dataclasses.replace(delivery_ack, entry=None)
+                    if own_undelivered
+                    else delivery_ack,
                     is_runner_known_subagent=is_known,
                 )
                 if not_confirmed is not None:
+                    if delivery_ack.entry is None and report_id is not None:
+                        # Only a refused report is retried, and its retry may find a dispatch.
+                        note_message_report_refused(conversation_id, report_id, edge_turn)
                     return not_confirmed
             return Response(status_code=204)
 
@@ -10910,6 +11318,7 @@ def create_runner_app(
                 return await _handle_claude_native_permission_mode_change(
                     conversation_id,
                     mode,
+                    body.get("extended_tui_timeout") is True,
                 )
             return Response(status_code=204)
 
@@ -11988,18 +12397,32 @@ def create_runner_app(
                         break
                 if not all_new:
                     continue
+                note_side_chat_info_items(session_id, all_new)
+                cached_ids = {item.get("id") for item in _session_histories.get(session_id, [])}
+                # A side-chat summary the history already holds would otherwise be added twice.
+                all_new = [
+                    raw
+                    for raw in all_new
+                    if not (
+                        raw.get("origin") == SIDE_CHAT_INFO_ORIGIN and raw.get("id") in cached_ids
+                    )
+                ]
+                if not all_new:
+                    continue
                 new_items = _convert_raw_items_to_input(all_new)
                 _session_histories.setdefault(session_id, []).extend(
                     new_items,
                 )
+                # A side-chat summary joins the history but never starts a turn.
+                trigger_items = turn_trigger_items(session_id, new_items)
                 if (
                     session_id not in _active_turns
-                    and new_items
-                    and new_items[-1].get("role") == "user"
+                    and trigger_items
+                    and trigger_items[-1].get("role") == "user"
                 ):
                     if (
                         _message_already_taken(
-                            session_id, {"persisted_item_id": new_items[-1].get("id")}
+                            session_id, {"persisted_item_id": trigger_items[-1].get("id")}
                         )
                         is not None
                     ):

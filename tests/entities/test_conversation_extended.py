@@ -338,6 +338,7 @@ def test_non_content_item_types_complete() -> None:
         "routing_decision",
         "slash_command",
         "terminal_command",
+        "approval_verdict",
     }
     assert expected == NON_CONTENT_ITEM_TYPES
 

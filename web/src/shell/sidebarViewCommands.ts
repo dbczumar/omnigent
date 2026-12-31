@@ -75,11 +75,16 @@ export function sidebarFilters(
     : SIDEBAR_FILTERS.filter((filter) => filter.value !== "shared");
 }
 
+/** The filter menu's switch that brings back sessions agents started. */
+export const AGENT_SESSIONS_LABEL = "Show sessions started by agents";
+
 export interface SidebarViewState {
   filter: SidebarOwnerFilter;
   multiUser: boolean;
   archived: boolean;
   onArchivedChange: (archived: boolean) => void;
+  agentSessions: boolean;
+  onAgentSessionsChange: (shown: boolean) => void;
   /** Null while grouping, ordering and row fields are unavailable. */
   view: SidebarViewPreferences | null;
   onFilterChange: (filter: SidebarOwnerFilter) => void;
@@ -98,7 +103,7 @@ export interface SidebarViewChoice<Value extends string> {
 /** One row field the user can show or hide. */
 export interface SidebarShowToggle {
   id: string;
-  field: SidebarShowField | "archived";
+  field: SidebarShowField | "archived" | "agent-sessions";
   shown: boolean;
   menuLabel: string;
   /** ⌘K's name for the field's switch, e.g. "Session List: Property visibility: Repo". */
@@ -123,6 +128,8 @@ export function sidebarViewChoices({
   onViewChange,
   archived,
   onArchivedChange,
+  agentSessions,
+  onAgentSessionsChange,
 }: SidebarViewState): SidebarViewChoices {
   const display = sidebarFilters(multiUser).map((choice) => ({
     id: `sidebar-filter:${choice.value}`,
@@ -139,7 +146,17 @@ export function sidebarViewChoices({
     settingLabel: "Session List: Archived",
     toggle: () => onArchivedChange(!archived),
   };
-  if (!view) return { grouping: [], display, ordering: [], show: [archivedToggle] };
+  const agentSessionsToggle: SidebarShowToggle = {
+    id: "sidebar-show:agent-sessions",
+    field: "agent-sessions",
+    shown: agentSessions,
+    menuLabel: AGENT_SESSIONS_LABEL,
+    settingLabel: `Session List: ${AGENT_SESSIONS_LABEL}`,
+    toggle: () => onAgentSessionsChange(!agentSessions),
+  };
+  if (!view) {
+    return { grouping: [], display, ordering: [], show: [archivedToggle, agentSessionsToggle] };
+  }
   return {
     grouping: SIDEBAR_GROUPINGS.map((grouping) => ({
       id: `sidebar-grouping:${grouping}`,
@@ -158,6 +175,7 @@ export function sidebarViewChoices({
     })),
     show: [
       archivedToggle,
+      agentSessionsToggle,
       ...SIDEBAR_SHOW_FIELDS.map((field) => {
         const shown = view.show.includes(field);
         return {

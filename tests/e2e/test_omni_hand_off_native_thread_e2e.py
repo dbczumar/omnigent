@@ -24,6 +24,8 @@ from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests.e2e.test_omni_hand_off_delivery_e2e import _call, _omni_chat
 
+# The test host gets Claude auth aimed at the mock LLM (_mock_claude_env), so it's ready without
+# a real sign-in; checking this machine's own sign-in would skip it everywhere CI runs.
 pytestmark = pytest.mark.skipif(
     shutil.which("claude") is None or shutil.which("tmux") is None,
     reason="requires the claude CLI and tmux on PATH",
@@ -31,6 +33,14 @@ pytestmark = pytest.mark.skipif(
 
 _FIRST = "Reply with just the word ready"
 _SECOND = "Reply with just the word done"
+
+
+def _mock_claude_env(mock_url: str) -> dict[str, str]:
+    """Claude's own gateway auth, aimed at the mock, so the isolated host reads Claude as ready."""
+    return {
+        "ANTHROPIC_BASE_URL": mock_url,
+        "ANTHROPIC_AUTH_TOKEN": "mock-key",
+    }
 
 
 def _session(owner: httpx.Client, session_id: str) -> dict[str, Any]:
@@ -62,7 +72,9 @@ def _runner_online(owner: httpx.Client, session_id: str) -> bool:
 
 
 @pytest.mark.timeout(600)
-async def test_a_hand_off_to_an_idle_native_thread_starts_its_turn(tmp_path: Path) -> None:
+async def test_a_hand_off_to_an_idle_native_thread_starts_its_turn(
+    tmp_path: Path, isolated_mock_llm_server_url: str
+) -> None:
     config = tmp_path / "config"
     config.mkdir()
     # The runner exits soon after its turn, as an idle one does after an hour.
@@ -77,7 +89,14 @@ async def test_a_hand_off_to_an_idle_native_thread_starts_its_turn(tmp_path: Pat
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack:
-        stack.start_host(env={**env, "OMNIGENT_CONFIG_HOME": str(config)}, cwd=workspace)
+        stack.start_host(
+            env={
+                **env,
+                **_mock_claude_env(isolated_mock_llm_server_url),
+                "OMNIGENT_CONFIG_HOME": str(config),
+            },
+            cwd=workspace,
+        )
         with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
             poll_until(
                 lambda: any(

@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from omnigent.inner.os_env import OSEnvironment
     from omnigent.runner.mcp_manager import RunnerMcpManager
     from omnigent.runner.resource_registry import SessionResourceRegistry, ToolEnvironmentLease
+    from omnigent.runner.subagent_work import MessageSendHold
     from omnigent.runtime.filesystem_registry import FilesystemRegistry
     from omnigent.spec.types import AgentSpec, SkillSpec
     from omnigent.terminals.registry import TerminalRegistry
@@ -60,6 +61,7 @@ import httpx
 
 from omnigent.debug_logging import runner_primary_session_id
 from omnigent.entities.scheduled_task import (
+    AGENT_REPORTED_REASON_MAX_CHARS,
     DEFAULT_AUTOMATION_PROJECT_NAME,
     create_uses_default_automation_project,
 )
@@ -84,6 +86,7 @@ from omnigent.runner.bounded_queue import INBOX_CAP, bounded_put
 from omnigent.runner.identity import AGENT_DOWNLOAD_TOOL_HEADER, ORCHESTRATION_SOURCE_HEADER
 from omnigent.runner.journal_tools import (
     JOURNAL_TOOL_NAMES,
+    _is_unrouted,
     execute_journal_tool,
     read_server_info_response,
     server_session_triggers_enabled,
@@ -93,6 +96,7 @@ from omnigent.runner.session_instructions import latest_session_skills
 from omnigent.runner.session_requests import remember_session_host
 from omnigent.runner.space_tools import SPACE_TOOL_NAMES, execute_space_tool
 from omnigent.runtime.mcp_tool_result import encode_mcp_image_result, native_image_payload
+from omnigent.session_host import normalize_session_id
 from omnigent.spec.types import MEMORY_TOOL_NAMES
 from omnigent.tools import ToolManager
 from omnigent.tools.base import Tool, ToolContext
@@ -105,6 +109,7 @@ from omnigent.tools.builtins.async_inbox import (
     SysReadInboxTool,
 )
 from omnigent.tools.builtins.browser import BROWSER_TOOL_NAMES
+from omnigent.tools.builtins.databricks_sign_in import SysDatabricksSignInTool
 from omnigent.tools.builtins.download_file import DownloadFileTool
 from omnigent.tools.builtins.list_comments import ListCommentsTool
 from omnigent.tools.builtins.list_files import ListFilesTool
@@ -115,6 +120,7 @@ from omnigent.tools.builtins.os_env import (
     SysOsShellTool,
     SysOsWriteTool,
 )
+from omnigent.tools.builtins.scheduled_run_report import SysScheduledRunReportTool
 from omnigent.tools.builtins.scheduled_tasks import (
     canonical_scheduled_task_id,
     reminder_name,
@@ -411,7 +417,9 @@ _SESSION_QUERY_TOOLS = frozenset(
     }
 )
 
-_SESSION_SELF_WRITE_TOOLS = frozenset({SysSessionRenameTool.name(), SysSessionCompactTool.name()})
+_SESSION_SELF_WRITE_TOOLS = frozenset(
+    {SysSessionRenameTool.name(), SysSessionCompactTool.name(), SysScheduledRunReportTool.name()}
+)
 # Project and session organizing proxy the sidebar's owner-gated REST endpoints.
 _PROJECT_TOOLS = frozenset(
     {
@@ -422,6 +430,8 @@ _PROJECT_TOOLS = frozenset(
     }
 )
 _UI_TOOLS = frozenset({UiOpenFileTool.name()})
+# A workspace sign-in check, run on this host for the session's own work.
+_SIGN_IN_TOOLS = frozenset({SysDatabricksSignInTool.name()})
 
 # The title bound the rename tool advertises to the LLM — read once from the
 # tool schema so the dispatcher can never drift from the published contract.
@@ -537,6 +547,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
     }
@@ -550,7 +561,9 @@ _JOURNAL_TOOLS = JOURNAL_TOOL_NAMES
 _SPACE_TOOLS = SPACE_TOOL_NAMES
 # Priority 5l.2: Owner Inbox — the runner proxies /v1/inbox/items. Registered
 # only for agents that opt into ``tool_groups.user_inbox``.
-_USER_INBOX_TOOLS = frozenset({"sys_user_inbox_post", "sys_user_inbox_list"})
+_USER_INBOX_TOOLS = frozenset(
+    {"sys_user_inbox_post", "sys_user_inbox_list", "sys_user_inbox_withdraw"}
+)
 
 # Priority 5l.3: Long-term memory — proxied to the server's /v1/memory routes, which
 # decide whose memory it is. Proxy them only for memory-enabled specs; otherwise
@@ -611,6 +624,7 @@ _NATIVE_RELAY_BUILTIN_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _ASYNC_INBOX_TOOLS
     | _SUBAGENT_TOOLS
     | _LIST_MODELS_TOOLS
@@ -802,6 +816,7 @@ def build_native_relay_tool_schemas(spec: AgentSpec | None) -> list[_JsonObject]
             SysSessionGetInfoTool,
             SysSessionCompactTool,
             SysSessionRenameTool,
+            SysScheduledRunReportTool,
             SysSessionMessageTool,
             SysProjectListTool,
             SysSessionLinkPrTool,
@@ -1210,6 +1225,7 @@ _ALL_LOCAL_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _WEB_FETCH_TOOLS
     | _WEB_SEARCH_TOOLS
     | _WEB_READ_TOOLS
@@ -1987,7 +2003,12 @@ async def _deferred_wake_actor(
 
 
 async def _patch_subagent_label(
-    server_client: httpx.AsyncClient, child_session_id: str, key: str, value: str
+    server_client: httpx.AsyncClient,
+    child_session_id: str,
+    key: str,
+    value: str,
+    *,
+    skip_usage: bool = False,
 ) -> str | None:
     """
     Write one runner-owned sub-agent label on a child session.
@@ -1996,14 +2017,23 @@ async def _patch_subagent_label(
     :param child_session_id: Child session id, e.g. ``"conv_abc123"``.
     :param key: Label key, e.g. ``"omnigent.subagent.dispatch_id"``.
     :param value: Label value, e.g. ``"subagent_a1b2c3d4e5f6"``.
+    :param skip_usage: Ask the server to skip the snapshot's spawn-tree usage read.
     :returns: A short failure description, or ``None`` on success.
     """
     try:
-        resp = await server_client.patch(
-            f"{_session_url(child_session_id)}",
-            json={"labels": {key: value}},
-            timeout=30.0,
-        )
+        if skip_usage:
+            resp = await server_client.patch(
+                f"{_session_url(child_session_id)}",
+                params={"include_usage": "false"},
+                json={"labels": {key: value}},
+                timeout=30.0,
+            )
+        else:
+            resp = await server_client.patch(
+                f"{_session_url(child_session_id)}",
+                json={"labels": {key: value}},
+                timeout=30.0,
+            )
     except (httpx.HTTPError, ValueError) as exc:
         return f"{type(exc).__name__}: {exc}"
     if resp.status_code >= 400:
@@ -2232,6 +2262,135 @@ async def _send_to_in_flight_child(
             ),
         }
     )
+
+
+def _own_child_message_target(raw_target: object, conversation_id: str | None) -> str | None:
+    """Return a ``sys_session_message`` target when it is the caller's registered child."""
+    from omnigent.runner import subagent_work as _subagent_work
+
+    try:
+        child_id = normalize_session_id(raw_target)
+    except ValueError:
+        return None
+    parent = _subagent_work._child_session_parents.get(child_id)
+    return child_id if parent is not None and parent.parent_id == conversation_id else None
+
+
+async def _execute_session_message(
+    args: _JsonObject,
+    *,
+    server_client: httpx.AsyncClient | None,
+    conversation_id: str | None,
+) -> str:
+    """
+    Send ``sys_session_message``; a turn it starts in the caller's own child reports back.
+
+    A message to any other session takes the peer path unchanged. For an own child, a
+    report the registry would drop for a turn that began while the send is in flight is
+    held, so the accepted message can deliver it as its reply. Any other answer changes
+    nothing.
+    """
+    from omnigent.runner import subagent_work as _subagent_work
+    from omnigent.runner.session_message import execute_message_tool
+
+    child_id = _own_child_message_target(args.get("session_id"), conversation_id)
+    if child_id is None or server_client is None or conversation_id is None:
+        return await execute_message_tool(args, server_client, conversation_id)
+    hold = _subagent_work.begin_message_send_hold(child_id)
+    try:
+        output = await execute_message_tool(args, server_client, conversation_id)
+        try:
+            result = json.loads(output)
+        except ValueError:
+            result = None
+        # Only an acknowledged message tracks a turn: an unconfirmed one may start none, and
+        # a rejected one was taken by a launch that failed.
+        if isinstance(result, dict) and "delivery" not in result and not result.get("rejected"):
+            await _track_message_turn(
+                child_id, hold, server_client=server_client, conversation_id=conversation_id
+            )
+    finally:
+        # A report still held here stays dropped, as on the peer path.
+        _subagent_work.end_message_send_hold(child_id, hold)
+    return output
+
+
+async def _track_message_turn(
+    child_id: str,
+    hold: MessageSendHold,
+    *,
+    server_client: httpx.AsyncClient,
+    conversation_id: str,
+) -> None:
+    """
+    Track the turn an accepted message to an own child joined or started.
+
+    Reports land on the hold through the reads and the lock wait; nothing awaits
+    from the hold's end to the registration, so no report falls between them.
+    """
+    from omnigent.runner import subagent_work as _subagent_work
+
+    created_by = await _session_turn_actor(
+        server_client=server_client, conversation_id=conversation_id
+    )
+    entry = _subagent_work.get_subagent_work(child_id)
+    wrapper_label = entry.wrapper_label if entry is not None else None
+    if entry is None:
+        # A drained result leaves no entry; read the wrapper a hard stop needs.
+        with contextlib.suppress(httpx.HTTPError, ValueError):
+            snap = await _get_session_metadata(server_client, child_id, timeout=10.0)
+            payload = _string_object_dict(snap.json()) if snap.is_success else None
+            wrapper_label = _session_wrapper_label(payload) if payload is not None else None
+    async with _subagent_work.in_flight_send_lock(child_id):
+        _subagent_work.end_message_send_hold(child_id, hold)
+        current = _subagent_work.get_subagent_work(child_id)
+        parent = _subagent_work._child_session_parents.get(child_id)
+        if (
+            parent is None
+            or (hold.replay is None and hold.unkept_report)
+            or (
+                current is not None
+                and (
+                    not current.delivered
+                    or (hold.replay is None and current.work_id != hold.start_work_id)
+                )
+            )
+        ):
+            # A live dispatch takes the message, a finished one keeps its undelivered
+            # result, one that began during the send already reported, or a report the
+            # send didn't keep may have been this message's turn, or one it joined.
+            return
+        fresh = _subagent_work.register_subagent_work(
+            parent_session_id=conversation_id,
+            child_session_id=child_id,
+            agent=parent.tool,
+            title=parent.session_name,
+            wrapper_label=current.wrapper_label if current is not None else wrapper_label,
+            created_by=created_by,
+        )
+        if hold.replay is not None:
+            # The message's turn ended during the send: deliver its report as the reply,
+            # and let that turn's later reports reach this dispatch.
+            hold.replay()
+            _subagent_work.note_message_turn_ended(child_id, hold.kept_turn, fresh.work_id)
+        else:
+            # Running, as an in-flight send registers, so the launch reaper leaves it.
+            fresh.status = "running"
+            _subagent_work.apply_child_start_evidence(fresh)
+        stamp_error = await _patch_subagent_label(
+            server_client,
+            child_id,
+            _subagent_work.SUBAGENT_DISPATCH_ID_LABEL_KEY,
+            fresh.work_id,
+            skip_usage=True,
+        )
+    if stamp_error is not None:
+        _logger.warning(
+            "messaged sub-agent %s: dispatch-id stamp failed (%s); restart recovery "
+            "for this turn is degraded",
+            child_id,
+            stamp_error,
+        )
 
 
 def _subagent_model_from_args(args: _JsonObject) -> str | None:
@@ -6405,6 +6564,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6526,6 +6686,20 @@ async def _execute_scheduled_task_tool(
                 headers=mutation_headers,
                 timeout=30.0,
             )
+        elif tool_name == "sys_scheduled_task_run":
+            task_id = args.get("scheduled_task_id")
+            task_url = _scheduled_task_url(task_id) if task_id else None
+            if task_url is None:
+                return json.dumps(
+                    {
+                        "error": f"{tool_name} requires a scheduled_task_id "
+                        "from sys_scheduled_task_list"
+                    }
+                )
+            run_url = task_url
+            resp = await server_client.post(
+                f"{task_url}/run", headers=mutation_headers, timeout=30.0
+            )
         elif tool_name in ("sys_scheduled_task_update", "sys_scheduled_task_delete"):
             task_id = args.get("scheduled_task_id")
             if not task_id:
@@ -6570,12 +6744,84 @@ async def _execute_scheduled_task_tool(
         return json.dumps({"error": f"{tool_name} failed: {exc}"})
 
     if resp.status_code >= 400:
+        if tool_name == "sys_scheduled_task_run":
+            message = _server_error_message(resp)
+            if message:
+                return json.dumps({"error": message})
         return json.dumps(
             {"error": f"server returned {resp.status_code}", "details": resp.text[:1000]}
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, run_url, started))
+    if tool_name in ("sys_scheduled_task_create", "sys_scheduled_task_update"):
+        return json.dumps(_with_host_mcp_note(args, resp.json()))
     return json.dumps(resp.json())
+
+
+def _with_host_mcp_note(args: dict[str, object], task: object) -> object:
+    """*task*, saying why MCP services it was given aren't saved on a host task.
+
+    A host's own MCP servers start with every run there, so the server keeps no names
+    for them. Without this, an agent reading back an empty list tells the person the
+    run won't have them.
+    """
+    asked = args.get("mcp_services")
+    if not (
+        isinstance(task, dict)
+        and isinstance(asked, list)
+        and asked
+        and task.get("execution_target") == "connected_host"
+        and not task.get("mcp_services")
+    ):
+        return task
+    names = ", ".join(str(name) for name in asked)
+    return {
+        **task,
+        "mcp_services_note": (
+            f"Not saved, and not needed: {names}. A run on this host starts with every MCP "
+            "server the host itself has, so it has any of these the host has."
+        ),
+    }
+
+
+def _server_error_message(resp: httpx.Response) -> str | None:
+    """The ``error.message`` of an OmnigentError reply, or ``None`` when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else None
+
+
+async def _run_started_result(
+    server_client: httpx.AsyncClient, task_url: str, started: object
+) -> dict[str, object]:
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
+    body = started if isinstance(started, dict) else {}
+    name: str | None = None
+    try:
+        task = await server_client.get(task_url, timeout=30.0)
+        if task.status_code < 400 and isinstance(task.json(), dict):
+            name = task.json().get("name")
+    except (httpx.HTTPError, ValueError):
+        name = None
+    return {
+        "started": True,
+        "scheduled_task_id": body.get("id"),
+        "automation": name,
+        "run_id": body.get("run_id"),
+    }
 
 
 def _with_prompt_previews(listing: object) -> object:
@@ -6660,13 +6906,13 @@ async def _execute_user_inbox_tool(
     conversation_id: str | None,
 ) -> str:
     """
-    Runner-local handler for ``sys_user_inbox_post`` and ``sys_user_inbox_list``.
+    Runner-local handler for the owner-Inbox tools.
 
-    Proxies the server's ``/v1/inbox/items`` endpoints. Posts carry the
+    Proxies the server's ``/v1/inbox/items`` endpoints. Writes carry the
     session as the orchestration source, which the server requires and
     checks against this runner.
 
-    :param tool_name: ``"sys_user_inbox_post"`` or ``"sys_user_inbox_list"``.
+    :param tool_name: The owner-Inbox tool to dispatch.
     :param arguments: JSON-encoded arguments string from the LLM.
     :param server_client: HTTP client pointed at the Omnigent server; ``None``
         returns an error string.
@@ -6685,11 +6931,13 @@ async def _execute_user_inbox_tool(
         return json.dumps({"error": f"{tool_name}: arguments must be an object"})
 
     def _server_error(resp: httpx.Response) -> str:
-        if resp.status_code == 404:
+        if message := _omnigent_error_message(resp):
+            return json.dumps({"error": message})
+        if resp.status_code in (404, 405):
             return json.dumps(
                 {
-                    "error": f"{tool_name}: this server does not support Inbox items "
-                    "(the proactive_agent feature is off or the server is older)"
+                    "error": f"{tool_name}: this server does not support this Inbox operation "
+                    "(the user_inbox feature is off or the server is older)"
                 }
             )
         return json.dumps(
@@ -6697,10 +6945,20 @@ async def _execute_user_inbox_tool(
         )
 
     try:
-        if tool_name == "sys_user_inbox_post":
+        if tool_name in ("sys_user_inbox_post", "sys_user_inbox_withdraw"):
             if conversation_id is None:
                 return json.dumps({"error": f"{tool_name} requires a session"})
             post_headers = {ORCHESTRATION_SOURCE_HEADER: conversation_id}
+            if tool_name == "sys_user_inbox_withdraw":
+                item_id = args.get("item_id")
+                if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{32}", item_id):
+                    return json.dumps({"error": "item_id must be a 32-character lowercase hex ID"})
+                resp = await wait_out_rate_limits(
+                    lambda: server_client.post(
+                        f"/v1/inbox/items/{item_id}/withdraw", headers=post_headers, timeout=30.0
+                    )
+                )
+                return _server_error(resp) if resp.status_code >= 400 else json.dumps(resp.json())
             resp = await wait_out_rate_limits(
                 lambda: server_client.post(
                     "/v1/inbox/items", json=args, headers=post_headers, timeout=30.0
@@ -6853,10 +7111,12 @@ async def _execute_memory_tool(
             )
         elif tool_name == "memory_list":
             params: dict[str, str] = {}
-            for arg, param in (("path_prefix", "prefix"), ("page_token", "page_token")):
-                value = args.get(arg)
-                if isinstance(value, str):
-                    params[param] = value
+            prefix = args.get("path_prefix")
+            if isinstance(prefix, str):
+                params["prefix"] = prefix
+            page_token = args.get("page_token")
+            if isinstance(page_token, str) and page_token:
+                params["page_token"] = page_token
             resp = await server_client.get(
                 "/v1/memory/entries", params=params or None, headers=headers, timeout=30.0
             )
@@ -7318,6 +7578,72 @@ def _session_usage_projection(snap: _JsonObject) -> _JsonObject | None:
     }
 
 
+def _session_lifecycle_projection(
+    snap: _JsonObject,
+    pending: list[object],
+    runner_online: bool | None,
+) -> _JsonObject:
+    """
+    Project a session snapshot into ``sys_session_get_info``'s ``lifecycle``.
+
+    An orchestrator can branch on two coarse states instead of deriving them
+    from ``status``, ``waiting`` and the outstanding prompts:
+
+    - ``turn_state``: ``idle`` (no turn), ``running`` (a turn is executing),
+      ``waiting_on_input`` (a prompt is unanswered), ``waiting_on_background``
+      (the turn ended, but sub-agents or workers it started are still running),
+      ``failed`` (the last turn failed), or ``unknown`` (no recognizable
+      status, which is never read as ``idle``). ``failed`` outranks an
+      unanswered prompt, which outranks background work.
+    - ``runner_state``: ``connected``, ``disconnected``, ``unbound`` (no runner
+      is bound), or ``unknown`` (the connectivity lookup was inconclusive).
+
+    Queued inputs don't change ``turn_state``: they are messages to the
+    session, not questions from it, and ``pending_input_ids`` lists them.
+
+    This is a point-in-time observation, not a lease: another orchestrator can
+    act on the session at the same moment, and ``runner_state`` can lag a
+    cross-replica disconnect by up to the runner heartbeat TTL.
+
+    :param snap: ``GET /v1/sessions/{id}`` snapshot body.
+    :param pending: The snapshot's ``pending_elicitations``.
+    :param runner_online: The resolved runner connectivity.
+    :returns: ``{"turn_state", "runner_state", "observed_at"}``.
+    """
+    if not _optional_string(snap.get("runner_id")):
+        # An empty id can't be looked up, so it counts as unbound too.
+        runner_state = "unbound"
+    elif runner_online is True:
+        runner_state = "connected"
+    elif runner_online is False:
+        runner_state = "disconnected"
+    else:
+        runner_state = "unknown"
+    status = snap.get("status")
+    if status == "failed":
+        turn_state = "failed"
+    elif status == "running":
+        if pending:
+            turn_state = "waiting_on_input"
+        elif snap.get("waiting") is True:
+            turn_state = "waiting_on_background"
+        else:
+            turn_state = "running"
+    elif status == "waiting":
+        # A server may forward the raw status instead of collapsing it to
+        # ``running`` plus the ``waiting`` flag.
+        turn_state = "waiting_on_input" if pending else "waiting_on_background"
+    elif status == "idle":
+        turn_state = "waiting_on_input" if pending else "idle"
+    else:
+        turn_state = "unknown"
+    return {
+        "turn_state": turn_state,
+        "runner_state": runner_state,
+        "observed_at": int(time.time()),
+    }
+
+
 def _session_input_ids(value: object) -> tuple[list[str] | None, bool]:
     """Project receipt IDs without content; missing or malformed evidence stays unknown."""
     if not isinstance(value, list):
@@ -7362,6 +7688,9 @@ async def _session_get_info_via_rest(
     With ``include_usage`` the snapshot also carries the spawn-tree usage
     aggregate, projected as ``usage``; it is opt-in because the aggregate
     reads every descendant session.
+
+    ``lifecycle`` sums up the turn and runner state for orchestrators; see
+    :func:`_session_lifecycle_projection`.
 
     :param args: Parsed tool arguments; optional ``session_id`` and
         ``include_usage``.
@@ -7459,6 +7788,7 @@ async def _session_get_info_via_rest(
             # waiting on.
             "pending_elicitations": pending,
             "pending_elicitation_count": len(pending),
+            "lifecycle": _session_lifecycle_projection(snap, pending, runner_online),
             **usage,
         }
     )
@@ -8679,6 +9009,45 @@ async def _rename_current_session_via_rest(
     return json.dumps({"renamed": True, "title": updated_title, "reason": None})
 
 
+async def _report_scheduled_run_via_rest(
+    args: _JsonObject,
+    conversation_id: str | None,
+    server_client: httpx.AsyncClient | None,
+) -> str:
+    """Record the calling session's scheduled-run outcome through the server API."""
+    tool = SysScheduledRunReportTool.name()
+    if server_client is None or conversation_id is None:
+        return json.dumps({"error": f"{tool} requires server access and a session id"})
+    outcome, reason = args.get("outcome"), args.get("reason")
+    if outcome not in ("blocked", "failed"):
+        return json.dumps({"error": f"{tool} outcome must be 'blocked' or 'failed'"})
+    max_chars = AGENT_REPORTED_REASON_MAX_CHARS
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > max_chars:
+        return json.dumps({"error": f"{tool} requires a 'reason' of 1-{max_chars} characters"})
+    if "\n" in reason or "\r" in reason:
+        return json.dumps({"error": f"{tool} reason must be a single line"})
+    try:
+        response = await server_client.post(
+            f"{_session_url(conversation_id)}/scheduled-run-outcome",
+            json={"outcome": outcome, "reason": reason},
+            timeout=30.0,
+        )
+    except httpx.HTTPError as exc:
+        return json.dumps({"error": f"{tool} failed: {exc}"})
+    # A server older than the route answers as it does for any unknown path.
+    if _is_unrouted(response):
+        return json.dumps({"recorded": False, "reason": "server_unsupported"})
+    if response.status_code >= 400:
+        return json.dumps(
+            {"error": f"{tool} returned {response.status_code}", "detail": response.text[:200]}
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        return json.dumps({"error": f"{tool} returned invalid JSON: {exc}"})
+    return json.dumps(payload)
+
+
 async def _collect_sub_agents(
     conversation_id: str,
     server_client: httpx.AsyncClient,
@@ -9534,9 +9903,9 @@ async def execute_tool(
         elif tool_name in _LIST_MODELS_TOOLS:
             output = await _execute_list_models_tool(agent_spec=agent_spec)
         elif tool_name == SysSessionMessageTool.name():
-            from omnigent.runner.session_message import execute_message_tool
-
-            output = await execute_message_tool(args, server_client, conversation_id)
+            output = await _execute_session_message(
+                args, server_client=server_client, conversation_id=conversation_id
+            )
         elif tool_name == SysSessionLinkPrTool.name():
             from omnigent.runner.session_link_pr import execute_link_pr_tool
 
@@ -9565,6 +9934,10 @@ async def execute_tool(
             )
         elif tool_name in _UI_TOOLS:
             output = await _open_file_via_rest(args, conversation_id, server_client)
+        elif tool_name in _SIGN_IN_TOOLS:
+            from omnigent.runner.databricks_sign_in import execute_databricks_sign_in
+
+            output = await execute_databricks_sign_in(args)
         elif tool_name == SysSessionCompactTool.name():
             if args:
                 output = json.dumps({"error": "sys_session_compact takes no arguments"})
@@ -9580,6 +9953,8 @@ async def execute_tool(
                 conversation_id,
                 server_client,
             )
+        elif tool_name == SysScheduledRunReportTool.name():
+            output = await _report_scheduled_run_via_rest(args, conversation_id, server_client)
         elif tool_name in _SESSION_QUERY_TOOLS:
             output = await _execute_session_query_tool(
                 tool_name,
@@ -11520,6 +11895,9 @@ async def _cleanup_drained_subagent_work(
         return
     from omnigent.runner import subagent_work as _subagent_work
 
+    # A refused turn's retry was never the child's dispatch: its receipt would erase one.
+    if _subagent_work.forget_refused_retry(work_id, payload.get("status")):
+        return
     entry = _subagent_work.get_subagent_work(child_id)
     if entry is not None and entry.work_id == work_id and entry.launch_timed_out:
         return

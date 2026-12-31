@@ -13,15 +13,20 @@ rendered popup because row positions vary by platform and configuration.
 Read Only is absent from the default macOS/Linux popup, but appears on Windows
 and with permission profiles. The full-bypass launch flag has no popup row.
 
-Kept dependency-free so the server routes, the runner, and the web contract can
-all agree on the same list.
+Kept free of server and runner imports so the server routes, the runner, and
+the web contract can all agree on the same list.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+
+from omnigent.native.permission_modes import (
+    APPROVAL_SKIPPING_PERMISSION_MODES,
+    PERMISSION_LAUNCH_ARGS,
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +80,44 @@ CODEX_NATIVE_PERMISSION_PRESETS: tuple[CodexPermissionPreset, ...] = (
 CODEX_NATIVE_PERMISSION_VALUES: frozenset[str] = frozenset(
     preset.value for preset in CODEX_NATIVE_PERMISSION_PRESETS
 )
+
+
+def codex_permission_preset_from_launch_args(args: Sequence[str] | None) -> str | None:
+    """
+    The ``/permissions`` preset a Codex launch with *args* starts in.
+
+    Codex reports its preset only once it emits thread settings, so this is what
+    a freshly launched session shows until then.
+
+    :param args: The session's ``terminal_launch_args``.
+    :returns: A value from :data:`CODEX_NATIVE_PERMISSION_VALUES`, or ``None`` when
+        the args aren't exactly one preset's.
+    """
+    options = list(args or ())
+    return next(
+        (
+            mode
+            for mode, canonical in PERMISSION_LAUNCH_ARGS["codex-native"].items()
+            if canonical and canonical == options and mode in CODEX_NATIVE_PERMISSION_VALUES
+        ),
+        None,
+    )
+
+
+def codex_create_mode_label(supplied: str | None, launch_preset: str) -> str:
+    """
+    The approval-mode label a new Codex session starts with.
+
+    A mode the creator labels the session with wins over its launch args', as Codex's own
+    report does later, except one that skips approval: anyone who can edit a session can
+    write the label, so only the launch args can start it that loose.
+
+    :param supplied: The label the create request carries, if any, e.g. ``"read-only"``.
+    :param launch_preset: :func:`codex_permission_preset_from_launch_args` for the session.
+    """
+    if supplied and supplied not in APPROVAL_SKIPPING_PERMISSION_MODES:
+        return supplied
+    return launch_preset
 
 
 def codex_permission_preset(value: str) -> CodexPermissionPreset | None:

@@ -37,10 +37,12 @@ async def test_board_lookups_run_unprompted_and_writes_still_ask(
     assert activated.status_code == 200, activated.text
     session_id = _session(db_uri, omni_id, ALICE, role=role)[ORCHESTRATION_SOURCE_HEADER]
 
-    for tool in ("ticket_list", "ticket_get", "agent_list"):
+    for tool in ("ticket_list", "ticket_get", "agent_list", "identity_list"):
         answered = await asyncio.wait_for(_hook(session_id, _claude_name(tool), client), 30)
         assert answered.status_code == 200, answered.text
         assert answered.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
     assert await _pending(client, session_id) == []
 
-    await _parks_a_card(client, session_id, _claude_name("ticket_update"))
+    # A person's chat answers its own board edits unprompted, so the write that still waits
+    # is one its guidance never has it make.
+    await _parks_a_card(client, session_id, _claude_name("kpis_set"))

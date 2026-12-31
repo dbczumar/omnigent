@@ -166,6 +166,8 @@ class _CommentRelayBinding:
         under; the advisor is advertised only while it is ``True``.
     :param host_chrome: Whether the browser tools were advertised as the host's
         Chrome performs them.
+    :param mcp_discovery_failed: Whether an MCP service failed to list its tools,
+        so the next turn lists them again instead of reusing this surface.
     """
 
     relay: ClaudeNativeToolRelay
@@ -176,6 +178,7 @@ class _CommentRelayBinding:
     child_questions_available: bool = False
     host_chrome: bool = False
     memory_suppressed: bool = False
+    mcp_discovery_failed: bool = False
 
 
 def _require_full_native_lock_coverage(

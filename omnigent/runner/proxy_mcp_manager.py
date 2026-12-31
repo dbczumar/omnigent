@@ -22,6 +22,7 @@ When to use each implementation:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -34,25 +35,30 @@ from typing import cast
 import httpx
 
 from omnigent.debug_logging import debug_event
-from omnigent.mcp_selection import mcp_service_path
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE, mcp_service_path
 from omnigent.native.input_diagnostics import input_attributes
 from omnigent.native.unprompted_tools import POLICY_REVIEWED_AUTOMATION_TOOLS
 from omnigent.runner import pending_approvals
 from omnigent.runner.identity import (
+    ACTIVE_WATCHES_HEADER,
+    CLAUDE_SDK_PREAPPROVED_HEADER,
     GUARDED_TASK_CHANGE_HEADER,
     GUARDED_TASK_CHANGE_SDK_V1,
     GUARDED_TASK_CHANGE_V1,
     ORCHESTRATION_SOURCE_HEADER,
 )
 from omnigent.runner.mcp_execution_registry import (
+    MCP_CALL_NOT_RUN_MESSAGE,
+    MCP_CALL_OUTCOME_UNKNOWN_MESSAGE,
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
     McpExecutionRegistry,
 )
 from omnigent.runner.mcp_manager import McpSchemasResult
 from omnigent.runner.tool_dispatch import MCP_PROXY_CALL_TIMEOUT_S
 from omnigent.runtime.ask_only_mcp import PI_ASK_MCP_PATH_SUFFIX, ask_only_mcp_path
-from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline
+from omnigent.runtime.tool_call_deadline import cover_tool_call_deadline, pause_tool_call_deadline
 from omnigent.spec.types import AgentSpec
 from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
@@ -61,6 +67,14 @@ _logger = logging.getLogger(__name__)
 
 _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
+# Total hold for a call the server reports detached, so a tunnel that won't return
+# doesn't stall the agent's turn. It covers an unsharded app rollout: the new
+# process serves calls while the old one keeps every tunnel until it recycles
+# them, which has taken over 30 s.
+_DETACHED_REATTACH_BUDGET_S = 75.0
+# A live tunnel the server can't see waits this long for a reconnect, then resends:
+# the call may simply have reached the process that no longer holds the tunnel.
+_LIVE_TUNNEL_RESEND_AFTER_S = 10.0
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -180,6 +194,17 @@ class McpTurnContext:
         }
 
 
+def without_tool_meta(schemas: list[_JsonObject]) -> list[_JsonObject]:
+    """Drop MCP ``_meta`` from tool schemas sent to a model provider.
+
+    Only a native relay reads ``_meta``; providers can reject a tool with fields they don't know.
+    """
+    return [
+        {k: v for k, v in schema.items() if k != "_meta"} if "_meta" in schema else schema
+        for schema in schemas
+    ]
+
+
 class ProxyMcpManager:
     """Routes runner-side MCP calls through the Omnigent server MCP proxy endpoint.
 
@@ -250,19 +275,68 @@ class ProxyMcpManager:
 
     async def schemas_for(self, spec: AgentSpec) -> McpSchemasResult:
         """Expose selected services using per-service discovery and runner namespaces."""
+        listings = self._list_routes(spec)
+        await asyncio.gather(*listings.values())
+        return self._merged(listings)
+
+    async def schemas_staged(
+        self, spec: AgentSpec
+    ) -> tuple[McpSchemasResult, asyncio.Future[McpSchemasResult] | None]:
+        """The registry services' schemas as soon as they answer, then the full set.
+
+        The session route can wait up to its runner grace at session start, while a new
+        agent's first turn needs its Factory tools at once. Returns the schemas known so
+        far and, while the session route is still listing, a future of the full result.
+        """
+        listings = self._list_routes(spec)
+        registry = [listing for route, listing in listings.items() if route is not None]
+        try:
+            if registry:
+                await asyncio.wait(registry)
+        except asyncio.CancelledError:
+            for listing in listings.values():
+                listing.cancel()
+            raise
+        session = listings.get(None)
+        if not registry or session is None or session.done():
+            await asyncio.gather(*listings.values())
+            return self._merged(listings), None
+
+        async def complete() -> McpSchemasResult:
+            await session
+            return self._merged(listings)
+
+        early = self._merged({route: listings[route] for route in listings if route is not None})
+        full = asyncio.ensure_future(complete())
+        # A caller that drops the full list stops the session route's request too.
+        full.add_done_callback(lambda done: session.cancel() if done.cancelled() else None)
+        return early, full
+
+    def _list_routes(self, spec: AgentSpec) -> dict[str | None, asyncio.Future[McpSchemasResult]]:
+        """Start listing every route at once, in exposure order (the session route first)."""
         self._registry_services = {c.name for c in spec.mcp_servers if c.transport == "registry"}
-        schemas: list[_JsonObject] = []
-        names: set[str] = set()
-        failures: dict[str, str] = {}
         routes: list[str | None] = []
-        routes.extend(sorted(self._registry_services))
         if any(c.transport != "registry" for c in spec.mcp_servers):
-            routes.insert(0, None)
+            routes.append(None)
+        routes.extend(sorted(self._registry_services))
         # The whole pass waits out a rate limit for one budget, so a sustained limit can't
         # hold up turn start once per service. Past it, a refused list fails open at once.
         deadline = monotonic() + _PROXY_RATE_LIMIT_BUDGET_S
-        for service in routes:
-            result = await self._schemas_at(service, budget_s=deadline - monotonic())
+        # Routes are listed at once: one slow service would otherwise hold back every
+        # later one, including the runner's own tools a new agent needs on its first turn.
+        return {
+            route: asyncio.ensure_future(self._schemas_at(route, budget_s=deadline - monotonic()))
+            for route in routes
+        }
+
+    def _merged(
+        self, listings: Mapping[str | None, asyncio.Future[McpSchemasResult]]
+    ) -> McpSchemasResult:
+        schemas: list[_JsonObject] = []
+        names: set[str] = set()
+        failures: dict[str, str] = {}
+        for service, listing in listings.items():
+            result = listing.result()
             for schema in result.schemas:
                 name = schema.get("name")
                 if not isinstance(name, str):
@@ -373,6 +447,10 @@ class ProxyMcpManager:
                 "description": description if isinstance(description, str) else "",
                 "parameters": parameters,
             }
+            # Carried so a native bridge can mark a tool as loaded up front.
+            meta = tool.get("_meta")
+            if isinstance(meta, dict) and meta:
+                schema["_meta"] = meta
             schemas.append(schema)
             tool_names.add(name)
 
@@ -429,7 +507,14 @@ class ProxyMcpManager:
                 else None,
             )
         try:
-            return await self._call_tool_with_operation(tool_name, arguments, operation_id)
+            if tool_name != "sys_watch_set":
+                return await self._call_tool_with_operation(tool_name, arguments, operation_id)
+            from omnigent.runner.watch import watch_admission
+
+            with watch_admission(self._session_id, operation_id) as watches_before:
+                return await self._call_tool_with_operation(
+                    tool_name, arguments, operation_id, watches_before=watches_before
+                )
         finally:
             if registry is not None:
                 registry.release_operation(self._session_id, operation_id)
@@ -439,8 +524,14 @@ class ProxyMcpManager:
         tool_name: str,
         arguments: _JsonObject,
         operation_id: str,
+        *,
+        watches_before: Callable[[], int] | None = None,
     ) -> str:
-        """Run one proxy call under an already-retained operation id."""
+        """Run one proxy call under an already-retained operation id.
+
+        :param watches_before: For ``sys_watch_set``, counts the watches the server
+            should treat as running ahead of this one.
+        """
         request_id = 1
         service, separator, upstream_name = tool_name.partition("__")
         managed = bool(separator and service in self._registry_services)
@@ -453,6 +544,9 @@ class ProxyMcpManager:
             headers["X-Omnigent-Session-Id"] = self._session_id
 
         def request_headers() -> dict[str, str]:
+            if not managed and tool_name == "sys_scheduled_task_run":
+                # The run route checks the bound origin, as an update does.
+                return {**headers, ORCHESTRATION_SOURCE_HEADER: self._session_id}
             if not managed and tool_name in (
                 "sys_scheduled_task_create",
                 "sys_scheduled_task_update",
@@ -466,6 +560,14 @@ class ProxyMcpManager:
                     if sdk and sdk()
                     else GUARDED_TASK_CHANGE_V1,
                 }
+            if not managed and tool_name in ("sys_watch_set", "sys_reminder_set"):
+                sdk = self._claude_sdk_preapproved
+                wakeup_headers = dict(headers)
+                if sdk and sdk():
+                    wakeup_headers[CLAUDE_SDK_PREAPPROVED_HEADER] = "1"
+                if watches_before is not None:
+                    wakeup_headers[ACTIVE_WATCHES_HEADER] = str(watches_before())
+                return wakeup_headers
             return headers
 
         def _record_failure(
@@ -530,6 +632,7 @@ class ProxyMcpManager:
             cause: BaseException | None = None,
             *,
             response: httpx.Response | None = None,
+            timeout_seconds: float = _SERVER_RECONNECT_WAIT_S,
         ) -> None:
             nonlocal reattaching
             started = monotonic()
@@ -552,7 +655,7 @@ class ProxyMcpManager:
             try:
                 await pending_approvals.wait_for_server_reconnect(
                     request_generation,
-                    timeout_seconds=_SERVER_RECONNECT_WAIT_S,
+                    timeout_seconds=timeout_seconds,
                 )
             except TimeoutError as reconnect_exc:
                 _record_failure(
@@ -566,13 +669,16 @@ class ProxyMcpManager:
                 raise RuntimeError(
                     f"MCP proxy call for tool {tool_name!r} in session "
                     f"{self._session_id!r} lost its server and no replacement "
-                    f"connected within {_SERVER_RECONNECT_WAIT_S:.0f}s"
+                    f"connected within {timeout_seconds:.0f}s"
                 ) from reconnect_exc
 
             reattaching = True
 
         payload = _initial_payload()
         approval_retries = 0
+        detached_deadline: float | None = None
+        # Set once a send may have reached the runner, so "nothing ran" stops being true.
+        may_have_run = False
 
         while True:
             request_generation = pending_approvals.current_server_generation()
@@ -623,6 +729,13 @@ class ProxyMcpManager:
                         "MCP gateway transport failed; completion is unknown. "
                         "Call was not retried."
                     ) from exc
+                from omnigent.runner.transports.ws_tunnel.serve import (
+                    recover_stale_runner_tunnel,
+                )
+
+                may_have_run = True
+                # A server lost mid-call can leave the tunnel half-open too.
+                await recover_stale_runner_tunnel(quiet_since=started)
                 await _wait_to_reattach(request_generation, exc)
                 # Reattach the new server generation to the same runner-owned
                 # operation. A fresh JSON-RPC id distinguishes this transport
@@ -669,7 +782,47 @@ class ProxyMcpManager:
                 code = err.get("code")
                 msg = err.get("message", "")
                 if code == RUNNER_MCP_EXECUTION_DETACHED_CODE:
-                    await _wait_to_reattach(request_generation, response=resp)
+                    from omnigent.runner.transports.ws_tunnel.serve import (
+                        recover_stale_runner_tunnel,
+                    )
+
+                    # Without the flag the server lost the tunnel while forwarding,
+                    # so the runner may have started the call.
+                    not_started = err.get("data") == RUNNER_MCP_EXECUTION_NOT_STARTED_DATA
+                    may_have_run = may_have_run or not not_started
+                    give_up = json.dumps(
+                        {
+                            "error": MCP_CALL_OUTCOME_UNKNOWN_MESSAGE
+                            if may_have_run
+                            else MCP_CALL_NOT_RUN_MESSAGE
+                        }
+                    )
+                    if detached_deadline is None:
+                        detached_deadline = monotonic() + _DETACHED_REATTACH_BUDGET_S
+                    # The server can't reach this runner's tunnel. If it stayed
+                    # half-open, drop it now rather than after the silence timeout.
+                    reconnecting = await recover_stale_runner_tunnel(
+                        quiet_since=started, server_has_no_tunnel=not_started
+                    )
+                    wait_s = detached_deadline - monotonic()
+                    if wait_s <= 0:
+                        return give_up
+                    # A live tunnel may sit on the old process until a rollout recycles
+                    # it, or the send reached the process that no longer holds it, so
+                    # wait in slices and resend a call that never ran.
+                    resend_after_slice = not reconnecting and not_started
+                    if resend_after_slice:
+                        wait_s = min(wait_s, _LIVE_TUNNEL_RESEND_AFTER_S)
+                    try:
+                        with pause_tool_call_deadline(wait_s):
+                            await _wait_to_reattach(
+                                request_generation, response=resp, timeout_seconds=wait_s
+                            )
+                    except RuntimeError as exc:
+                        if not (resend_after_slice and isinstance(exc.__cause__, TimeoutError)):
+                            # Its text names the session; the agent only needs the outcome.
+                            return give_up
+                        reattaching = True
                     request_id += 1
                     payload = cast("_JsonObject", {**payload, "id": request_id})
                     continue
@@ -765,6 +918,15 @@ class ProxyMcpManager:
                 text = "\n".join(p for p in parts if p)
                 if is_error:
                     return json.dumps({"error": text})
+                if managed and service == FACTORY_MCP_SERVICE and wire_name == "ticket_get_url":
+                    from omnigent.runner.factory_ticket_links import complete_ticket_url
+
+                    return complete_ticket_url(
+                        self._omnigent_client,
+                        self._session_id,
+                        text,
+                        generation=request_generation,
+                    )
                 return text if text else json.dumps(result)
             return json.dumps(result)
 

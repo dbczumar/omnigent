@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
+from omnigent.factory.agent_worker_harness import saved_worker_harness
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
 from omnigent.server.auth import LEVEL_OWNER, UnifiedAuthProvider
@@ -86,7 +87,7 @@ async def test_omni_exists_on_first_list_and_only_once(client: httpx.AsyncClient
     assert [agent["name"] for agent in agents] == ["Omni"]
     omni = agents[0]
     assert omni["builtin"] == "omni"
-    assert omni["description"] == "your chief of staff"
+    assert omni["description"] == "your chief of staff, who takes work off your plate"
     assert omni["owner"] == omni["identity"] == ALICE
     assert omni["id"] == omni_project_id(ALICE)
     assert second.json()["data"][0]["id"] == omni["id"]
@@ -135,6 +136,60 @@ async def test_create_list_update_and_hidden_from_projects(client: httpx.AsyncCl
     assert [
         a["name"] for a in (await client.get("/v1/omni-agents", headers=_as(BOB))).json()["data"]
     ] == ["Omni"]
+
+
+async def test_model_and_effort_are_saved_read_and_cleared(client: httpx.AsyncClient) -> None:
+    created = await client.post("/v1/omni-agents", json={"name": "Picky"}, headers=_as(ALICE))
+    agent = created.json()
+    assert (agent["model"], agent["effort"]) == (None, None)
+    url = f"/v1/omni-agents/{agent['id']}"
+
+    saved = await client.patch(url, json={"model": "sonnet", "effort": "low"}, headers=_as(ALICE))
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["model"], saved.json()["effort"]) == ("sonnet", "low")
+    read = (await client.get(url, headers=_as(ALICE))).json()
+    assert (read["model"], read["effort"]) == ("sonnet", "low")
+
+    # A null clears only the field it names; one left out is untouched.
+    effort_only = await client.patch(url, json={"effort": None}, headers=_as(ALICE))
+    assert (effort_only.json()["model"], effort_only.json()["effort"]) == ("sonnet", None)
+    cleared = await client.patch(url, json={"model": None}, headers=_as(ALICE))
+    assert (cleared.json()["model"], cleared.json()["effort"]) == (None, None)
+
+    # A value the launch can't take is refused and nothing is saved.
+    refused = await client.patch(url, json={"model": "bad model; rm"}, headers=_as(ALICE))
+    assert refused.status_code == 400
+    assert (await client.get(url, headers=_as(ALICE))).json()["model"] is None
+
+    # Bob can't set Alice's agent's model.
+    assert (await client.patch(url, json={"model": "sonnet"}, headers=_as(BOB))).status_code == 404
+
+
+async def test_model_and_effort_picked_at_create_are_saved(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    created = await client.post(
+        "/v1/omni-agents",
+        json={"chosen_name": "Writer", "model": "opus", "effort": "medium"},
+        headers=_as(ALICE),
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    assert (agent["model"], agent["effort"]) == ("opus", "medium")
+    read = (await client.get(f"/v1/omni-agents/{agent['id']}", headers=_as(ALICE))).json()
+    assert (read["model"], read["effort"]) == ("opus", "medium")
+    # Where the board's session defaults keep them, so chats and workers read the same value.
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None
+    assert (project.config["model"], project.config["effort"]) == ("opus", "medium")
+
+    before = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    refused = await client.post(
+        "/v1/omni-agents", json={"name": "Bad", "model": "bad model; rm"}, headers=_as(ALICE)
+    )
+    assert refused.status_code == 400, refused.text
+    after = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    assert [a["id"] for a in after] == [a["id"] for a in before]
 
 
 async def test_thread_claim_keeps_one_per_person(
@@ -190,7 +245,7 @@ async def test_reset_omni_archives_thread_and_restores_defaults(
     reset = await client.post("/v1/omni-agents/omni/reset", headers=_as(ALICE))
     assert reset.status_code == 200, reset.text
     assert reset.json()["id"] == omni["id"]
-    assert reset.json()["description"] == "your chief of staff"
+    assert reset.json()["description"] == "your chief of staff, who takes work off your plate"
     assert reset.json()["instructions"] == omni["instructions"]
     assert stores.conversations.get_conversation(thread).archived
     assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None
@@ -220,6 +275,42 @@ async def test_update_keeps_block_keys_it_does_not_own(
         "Ship it.",
         "codex",
     )
+
+
+async def test_an_agent_created_on_codex_saves_codex_for_settings_and_chat(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    created = await client.post(
+        "/v1/omni-agents",
+        json={
+            "chosen_name": "Reviewer",
+            "worker_harness": "codex-native",
+            "chat_agent_id": "ag_codex",
+        },
+        headers=_as(ALICE),
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    assert (agent["worker_harness"], agent["name"]) == ("codex-native", "Reviewer")
+
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None
+    # The settings row reads the saved harness; the chat composer seeds from the project's
+    # saved agent. Both come from the create, so neither falls back to the default.
+    assert saved_worker_harness(project.config) == "codex-native"
+    assert project.config["agent_id"] == "ag_codex"
+
+
+async def test_a_create_naming_a_non_native_harness_is_refused(client: httpx.AsyncClient) -> None:
+    before = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    refused = await client.post(
+        "/v1/omni-agents",
+        json={"name": "Builder", "worker_harness": "claude-sdk", "chat_agent_id": "ag_sdk"},
+        headers=_as(ALICE),
+    )
+    assert refused.status_code == 400, refused.text
+    after = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    assert [a["id"] for a in after] == [a["id"] for a in before]
 
 
 async def test_omni_comes_back_after_its_marker_is_dropped(

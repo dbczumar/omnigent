@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { MessageCircleIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate, useReplaceSearchParams, useSearchParams } from "@/lib/routing";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { FactoryAvatar } from "./FactoryAvatar";
 import {
   projectBoardSessionPanelSearch,
   projectToolSearch,
@@ -15,17 +16,15 @@ import {
 } from "./projectHomeNavigation";
 import { useFactoryLead, useFactoryLeadStart, useStartFactoryLead } from "./useFactoryLead";
 
-/** Whether the URL names a current team session as the project's open side panel. */
+/** Whether the URL names a current team session as the side panel beside the project's view. */
 export function isProjectSessionPanelOpen(search: URLSearchParams, sessionId: string): boolean {
   return (
-    search.get(PROJECT_PANEL_SESSION_PARAM) === sessionId &&
-    !search.has(PROJECT_PANEL_TICKET_PARAM) &&
-    !search.has("tab")
+    search.get(PROJECT_PANEL_SESSION_PARAM) === sessionId && !search.has(PROJECT_PANEL_TICKET_PARAM)
   );
 }
 
 /**
- * Toggles the current Lead's session beside the board. Opening re-reads the roster first,
+ * Toggles the current Lead's session beside the project's view. Opening re-reads the roster first,
  * so a replaced Lead session never leaves a dead panel link.
  */
 export function useProjectLeadToggle(
@@ -187,7 +186,7 @@ export function useProjectLeadRequest(projectId: string) {
   ]);
 }
 
-/** The phone header's Lead button, since phones don't show the board's tool rail. */
+/** The phone header's Chat with the Lead, since phones don't show the board's tool rail. */
 export function ProjectLeadButton({
   projectId,
   onOpen,
@@ -201,14 +200,13 @@ export function ProjectLeadButton({
   if (!lead || !sessionId) return null;
   const name = lead.name;
   const label = open ? `Close ${name} chat` : `Open ${name} chat`;
-
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           type="button"
           variant={plain ? "ghost" : "outline"}
-          className={plain ? "border-none bg-transparent shadow-none" : undefined}
+          className={cn("mobile-touch-target", plain && "border-none bg-transparent shadow-none")}
           size="icon"
           aria-label={label}
           aria-expanded={open}
@@ -217,7 +215,7 @@ export function ProjectLeadButton({
           {...{ [PROJECT_LEAD_TRIGGER_ATTRIBUTE]: "" }}
           onClick={() => void toggle()}
         >
-          <FactoryAvatar name={name} colorKey={lead.id} />
+          <MessageCircleIcon />
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>

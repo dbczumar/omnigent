@@ -1,71 +1,101 @@
 // The pink tray above the composer while a chat is focused on a task. The title opens the
-// task's detail; × ends the focus. Same thread, same composer.
-import { useEffect, useMemo, useState } from "react";
-import { ListTodoIcon, XIcon } from "lucide-react";
-import { ComposerTray } from "@/components/composer/ComposerTray";
+// task's detail; × ends the focus, except in a chat about the task itself. Same thread, same composer.
+import { useEffect, useMemo } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import {
+  useIsOmniAgentThread,
+  useOmniAgentThreadId,
+  useTaskChatTask,
+} from "@/hooks/useIsOmniAgentThread";
 import { getTicket } from "@/lib/factoryApi";
-import { useSearchParams } from "@/lib/routing";
+import { useNavigate, useSearchParams } from "@/lib/routing";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { openTasksTab } from "@/store/sessionTasksActions";
-import { clearTaskFocus, openTask, showTaskDetail, useFocusedTask } from "@/store/taskFocus";
+import {
+  backFromTaskDetail,
+  clearTaskFocus,
+  getFocusedTask,
+  hideTaskDetail,
+  openTask,
+  openTaskFromTask,
+  showTaskDetail,
+  useFocusedTask,
+  useTaskBackTarget,
+  useTaskDetailHostedByPanel,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 import { useTabsSidebar } from "../useTabsSidebar";
 import { TaskDetail } from "./TaskDetail";
+import { TaskFocusTray } from "./TaskFocusTray";
 
 /** Query parameter that focuses the chat it opens on a task: `<project id>:<ticket id>`. */
 export const TASK_FOCUS_PARAM = "task";
 
-export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
-  const task = useFocusedTask(conversationId);
+/**
+ * Whether the desktop rail's agent Tasks tab hosts *conversationId*'s task detail. Everywhere
+ * else the detail opens over the chat, from the tray, so exactly one surface shows it.
+ */
+export function useTaskDetailInRail(conversationId: string | null): boolean {
   const agentThread = useIsOmniAgentThread(conversationId);
   const tabsSidebar = useTabsSidebar();
-  const [detailOpen, setDetailOpen] = useState(false);
+  return agentThread && !tabsSidebar && isDesktopLayout();
+}
+
+export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
+  const task = useFocusedTask(conversationId);
+  const railHostsDetail = useTaskDetailInRail(conversationId);
+  const detailShown = useTaskDetailShown(conversationId);
+  const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
+  const taskChat = useTaskChatTask(conversationId);
+  // A chat about one task is focused on it wherever it opens, such as on another device,
+  // and again once a different task it showed is closed.
+  useEffect(() => {
+    if (!conversationId || !taskChat) return;
+    if (getFocusedTask(conversationId)?.ticketId === taskChat.ticketId) return;
+    let cancelled = false;
+    getTicket(taskChat.projectId, taskChat.ticketId).then(
+      (ticket) => {
+        if (cancelled || getFocusedTask(conversationId)) return;
+        openTask(conversationId, {
+          projectId: taskChat.projectId,
+          ticketId: ticket.id,
+          number: ticket.number ?? null,
+          title: ticket.title,
+        });
+      },
+      () => {
+        // Unreadable now: the chat goes on without the tray.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, taskChat, task?.ticketId]);
+  const backTarget = useTaskBackTarget(conversationId);
   if (!conversationId || !task) return null;
   const openDetail = () => {
-    // Only the desktop rail's agent Tasks tab hosts the detail; the phone drawer and the
-    // tabs sidebar show the session's own tasks there.
-    if (agentThread && !tabsSidebar && isDesktopLayout()) {
-      showTaskDetail(conversationId);
-      openTasksTab(conversationId);
-    } else {
-      setDetailOpen(true);
-    }
+    showTaskDetail(conversationId);
+    if (railHostsDetail) openTasksTab(conversationId);
   };
   return (
     <>
-      <ComposerTray
-        data-testid="composer-task-tray"
-        icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
-        action={
-          <button
-            type="button"
-            aria-label="Stop chatting about this task"
-            className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
-            onClick={() => clearTaskFocus(conversationId)}
-          >
-            <XIcon className="size-3.5" aria-hidden="true" />
-          </button>
+      <TaskFocusTray
+        task={task}
+        // A chat about one task stays about it.
+        onEnd={
+          taskChat?.ticketId === task.ticketId ? undefined : () => clearTaskFocus(conversationId)
         }
+        onOpen={openDetail}
+      />
+      {/* Where no agent Tasks tab can host it, the detail opens over the chat, however it was
+          opened: from a list, a reply's link, or the tray. */}
+      <Dialog
+        open={detailShown && !railHostsDetail && !panelHostsDetail}
+        onOpenChange={(open) => {
+          if (!open) hideTaskDetail(conversationId);
+        }}
       >
-        {/* The number stays whole; only the title gives way to the tray's width. */}
-        <span className="flex min-w-0 items-baseline gap-1">
-          <span className="shrink-0 whitespace-nowrap">
-            {task.number ? `Chatting about T-${task.number} ·` : "Chatting about task"}
-          </span>
-          <button
-            type="button"
-            data-testid="composer-task-tray-open"
-            title={task.title}
-            className="min-w-0 truncate text-left font-semibold hover:underline"
-            onClick={openDetail}
-          >
-            {task.title}
-          </button>
-        </span>
-      </ComposerTray>
-      {/* Where no agent Tasks tab can host it, the detail opens over the chat. */}
-      <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
         <DialogContent
           className="flex h-[85dvh] flex-col overflow-hidden p-0 sm:max-w-xl"
           aria-describedby={undefined}
@@ -77,8 +107,9 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
             key={`${task.projectId}:${task.ticketId}`}
             projectId={task.projectId}
             ticketId={task.ticketId}
-            onBack={() => setDetailOpen(false)}
-            onOpenTask={(next) => openTask(conversationId, next)}
+            onBack={() => backFromTaskDetail(conversationId)}
+            backLabel={backTarget?.title}
+            onOpenTask={(next) => openTaskFromTask(conversationId, next)}
           />
         </DialogContent>
       </Dialog>
@@ -92,11 +123,14 @@ function parseTaskParam(value: string | null): { projectId: string; ticketId: st
 }
 
 /**
- * Focus *conversationId*'s chat on the task a `?task=` link names, then drop the parameter
+ * Open the chat about the task a `?task=` link names: the viewer's own chat about it, for a
+ * task of the agent the chat is with, else this chat focused on it. Then drop the parameter
  * so a reload or a later focus change isn't overridden by it.
  */
 export function useTaskFocusLink(conversationId: string | null): void {
   const [search, setSearch] = useSearchParams();
+  const navigate = useNavigate();
+  const agentId = useOmniAgentThreadId(conversationId);
   const raw = search.get(TASK_FOCUS_PARAM);
   const linked = useMemo(() => parseTaskParam(raw), [raw]);
   useEffect(() => {
@@ -114,15 +148,22 @@ export function useTaskFocusLink(conversationId: string | null): void {
     getTicket(linked.projectId, linked.ticketId).then(
       (ticket) => {
         if (cancelled) return;
-        if (ticket.id === linked.ticketId) {
-          openTask(conversationId, {
-            projectId: linked.projectId,
-            ticketId: ticket.id,
-            number: ticket.number ?? null,
-            title: ticket.title,
-          });
-        }
         dropParam();
+        if (ticket.id !== linked.ticketId) return;
+        const task = {
+          projectId: linked.projectId,
+          ticketId: ticket.id,
+          number: ticket.number ?? null,
+          title: ticket.title,
+        };
+        const focusHere = () => openTask(conversationId, task);
+        if (agentId !== linked.projectId) {
+          focusHere();
+          return;
+        }
+        openAgentTask({ id: agentId }, task, navigate, conversationId).catch(() => {
+          if (!cancelled) focusHere();
+        });
       },
       () => {
         if (!cancelled) dropParam();
@@ -131,5 +172,5 @@ export function useTaskFocusLink(conversationId: string | null): void {
     return () => {
       cancelled = true;
     };
-  }, [conversationId, linked, setSearch]);
+  }, [conversationId, linked, setSearch, agentId, navigate]);
 }

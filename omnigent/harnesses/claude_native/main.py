@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import functools
 import importlib.resources
+import io
 import json
 import logging
 import math
@@ -21,8 +22,10 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -112,15 +115,20 @@ from omnigent.harnesses.claude_native.bridge import (
     decline_project_mcp_servers_in_settings,
     env_wrapper_hides_launch_cwd,
     escape_name_for_display,
+    open_transcript,
+    open_transcript_directory,
     prepare_bridge_dir,
     project_mcp_declined_warning,
     read_active_session_id,
     record_resume_cost_baseline,
     resolve_launch_effort_level,
+    sandboxed_transcript_root,
     url_component,
     validate_claude_hook_interpreter_compatibility,
 )
 from omnigent.harnesses.claude_native.forwarder import (
+    ClaudeModelAnswer,
+    ServedClaudeModels,
     reset_transcript_forward_state,
     supervise_forwarder,
 )
@@ -158,6 +166,7 @@ from omnigent.models.claude_model_vocabulary import (
     claude_model_alias,
     served_canonical_overrides,
 )
+from omnigent.models.model_catalog_store import CONFIGURED_DEFAULT_KEY
 from omnigent.native._native_resume_backup import keep_original_resume_transcript
 from omnigent.native._native_resume_hint import echo_native_resume_hint
 from omnigent.native.native_coding_agents import native_shell_terminal_spec
@@ -293,6 +302,12 @@ _CLAUDE_TOOL_ENV_SCRIPT = "claude_tool_env.sh"
 # whose connection died silently (e.g. across host sleep) stalls the turn.
 _CLAUDE_CODE_API_TIMEOUT_ENV = "API_TIMEOUT_MS"
 _CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+# Claude Code starts stdio MCP servers a few at a time and Omnigent's own
+# server, passed with --mcp-config, comes last, so a user with many servers
+# delays the first turn (the runner waits for our server's tools/list).  Raising
+# the cap only changes how many start at once, not which ones load.
+_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV = "MCP_SERVER_CONNECTION_BATCH_SIZE"
+_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE = "64"
 # Claude Code env vars that pin each model-tier alias to a provider-specific
 # model ID.  When set, the /model picker shows these IDs as options rather
 # than normalising to canonical Anthropic names (which the Databricks gateway
@@ -518,6 +533,8 @@ class ClaudeNativeUcodeConfig:
     :param subscription_auth: Use the selected claude.ai login without inherited
         API keys or bearer tokens. Claude still owns its model configuration.
     :param catalog_stale: Model discovery failed and the provider models are cached.
+    :param catalog_complete: Every listing behind ``routable_models`` answered, so a
+        model missing from it isn't served.
     """
 
     env: dict[str, str]
@@ -527,6 +544,7 @@ class ClaudeNativeUcodeConfig:
     model_overrides: dict[str, str] = field(default_factory=dict)
     subscription_auth: bool = False
     catalog_stale: bool = False
+    catalog_complete: bool = False
 
     @property
     def require_model(self) -> bool:
@@ -626,6 +644,127 @@ def claude_catalog_serves_model(
     return family is not None and any(
         _claude_family(str(row.get("id") or row.get("model") or "")) == family for row in rows
     )
+
+
+def _claude_family_in(model_id: str) -> str | None:
+    """The Claude family a prefix-free model id names, e.g. ``"opus"``, if any."""
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    parts = model_id.split("-")
+    return next((family for family in CLAUDE_MODEL_FAMILIES if family in parts), None)
+
+
+def claude_served_model_id(served: ServedClaudeModels, model: str) -> str | None:
+    """
+    The id in *served*'s list that *model* names, if any.
+
+    :param served: A resolved launch config.
+    :param model: A model id or family alias, e.g. ``"databricks-claude-opus-5-6"``
+        or ``"opus"``.
+    :returns: The served id as listed, e.g. ``"databricks-claude-opus-5-6"``, or ``None``.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    by_spelling = {
+        normalized_model_id(served_id): served_id for served_id in served.routable_models
+    }
+    spellings = [model]
+    # A family alias launches whatever the provider pinned it to.
+    alias = normalized_model_id(model)
+    if alias in CLAUDE_MODEL_FAMILIES:
+        pinned = served.env.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL")
+        if pinned:
+            spellings.append(pinned)
+    return next(
+        (
+            by_spelling[normalized_model_id(s)]
+            for s in spellings
+            if normalized_model_id(s) in by_spelling
+        ),
+        None,
+    )
+
+
+def claude_model_left_service(
+    at_launch: ServedClaudeModels,
+    now: ServedClaudeModels | None,
+    model: str,
+) -> tuple[str, str | None, str] | None:
+    """
+    Whether the provider served *model* at launch and has stopped serving it.
+
+    Only a fresh served list that every listing answered counts, from the same endpoint,
+    so a failed or partial discovery, or a spelling the launch list never named, never
+    reads as the model leaving.
+
+    :param at_launch: The config the pane launched with.
+    :param now: The same provider's config resolved again now, or ``None``.
+    :param model: The turn's model, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: The dropped model's name, a served model to offer and the dropped id as
+        listed, e.g. ``("Opus 5.6", "Opus 5.5", "databricks-claude-opus-5-6")``, or
+        ``None`` while it is still served.
+    """
+    if (
+        now is None
+        or now.catalog_stale
+        or not now.catalog_complete
+        or not now.routable_models
+        or now.env.get("ANTHROPIC_BASE_URL") != at_launch.env.get("ANTHROPIC_BASE_URL")
+    ):
+        return None
+    # The pane keeps the pins it launched with, so an alias means its launch-time id.
+    dropped = claude_served_model_id(at_launch, model)
+    if dropped is None or claude_served_model_id(now, dropped) is not None:
+        return None
+    offered = claude_alternative_model(now, dropped) or now.routable_models[0]
+    return claude_model_label(dropped), claude_model_label(offered), dropped
+
+
+def claude_alternative_model(served: ServedClaudeModels, model: str) -> str | None:
+    """
+    A served model to offer in place of *model*: the first of its family, else the default.
+
+    :param served: The provider's served list.
+    :param model: The model to replace, as listed, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: Another listed id, e.g. ``"databricks-claude-opus-5-5"``, or ``None``.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    replaced = normalized_model_id(model)
+    others = [
+        served_id
+        for served_id in served.routable_models
+        if normalized_model_id(served_id) != replaced
+    ]
+    family = _claude_family_in(replaced)
+    default = (
+        served.model
+        if served.model is not None and normalized_model_id(served.model) != replaced
+        else None
+    )
+    return next(
+        (
+            served_id
+            for served_id in others
+            if family is not None and _claude_family_in(normalized_model_id(served_id)) == family
+        ),
+        default or (others[0] if others else None),
+    )
+
+
+def claude_model_label(model: str) -> str:
+    """
+    A person-facing name for a Claude model id.
+
+    :param model: A model id, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: e.g. ``"Opus 5.6"``, or *model* when it names no Claude family.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    normalized = normalized_model_id(model)
+    family = _claude_family_in(normalized)
+    return _claude_model_display_name(family, normalized) if family is not None else model
 
 
 def claude_catalog_launch_spelling(
@@ -1111,6 +1250,7 @@ def _claude_model_probe_launch(
     extra_args: Sequence[str] = (),
     *,
     stream_input: bool = False,
+    prompt: str = "/model",
 ) -> tuple[str, list[str]]:
     """
     Resolve probe command and arguments without constructing the launch environment.
@@ -1118,6 +1258,7 @@ def _claude_model_probe_launch(
     :param claude_config: The resolved native launch config, or ``None``.
     :param extra_args: Appended CLI args (e.g. ``--model <alias>``).
     :param stream_input: Send control requests and /model over stdin.
+    :param prompt: The headless prompt when not streaming input, e.g. ``"/model"``.
     :returns: ``(command, launch_args)`` shared by discovery and its cache key.
     """
     from omnigent.claude_launcher import resolve_claude_launch
@@ -1129,7 +1270,7 @@ def _claude_model_probe_launch(
     if stream_input:
         args.extend(("--input-format", "stream-json"))
     else:
-        args.append("/model")
+        args.append(prompt)
     args.extend(["--output-format", "stream-json", "--verbose"])
     # The probe asks one client-side question; the MCP fleet, session
     # persistence, and background chatter are irrelevant startup weight.
@@ -1154,10 +1295,11 @@ def _claude_model_probe_invocation(
     extra_args: Sequence[str] = (),
     *,
     stream_input: bool = False,
+    prompt: str = "/model",
 ) -> tuple[str, list[str], dict[str, str]]:
     """Assemble a headless probe with the terminal's launch and auth environment."""
     command, launch_args = _claude_model_probe_launch(
-        claude_config, extra_args, stream_input=stream_input
+        claude_config, extra_args, stream_input=stream_input, prompt=prompt
     )
     env = dict(os.environ)
     env.update(build_native_claude_terminal_env(claude_config))
@@ -1409,6 +1551,96 @@ async def _run_claude_model_probe(
     return text
 
 
+#: The one-word prompt that asks a model whether it answers, and its bound.
+CLAUDE_MODEL_ANSWER_PROMPT = "Reply with the single word: ok"
+_CLAUDE_MODEL_ANSWER_TIMEOUT_S = 20.0
+
+#: :func:`_claude_model_probe_invocation` for callers outside this module.
+claude_model_probe_invocation = _claude_model_probe_invocation
+
+
+def claude_model_answer_args(model: str) -> tuple[str, ...]:
+    """The CLI args that point a headless probe at *model* for a single reply."""
+    return ("--model", model, "--max-turns", "1")
+
+
+def claude_model_answer_from_output(stdout: str) -> ClaudeModelAnswer:
+    """
+    Read a headless probe's stream-json output as a :data:`ClaudeModelAnswer`.
+
+    Only a model-not-found refusal reads as ``"unserved"``, so a rate limit or an
+    overload never names a model as gone.
+
+    :param stdout: The probe's stream-json stdout.
+    :returns: The probe's verdict on the model.
+    """
+    from omnigent.runner.launch_failure import diagnose_model_unavailable
+
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "result":
+            continue
+        if event.get("is_error") is False and event.get("subtype") == "success":
+            return "answered"
+        result = event.get("result")
+        if isinstance(result, str) and diagnose_model_unavailable(result) is not None:
+            return "unserved"
+        return "unknown"
+    return "unknown"
+
+
+async def claude_model_answer(
+    invocation: tuple[str, list[str], dict[str, str]],
+    *,
+    timeout_s: float = _CLAUDE_MODEL_ANSWER_TIMEOUT_S,
+) -> ClaudeModelAnswer:
+    """
+    Whether a model answers one headless prompt in time, through the terminal's auth.
+
+    The probe runs in an empty scratch directory without session persistence or
+    hooks, so it leaves no session, transcript or project memory behind. A reply
+    slower than *timeout_s*, a crash or an error other than model-not-found is
+    ``"unknown"``.
+
+    :param invocation: ``(command, args, env)`` from :data:`claude_model_probe_invocation`
+        with :data:`CLAUDE_MODEL_ANSWER_PROMPT` and :func:`claude_model_answer_args`.
+    :param timeout_s: Seconds to wait for the reply.
+    :returns: The probe's verdict on the model.
+    """
+    command, launch_args, env = invocation
+    with tempfile.TemporaryDirectory(prefix="omnigent-claude-answer-") as scratch:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *_proc.pipe_supervised_command(command, *launch_args),
+                cwd=scratch,
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                **_proc.spawn_kwargs(),
+            )
+        except OSError:
+            _logger.warning("Claude model answer probe could not launch the claude CLI")
+            return "unknown"
+        _proc.remember_process_group(process)
+        try:
+            async with asyncio.timeout(timeout_s):
+                stdout, _ = await process.communicate()
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            _proc.kill_tree(process)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return "unknown"
+        finally:
+            close_subprocess_transport(process)
+    return claude_model_answer_from_output(stdout.decode(errors="replace"))
+
+
 def _parse_claude_legacy_models(stdout: str) -> list[dict[str, Any]]:
     """Read aliases from /model help only when structured discovery is unavailable."""
     for line in stdout.splitlines():
@@ -1579,6 +1811,14 @@ async def claude_model_catalog(
 
     configured_pin = claude_config.model if claude_config is not None else None
     default_model = configured_pin or probe.default_model
+    # A default the user set, rather than Claude Code's own or one Omnigent picked.
+    managed = _managed_claude_model_config()
+    configured = (managed is not None and bool(managed.model)) or (
+        _user_configured_claude_model(_claude_model_probe_invocation(claude_config)[2]) is not None
+    )
+    default_marker: dict[str, object] = {"isDefault": True}
+    if configured:
+        default_marker[CONFIGURED_DEFAULT_KEY] = True
     marked = False
     out: list[dict[str, object]] = []
     for row in rows:
@@ -1587,11 +1827,16 @@ async def claude_model_catalog(
             and not marked
             and (row.get("model") == default_model or row.get("id") == default_model)
         )
+        cleaned = {
+            key: value
+            for key, value in row.items()
+            if key not in ("isDefault", CONFIGURED_DEFAULT_KEY)
+        }
         if is_default:
             marked = True
-            out.append({**row, "isDefault": True})
+            out.append({**cleaned, **default_marker})
         else:
-            out.append({key: value for key, value in row.items() if key != "isDefault"})
+            out.append(cleaned)
     if default_model and not marked and default_model not in probe.disabled_models:
         # Append the observed default as its own honest row — but never
         # claim a bare Anthropic id is launchable on an endpoint that
@@ -1618,10 +1863,38 @@ async def claude_model_catalog(
                     "id": default_model,
                     "model": default_model,
                     "displayName": label,
-                    "isDefault": True,
+                    **default_marker,
                 }
             )
     return out
+
+
+def _user_configured_claude_model(env: Mapping[str, str]) -> str | None:
+    """The model the user's own Claude Code settings pin, or ``None``.
+
+    ``ANTHROPIC_MODEL``, or the user ``settings.json``'s ``model`` (or its ``env`` block's
+    ``ANTHROPIC_MODEL``), read where Claude Code reads them for *env*.
+
+    :param env: The probe's launch environment.
+    """
+    if value := (env.get(_ANTHROPIC_MODEL_ENV) or "").strip():
+        return value
+    home = env.get("HOME") or str(Path.home())
+    path = Path(env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")) / "settings.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    settings_env = payload.get("env")
+    for value in (
+        payload.get("model"),
+        settings_env.get(_ANTHROPIC_MODEL_ENV) if isinstance(settings_env, dict) else None,
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def stored_claude_catalog_rows(
@@ -1771,6 +2044,9 @@ def build_native_claude_terminal_env(
     may not serve Claude Code's canonical refusal-fallback target. Model
     requests default to :class:`RetryPolicy`'s per-request timeout so an
     unanswered request is retried (see :data:`_CLAUDE_CODE_API_TIMEOUT_ENV`).
+    All configured MCP servers start at once so Omnigent's own server isn't
+    queued behind the user's (see
+    :data:`_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV`).
 
     :param claude_config: Optional provider/ucode launch config, e.g.
         one carrying ``{"ANTHROPIC_BASE_URL": "https://example.com"}``.
@@ -1821,6 +2097,12 @@ def build_native_claude_terminal_env(
 
         retry_env = RetryPolicy().claude_cli.env()
         terminal_env[_CLAUDE_CODE_API_TIMEOUT_ENV] = retry_env[_CLAUDE_CODE_API_TIMEOUT_ENV]
+    if _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV not in terminal_env and not os.environ.get(
+        _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV
+    ):
+        terminal_env[_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV] = (
+            _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE
+        )
     if (
         auto_compact_window is not None
         and _CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV not in terminal_env
@@ -3580,6 +3862,7 @@ def _ucode_config_for_profile(
     claude_models = dict(workspace_state.claude_models)
     routable_models: tuple[str, ...] = ()
     catalog_stale = False
+    catalog_complete = False
     if refresh_models:
         live_models: dict[str, str] | None = None
         try:
@@ -3587,6 +3870,7 @@ def _ucode_config_for_profile(
             # A copy: the fable filter below must not edit the remembered catalog.
             live_models = dict(live_catalog.families)
             routable_models = live_catalog.model_ids
+            catalog_complete = live_catalog.complete
         except Exception as exc:
             catalog_stale = True
             # Recoverable fallback; frames are debug-only so a TTY-mirrored
@@ -3701,6 +3985,7 @@ def _ucode_config_for_profile(
         # Keep that translation here; launch consumers treat ids as opaque.
         model_overrides=served_canonical_overrides(routable_models),
         catalog_stale=catalog_stale,
+        catalog_complete=catalog_complete,
     )
 
 
@@ -6280,6 +6565,93 @@ def _claude_cost_state_record(external_session_id: str, cost_usd: float) -> _Jso
     }
 
 
+def _open_marker(directory: int, name: str) -> None:
+    """Create the empty marker *name* in an open folder without following a link."""
+    # Non-blocking, so a planted FIFO fails at once instead of stalling the runner.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    marker = os.open(name, flags, 0o600, dir_fd=directory)
+    try:
+        if not stat.S_ISREG(os.fstat(marker).st_mode):
+            raise PermissionError(f"resume marker {name!r} is not a regular file")
+    finally:
+        os.close(marker)
+
+
+def _create_confined_marker(target_dir: Path, root: Path | None, name: str) -> None:
+    """
+    Create a resume marker in a sandboxed project folder opened under its pinned root.
+
+    :raises OSError: When the folder or marker can't be reached without following a link.
+    """
+    if root is None:
+        raise PermissionError("transcript root is not pinned")
+    directory = open_transcript_directory(target_dir, root)
+    try:
+        _open_marker(directory, name)
+    finally:
+        os.close(directory)
+
+
+def _publish_confined_resume_transcript(
+    target_dir: Path,
+    root: Path | None,
+    name: str,
+    records: list[dict[str, object]],
+    *,
+    marker_name: str | None,
+) -> None:
+    """
+    Write a rebuilt resume transcript into a sandboxed project folder without following links.
+
+    The folder is opened under the session's pinned root, the records go to a fresh,
+    exclusively created temporary file, and the result replaces *name* within that folder.
+
+    :param target_dir: The launch's Claude project folder.
+    :param root: The session's pinned transcript root; ``None`` refuses the write.
+    :param name: The transcript file name, e.g. ``"<claude-session-id>.jsonl"``.
+    :param records: The transcript records to write, one JSON object per line.
+    :param marker_name: The resume-copy marker to create first, or ``None`` to keep the
+        user's original transcript as its backup instead.
+    :raises click.ClickException: When the folder or any file can't be written safely.
+    """
+    try:
+        if root is None:
+            raise PermissionError("transcript root is not pinned")
+        directory = open_transcript_directory(target_dir, root)
+    except OSError as exc:
+        raise click.ClickException(
+            f"Failed to open the Claude resume folder {target_dir}: {exc}"
+        ) from exc
+    tmp = f"{name}.{secrets.token_hex(8)}.tmp"
+    created = False
+    write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        descriptor = os.open(tmp, write_flags, 0o600, dir_fd=directory)
+        created = True
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if marker_name is not None:
+            # Publish the marker first so import never sees an unmarked copy.
+            _open_marker(directory, marker_name)
+        else:
+            # A resume copy is Omnigent's own file; only the user's original is kept.
+            keep_original_resume_transcript(target_dir / name, directory=directory)
+        os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        created = False
+    except OSError as exc:
+        raise click.ClickException(
+            f"Failed to write Claude resume transcript {target_dir / name}: {exc}"
+        ) from exc
+    finally:
+        if created:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=directory)
+        os.close(directory)
+
+
 async def _ensure_local_claude_resume_transcript(
     client: httpx.AsyncClient,
     *,
@@ -6290,6 +6662,7 @@ async def _ensure_local_claude_resume_transcript(
     resume_copy: bool = False,
     resume_cost_usd: float | None = None,
     reference_boundary: str | None = None,
+    transcript_project_dir: Path | None = None,
 ) -> Path | None:
     """
     Refresh Claude Code's local JSONL transcript for cold resume.
@@ -6327,6 +6700,8 @@ async def _ensure_local_claude_resume_transcript(
     :param reference_boundary: Hidden note placed after the history a side chat
         copied from its parent, e.g. the reference-only instruction. ``None``
         for sessions that inherited nothing.
+    :param transcript_project_dir: The sandboxed launch's pinned project folder;
+        ``None`` retains the existing cwd-based lookup.
     :returns: Path to the local transcript that was written; ``None`` if
         *external_session_id* is not a safe transcript stem, or if the AP
         history yields no resumable records (an empty transcript would make
@@ -6348,7 +6723,11 @@ async def _ensure_local_claude_resume_transcript(
             "Could not clear the previous cold-resume cost for %r", session_id, exc_info=True
         )
     current = workspace
-    target_dir = _claude_project_dir_for_cwd(current)
+    target_dir = (
+        transcript_project_dir
+        if transcript_project_dir is not None
+        else _claude_project_dir_for_cwd(current)
+    )
     target = target_dir / f"{external_session_id}.jsonl"
 
     try:
@@ -6356,9 +6735,17 @@ async def _ensure_local_claude_resume_transcript(
     except _ResumeHistoryUnavailableError:
         # After bounded read retries, an intact local transcript can recover
         # unavailable history. Permanent rejections bypass this fallback.
-        if _is_resumable_claude_transcript(target):
+        # Only this launch's sandbox confines the read; a record left by an earlier
+        # sandboxed launch doesn't apply, and a sandboxed launch without a root reads nothing.
+        sandboxed = transcript_project_dir is not None
+        root = sandboxed_transcript_root(resolved_bridge_dir) if sandboxed else None
+        if (not sandboxed or root is not None) and _is_resumable_claude_transcript(target, root):
             if resume_copy:
-                target.with_suffix(RESUME_COPY_MARKER_SUFFIX).touch(mode=0o600)
+                marker = target.with_suffix(RESUME_COPY_MARKER_SUFFIX)
+                if not sandboxed:
+                    marker.touch(mode=0o600)
+                else:
+                    _create_confined_marker(target_dir, root, marker.name)
             _logger.warning(
                 "Could not fetch server history for %r; resuming from the "
                 "existing local transcript %s",
@@ -6388,26 +6775,39 @@ async def _ensure_local_claude_resume_transcript(
         return None
     if resume_cost_usd is not None:
         records.append(_claude_cost_state_record(external_session_id, resume_cost_usd))
-    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = target.with_suffix(".jsonl.tmp")
-    try:
-        with tmp.open("w", encoding="utf-8") as handle:
-            for record in records:
-                handle.write(json.dumps(record, separators=(",", ":")) + "\n")
-        if resume_copy:
-            # Publish the marker first so import never sees an unmarked copy.
-            target.with_suffix(RESUME_COPY_MARKER_SUFFIX).touch(mode=0o600)
-        else:
-            # A resume copy is Omnigent's own file; only the user's original is kept.
-            keep_original_resume_transcript(target)
-        os.replace(tmp, target)
-    except OSError as exc:
-        raise click.ClickException(
-            f"Failed to write Claude resume transcript {target}: {exc}"
-        ) from exc
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            tmp.unlink()
+    if transcript_project_dir is not None:
+        # A sandboxed project folder may be writable by the session, so publish only
+        # through a descriptor pinned under its root, never by following a path.
+        _publish_confined_resume_transcript(
+            target_dir,
+            sandboxed_transcript_root(resolved_bridge_dir),
+            target.name,
+            records,
+            marker_name=target.with_suffix(RESUME_COPY_MARKER_SUFFIX).name
+            if resume_copy
+            else None,
+        )
+    else:
+        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = target.with_suffix(".jsonl.tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as handle:
+                for record in records:
+                    handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+            if resume_copy:
+                # Publish the marker first so import never sees an unmarked copy.
+                target.with_suffix(RESUME_COPY_MARKER_SUFFIX).touch(mode=0o600)
+            else:
+                # A resume copy is Omnigent's own file; only the user's original is kept.
+                keep_original_resume_transcript(target)
+            os.replace(tmp, target)
+        except OSError as exc:
+            raise click.ClickException(
+                f"Failed to write Claude resume transcript {target}: {exc}"
+            ) from exc
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                tmp.unlink()
     if resume_cost_usd is not None:
         try:
             record_resume_cost_baseline(
@@ -6423,7 +6823,7 @@ async def _ensure_local_claude_resume_transcript(
     return target
 
 
-def _is_resumable_claude_transcript(path: Path) -> bool:
+def _is_resumable_claude_transcript(path: Path, transcript_root: Path | None = None) -> bool:
     """
     Whether *path* holds a transcript ``claude --resume`` can start from.
 
@@ -6433,10 +6833,16 @@ def _is_resumable_claude_transcript(path: Path) -> bool:
     the minimum Claude Code accepts as a conversation record.
 
     :param path: Candidate ``<sid>.jsonl`` transcript path.
+    :param transcript_root: The session's trusted transcript root when sandboxed, so the
+        read stays inside it; ``None`` when unsandboxed.
     :returns: ``True`` when the file exists and holds a JSON-object line.
     """
     try:
-        with path.open("r", encoding="utf-8") as handle:
+        with (
+            path.open("r", encoding="utf-8")
+            if transcript_root is None
+            else io.TextIOWrapper(open_transcript(path, transcript_root), encoding="utf-8")
+        ) as handle:
             for line in handle:
                 line = line.strip()
                 if not line:
@@ -7817,6 +8223,126 @@ def _wrapped_launch_env(
     return env
 
 
+# Each tier alias and the env var that pins it; the 1M-context form shares the pin.
+_CLAUDE_TIER_ALIAS_ENVS: dict[str, str] = {
+    "fable": _ANTHROPIC_DEFAULT_FABLE_MODEL_ENV,
+    "opus": _ANTHROPIC_DEFAULT_OPUS_MODEL_ENV,
+    "sonnet": _ANTHROPIC_DEFAULT_SONNET_MODEL_ENV,
+    "haiku": _ANTHROPIC_DEFAULT_HAIKU_MODEL_ENV,
+}
+_CLAUDE_LONG_CONTEXT_SUFFIX = "[1m]"
+
+
+def claude_tier_row_model(alias: str, rows: Sequence[Mapping[str, object]] | None) -> str | None:
+    """
+    The concrete id a stored picker row resolved a tier alias to.
+
+    :param alias: A picker alias, e.g. ``"opus"`` or ``"sonnet[1m]"``.
+    :param rows: Stored catalog rows, or ``None`` on a store miss.
+    :returns: The row's model when it names a different id than the alias,
+        else ``None``. A failed probe stores ``model == id``, which resolves nothing.
+    """
+    if alias.removesuffix(_CLAUDE_LONG_CONTEXT_SUFFIX) not in _CLAUDE_TIER_ALIAS_ENVS:
+        return None
+    for row in rows or ():
+        model = row.get("model")
+        if row.get("id") == alias and isinstance(model, str) and model and model != alias:
+            return model
+    return None
+
+
+def runner_claude_tier_launch_model(
+    launch_model: str | None,
+    claude_config: Any,
+) -> str | None:
+    """
+    Launch a picker tier alias as the id its stored row resolved it to.
+
+    The runner process does not carry the host env that pins the tiers, so the
+    stored row (what the picker probed) is the only record of the pin.
+
+    :param launch_model: The model the launch passes, e.g. ``"opus"``.
+    :param claude_config: The resolved launch config, or ``None``.
+    :returns: The row's concrete id, or *launch_model* unchanged.
+    """
+    if not launch_model:
+        return launch_model
+    row_model = claude_tier_row_model(launch_model, stored_claude_catalog_rows(claude_config))
+    return row_model or launch_model
+
+
+def _host_pinned_alias_launch_args(
+    claude_args: tuple[str, ...],
+    *,
+    config_env: Mapping[str, str],
+    catalog_rows: Sequence[Mapping[str, object]] | None,
+) -> tuple[str, ...]:
+    """
+    Launch a tier alias as the concrete id its picker row resolved to.
+
+    The terminal's ``--model <alias>`` would otherwise resolve without a pin
+    that only the host env carries, and run a different model than the row
+    named. The stored row is preferred. Without one, the host env pin is used,
+    unless managed or user settings pin that tier: the CLI applies those itself,
+    and an env id here would override them. With no pin at all the alias passes
+    through.
+
+    :param claude_args: Claude CLI args, e.g. ``("--model", "opus")``.
+    :param config_env: The launch config's env, or ``{}`` for none.
+    :param catalog_rows: The stored picker rows, or ``None`` on a store miss.
+    :returns: The args with host-pinned tier aliases replaced by their ids.
+    """
+
+    def _settings_pin(env_var: str) -> bool:
+        from omnigent.onboarding.ambient import (
+            read_claude_managed_settings,
+            read_claude_user_settings,
+        )
+
+        for settings in (
+            read_claude_managed_settings(_managed_settings_paths()),
+            read_claude_user_settings(),
+        ):
+            env = settings.get("env") if settings is not None else None
+            if isinstance(env, dict) and str(env.get(env_var) or "").strip():
+                return True
+        return False
+
+    def _concrete(alias: str) -> str | None:
+        tier = alias.removesuffix(_CLAUDE_LONG_CONTEXT_SUFFIX)
+        env_var = _CLAUDE_TIER_ALIAS_ENVS.get(tier)
+        if env_var is None or config_env.get(env_var):
+            return None
+        row_model = claude_tier_row_model(alias, catalog_rows)
+        if row_model:
+            return row_model
+        if _settings_pin(env_var):
+            return None
+        pin = os.environ.get(env_var, "").strip()
+        if not pin:
+            return None
+        suffix = alias[len(tier) :]
+        return pin if not suffix or pin.endswith(suffix) else pin + suffix
+
+    resolved: list[str] = []
+    index = 0
+    while index < len(claude_args):
+        arg = claude_args[index]
+        if arg == "--model" and index + 1 < len(claude_args):
+            concrete = _concrete(claude_args[index + 1])
+            resolved.extend((arg, concrete or claude_args[index + 1]))
+            index += 2
+            continue
+        if arg.startswith("--model="):
+            concrete = _concrete(arg.partition("=")[2])
+            resolved.append(f"--model={concrete}" if concrete else arg)
+            index += 1
+            continue
+        resolved.append(arg)
+        index += 1
+    return tuple(resolved)
+
+
 def _claude_terminal_request(
     claude_args: tuple[str, ...],
     *,
@@ -7848,6 +8374,11 @@ def _claude_terminal_request(
         for this native session.
     :returns: JSON body for ``POST /resources/terminals``.
     """
+    claude_args = _host_pinned_alias_launch_args(
+        claude_args,
+        config_env=claude_config.env if claude_config is not None else {},
+        catalog_rows=stored_claude_catalog_rows(claude_config),
+    )
     claude_args = _merge_default_model_arg(
         claude_args,
         model=claude_config.model if claude_config is not None else None,

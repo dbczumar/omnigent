@@ -18,10 +18,9 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from omnigent.factory import gitlab_status, inbox, milestones, sign_off_actions, tickets
+from omnigent.factory import gitlab_status, inbox, sign_off_actions, sub_tasks, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
-from omnigent.factory.priority import PriorityName
 from omnigent.factory.runtime import TicketActivityChange, collect_ticket_writes
 from omnigent.factory.ticket_card_status import enrich_ticket_page, name_linked_sessions
 from omnigent.factory.ticket_outputs import OUTPUT_URL_MAX_CHARS, OUTPUTS_MAX
@@ -68,6 +67,17 @@ _FINAL = (
     "in an end stage, or that this edit moves to one; needs Editor."
 )
 
+ExpectedPosition = Annotated[
+    int | None,
+    Field(
+        default=None,
+        strict=True,
+        ge=0,
+        le=2**31 - 1,
+        description="Only write if last_position still matches; otherwise return 409.",
+    ),
+]
+
 Audience = Literal["human", "agents"]
 Key = Annotated[str, Field(min_length=1, max_length=tickets.LABEL_KEY_MAX_CHARS)]
 Id = Annotated[str, Field(min_length=1, max_length=_ID_MAX_CHARS)]
@@ -102,15 +112,24 @@ class TicketCreate(BaseModel):
     title: str = Field(min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     description: str = Field(default="", max_length=tickets.DESCRIPTION_MAX_CHARS)
     stage_id: Id | None = None
+    priority: int = Field(
+        default=0, ge=0, le=4, description="0 none, 1 Urgent, 2 High, 3 Medium, 4 Low."
+    )
     labels: list[Label] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] = Field(default_factory=list, max_length=RELATED_IDS_MAX)
-    priority: PriorityName | None = Field(default=None, description=_PRIORITY)
     source_ticket_id: Id | None = Field(
         default=None,
         description=(
             "Optional same-project source ticket for a follow-up (Editor required). "
             "It is linked as related; follow_up_for selects requester and owner. "
             "No source labels or approvals are copied; the actual filer stays in the audit."
+        ),
+    )
+    parent_ticket_id: Id | None = Field(
+        default=None,
+        description=(
+            "Optional ticket on this board to file this one under, as its last child, in the "
+            "same write. Needs Editor, as filing does."
         ),
     )
     follow_up_for: Literal["source_owner", "caller"] | None = Field(
@@ -133,13 +152,26 @@ class TicketCreate(BaseModel):
 
 
 class TicketEdit(BaseModel):
-    """Changes to a ticket, made at once; a field left out is kept."""
+    """Changes to a ticket, made at once; a field left out is kept.
+
+    To guard a write, read the ticket's ``last_position`` and pass it, for example
+    ``{"title": "Ready", "expected_last_position": 3}``. A mismatch returns 409.
+    This compares ticket activity, not all state: linked session state and project
+    settings may change without advancing the ticket's position.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_last_position: ExpectedPosition = None
     title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     description: str | None = Field(default=None, max_length=tickets.DESCRIPTION_MAX_CHARS)
     stage_id: Id | None = None
+    priority: int | None = Field(
+        default=None,
+        ge=0,
+        le=4,
+        description="0 none, 1 Urgent, 2 High, 3 Medium, 4 Low; 0 clears it.",
+    )
     add_labels: list[Label] = Field(
         default_factory=list,
         max_length=tickets.LABELS_MAX,
@@ -148,10 +180,6 @@ class TicketEdit(BaseModel):
     )
     remove_labels: list[Key] = Field(default_factory=list, max_length=tickets.LABELS_MAX)
     related_ids: list[Id] | None = Field(default=None, max_length=RELATED_IDS_MAX)
-    priority: PriorityName | None = Field(
-        default=None,
-        description=_PRIORITY + " Changing it needs Manager, except raising it to urgent.",
-    )
     comment: str | None = Field(
         default=None,
         min_length=1,
@@ -201,16 +229,18 @@ class TicketSignOff(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self) -> "TicketSignOff":
-        if (self.sha is not None) != (self.id in ("approved", "owner-ok") and not self.withdraw):
+        # A commit approval without a SHA signs off the pull request's current head.
+        if self.sha is not None and (self.id not in ("approved", "owner-ok") or self.withdraw):
             raise ValueError("Supply a full commit SHA only for commit approvals")
         return self
 
 
 class CommentCreate(BaseModel):
-    """A comment on a ticket."""
+    """A comment on a ticket; expected_last_position has the same limits as TicketEdit."""
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_last_position: ExpectedPosition = None
     text: str = Field(min_length=1, max_length=tickets.COMMENT_MAX_CHARS)
     audience: Audience | None = Field(default=None, description=_AUDIENCE)
     final: StrictBool = Field(default=False, description=_FINAL)
@@ -230,8 +260,13 @@ class SeenMark(BaseModel):
 _DATE = r"^(\d{4}-\d{2}-\d{2})?$"
 
 
-class MilestoneAdd(BaseModel):
-    """A milestone a person adds to a task from the task."""
+#: The sub-task routes' old path, kept for one release so tabs open across the deploy keep
+#: working; remove it in the next release.
+OLD_SUB_TASKS_PATH = "/milestones"
+
+
+class SubTaskAdd(BaseModel):
+    """A sub-task a person adds to a task from the task."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -240,8 +275,8 @@ class MilestoneAdd(BaseModel):
     target_date: str | None = Field(default=None, pattern=_DATE)
 
 
-class MilestoneRef(BaseModel):
-    """Which of the task's milestones."""
+class SubTaskRef(BaseModel):
+    """Which of the task's sub-tasks."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -249,18 +284,18 @@ class MilestoneRef(BaseModel):
     child_project_id: Id | None = None
 
 
-class MilestoneEdit(MilestoneRef):
+class SubTaskEdit(SubTaskRef):
     """A rename, or a new or cleared (``""``) target date."""
 
     title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     target_date: str | None = Field(default=None, pattern=_DATE)
 
 
-class MilestoneDrop(MilestoneRef):
-    reason: str = Field(min_length=1, max_length=milestones.DROP_REASON_MAX)
+class SubTaskDrop(SubTaskRef):
+    reason: str = Field(min_length=1, max_length=sub_tasks.DROP_REASON_MAX)
 
 
-class MilestoneMove(MilestoneRef):
+class SubTaskMove(SubTaskRef):
     position: int = Field(ge=0, le=CHILDREN_MAX)
 
 
@@ -403,6 +438,10 @@ async def handle_ticket_writes(
         background.add_task(push.after_write, list(changes))
 
 
+# Pages of linked pull requests read to find the one a sign-off records.
+_PULL_REQUEST_PAGES_MAX = 10
+
+
 def create_ticket_router(access: FactoryAccess) -> APIRouter:
     router = APIRouter(include_in_schema=False)
     reader = Annotated[FactoryCaller, Depends(gate(access))]
@@ -503,8 +542,9 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
     ) -> dict[str, Any]:
         """The project's tickets, newest first, optionally in one stage.
 
-        ``order=priority`` lists one stage (``stage_id`` required, no other filter) in the
-        order work is taken: urgent, high, medium, low, then no priority, each newest first.
+        ``order=priority`` requires a stage and no other filters (400 otherwise).
+        Levels 1 through 4 precede 0, newest first within each level. Cursors cannot
+        cross between orders.
 
         *completed_since* (Unix seconds) keeps tickets that finished at or after it, a
         bounded scan at a time. ``owner`` filters instead: given empty, it selects tickets
@@ -524,13 +564,13 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             caller,
             tickets.list_tickets,
             stage_id=stage_id,
+            order=order,
             owner=_owners(owner),
             kind=kind,
             after=after,
             limit=limit,
             completed_since=completed_since,
             needs=needs,
-            order=order,
         )
         factory = factory_for(request, caller.project.user_id)
         page = await asyncio.to_thread(enrich_ticket_page, factory, caller, access, page)
@@ -548,6 +588,30 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         return await run_write(background, request, caller, tickets.create_ticket, **fields)
 
     # Before the ticket routes, so these sub-paths aren't read as ticket ids.
+    @router.get(tickets_path + "/stalled")
+    async def list_stalled_tickets(
+        request: Request,
+        caller: reader,
+        stage_id: StageFilter = None,
+        after: Cursor = None,
+        limit: int = Query(default=TICKET_PAGE, ge=1, le=TICKET_PAGE_MAX),
+    ) -> dict[str, Any]:
+        """List unheld tickets whose board stall clock has elapsed, newest filed first.
+
+        A match is a snapshot, not a claim. Recheck ownership and live work before
+        dispatching. The limit bounds tickets examined, so follow next_cursor even
+        on an empty page. Unavailable activity or session reads return 503.
+        """
+        page = await run(
+            request, caller, tickets.list_tickets, stage_id=stage_id, after=after, limit=limit
+        )
+        factory = factory_for(request, caller.project.user_id)
+        return _listing(
+            await asyncio.to_thread(
+                enrich_ticket_page, factory, caller, access, page, stalled_only=True
+            )
+        )
+
     @router.get(tickets_path + "/search")
     async def search_tickets(
         request: Request,
@@ -758,7 +822,15 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         body: TicketSignOff,
         caller: person,
     ) -> dict[str, Any]:
-        """Give a ticket-wide sign-off under the existing label policy; stale views get 409."""
+        """Give a ticket-wide sign-off under the existing label policy; stale views get 409.
+
+        A commit approval sent without a SHA records the head of the ticket's one open
+        GitHub pull request, read now as the person, so nobody has to copy a hash.
+        """
+        if body.id in ("approved", "owner-ok") and not body.withdraw and body.sha is None:
+            body = body.model_copy(
+                update={"sha": await _current_pull_request_head(request, caller, ticket_id)}
+            )
         return await run_write(
             background,
             request,
@@ -767,6 +839,48 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             ticket_id,
             **body.model_dump(),
         )
+
+    async def _current_pull_request_head(
+        request: Request, caller: FactoryCaller, ticket_id: str
+    ) -> str:
+        urls: list[str] = []
+        after: str | None = None
+        for _ in range(_PULL_REQUEST_PAGES_MAX):
+            page = await run(request, caller, tickets.pull_requests, ticket_id, after=after)
+            for pr in page["data"]:
+                url = pr["url"]
+                if github_pr_status.is_github_pull_request(url) and url not in urls:
+                    urls.append(url)
+            after = page.get("next_cursor")
+            if after is None:
+                break
+        else:
+            raise HTTPException(
+                409, "This task links too many pull requests to tell which to sign off"
+            )
+        scope, token = await github_pr_status.viewer_credential(request.app.state, caller.user_id)
+        statuses = await github_pr_status.pull_request_statuses(
+            urls, scope=scope, token=token, checks=False
+        )
+        # An unreadable link could be a second open pull request, so never guess past it.
+        if any(
+            status.get("state") is None
+            or (status["state"] == "OPEN" and not isinstance(status.get("head_sha"), str))
+            for status in statuses
+        ):
+            raise HTTPException(
+                409, "Couldn't read this task's pull requests from GitHub. Try again shortly"
+            )
+        heads = {status["head_sha"] for status in statuses if status["state"] == "OPEN"}
+        if len(heads) != 1:
+            raise HTTPException(
+                409,
+                "There's no open pull request to sign off on this task"
+                if not heads
+                else "This task has more than one open pull request, so it isn't clear which "
+                "to sign off",
+            )
+        return heads.pop()
 
     @router.get(ticket_path + "/pull-requests")
     async def list_pull_requests(
@@ -956,47 +1070,50 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             child_project_id=child_project_id,
         )
 
-    @router.get(ticket_path + "/milestones")
-    async def task_milestones(
+    @router.get(ticket_path + "/sub-tasks")
+    @router.get(ticket_path + OLD_SUB_TASKS_PATH)
+    async def task_sub_tasks(
         request: Request, ticket_id: TicketId, caller: reader
     ) -> dict[str, Any]:
-        """A task's milestones, its ordered children, with its derived progress and state."""
-        return await run(request, caller, milestones.task_milestones, ticket_id)
+        """A task's sub-tasks, its ordered children, with its derived progress and state."""
+        return await run(request, caller, sub_tasks.task_sub_tasks, ticket_id)
 
-    @router.post(ticket_path + "/milestones")
-    async def add_milestone(
+    @router.post(ticket_path + "/sub-tasks")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH)
+    async def add_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneAdd,
+        body: SubTaskAdd,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Add a milestone to a task (Editor, in person)."""
+        """Add a sub-task to a task (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.add_milestone,
+            sub_tasks.add_sub_task,
             ticket_id,
             title=body.title,
             position=body.position,
             target_date=body.target_date,
         )
 
-    @router.patch(ticket_path + "/milestones")
-    async def edit_milestone(
+    @router.patch(ticket_path + "/sub-tasks")
+    @router.patch(ticket_path + OLD_SUB_TASKS_PATH)
+    async def edit_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneEdit,
+        body: SubTaskEdit,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Rename a milestone or change its target date (Editor, in person)."""
+        """Rename a sub-task or change its target date (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.edit_milestone,
+            sub_tasks.edit_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,
@@ -1004,40 +1121,42 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             target_date=body.target_date,
         )
 
-    @router.post(ticket_path + "/milestones/drop")
-    async def drop_milestone(
+    @router.post(ticket_path + "/sub-tasks/drop")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH + "/drop")
+    async def drop_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneDrop,
+        body: SubTaskDrop,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Drop a milestone with a reason; it moves to its board's cancelled stage."""
+        """Drop a sub-task with a reason; it moves to its board's cancelled stage."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.drop_milestone,
+            sub_tasks.drop_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,
             reason=body.reason,
         )
 
-    @router.post(ticket_path + "/milestones/move")
-    async def move_milestone(
+    @router.post(ticket_path + "/sub-tasks/move")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH + "/move")
+    async def move_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneMove,
+        body: SubTaskMove,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Move a milestone to a position in the task's order (Editor, in person)."""
+        """Move a sub-task to a position in the task's order (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.move_milestone,
+            sub_tasks.move_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,

@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.mocked(useConversations).mockImplementation(() => conversationPage([LOOSE]));
   vi.mocked(useProjects).mockReturnValue({
     data: [
-      { id: "project-a", name: "Alpha" },
-      { id: "project-b", name: "Beta" },
+      { id: "project-a", name: "Alpha", factory_enabled: true },
+      { id: "project-b", name: "Beta", factory_enabled: true },
     ],
   } as unknown as ReturnType<typeof useProjects>);
 });
@@ -130,12 +130,13 @@ describe("the session list's view in ⌘K", () => {
     expect(labels()).not.toContain("Sort Projects");
   });
 
-  it("offers Owner and Archived without sidebar_grouping_ui, and nothing with the flag off", async () => {
+  it("offers Owner, Archived and agent-started sessions without sidebar_grouping_ui, and nothing with the flag off", async () => {
     const { unmount } = renderSidebar({ features: QUICK_PICK });
     await waitFor(() =>
       expect(Object.keys(settingValues(viewCommands()))).toEqual([
         "Sidebar: Owner",
         "Session List: Archived",
+        "Session List: Show sessions started by agents",
       ]),
     );
     unmount();

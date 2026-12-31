@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type * as ScheduledTasksApi from "@/lib/scheduledTasksApi";
 import { MemoryRouter } from "react-router-dom";
@@ -14,13 +14,21 @@ vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
   ...(await importOriginal<typeof ScheduledTasksApi>()),
   // Undo's request; the chip's own state is the subject here.
   deleteScheduledTask: vi.fn(),
+  // The chip reads the task as it is now.
+  getScheduledTask: vi.fn(),
 }));
 
-import { deleteScheduledTask, ScheduledTaskApiError } from "@/lib/scheduledTasksApi";
+import {
+  deleteScheduledTask,
+  getScheduledTask,
+  ScheduledTaskApiError,
+  type ScheduledTask,
+} from "@/lib/scheduledTasksApi";
 
 afterEach(() => {
   cleanup();
   vi.mocked(deleteScheduledTask).mockReset();
+  vi.mocked(getScheduledTask).mockReset();
 });
 
 function withProviders(children: ReactNode) {
@@ -213,6 +221,16 @@ describe("automation chip undo", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent("Removed");
   });
 
+  it("makes Edit and Undo full-size phone tap targets, apart", () => {
+    render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
+    const edit = screen.getByRole("link", { name: "Edit" });
+    const undo = screen.getByRole("button", { name: UNDO });
+    expect(edit).toHaveClass("mobile-touch-target");
+    expect(undo).toHaveClass("mobile-touch-target");
+    expect(edit.parentElement).toBe(undo.parentElement);
+    expect(edit.parentElement).toHaveClass("gap-2");
+  });
+
   it("keeps Undo and Edit when the delete fails", async () => {
     vi.mocked(deleteScheduledTask).mockRejectedValue(new ScheduledTaskApiError("no", 500, null));
     render(withProviders(<BlockRenderer items={chipItem} sessionStatus="idle" />));
@@ -220,5 +238,93 @@ describe("automation chip undo", () => {
     expect(await screen.findByText("Couldn't undo")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: UNDO })).toBeEnabled();
     expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
+  });
+});
+
+describe("automation chip live state", () => {
+  const CHIP = [tool(1, "sys_scheduled_task_create", JSON.stringify(TASK))];
+  const UPDATED_RRULE = "FREQ=DAILY;BYHOUR=10;BYMINUTE=0";
+
+  /** The task as `getScheduledTask` returns it, camelCase. */
+  function liveTask(rrule: string): ScheduledTask {
+    return {
+      id: "task_1",
+      name: "Find work for me",
+      rrule,
+      timezone: "UTC",
+      prompt: "Find work",
+      sessionMode: "new",
+    } as unknown as ScheduledTask;
+  }
+
+  function renderChip() {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <BlockRenderer items={CHIP} sessionStatus="idle" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("keeps each turn's own chip: the create keeps its schedule and the update shows its own", async () => {
+    // The automation as it is now, after the update.
+    vi.mocked(getScheduledTask).mockResolvedValue(liveTask(UPDATED_RRULE));
+    const updated = { ...TASK, name: "Weekday Slack watch: what needs me", rrule: UPDATED_RRULE };
+    render(
+      withProviders(
+        <BlockRenderer
+          items={[
+            ...CHIP,
+            { kind: "text", itemId: "m1", text: "Set up.", final: true },
+            tool(2, "mcp__omnigent__sys_scheduled_task_update", JSON.stringify(updated)),
+            { kind: "text", itemId: "m2", text: "Changed.", final: true },
+          ]}
+          sessionStatus="idle"
+        />,
+      ),
+    );
+    await waitFor(() => expect(getScheduledTask).toHaveBeenCalled());
+    const [created, changed] = screen.getAllByTestId("automation-chip");
+    expect(created).toHaveTextContent("Automation");
+    expect(created).toHaveTextContent(/Find work for me\s*· Weekdays at 9:00 AM/);
+    expect(created).not.toHaveTextContent("10:00 AM");
+    expect(changed).toHaveTextContent("Updated");
+    // The whole name shows; it wraps rather than being cut to a stub.
+    expect(changed).toHaveTextContent(
+      /Weekday Slack watch: what needs me\s*· Every day at 10:00 AM/,
+    );
+    expect(changed.querySelector(".truncate, [class*='sm:truncate']")).toBeNull();
+    // Undoing a change isn't deleting the automation, so only the create offers Undo.
+    expect(screen.getAllByRole("button", { name: /Undo automation/ })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "Edit" })).toHaveLength(2);
+  });
+
+  it("reads Deleted with no Edit or Undo when the task is gone on reload", async () => {
+    vi.mocked(getScheduledTask).mockRejectedValue(new ScheduledTaskApiError("gone", 404, null));
+    renderChip();
+    expect(await screen.findByText("Deleted")).toBeInTheDocument();
+    expect(screen.getByTestId("automation-chip")).not.toHaveTextContent("9:00 AM");
+    expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+  });
+
+  it("reads Deleted live when the task disappears while the chat is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(getScheduledTask).mockResolvedValueOnce(liveTask("FREQ=DAILY;BYHOUR=9;BYMINUTE=0"));
+      vi.mocked(getScheduledTask).mockRejectedValue(new ScheduledTaskApiError("gone", 404, null));
+      renderChip();
+      expect(await screen.findByText(/9:00 AM/)).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Deleted"));
+      expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

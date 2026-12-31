@@ -1399,12 +1399,57 @@ describe("run history", () => {
     expect(
       grouped.getAllByTestId("task-detail-run").map((row) => row.getAttribute("data-run-status")),
     ).toEqual(["succeeded", "failed"]);
-    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Still working");
     // The session's runs, the failed one included, show no total of their own.
     expect(grouped.queryByTestId("run-cost")).toBeNull();
     expect(ownSession).toHaveAttribute("data-testid", "task-detail-run");
     expect(within(ownSession as HTMLElement).getByTestId("run-cost").textContent).toBe("$3.00");
     expect(screen.queryByText(/Runs sharing a session/)).toBeNull();
+  });
+
+  it("titles a trigger automation's run group with the automation's name, not the session's marker", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "[automation job] Nightly triage" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    const header = screen.getByTestId("run-session-group-open");
+    expect(header).toHaveTextContent("Nightly triage");
+    expect(header).not.toHaveTextContent("[automation job]");
+    expect(screen.getByRole("list", { name: "Runs in Nightly triage" })).toBeInTheDocument();
+  });
+
+  it("names a renamed trigger automation's run group with its current name", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "[automation job] Old name" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("Nightly triage");
+  });
+
+  it("keeps a run group's session title that someone gave it", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
+      sessionId ? { title: "My triage thread" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("My triage thread");
   });
 
   it("keeps a session's runs usable when its snapshot and cost are unavailable", () => {
@@ -1751,11 +1796,9 @@ describe("run history", () => {
     expect(icon).toHaveAttribute("data-run-icon", "session-running");
     expect(icon.getAttribute("class") ?? "").toContain("animate-spin");
     expect(within(row).queryByTestId("run-status-dot")).toBeNull();
-    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Still working");
     fireEvent.focus(icon);
-    await waitFor(() =>
-      expect(screen.getAllByText("Session still running").length).toBeGreaterThan(0),
-    );
+    await waitFor(() => expect(screen.getAllByText("Still working").length).toBeGreaterThan(0));
   });
 
   it("shows Completed once the succeeded run's session is idle", () => {
@@ -2879,6 +2922,23 @@ describe("aimed at an agent", () => {
         "/projects/proj_omni/T-7",
       );
     }
+  });
+
+  it("says a budget stop once, in its error line", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    setRuns([
+      run({
+        id: "run_budget",
+        status: "failed",
+        errorCode: "budget_exhausted",
+        errorDetail: "This model's budget is used up. Pick another model to keep going.",
+        agentOutcome: "Stopped: this model's budget is used up.",
+      }),
+    ]);
+    renderPage();
+
+    expect(screen.getByText(/Pick another model to keep going/)).toBeInTheDocument();
+    expect(screen.queryByTestId("run-agent-outcome")).toBeNull();
   });
 
   it("disables the controls that change it for a viewer who doesn't manage the agent", () => {

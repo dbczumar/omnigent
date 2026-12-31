@@ -107,7 +107,7 @@ def test_automation_sandbox_repository(
         contract.json("/v1/scheduled-tasks/catalog-automation", update, method="PATCH")
         page.goto(f"{contract.base_url}/tasks")
         page.get_by_role("button", name="Maybe later", exact=True).click()
-        page.get_by_role("button", name="New", exact=True).click()
+        page.get_by_role("button", name="New automation", exact=True).click()
         expect(page.get_by_label("Automation title", exact=True)).to_be_focused()
         expect(page.get_by_label("Instructions", exact=True)).to_be_visible()
         expect(page.get_by_label("Run on", exact=True)).to_be_visible()

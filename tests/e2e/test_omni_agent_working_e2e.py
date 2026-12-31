@@ -39,7 +39,16 @@ async def _working(client: httpx.AsyncClient, headers: dict[str, str]) -> dict[s
     return body
 
 
-async def test_an_agents_running_worker_spins_its_agent_and_task_for_who_watches_them(
+async def _listed_spins(client: httpx.AsyncClient, board: str, ticket_id: str) -> bool:
+    """Whether the owner's Tasks list shows the task spinning."""
+    listed = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": board}, headers=AS_ALICE
+    )
+    assert listed.status_code == 200, listed.text
+    return any(row["id"] == ticket_id and row["spinning"] for row in listed.json()["data"])
+
+
+async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
@@ -48,66 +57,88 @@ async def test_an_agents_running_worker_spins_its_agent_and_task_for_who_watches
     assert project is not None
     SqlProjectShareProvider(db_uri).grant(project, CAROL, LEVEL_EDIT, actor=ALICE)
 
+    # Held for the person's go, so it stays in the first stage: a task filed to start now
+    # goes straight to In progress and spins.
     failed, filed = await _call(
-        client, _session(db_uri, authoring, BOB), "omni_task_record", title="Fix the flaky test"
+        client,
+        _session(db_uri, authoring, BOB),
+        "omni_task_record",
+        title="Fix the flaky test",
+        wait_for_go=True,
     )
     assert not failed, filed
     ticket_id = filed["id"]
     worker = _session(db_uri, authoring, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
     store = SqlAlchemyConversationStore(db_uri)
     store.set_labels(worker, {TICKET_WORKER_LABEL_KEY: ticket_id})
+
+    # Filed and not started, so nothing spins.
+    for headers in (AS_ALICE, AS_BOB, AS_CAROL):
+        assert (await _working(client, headers))["agents"] == []
+
     linked = await client.put(
         f"/v1/projects/{authoring}/tickets/{ticket_id}/sessions/{worker}",
         json={},
         headers=AS_ALICE,
     )
     assert linked.status_code == 200, linked.text
-
-    idle = {"agents": [], "tasks": []}
-    for headers in (AS_ALICE, AS_BOB, AS_CAROL):
-        working = await _working(client, headers)
-        assert {k: v for k, v in working.items() if k != "object"} == idle
+    # Linked, the task is in progress on an agent's board, so it spins with no worker running.
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [authoring], headers
+    assert (await _working(client, AS_CAROL))["agents"] == []
 
     session = store.get_conversation(worker)
     assert session is not None and session.runner_id is not None
     store.touch_runner_liveness([session.runner_id], int(time.time()))
     store.set_session_live_status(worker, "running")
-    task = {"project_id": authoring, "ticket_id": ticket_id}
     for headers in (AS_ALICE, AS_BOB):
-        body = await _working(client, headers)
-        assert body["agents"] == [authoring], headers
-        assert body["tasks"] == [task], headers
+        assert (await _working(client, headers))["agents"] == [authoring], headers
     # Carol edits the agent too, but neither the owner's work nor Bob's task is hers.
-    carols = await _working(client, AS_CAROL)
-    assert carols["agents"] == [] and carols["tasks"] == []
+    assert (await _working(client, AS_CAROL))["agents"] == []
 
-    # A worker stopped on a permission prompt is waiting on a person, not working.
+    # A worker stopped on a prompt is waiting on a person, so its task stops spinning for
+    # everyone who watches it, including Bob, who asked for it and can't read the worker.
     store.set_pending_elicitation_count(worker, 1)
     for headers in (AS_ALICE, AS_BOB):
-        body = await _working(client, headers)
-        assert body["agents"] == [] and body["tasks"] == [], headers
+        assert (await _working(client, headers))["agents"] == [], headers
+    assert await _listed_spins(client, authoring, ticket_id) is False
     store.set_pending_elicitation_count(worker, 0)
-    assert (await _working(client, AS_BOB))["tasks"] == [task]
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [authoring], headers
 
+    # The turn ends, but the task is still in progress on the agent's board, so it keeps spinning.
     store.set_session_live_status(worker, "idle")
     for headers in (AS_ALICE, AS_BOB):
-        body = await _working(client, headers)
-        assert body["agents"] == [] and body["tasks"] == [], headers
+        assert (await _working(client, headers))["agents"] == [authoring], headers
 
-    # The agent's team files a milestone under Bob's task; its worker running spins his task.
+    # A parent with no worker of its own spins only through its sub-task. The first task's
+    # prompt stays up, so it can't be what keeps the agent busy.
+    store.set_pending_elicitation_count(worker, 1)
+    failed, parent = await _call(
+        client,
+        _session(db_uri, authoring, BOB),
+        "omni_task_record",
+        title="Ship the export",
+        wait_for_go=True,
+    )
+    assert not failed, parent
+    assert not await _listed_spins(client, authoring, parent["id"])
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [], headers
     office = _session(db_uri, authoring, ALICE, role=True)
-    failed, milestone = await _call(client, office, "ticket_create", title="Find the flake")
-    assert not failed, milestone
+    failed, sub_task = await _call(client, office, "ticket_create", title="Find the flake")
+    assert not failed, sub_task
     placed = await client.put(
-        f"/v1/projects/{authoring}/tickets/{ticket_id}/children",
+        f"/v1/projects/{authoring}/tickets/{parent['id']}/children",
         headers=AS_ALICE,
-        json={"child_ticket_id": milestone["id"]},
+        json={"child_ticket_id": sub_task["id"]},
     )
     assert placed.status_code == 200, placed.text
+    assert await _listed_spins(client, authoring, parent["id"]) is False
     helper = _session(db_uri, authoring, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
-    store.set_labels(helper, {TICKET_WORKER_LABEL_KEY: milestone["id"]})
+    store.set_labels(helper, {TICKET_WORKER_LABEL_KEY: sub_task["id"]})
     linked = await client.put(
-        f"/v1/projects/{authoring}/tickets/{milestone['id']}/sessions/{helper}",
+        f"/v1/projects/{authoring}/tickets/{sub_task['id']}/sessions/{helper}",
         json={},
         headers=AS_ALICE,
     )
@@ -116,13 +147,7 @@ async def test_an_agents_running_worker_spins_its_agent_and_task_for_who_watches
     assert helper_session is not None and helper_session.runner_id is not None
     store.touch_runner_liveness([helper_session.runner_id], int(time.time()))
     store.set_session_live_status(helper, "running")
-    bobs = await _working(client, AS_BOB)
-    # Bob asked for the task, not the milestone the agent's team filed.
-    assert bobs["agents"] == [authoring] and bobs["tasks"] == [task]
-    alices = await _working(client, AS_ALICE)
-    assert alices["tasks"] == sorted(
-        [task, {"project_id": authoring, "ticket_id": milestone["id"]}],
-        key=lambda entry: entry["ticket_id"],
-    )
-    carols = await _working(client, AS_CAROL)
-    assert carols["agents"] == [] and carols["tasks"] == []
+    assert await _listed_spins(client, authoring, parent["id"]) is True
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [authoring], headers
+    assert (await _working(client, AS_CAROL))["agents"] == []

@@ -69,6 +69,9 @@ export async function serve(owner: string | null = OWNER) {
     commentStatus: 200,
     writeStatus: 200,
     originStatus: 200,
+    /** The caller's project level, read from the project's Factory settings. */
+    permissionLevel: 1,
+    settingsStatus: 200,
     deleted: false,
     savedName: "",
     onRequest: undefined as
@@ -91,6 +94,10 @@ export async function serve(owner: string | null = OWNER) {
         status,
       );
     if (path === "/v1/me") return json({ user_id: owner });
+    if (path === `${base}/factory`)
+      return state.settingsStatus === 200
+        ? json({ project_id: "project", permission_level: state.permissionLevel })
+        : failure(state.settingsStatus);
     if (path.endsWith("/content"))
       return state.contentStatus === 200
         ? new Response(

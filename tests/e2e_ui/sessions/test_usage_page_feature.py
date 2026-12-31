@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -80,11 +83,17 @@ def test_usage_page_route_and_navigation_are_available_when_feature_is_on(
     expect(page.get_by_text("$0.00", exact=True)).to_be_visible()
 
 
-def test_usage_range_chips_fit_one_even_row_on_a_phone(
+@pytest.mark.parametrize(
+    "viewport",
+    [{"width": 390, "height": 844}, {"width": 1440, "height": 900}],
+    ids=["phone", "desktop"],
+)
+def test_usage_ranges_are_the_shared_gray_filter_tabs(
     page: Page,
     live_server: str,
+    viewport: dict[str, int],
 ) -> None:
-    """At 390x844 the five range chips share one row, one line each, at the touch height."""
+    """The ranges are Automations' gray filter tabs, one label set, one row, nothing clipped."""
     _stub_server_info(page, usage_page=True)
     report = json.dumps(
         {
@@ -100,32 +109,33 @@ def test_usage_range_chips_fit_one_even_row_on_a_phone(
         "**/v1/usage",
         lambda route: route.fulfill(status=200, content_type="application/json", body=report),
     )
-    page.set_viewport_size({"width": 390, "height": 844})
+    page.set_viewport_size(viewport)
     page.goto(f"{live_server}/usage")
 
     expect(page.get_by_role("heading", name="Usage", exact=True)).to_be_visible(timeout=30_000)
-    chips = page.get_by_role("group", name="Date range").get_by_role("button")
-    expect(chips).to_have_count(5)
-    # Each chip's accessible name is its short label, the text on screen.
-    expect(chips.first).to_have_accessible_name("7d")
-    expect(page.get_by_role("button", name="30d", exact=True)).to_have_attribute(
-        "aria-pressed", "true"
-    )
+    tabs = page.get_by_role("group", name="Date range").get_by_role("button")
+    expect(tabs).to_have_text(["7d", "30d", "90d", "All", "Custom"])
+    selected = page.get_by_test_id("usage-range-30d")
+    expect(selected).to_have_attribute("aria-pressed", "true")
 
-    boxes = [chips.nth(i).bounding_box() for i in range(5)]
+    # The shared gray tabs, not the old pink filled chip.
+    expect(selected).to_have_class(re.compile(r"(^|\s)bg-muted(\s|$)"))
+    expect(selected).not_to_have_class(re.compile(r"(^|\s)bg-primary(\s|$)"))
+    expect(page.get_by_test_id("usage-range-7d")).not_to_have_class(
+        re.compile(r"(^|\s)bg-muted(\s|$)")
+    )
+    if shots := os.environ.get("USAGE_RANGE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / f"usage-ranges-{viewport['width']}.png"))
+
+    boxes = [tabs.nth(i).bounding_box() for i in range(5)]
     assert all(box is not None for box in boxes)
     tops = {round(box["y"]) for box in boxes if box}
-    heights = {round(box["height"]) for box in boxes if box}
-    assert len(tops) == 1, f"chips span rows: {boxes}"
-    assert len(heights) == 1, f"chip heights differ: {boxes}"
-    assert heights.pop() >= 44
+    assert len(tops) == 1, f"ranges span rows: {boxes}"
+    if viewport["width"] < 768:
+        assert all(box["height"] >= 44 for box in boxes if box)
     for i in range(5):
-        # One line of text: the label is no taller than its line height.
-        label = chips.nth(i).locator("span:visible")
-        assert label.evaluate(
-            "el => el.getClientRects().length === 1 && el.getBoundingClientRect().height"
-            " <= parseFloat(getComputedStyle(el).lineHeight) + 1"
-        ), f"chip {i} wraps"
+        assert tabs.nth(i).evaluate("el => el.scrollWidth <= el.clientWidth"), f"range {i} clipped"
+    assert all(box["x"] + box["width"] <= viewport["width"] for box in boxes if box)
 
 
 def test_session_table_shows_other_harnesses_badge(
@@ -170,8 +180,9 @@ def test_session_table_shows_other_harnesses_badge(
 
     row = page.locator("table tr", has_text="Multi-harness session")
     expect(row).to_be_visible(timeout=10_000)
-    expect(row.get_by_text("claude-sdk")).to_be_visible()
-    badge = row.get_by_text("+2")
+    # The harness also sits under the title for phones, hidden here; check the column.
+    expect(row.get_by_text("claude-sdk").filter(visible=True)).to_be_visible()
+    badge = row.get_by_text("+2").filter(visible=True)
     expect(badge).to_be_visible()
     expect(badge).to_have_attribute("title", "antigravity, openai-agents")
 

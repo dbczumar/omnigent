@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
 import httpx
 
 from omnigent.entities.conversation import USER_SESSION_TITLE_MAX_CHARS
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, PROJECT_MOVE_TARGET_HEADER
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.session_host import normalize_session_id
@@ -18,6 +20,7 @@ from omnigent.tools.builtins.session_projects import (
     MAX_PROJECT_NAME_LENGTH,
     MAX_SEARCH_LENGTH,
 )
+from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.session_lifecycle import (
     CLOSED_LABEL_KEY,
     CLOSED_LABEL_VALUE,
@@ -41,6 +44,7 @@ _MAX_LOOKUP_PAGES = 20
 _MOVE_SOURCE_CHECKS = "session_move_source_checks"
 _ORGANIZE_SOURCE_CHECKS = "session_organize_source_checks"
 _ARCHIVE_RUNNER_CHECKS = "session_archive_runner_checks"
+_BARE_ID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
 async def resolve_project_id(
@@ -69,12 +73,27 @@ async def resolve_project_id(
         raise ValueError("project_name must not be empty")
 
     async def find() -> str | None:
-        match = await _find_project(client, trimmed)
+        match = await _find_project(client, trimmed, by_id=True)
         return str(match["id"]) if match is not None else None
 
     existing = await find()
     if existing is not None:
         return existing, False
+    if _BARE_ID.fullmatch(trimmed):
+        # Not on the caller's own pages, so it may be an agent's project shared with
+        # them; never create a project named after an id.
+        project_path = f"/v1/projects/{trimmed.replace('-', '').lower()}"
+        read = await wait_out_rate_limits(lambda: client.get(project_path, timeout=30.0))
+        if read.status_code >= 400 and read.status_code != 404:
+            raise ValueError(f"could not read project {trimmed!r}: {read.text[:200]}")
+        project = read.json() if read.status_code < 400 else None
+        if (
+            isinstance(project, dict)
+            and not _is_deleted_agent(project)
+            and (project.get("shared") is not True or project.get("omni_agent_id"))
+        ):
+            return str(project["id"]), False
+        raise ValueError(f"no project of yours has the id {trimmed!r}; pass the project's name")
     creation_headers = dict(headers or {})
     if move_session_id is not None:
         creation_headers[PROJECT_MOVE_TARGET_HEADER] = move_session_id
@@ -89,9 +108,18 @@ async def resolve_project_id(
     raise ValueError(f"could not create project {trimmed!r}: {created.text[:200]}")
 
 
-async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] | None:
-    """Return the caller's project named exactly *name*, or ``None``, reading bounded pages."""
+async def _find_project(
+    client: httpx.AsyncClient, name: str, *, by_id: bool = False
+) -> dict[str, Any] | None:
+    """Return the caller's project named exactly *name*, or ``None``, reading bounded pages.
+
+    With *by_id*, a project whose id is *name* is the fallback when no name matches:
+    agents pass an agent's id where a name belongs, and creating a project named after
+    that id puts a stray hex-named folder in the sidebar. A deleted agent's project is
+    skipped, since sessions filed there would be hidden until it's restored.
+    """
     after: str | None = None
+    id_match: dict[str, Any] | None = None
     for _ in range(_MAX_LOOKUP_PAGES):
         params: dict[str, str | int] = {"limit": MAX_LISTED_SESSIONS}
         if after:
@@ -100,15 +128,24 @@ async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] 
         if resp.status_code >= 400:
             raise ValueError(f"could not list projects: {resp.text[:200]}")
         page = resp.json()
-        match = next(
-            (p for p in page.get("data", []) if p.get("name") == name and p.get("id")), None
-        )
+        rows = page.get("data", [])
+        match = next((p for p in rows if p.get("name") == name and p.get("id")), None)
         if match is not None:
             return match
+        if by_id and id_match is None:
+            id_match = next(
+                (p for p in rows if p.get("id") == name and not _is_deleted_agent(p)), None
+            )
         after = page.get("last_id")
         if not page.get("has_more") or not after:
-            return None
+            return id_match
     raise ValueError("could not list projects: too many to search")
+
+
+def _is_deleted_agent(project: dict[str, Any]) -> bool:
+    config = project.get("config")
+    block = config.get(OMNI_AGENT_CONFIG_KEY) if isinstance(config, dict) else None
+    return isinstance(block, dict) and isinstance(block.get("deleted"), dict)
 
 
 def _same_session(left: str | None, right: str | None) -> bool:

@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """Skill tools for an Omni Agent's sessions, and the skill index in their startup text.
 
 :class:`OmniSkillTools` is a Factory tool provider, served next to the board tools.
@@ -22,9 +23,16 @@ from omnigent.errors import OmnigentError
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.mandate_edits import level_role
-from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
+from omnigent.omni_agents.scope import (
+    ActingFor,
+    _linked_requesters,
+    acting_for,
+    front_lead_scope,
+    is_task_worker,
+    is_team_session,
+    serves_scaled_up_skills,
+)
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
     NOT_YOURS_SKILL,
@@ -38,10 +46,13 @@ from omnigent.omni_agents.skills import (
     read_skill,
     read_skills,
     save_block,
+    skills_home,
     skills_index,
     write_skill,
 )
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.omni_agents.system_skills import is_system_skill, system_skill, system_skills
+from omnigent.omni_agents.task_projects import linked_task
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -70,6 +81,31 @@ NO_ACCESS_SKILL = (
 )
 
 
+#: Beside a chat's save card the model tends to restate the card ("it needs your OK below"),
+#: which reads wrong once the card is answered, so the result spells out how to reply.
+#: The card is the `ask` block the model writes, so the rule has to keep it.
+CHAT_REPLY_RULE = (
+    "Answer anything else they asked first. For this change, say only `reply`, then end "
+    "your reply with `ask` exactly: it shows the card. Don't say it needs their OK, isn't "
+    "saved yet, or what happens once they approve: the card shows their answer and your "
+    "words don't update."
+)
+
+
+def _chat_reply(change: SkillChange) -> str:
+    """The lead-in a chat writes just above the save card.
+
+    The card names the skill, says what it does and shows the person's answer, so the
+    lead-in only points at it: any outcome or description here repeats the card, and reads
+    wrong once the person discards it.
+    """
+    return f"Here's the {change.name} skill:"
+
+
+#: Sources only a task's requester and Managers can see.
+_TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
+
+
 class SkillSource(BaseModel):
     """What a worker's skill cites, as a shared memory fact does.
 
@@ -92,7 +128,10 @@ _NAME = {
 _SCHEMAS = [
     {
         "name": LIST_TOOL,
-        "description": "List this agent's skills: each one's name and description.",
+        "description": (
+            "List this agent's skills, each one's name and description, and Omnigent's "
+            "built-in `system_skills`, which can be read but not changed or deleted."
+        ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -115,8 +154,9 @@ _SCHEMAS = [
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
-            "for, the change waits for that person's OK, and the result says so; on a "
-            "task, a `source` shares it at once."
+            "for, the change waits for that person's OK; on a task, a `source` everyone can "
+            "see (on a Manager's task, its ticket or work result too) shares it at once. "
+            "Tell them with the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -139,9 +179,10 @@ _SCHEMAS = [
                 "source": {
                     **SkillSource.model_json_schema(),
                     "description": (
-                        "On a task: what the skill cites, a file, CI run, doc, PR, ticket or "
-                        "work result that everyone with access can see. Cited, it's shared "
-                        "at once; uncited, the task's requester OKs it first."
+                        "On a task: what the skill cites, a file, CI run, doc or PR everyone "
+                        "with access can see, or on a Manager's task its ticket or work "
+                        "result. Cited, it's shared at once; otherwise the task's requester "
+                        "OKs it first."
                     ),
                 },
             },
@@ -153,7 +194,8 @@ _SCHEMAS = [
         "name": DELETE_TOOL,
         "description": (
             "Delete one of this agent's skills. It's gone: there's no history. In a "
-            "person's chat, or on a task, it waits for that person's OK."
+            "person's chat, or on a task, it waits for that person's OK. Tell them with the "
+            "result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -213,13 +255,36 @@ class OmniSkillTools:
             return _error(error.message)
 
     def _call(self, conversation: Conversation, name: str, arguments: dict[str, Any]) -> Any:
-        project_id = conversation.project_id
-        if not project_id or not agent_project_active(self._factory, project_id):
+        own = (
+            self._factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
+        home = skills_home(self._factory, own)
+        if own is None or home is None or not agent_project_active(self._factory, home.id):
             return _error(NOT_AN_AGENT)
+        if home.id != own.id and not serves_scaled_up_skills(self._factory, conversation):
+            # A person's chat on a scaled-up project doesn't use the agent's skills, so it
+            # can't list, read or change them either.
+            return _error(NO_REQUESTER)
+        project_id = home.id
         if name == LIST_TOOL:
-            skills = read_skills(self._factory, project_id)
-            return _result({"skills": [skill_view(skill) for skill in skills]})
+            skills = [
+                skill
+                for skill in read_skills(self._factory, project_id)
+                if not is_system_skill(skill.name)
+            ]
+            return _result(
+                {
+                    "skills": [skill_view(skill) for skill in skills],
+                    # Omnigent's own, for every agent; they can be read but not changed.
+                    "system_skills": [skill_view(skill) for skill in system_skills()],
+                }
+            )
         if name == READ_TOOL:
+            builtin = system_skill(arguments.get("name"))
+            if builtin is not None:
+                return _result({**skill_view(builtin, full=True), "read_only": True})
             skill = read_skill(self._factory, project_id, arguments.get("name"))  # type: ignore[arg-type]
             if skill is None:
                 return _error(f"No skill named {arguments.get('name')!r}")
@@ -239,28 +304,25 @@ class OmniSkillTools:
                 session_id=conversation.id,
                 delete=delete,
             )
-            shared = (
-                f"The skill `{change.name}` is shared with everyone who uses this agent, "
-                "so it's deleted once you OK it."
-                if delete
-                else f"The skill `{change.name}` will be shared with everyone who uses "
-                "this agent, so it's saved once you OK it."
-            )
             return _result(
                 {
                     "status": "needs_ok",
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": shared,
+                    "reply": _chat_reply(change),
+                    "how_to_reply": CHAT_REPLY_RULE,
                 }
             )
-        project = self._factory.project(project_id, refresh_gate=False)
-        acting = acting_for(self._factory, project, conversation) if project is not None else None
-        if acting is not None and project is not None:
+        acting = self._acting(own, home, conversation)
+        if acting is None and own.id != home.id:
+            # A project scaled up from a task has no direct write: every write, a team
+            # session's included, acts with the linked task's requester, or is refused.
+            return _error(NO_REQUESTER)
+        if acting is not None:
             return self._task_change(
                 conversation,
-                project,
+                home,
                 change,
                 delete=delete,
                 source=arguments.get("source"),
@@ -275,10 +337,38 @@ class OmniSkillTools:
         )
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
 
+    def _acting(self, own: Project, home: Project, conversation: Conversation) -> ActingFor | None:
+        """Whose rights a skill write from *conversation* uses; ``None`` for no task.
+
+        On the agent's own project that's its tasks' requesters. On a project scaled up from
+        a task, it's the person the agent's task is for, since the project's own tickets
+        name no one. A person's chat there has no task, so it gets ``None``.
+        """
+        if own.id == home.id:
+            return acting_for(self._factory, own, conversation)
+        # A person's chat on the scaled-up project has no task to act for.
+        if not is_task_worker(self._factory, own.id, conversation) and not is_team_session(
+            self._factory, conversation
+        ):
+            return None
+        from omnigent.omni_agents.automations import agent_level
+
+        link = linked_task(own)
+        ticket = self._factory.tickets.get_ticket(home.id, link[1]) if link else None
+        person = ticket.requested_by if ticket is not None else None
+        if person is None:
+            return ActingFor(None, None)
+        # Tickets filed on the scaled-up project can name other people; then no one's rights
+        # cover the write alone, so it takes no shared write.
+        others = _linked_requesters(self._factory, own.id, conversation, strict=False)
+        if others is None or not others <= {person}:
+            return ActingFor(None, None)
+        return ActingFor(person, agent_level(self._factory, home, person))
+
     def _task_change(
         self,
         conversation: Conversation,
-        project: Project,
+        home: Project,
         change: SkillChange,
         *,
         delete: bool,
@@ -288,8 +378,10 @@ class OmniSkillTools:
         """A write by a worker on a task: it acts with the requester's rights.
 
         The requester must be an Editor, or a Manager, as a shared memory write needs. A
-        cited write is shared at once, and replacing a skill takes a Manager or the person
-        who last wrote it. Otherwise it waits for the requester's OK.
+        write citing something everyone can see, or on a Manager's task its ticket, is
+        shared at once, and replacing a skill takes a Manager or the person who last wrote
+        it. Otherwise it waits for the requester's OK. The skill is the agent's, so it's
+        saved on *home*, whichever project the worker runs on.
         """
         factory = self._factory
         person = acting.person
@@ -299,14 +391,20 @@ class OmniSkillTools:
             return _error(NO_ACCESS_SKILL)
         if acting.level < LEVEL_EDIT:
             return _error(NOT_AN_EDITOR_SKILL.format(role=level_role(acting.level)))
+        cited: SkillSource | None = None
         if source is not None and not delete:
             try:
                 cited = SkillSource.model_validate(source)
             except ValidationError as error:
                 return _error(f"Invalid source: {error.errors(include_url=False)}")
-            if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
+        # Only a task's requester and Managers see it, so on anyone else's task citing it
+        # doesn't make the skill something everyone could check: it waits for their OK.
+        if cited is not None and (
+            cited.kind not in _TASK_SOURCE_KINDS or acting.level >= LEVEL_MANAGE
+        ):
+            if not may_replace(read_skill(factory, home.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
-            skill, created = write_skill(factory, project.id, change, by=person)
+            skill, created = write_skill(factory, home.id, change, by=person)
             return _result(
                 {
                     "status": "created" if created else "updated",
@@ -316,7 +414,7 @@ class OmniSkillTools:
             )
         pending = ask_person(
             factory,
-            project.id,
+            home.id,
             change,
             person=person,
             session_id=conversation.id,
@@ -335,7 +433,7 @@ class OmniSkillTools:
                 "status": "needs_ok",
                 "save": pending.id,
                 "name": change.name,
-                "ask": save_block(project.id, pending.id),
+                "ask": save_block(home.id, pending.id),
                 "reply": shared,
             }
         )
@@ -358,11 +456,14 @@ class OmniSkillsInstructionsProvider:
         assert conversation.project_id is not None
         with background_scope(current_workspace_id()):
             project = self._runtime.project(conversation.project_id, refresh_gate=False)
-            if project is None or agent_block(project.config) is None:
+            home = skills_home(self._runtime, project)
+            if home is None or not self._runtime.project_active(home):
                 return None
-            if not self._runtime.project_active(project):
+            if home.id != conversation.project_id and not serves_scaled_up_skills(
+                self._runtime, conversation
+            ):
                 return None
-            skills = read_skills(self._runtime, project.id)
+            skills = read_skills(self._runtime, home.id)
         index = skills_index(skills)
         if skills:
             index = fenced_data("SKILLS", "This agent's skills, by name and description", index)

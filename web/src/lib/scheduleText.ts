@@ -219,6 +219,15 @@ export interface RunFailure {
 // failures carry an `ErrorCode` value, e.g. `invalid_input`.
 const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
   owner_deleted: { stage: "Owner", reason: "The owner's account was removed." },
+  source_unreachable: {
+    stage: "Check",
+    reason: "The check didn't run: its service couldn't be reached.",
+  },
+  check_step_failed: { stage: "Check", reason: "The check didn't finish: a step failed." },
+  cost_budget_reached: {
+    stage: "Budget",
+    reason: "Stopped at its cost budget. Its outcome says what it filed first.",
+  },
   owner_identity_unavailable: {
     stage: "Owner",
     // Recurrence-neutral: a one-time automation, such as a reminder, has no next run.
@@ -261,6 +270,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
   unsupported_target: { stage: "Settings", reason: "This target can't run automatically." },
   no_online_host: { stage: "Host", reason: "None of your hosts was online." },
   host_offline: { stage: "Host", reason: "The host was offline." },
+  harness_unavailable: {
+    stage: "Host",
+    reason: "The agent's harness isn't ready on the host, e.g. Claude Code isn't signed in.",
+  },
   host_not_found: { stage: "Host", reason: "The host no longer exists." },
   host_not_owned: { stage: "Host", reason: "The host isn't yours." },
   host_authority_revoked: { stage: "Host", reason: "The host was registered by another account." },
@@ -308,6 +321,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Host",
     reason: "The host restarted during the run, so the agent stopped partway.",
   },
+  server_restarted: {
+    stage: "App",
+    reason: "The app restarted for an update, so the agent stopped partway.",
+  },
   retry_superseded: {
     stage: "Retry",
     reason: "The automation's next run came due before this retry started.",
@@ -326,6 +343,8 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Schedule",
     reason: "The session was waiting for an approval or an answer, so this run was skipped.",
   },
+  agent_reported_blocked: { stage: "Blocked", reason: "The agent reported the run as blocked." },
+  agent_reported_failed: { stage: "Agent", reason: "The agent reported the run as failed." },
 };
 
 /**
@@ -350,7 +369,11 @@ export function describeRunFailure(
 const HOST_DROP_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
   "runner_disconnected",
   "runner_interrupted",
+  "server_restarted",
 ]);
+
+/** The `errorCode` of an agent run the model's budget stopped; its error text says so. */
+export const BUDGET_EXHAUSTED_RUN_ERROR = "budget_exhausted";
 
 /** Whether a run's `errorCode` means its host dropped mid-run, so running it again is the next step. */
 export function isHostDropRunFailure(errorCode: string | null | undefined): boolean {
@@ -400,16 +423,18 @@ const MONTH_NAMES = [
  * formatter doesn't special-case, so a valid-but-unusual rule still renders
  * something readable rather than blank.
  */
+/** What a rule's summary reads when no phrase states it exactly: never the rule itself. */
+export const CUSTOM_SCHEDULE = "Custom schedule";
+
 export function describeSchedule(rrule: string | null, timezone?: string): string {
   // The server withholds a trigger automation's rule when it decides when the trigger polls.
   if (rrule === null) return "";
   const rule = tryParse(rrule);
-  if (!rule) return rrule;
+  if (!rule) return CUSTOM_SCHEDULE;
   const o = rule.origOptions;
   // BYHOUR/BYMINUTE come back as number | number[] | null | undefined.
-  const hour = firstOf(o.byhour) ?? 0;
   const minute = firstOf(o.byminute) ?? 0;
-  const timeSuffix = ` at ${formatClockTime(hour, minute)}`;
+  const timeSuffix = timesPhrase(normalizeNums(o.byhour), normalizeNums(o.byminute)) ?? "";
   const days = normalizeWeekdays(o.byweekday);
   const interval = typeof o.interval === "number" && o.interval > 1 ? o.interval : 1;
 
@@ -439,28 +464,34 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
       .split(";")
       .filter((part) => !/^\s*COUNT\s*=/i.test(part))
       .join(";");
-    return `Once: ${describeSchedule(recurring)}`;
+    const repeating = describeSchedule(recurring);
+    return repeating === CUSTOM_SCHEDULE ? CUSTOM_SCHEDULE : `Once: ${repeating}`;
   }
 
   // A summary that skipped a field would describe a different schedule.
-  if (!phrasesStateEveryField(o)) return rrule;
+  if (!phrasesStateEveryField(o)) return CUSTOM_SCHEDULE;
+
+  if (o.freq === RRule.SECONDLY) {
+    return interval === 1 ? "Every second" : `Every ${interval} seconds`;
+  }
 
   if (o.freq === RRule.MINUTELY) {
-    // The library's toText() drops minute-rule filters; preserve them verbatim.
-    const filtered = Object.entries(o).some(
-      ([name, value]) => name.startsWith("by") && value !== null && value !== undefined,
-    );
-    if (filtered) return rrule;
-    return interval === 1 ? "Every minute" : `Every ${interval} minutes`;
+    const every = interval === 1 ? "Every minute" : `Every ${interval} minutes`;
+    return `${every}${windowPhrase(days, normalizeNums(o.byhour))}`;
   }
 
   if (o.freq === RRule.HOURLY) {
     // Time-of-day is meaningless hourly; show the minute offset instead.
     const min = `:${minute.toString().padStart(2, "0")}`;
-    if (interval > 1) return `Every ${interval} hours at ${min}`;
     // interval 1: bare "Hourly" only when it fires on the hour; otherwise show
     // the non-zero BYMINUTE so ":30" isn't silently dropped.
-    return minute === 0 ? "Hourly" : `Hourly at ${min}`;
+    const every =
+      interval > 1
+        ? `Every ${interval} hours at ${min}`
+        : minute === 0
+          ? "Hourly"
+          : `Hourly at ${min}`;
+    return `${every}${windowPhrase(days, normalizeNums(o.byhour))}`;
   }
 
   if (o.freq === RRule.DAILY) {
@@ -502,11 +533,12 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
     return `Yearly${inMonth}${on}${timeSuffix}`;
   }
 
-  // Anything else: defer to the library's text, then the raw rule.
+  // Anything else: defer to the library's text, else the plain fallback.
   try {
-    return capitalize(rule.toText());
+    // The library returns an error sentence, not a throw, for rules it can't word.
+    return rule.isFullyConvertibleToText() ? capitalize(rule.toText()) : CUSTOM_SCHEDULE;
   } catch {
-    return rrule;
+    return CUSTOM_SCHEDULE;
   }
 }
 
@@ -525,21 +557,30 @@ function phrasesStateEveryField(o: RRule["origOptions"]): boolean {
   const weekdays = o.byweekday == null ? [] : [o.byweekday].flat();
   // A numbered weekday such as 1MO (the first Monday) has no phrase.
   if (weekdays.some((day) => typeof day === "object" && day.n != null && day.n !== 0)) return false;
-  if (hours.length > 1 || minutes.length > 1) return false;
   const inRange = (values: number[], min: number, max: number) =>
     values.every((value) => value >= min && value <= max);
   if (!inRange(hours, 0, 23) || !inRange(minutes, 0, 59)) return false;
+  // Several times a day only read plainly where a time of day applies; a rule that
+  // repeats within the day reads its hours as one window.
+  const timed = o.freq !== RRule.HOURLY && o.freq !== RRule.MINUTELY && o.freq !== RRule.SECONDLY;
+  if (timed && timesPhrase(hours, minutes) === null) return false;
+  if (!timed && !isConsecutive([...new Set(hours)].sort((a, b) => a - b))) return false;
   if (!inRange(months, 1, 12) || !inRange(monthDays, 1, 31)) return false;
   const interval = typeof o.interval === "number" ? o.interval : 1;
   const dayFilters = weekdays.length + months.length + monthDays.length;
   switch (o.freq) {
     case RRule.MINUTELY:
-      // Minute rules show any filter as written below.
-      return true;
+      // Minutes and dates within a minute rule have no phrase; its days and hours do.
+      return minutes.length + months.length + monthDays.length === 0;
     case RRule.SECONDLY:
       return dayFilters + hours.length + minutes.length === 0;
     case RRule.HOURLY:
-      return hours.length === 0 && dayFilters === 0;
+      // A window shorter than the interval runs once a day, or never, so no window reads.
+      return (
+        minutes.length <= 1 &&
+        months.length + monthDays.length === 0 &&
+        (hours.length === 0 || hours.length >= Math.max(2, interval))
+      );
     case RRule.DAILY:
       return dayFilters === 0;
     case RRule.WEEKLY: {
@@ -620,6 +661,51 @@ export function nextRunAtMs(
 }
 
 // ── internals ────────────────────────────────────────────────────────────────
+
+/**
+ * The days and hours a rule that repeats within the day runs in: ", weekdays 8:00 AM–7:00
+ * PM". Its hours are one run, which ends when the last one does.
+ */
+function windowPhrase(days: number[], hours: number[]): string {
+  const dayText =
+    days.length === 0 || sameSet(days, ALL_DAYS)
+      ? ""
+      : sameSet(days, WEEKDAYS)
+        ? "weekdays"
+        : sameSet(days, [RRule.SA.weekday, RRule.SU.weekday])
+          ? "weekends"
+          : `on ${dayLabelList(days)}`;
+  const hs = [...new Set(hours)].sort((a, b) => a - b);
+  const hourText =
+    hs.length === 0 || hs.length === 24
+      ? ""
+      : `${formatClockTime(hs[0]!, 0)}–${formatClockTime((hs[hs.length - 1]! + 1) % 24, 0)}`;
+  const window = [dayText, hourText].filter(Boolean).join(" ");
+  return window ? `, ${window}` : "";
+}
+
+function isConsecutive(sorted: number[]): boolean {
+  return sorted.every((value, i) => i === 0 || value === sorted[i - 1]! + 1);
+}
+
+/** The most times of day a summary lists one by one. */
+const MAX_LISTED_TIMES = 4;
+
+/**
+ * " at 9:00 AM", " at 9:00 AM, 1:00 PM and 5:00 PM", or ", hourly from 9:00 AM to
+ * 5:00 PM" for a longer run of whole hours; `null` when no phrase states the times.
+ */
+function timesPhrase(hours: number[], minutes: number[]): string | null {
+  const hs = [...new Set(hours.length > 0 ? hours : [0])].sort((a, b) => a - b);
+  const ms = [...new Set(minutes.length > 0 ? minutes : [0])].sort((a, b) => a - b);
+  const times = hs.flatMap((hour) => ms.map((minute) => formatClockTime(hour, minute)));
+  if (times.length <= MAX_LISTED_TIMES) return ` at ${joinList(times)}`;
+  if (ms.length === 1 && isConsecutive(hs)) {
+    const [first, last] = [hs[0]!, hs[hs.length - 1]!];
+    return `, hourly from ${formatClockTime(first, ms[0]!)} to ${formatClockTime(last, ms[0]!)}`;
+  }
+  return null;
+}
 
 function firstOf(v: number | number[] | null | undefined): number | null {
   if (v == null) return null;

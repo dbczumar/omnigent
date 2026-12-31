@@ -57,6 +57,7 @@ from omnigent.host.frames import (
     encode_host_frame,
 )
 from omnigent.host.harness_startup import HarnessStartup
+from omnigent.host.host_load import HostLoad
 from omnigent.runner.transports.ws_tunnel.diagnostics import OutboundFrame, TunnelDiagnostics
 from omnigent.runner.transports.ws_tunnel.registry import (
     caller_workspace_id,
@@ -626,6 +627,10 @@ class HostConnection:
     registered_with_managed_token: bool = False
     disk_status: HostDiskStatusFrame | None = None
     disk_checked_at: float | None = None
+    # The host's latest load sample, from its hello and each keepalive pong; ``None``
+    # from an older host. Read by placement, never persisted.
+    host_load: HostLoad | None = None
+    host_load_at: float | None = None
     recovery_task: asyncio.Task[None] | None = None
     pending_launches: dict[str, asyncio.Future[HostLaunchResult]] = field(
         default_factory=dict,
@@ -906,6 +911,8 @@ class HostRegistry:
             last_frame_at=now,
             last_frame_monotonic=time.monotonic(),
             registered_with_managed_token=registered_with_managed_token,
+            host_load=hello.host_load,
+            host_load_at=now if hello.host_load is not None else None,
         )
         with self._lock:
             key = (ws_id, host_id)

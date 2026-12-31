@@ -556,8 +556,10 @@ from omnigent.server.routes._sessions.helpers import (
     _validated_harness_override as _validated_harness_override,
     _validated_harness_override_executor_type as _validated_harness_override_executor_type,
     _wait_for_managed_runner_tunnel as _wait_for_managed_runner_tunnel,
+    announce_automations_changed as announce_automations_changed,
     announce_hosts_changed as announce_hosts_changed,
     announce_projects_changed as announce_projects_changed,
+    announce_tasks_changed as announce_tasks_changed,
     cancel_managed_launch_tasks as cancel_managed_launch_tasks,
     prefetch_session_routing_catalogs as prefetch_session_routing_catalogs,
 )
@@ -841,6 +843,7 @@ def create_sessions_router(
     register_role_session_replace: Callable[..., None] | None = None,
     register_role_session_stop: Callable[..., None] | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
+    register_session_delete: Callable[..., None] | None = None,
 ) -> APIRouter:
     """
     Factory that builds the sessions router.
@@ -1038,6 +1041,7 @@ def create_sessions_router(
         clear_session_into_fresh_session=clear_session_into_fresh_session,
         register_role_session_stop=register_role_session_stop,
         register_session_interrupt=register_session_interrupt,
+        register_session_delete=register_session_delete,
     )
 
     register_permissions_routes(

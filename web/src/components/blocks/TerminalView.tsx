@@ -6,12 +6,14 @@
 // layout effect disposes it on unmount (React 18 never calls a ref's
 // returned cleanup).
 
+import { QueryClientContext } from "@tanstack/react-query";
 import { Loader2Icon } from "lucide-react";
 import {
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -54,7 +56,16 @@ import { hasTerminalLocalPathsBridge } from "@/lib/nativeBridge";
 import { terminalLocalPathsAvailable } from "@/lib/terminalLocalPaths";
 import { type TerminalDropTarget, useTerminalFileInput } from "./useTerminalFileInput";
 import { useTerminalFind } from "./useTerminalFind";
-import { useFileViewer, useWorkspacePaths } from "@/shell/FileViewerContext";
+import {
+  fetchWorkspaceFileExists,
+  useWorkspaceServeable,
+  type WorkspaceAvailability,
+} from "@/hooks/useWorkspaceChangedFiles";
+import {
+  useFileViewer,
+  useFileViewerConversationId,
+  useWorkspacePaths,
+} from "@/shell/FileViewerContext";
 import { CLAUDE_TERMINAL_ID, registerClaudeDraftTerminal } from "@/lib/claudeTerminalDraft";
 import { ShellCommandDraftContext } from "@/shell/ShellCommandContext";
 import {
@@ -79,11 +90,15 @@ import {
   type TerminalInputListener,
   applyTerminalCopy,
   isUnexpectedTerminalClose,
+  resolveTerminalWorkspaceFileCitation,
   resolveTerminalWorkspaceFileLink,
   TerminalSession,
   type TerminalTouchKey,
+  type TerminalWorkspaceFileTarget,
   WS_CLOSE_WRONG_REPLICA,
 } from "./TerminalSession";
+import type { TerminalFilePathLinks } from "./TerminalLinkProvider";
+import { useSessionRunnerOnline } from "@/hooks/RunnerHealthProvider";
 
 /**
  * Backoff schedule for automatic re-attach after a transport-level
@@ -223,6 +238,15 @@ function hostIsThisMachine(
   return sessionHostId === desktopHostId;
 }
 
+/** The label of a terminal's input, naming the terminal: "Terminal input: claude main". */
+export function terminalInputLabel(terminalId: string): string {
+  const name = terminalId
+    .replace(/^terminal_/, "")
+    .replace(/_/g, " ")
+    .trim();
+  return name ? `Terminal input: ${name}` : "Terminal input";
+}
+
 /** The drop cue's label: what a drop on this terminal does. */
 function terminalDropLabel(takesNoDrop: boolean, typesLocalPaths: boolean): string {
   if (takesNoDrop) return TERMINAL_FILE_DROP_LABEL;
@@ -249,20 +273,68 @@ export function TerminalView({
 }: TerminalViewProps) {
   const openFile = useFileViewer();
   const workspacePaths = useWorkspacePaths();
-  const fileLinkRef = useRef({ openFile, ...workspacePaths });
-  fileLinkRef.current = { openFile, ...workspacePaths };
-  const notifyFileLink = useCallback((uri: string): boolean => {
+  const fileViewerConversationId = useFileViewerConversationId();
+  const queryClient = useContext(QueryClientContext);
+  const availability: WorkspaceAvailability = {
+    serveable: useWorkspaceServeable(fileViewerConversationId),
+    runnerOnline: useSessionRunnerOnline(fileViewerConversationId),
+  };
+  const fileLinkRef = useRef({
+    openFile,
+    queryClient,
+    conversationId: fileViewerConversationId,
+    availability,
+    ...workspacePaths,
+  });
+  fileLinkRef.current = {
+    openFile,
+    queryClient,
+    conversationId: fileViewerConversationId,
+    availability,
+    ...workspacePaths,
+  };
+  const openFileTarget = useCallback((target: TerminalWorkspaceFileTarget) => {
     const current = fileLinkRef.current;
-    if (current.openFile === null) return false;
-    const target = resolveTerminalWorkspaceFileLink(uri, current.root, current.home);
-    if (target === null) return false;
+    if (current.openFile === null) return;
     if (target.line === null) current.openFile(target.path);
     else {
       const { line, endLine } = target;
       current.openFile(target.path, { line, ...(endLine ? { endLine } : {}) });
     }
-    return true;
   }, []);
+  const notifyFileLink = useCallback(
+    (uri: string): boolean => {
+      const current = fileLinkRef.current;
+      if (current.openFile === null) return false;
+      const target = resolveTerminalWorkspaceFileLink(uri, current.root, current.home);
+      if (target === null) return false;
+      openFileTarget(target);
+      return true;
+    },
+    [openFileTarget],
+  );
+  // A printed path links only once the session's files confirm it, as chat's paths do.
+  const filePathLinks = useMemo<TerminalFilePathLinks>(
+    () => ({
+      resolve: async (citation) => {
+        const current = fileLinkRef.current;
+        if (current.openFile === null || !current.queryClient || !current.conversationId) {
+          return null;
+        }
+        const target = resolveTerminalWorkspaceFileCitation(citation, current.root, current.home);
+        if (target === null) return null;
+        const exists = await fetchWorkspaceFileExists(
+          current.queryClient,
+          current.conversationId,
+          target.path,
+          current.availability,
+        );
+        return exists ? target : null;
+      },
+      open: openFileTarget,
+    }),
+    [openFileTarget],
+  );
   const [state, setState] = useState<ConnectionState>({ kind: "connecting" });
   // The connection state belongs to the session and terminal that produced it.
   // A retarget resets it during render, so no effect sees the new target paired
@@ -386,6 +458,10 @@ export function TerminalView({
   onInputRef.current = onInput;
   const activeRef = useRef(active);
   activeRef.current = active;
+  // A grid's unselected cell isn't shown but is on screen, taking drops, scrolls and clicks.
+  const onScreen = shown || takesDrops;
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
   const takesDropsRef = useRef(takesDrops);
   takesDropsRef.current = takesDrops;
   const focusOnConnectRef = useRef(focusOnConnect);
@@ -785,8 +861,11 @@ export function TerminalView({
           terminalId === "terminal_codex_main",
           notifyFileLink,
           terminalColorsRef.current,
+          filePathLinks,
         );
         sessionRef.current = terminalSession;
+        terminalSession.setInputLabel(terminalInputLabel(terminalId));
+        terminalSession.setInputEnabled(onScreenRef.current);
         // Relay-connected with a direct URL on offer: negotiate the
         // loopback upgrade in the background. In Chrome this is what
         // raises the Local Network Access prompt; the probe socket
@@ -818,6 +897,7 @@ export function TerminalView({
       notifyInput,
       notifyClipboardRequest,
       notifyFileLink,
+      filePathLinks,
       disposeActiveSession,
       waitingForCreate,
     ],
@@ -831,6 +911,10 @@ export function TerminalView({
   useEffect(() => {
     sessionRef.current?.setClipboardEnabled(!readOnly && active);
   }, [readOnly, active]);
+
+  useEffect(() => {
+    sessionRef.current?.setInputEnabled(onScreen);
+  }, [onScreen]);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -1097,6 +1181,8 @@ export function TerminalView({
       data-terminal-id={terminalId}
       data-terminal-theme={isDark ? "dark" : "light"}
       className="relative isolate flex min-h-0 flex-1 flex-col"
+      // Hidden behind the chat, nothing in it may take focus or input.
+      inert={!onScreen}
     >
       {visibleClipboardPrompt !== null && (
         <TerminalClipboardPrompt

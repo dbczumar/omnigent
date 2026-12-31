@@ -44,6 +44,7 @@ from omnigent.harness_availability import (
     is_harness_availability,
 )
 from omnigent.host.harness_startup import HarnessStartup
+from omnigent.host.host_load import HostLoad, host_load_to_wire, parse_host_load
 from omnigent.inner.native_attachments import (
     CAP_FILESYSTEM_ATTACHMENT_DELIVERY,
     CAP_FILESYSTEM_ATTACHMENTS,
@@ -103,6 +104,8 @@ CAP_TCP_EGRESS = "tcp_egress"
 CAP_WORKTREE_CREATE_BUDGET = "worktree_create_budget"
 # The host clones a git repository into a new directory (``host.clone_repository``):
 CAP_CLONE_REPOSITORY = "clone_repository"
+# The host fetches an existing clone on ``host.clone_repository`` with ``refresh``.
+CAP_REFRESH_CLONE = "refresh_clone"
 # The host answers ``host.workspace_call`` (the workspace API through the server).
 CAP_WORKSPACE_API = "workspace_api"
 # The host's runners accept session messages up to ``SESSION_MESSAGE_MAX_CHARS``
@@ -165,6 +168,7 @@ HOST_CAPABILITIES: list[str] = [
     CAP_HARNESS_ACCOUNTS,
     CAP_HARNESS_LOGIN,
     CAP_CLONE_REPOSITORY,
+    CAP_REFRESH_CLONE,
     CAP_LONG_SESSION_MESSAGES,
     CAP_MEMORY_IMPORT_SKILL,
     CAP_ORCHESTRATOR_SKILL,
@@ -431,6 +435,8 @@ class HostHelloFrame:
     :param build_commit: Full git commit the host's code was built from, e.g.
         ``"06936ea958c2c6460cc7432c5f1cd898370ab7d1"``. ``None`` when the host
         can't tell, or from an older host.
+    :param host_load: The host's load when it connected, for the server's placement
+        of new sessions. ``None`` from an older host, which the server treats as unknown.
     """
 
     version: str
@@ -451,6 +457,7 @@ class HostHelloFrame:
     workspace_file_mentions: dict[str, bool] | None = None
     process_age_ms: int | None = None
     build_commit: str | None = None
+    host_load: HostLoad | None = None
 
 
 @dataclass
@@ -1076,12 +1083,17 @@ class HostCloneRepositoryFrame:
     :param path: Absolute or tilde-prefixed destination, e.g.
         ``"~/code/app"``. Its parent must already exist.
     :param branch: Branch to check out, or ``None`` for the remote default.
+    :param refresh: Keep ``path`` a current clone of ``url`` instead: fetch the clone
+        already there without touching its files, or clone into a folder beside it and
+        move that into place, replacing a folder there that isn't a git checkout. Only
+        sent to hosts with ``CAP_REFRESH_CLONE``.
     """
 
     request_id: str
     url: str
     path: str
     branch: str | None = None
+    refresh: bool = False
 
 
 @dataclass
@@ -1094,7 +1106,8 @@ class HostCloneRepositoryResultFrame:
     :param error: Human-readable failure message, ``None`` on success.
     :param error_code: Stable failure class: ``"invalid_input"``,
         ``"clone_destination_conflict"``, ``"clone_timeout"``, or
-        ``"clone_failed"`` for any other git failure.
+        ``"clone_failed"`` for any other git failure; for a refresh whose clone is in
+        place but couldn't be fetched, ``"fetch_failed"`` or ``"fetch_timeout"``.
     """
 
     request_id: str
@@ -2374,6 +2387,12 @@ def encode_host_frame(frame: HostFrame) -> str:
                     else {}
                 ),
                 **({"build_commit": frame.build_commit} if frame.build_commit is not None else {}),
+                # Omitted when unknown, as an older server would not read it.
+                **(
+                    {"host_load": host_load_to_wire(frame.host_load)}
+                    if frame.host_load is not None
+                    else {}
+                ),
             }
         )
     if isinstance(frame, HostConnectionErrorFrame):
@@ -2637,6 +2656,7 @@ def encode_host_frame(frame: HostFrame) -> str:
                 "url": frame.url,
                 "path": frame.path,
                 "branch": frame.branch,
+                **({"refresh": True} if frame.refresh else {}),
             }
         )
     if isinstance(frame, HostCloneRepositoryResultFrame):
@@ -4038,6 +4058,7 @@ def _decode_host_hello(msg: _JsonObject) -> HostHelloFrame:
         process_age_ms=age if type(age := msg.get("process_age_ms")) is int else None,
         # Informational: an unrecognized value reads as unknown rather than refusing the host.
         build_commit=normalize_build_commit(msg.get("build_commit")),
+        host_load=parse_host_load(msg.get("host_load")),
     )
 
 
@@ -4453,6 +4474,7 @@ def _decode_clone_repository(msg: _JsonObject) -> HostCloneRepositoryFrame:
         url=_required_str(msg, "url"),
         path=_required_str(msg, "path"),
         branch=_optional_nullable_str(msg, "branch"),
+        refresh=msg.get("refresh") is True,
     )
 
 

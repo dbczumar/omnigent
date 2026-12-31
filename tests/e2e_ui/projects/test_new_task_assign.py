@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
 from tests._helpers.live_server import isolated_local_server
@@ -64,11 +64,30 @@ def _screenshot(page: Page, name: str) -> None:
         page.screenshot(path=str(Path(folder) / f"{name}.png"))
 
 
+def _assert_priority_shares_the_pickers_row(dialog: Locator, *, phone: bool) -> None:
+    def box(test_id: str) -> dict[str, float]:
+        found = dialog.get_by_test_id(test_id).bounding_box()
+        assert found is not None, test_id
+        return found
+
+    # The date input fills its bordered label from inside the border; the label is what shows.
+    date = dialog.get_by_test_id("new-task-target-date").locator("xpath=..").bounding_box()
+    assert date is not None
+    assign, priority = box("new-task-assign"), box("new-task-priority")
+    # A phone gives Assign to its own row; Priority then sits beside Target date.
+    assert abs(priority["y"] - date["y"]) < 2, (priority, date)
+    assert priority["x"] > date["x"] + date["width"] - 1, (priority, date)
+    assert abs(priority["height"] - date["height"]) < 2, (priority, date)
+    if not phone:
+        assert abs(priority["y"] - assign["y"]) < 2, (priority, assign)
+
+
 def _file_task(page: Page, base_url: str, pick: str, group: str, title: str, shot: str) -> None:
     page.goto(f"{base_url}/inbox")
     page.get_by_test_id("global-tasks-new").click()
     dialog = page.get_by_test_id("new-task-dialog")
     dialog.get_by_label("Task title").fill(title)
+    _assert_priority_shares_the_pickers_row(dialog, phone=shot.startswith("phone"))
     dialog.get_by_test_id("new-task-assign").click()
     picker = page.get_by_test_id("new-task-assign-options")
     agents = picker.get_by_role("group", name="Agents")

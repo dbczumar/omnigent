@@ -6,7 +6,7 @@ they work for:
 - A **front lead** is a person's chat with the agent: a session on the agent's
   project that isn't a Factory role, or a helper such a chat started. It is bound
   to its root session's owner, and the server scopes it to that person. Its board
-  reads see only their tasks and those tasks' milestones; it can't message another
+  reads see only their tasks and those tasks' sub-tasks; it can't message another
   person's thread.
 - **Coordinators and workers** (role sessions and the helpers they start) read the
   whole board, since they don't talk to people. A worker may message a person's
@@ -17,7 +17,7 @@ they work for:
   that ticket is for, and the tickets it files are requested by that person
   (:func:`worker_scope`, :func:`worker_refusal`, :func:`worker_create_fields`).
 
-Milestones are the tickets that relate to a task (a task's child tickets record it in
+Sub-tasks are the tickets that relate to a task (a task's child tickets record it in
 their related tickets until scope follows parent links too). A ticket is in a person's scope when
 it is:
 
@@ -37,12 +37,16 @@ a front lead whose owner can't be read sees nothing.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import OmnigentError
-from omnigent.omni_agents import agent_block
+from omnigent.factory.stages import DONE, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.omni_agents import agent_block, agent_name
+from omnigent.planes.project_records import factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
@@ -76,6 +80,10 @@ SUMMARY_REFUSED = (
     "ticket_summary counts every requester's tickets, so it isn't available in a "
     "person's chat; use ticket_list instead"
 )
+FINISHED_HAND_OFF_REOPEN = (
+    "Not reopened: the agent it was handed to has finished it, so nothing would work on it. "
+    "Record the change as new work with omni_task_record."
+)
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,16 @@ def _labels(value: Any) -> Mapping[str, Any]:
 
 def _is_role(conversation: Conversation) -> bool:
     return bool(_labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY))
+
+
+def _is_back_office(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* is the back office, or a helper it started."""
+    from omnigent.planes.project_records import BACK_OFFICE_IDENTITY_UUID, identity_key
+
+    role = _labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY) or _labels(
+        _root(factory, conversation)
+    ).get(PROJECT_IDENTITY_LABEL_KEY)
+    return isinstance(role, str) and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
 
 
 def _root(factory: FactoryRuntime, conversation: Conversation) -> Conversation | None:
@@ -122,6 +140,19 @@ def is_team_session(factory: FactoryRuntime, conversation: Conversation) -> bool
         return True
     root = _root(factory, conversation)
     return root is not None and _is_role(root)
+
+
+def serves_scaled_up_skills(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* on a project scaled up from a task uses the agent's skills.
+
+    Role sessions, their helpers and the task's workers do; a person's chat there doesn't,
+    since the people the project is shared with can open it.
+    """
+    if conversation.project_id is None:
+        return False
+    return is_team_session(factory, conversation) or is_task_worker(
+        factory, conversation.project_id, conversation
+    )
 
 
 def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> PersonScope | None:
@@ -213,9 +244,50 @@ def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: s
     return ticket_in_scope(factory, scope, ticket)
 
 
+def reopens_finished_hand_off(
+    ticket: Any, stage_id: str, end_stage_ids: Iterable[str], done_stage_ids: Iterable[str]
+) -> bool:
+    """Whether moving *ticket* to *stage_id* reopens a task another agent has finished.
+
+    A handed-off task is labeled with the agent it went to. Once that agent's work closes it
+    as done, no worker is left to pick a reopened copy up, so it waits on nothing. A
+    cancelled one can still be reopened, so a mistaken cancel can be undone.
+    """
+    handed_off = any(
+        isinstance(label, Mapping) and label.get("key") == HANDED_OFF_LABEL
+        for label in _field(ticket, "labels") or []
+    )
+    return (
+        handed_off
+        and _field(ticket, "stage_id") in set(done_stage_ids)
+        and stage_id not in set(end_stage_ids)
+    )
+
+
+def _reopens_hand_off(
+    factory: FactoryRuntime, scope: PersonScope, arguments: Mapping[str, Any]
+) -> bool:
+    """Fails open: a project or ticket that can't be read leaves the call to the board."""
+    ticket_id = arguments.get("ticket_id")
+    stage_id = arguments.get("stage_id")
+    if not isinstance(ticket_id, str) or not isinstance(stage_id, str):
+        return False
+    try:
+        project = factory.project(scope.project_id, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(scope.project_id, ticket_id)
+        if project is None or ticket is None:
+            return False
+        ends = project_stages(factory_settings(project.config)).end_stages
+    except Exception:
+        _logger.warning("Couldn't check a reopen of %s", ticket_id, exc_info=True)
+        return False
+    done = [stage.id for stage in ends if stage.outcome == DONE]
+    return reopens_finished_hand_off(ticket, stage_id, [stage.id for stage in ends], done)
+
+
 def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
     ids: list[str] = []
-    for key in ("ticket_id", "source_ticket_id"):
+    for key in ("ticket_id", "source_ticket_id", "parent_ticket_id"):
         value = arguments.get(key)
         if isinstance(value, str) and value:
             ids.append(value)
@@ -299,6 +371,8 @@ def refusal(
         refused = _child_refusal(factory, scope, tool, arguments)
         if refused is not None:
             return refused
+    if tool == "ticket_update" and _reopens_hand_off(factory, scope, arguments):
+        return FINISHED_HAND_OFF_REOPEN
     session_id = arguments.get("session_id")
     if (
         tool in {"ticket_link_session", "ticket_unlink_session"}
@@ -433,6 +507,36 @@ def _linked_requesters(
     return None
 
 
+#: A ticket cited by its number, with or without the ``T-`` prefix.
+_TICKET_NUMBER_REF = re.compile(r"(?:T-)?([0-9]{1,9})", re.IGNORECASE)
+
+
+def cited_task_requester(factory: FactoryRuntime, project_id: str, ref: str) -> str | None:
+    """The one person whose task the ticket *ref* names is, or is a step of, else ``None``.
+
+    *ref* names the ticket by its id or its number.
+    """
+    from omnigent.util.uuid import parse_uuid as parse_id
+
+    ref = ref.strip()
+    number = _TICKET_NUMBER_REF.fullmatch(ref)
+    if number is not None:
+        ticket = factory.tickets.get_ticket_by_number(project_id, int(number[1]))
+    elif (ticket_id := parse_id(ref)) is not None:
+        ticket = factory.tickets.get_ticket(project_id, ticket_id)
+    else:
+        return None
+    if ticket is None:
+        return None
+    tasks = [ticket] if is_task(ticket) else _read_related(factory, project_id, [ticket]).values()
+    people = {
+        person
+        for task in tasks
+        if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
+    }
+    return next(iter(people)) if len(people) == 1 else None
+
+
 def task_requester(
     factory: FactoryRuntime, project_id: str, conversation: Conversation, *, strict: bool = False
 ) -> str | None:
@@ -551,6 +655,59 @@ def message_refusal(
     return WORKER_NOT_REQUESTER
 
 
+#: What a chat does with the relay line: its answer comes back as a message, so the chat
+#: never needs to hold its turn open waiting for it.
+RELAY_NEXT = (
+    "Once nothing else is left this turn, send the person `reply` as is, unless your "
+    "instructions give another line for this send, and end your turn. The agent's answer "
+    "comes back to this chat as a new message, so don't wait, sleep or read its history "
+    "for it now."
+)
+
+
+def relay_line(factory: FactoryRuntime, source: Conversation, target: Conversation) -> str | None:
+    """The line a person's chat says the moment it passes *target*'s agent a message.
+
+    The send only queues the message, and the answer comes back later as its own
+    message, so the chat can say this at once instead of staying silent until then.
+    ``None`` unless *source* is a front lead and *target* is on another agent, or when
+    *source* is answering a message *target* sent it.
+    """
+    if front_lead_scope(factory, source) is None:
+        return None
+    target_agent = agent_project_id(factory, target)
+    if target_agent is None or target_agent == agent_project_id(factory, source):
+        return None
+    if _answers(factory, source, target):
+        return None
+    project = factory.project(target_agent, refresh_gate=False)
+    if project is None:
+        return None
+    return f"Passed to {agent_name(project.name, project.config)}; I'll tell you when it answers."
+
+
+#: How many of a chat's latest messages are read to find the input it's answering.
+_LATEST_INPUTS_READ = 20
+
+
+def _answers(factory: FactoryRuntime, source: Conversation, target: Conversation) -> bool:
+    """Whether *source*'s latest input is a message from *target*, which it now answers."""
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    store = factory.conversation_store
+    if store is None:
+        return False
+    items = store.list_items(source.id, limit=_LATEST_INPUTS_READ, order="desc", type="message")
+    for item in items.data:
+        data = item.to_api_dict()
+        if data.get("role") != "user":
+            continue
+        parts = data.get("content") or []
+        text = next((part.get("text") for part in parts if isinstance(part, dict)), None)
+        return isinstance(text, str) and text.startswith(f"{PEER_MESSAGE_PREFIX}{target.id}]")
+    return False
+
+
 #: What a ticket worker's refused write says.
 WORKER_OTHER_TICKET = (
     "A worker can only change its own ticket and the tickets of the person whose work it is"
@@ -575,6 +732,13 @@ WORKER_WRITE_TOOLS = frozenset(
 #: Factory tools a ticket worker can't call at all: reshaping the board moves other
 #: people's tickets, which isn't one ticket's work.
 WORKER_REFUSED_TOOLS = frozenset({"stages_set"})
+
+#: Why the back office can't start a session: a ticket assigned to a role starts its own
+#: worker, so a start here only repeats that, and one that fails reads as the work failing.
+BACK_OFFICE_STARTS_NO_SESSIONS = (
+    "The back office doesn't start sessions: a ticket assigned to a role starts its worker "
+    "on its own, so nothing has failed. File the work as tickets and follow their stages."
+)
 
 
 @dataclass(frozen=True)
@@ -683,6 +847,8 @@ def worker_refusal(
     ticket or saved by the worker. A refusal is logged as a warning, since it means
     the worker was steered at someone else's work.
     """
+    if tool == "identity_session" and _is_back_office(factory, conversation):
+        return BACK_OFFICE_STARTS_NO_SESSIONS
     if tool in WORKER_REFUSED_TOOLS:
         refused: str | None = "the board"
     elif tool not in WORKER_WRITE_TOOLS or (
@@ -719,6 +885,19 @@ def worker_refusal(
         refused,
     )
     return WORKER_OTHER_TICKET
+
+
+def filing_task(
+    factory: FactoryRuntime, scope: WorkerScope, conversation: Conversation
+) -> str | None:
+    """The task a back-office worker files its tickets under: the one it works, else ``None``.
+
+    The back office works one task per session and files that task's work as its children,
+    so the link is made by the server rather than remembered by the model.
+    """
+    if scope.task_id is None or not _same_id(scope.task_id, scope.ticket_id):
+        return None
+    return scope.task_id if _is_back_office(factory, conversation) else None
 
 
 def worker_create_fields(scope: WorkerScope, arguments: Mapping[str, Any]) -> dict[str, Any]:

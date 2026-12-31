@@ -399,6 +399,11 @@ RUNTIME_MESSAGE_ORIGIN = "runtime"
 # runners replaying them may carry it.
 FAILURE_WATCH_ORIGIN = "failure_watch"
 
+# Origin the server stamps on a side chat's summary to its main chat. It is information
+# only: a runner reads it as "no reply expected", so it never starts a turn. Clients may not
+# send it, since it would let a message skip its turn.
+SIDE_CHAT_INFO_ORIGIN = "side_chat_info"
+
 
 def without_failure_watch_origin(data: Any) -> Any:
     """Drop the failure watch's origin from client-supplied item data, whatever the gates."""
@@ -455,6 +460,10 @@ class MessageData(BaseModel):
         server-expanded, e.g. skill instructions. Independent of ``is_meta``;
         client-settable by convention, not a trust signal. Also exempts the
         message from legacy markup cleanup on import.
+    :param sent_by_person: A person's own send that a native harness's transcript
+        mirror stored. Kept apart from ``user_authored``, whose echo of a running native
+        turn ends that turn's recovery record. Client-settable, not a trust signal;
+        omitted from serialized payloads when ``False``.
     :param origin: What sent a user message no human typed, e.g. ``"loop"`` for
         a recurring prompt. Client-settable presentation and acknowledgement
         metadata, never an authorization signal; ``None`` for ordinary input.
@@ -471,6 +480,7 @@ class MessageData(BaseModel):
     agent: str | None = Field(default=None, serialization_alias="model")
     is_meta: bool = Field(default=False, exclude_if=lambda value: value is False)
     user_authored: bool = Field(default=False, exclude_if=lambda value: value is False)
+    sent_by_person: bool = Field(default=False, exclude_if=lambda value: value is False)
     origin: str | None = Field(default=None, exclude_if=lambda value: value is None)
     subagent_return_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     interrupted: bool = Field(default=False, exclude_if=lambda value: value is False)
@@ -986,6 +996,29 @@ class SlashCommandData(BaseModel):
     )
 
 
+class ApprovalVerdictData(BaseModel):
+    """
+    Data payload for a person's answer to an approval card.
+
+    The card itself rides an elicitation, which is never persisted, so
+    without this item a reload loses what was approved or declined.
+    Listed in :data:`NON_CONTENT_ITEM_TYPES`: it is display-only and
+    never reaches the model.
+
+    :param elicitation_id: The answered elicitation's id, e.g.
+        ``"elicit_abc123"``.
+    :param action: ``"accept"`` or ``"decline"``.
+    :param request: The ``response.elicitation_request`` event the card
+        was built from, so the transcript rebuilds the same card.
+    :param content: The form content submitted with the answer, if any.
+    """
+
+    elicitation_id: str
+    action: Literal["accept", "decline"]
+    request: dict[str, Any]
+    content: dict[str, Any] | None = None
+
+
 ItemData = (
     MessageData
     | FunctionCallData
@@ -998,6 +1031,7 @@ ItemData = (
     | RoutingDecisionData
     | SlashCommandData
     | TerminalCommandData
+    | ApprovalVerdictData
 )
 
 ITEM_TYPE_TO_DATA_CLS: dict[str, type[BaseModel]] = {
@@ -1012,6 +1046,7 @@ ITEM_TYPE_TO_DATA_CLS: dict[str, type[BaseModel]] = {
     "routing_decision": RoutingDecisionData,
     "slash_command": SlashCommandData,
     "terminal_command": TerminalCommandData,
+    "approval_verdict": ApprovalVerdictData,
 }
 
 # Item types that are metadata / lifecycle events — not content
@@ -1025,6 +1060,7 @@ NON_CONTENT_ITEM_TYPES: frozenset[str] = frozenset(
         "routing_decision",
         "slash_command",
         "terminal_command",
+        "approval_verdict",
     }
 )
 
@@ -1095,6 +1131,10 @@ class NewConversationItem(BaseModel):
     stable_id: str | None = None
     status: Literal["completed", "in_progress", "incomplete", "failed"] = "completed"
     replaces_pending_id: str | None = Field(default=None, exclude=True)
+    # When the content was produced, for an item persisted after its turn's
+    # output arrives late (a runner that delivers a turn's end after the server
+    # restarts). ``None`` stamps the append time. Not part of the item's payload.
+    created_at: int | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def check_type_matches_data(self) -> NewConversationItem:

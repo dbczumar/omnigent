@@ -82,6 +82,8 @@ export interface ProjectConfig {
   target_date?: string;
   /** The person accountable for the project, by user id; unset = its owner. */
   lead?: string;
+  /** Factory opt-in flag returned by the server. */
+  factory?: { enabled?: boolean };
 }
 
 /** A first-class project. Mirrors the `ProjectObject` response shape. */
@@ -98,6 +100,8 @@ export interface Project {
   shared?: boolean;
   /** Owner user id on an authorized shared-project response. */
   owner_id?: string | null;
+  /** The Omni Agent this project backs; set on an agent's backing project, shared or not. */
+  omni_agent_id?: string | null;
 }
 
 interface ProjectListResponse {

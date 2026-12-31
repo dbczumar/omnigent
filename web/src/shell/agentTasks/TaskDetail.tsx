@@ -25,15 +25,20 @@ export function TaskDetail({
   projectId,
   ticketId,
   onBack,
+  backLabel: backTo,
   onOpenTask,
 }: {
   projectId: string;
   ticketId: string;
-  /** Back to the task list. */
+  /** Back to the task this was opened from, or else to the task list. */
   onBack: () => void;
+  /** Where back goes: the task list, or the title of the task this was opened from. */
+  backLabel?: string;
   /** Opens a sub-task in this detail's place. */
   onOpenTask?: (task: FocusedTaskRef) => void;
 }) {
+  // A task saved without a title still needs a named way back.
+  const backLabel = backTo === undefined ? "Tasks" : backTo || "Back";
   const settings = useQuery({
     queryKey: factoryKeys.settings(projectId),
     queryFn: () => getFactorySettings(projectId),
@@ -48,11 +53,24 @@ export function TaskDetail({
     queryFn: ({ signal }) => listTasks(agentBoardScope(projectId), signal),
     enabled: !!agent,
   });
+  // A big board's list can take seconds, and until it answers the Tasks page's row the person
+  // just opened says whether anyone has started. Only until then: an unwatched Tasks page list
+  // isn't refetched, so afterwards it could hide fresher state, such as a new question.
+  const tasksPageLists =
+    agent && mine.isPending
+      ? queryClient
+          .getQueriesData<GlobalTaskList>({
+            queryKey: globalTaskKeys.all,
+            predicate: ({ queryKey }) => queryKey.length === 3,
+          })
+          .map(([, data]) => data)
+      : [];
   const listedTask = [
     mine.data,
     ...queryClient
       .getQueriesData<GlobalTaskList>({ queryKey: ["global-tasks", "board", projectId] })
       .map(([, data]) => data),
+    ...tasksPageLists,
   ]
     .flatMap((list) => list?.data ?? [])
     .find((task) => task.id === ticketId);
@@ -68,7 +86,7 @@ export function TaskDetail({
           onClick={onBack}
         >
           <ChevronLeftIcon aria-hidden />
-          Tasks
+          <span className="max-w-48 truncate">{backLabel}</span>
         </Button>
         {settings.isError ? (
           <div role="alert" className="text-muted-foreground">
@@ -103,7 +121,7 @@ export function TaskDetail({
         expanded={false}
         onExpandedChange={NO_EXPANSION}
         onClose={onBack}
-        backLabel="Tasks"
+        backLabel={backLabel}
       />
     </div>
   );

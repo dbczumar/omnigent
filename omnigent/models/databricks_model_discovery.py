@@ -314,10 +314,13 @@ class DatabricksClaudeCatalog:
         "system.ai.claude-opus-4-8")``. A superset of ``families``: an
         older generation is still servable and still routable, it just
         does not own an alias.
+    :param complete: Both listings answered. ``False`` when one failed, so a model
+        only it names may be missing.
     """
 
     families: dict[str, str]
     model_ids: tuple[str, ...]
+    complete: bool = True
 
 
 def discover_databricks_claude_catalog(
@@ -378,6 +381,7 @@ def discover_databricks_claude_catalog(
         return DatabricksClaudeCatalog(
             families=models,
             model_ids=_all_claude_models(merged, marker="claude-"),
+            complete=primary_error is None and gateway_error is None,
         )
     if primary_error is not None:
         # Neither listing named a Claude model and the authoritative one failed

@@ -4,11 +4,16 @@ import { itemsToBlocks } from "./itemsToBlocks";
 import { buildBubbles } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
+  BUDGET_STOP_NOTICE_EVENT_TYPE,
+  foldAnsweredCards,
   readTaskNotice,
   resolveStuckNotices,
   splitTaskReferences,
   STUCK_PAUSED_RESOLUTION,
   TASK_OUTCOME_EVENT_TYPE,
+  TASK_PROGRESS_EVENT_TYPE,
+  TASK_RECORDING_EVENT_TYPE,
+  TASK_RECORDING_SETTLED_EVENT_TYPE,
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
 } from "./taskNotice";
 import type { ConversationItem } from "./conversationItems";
@@ -28,6 +33,17 @@ const NOTICE_ITEM = {
 describe("readTaskNotice", () => {
   it("reads the text of a notice item", () => {
     expect(readTaskNotice(NOTICE_ITEM)).toEqual({ text: TEXT });
+  });
+
+  it("reads a budget stop notice as a notice", () => {
+    const text = "Daily check stopped: the model's budget (gpt-x) is used up.";
+    expect(
+      readTaskNotice({
+        ...NOTICE_ITEM,
+        event_type: BUDGET_STOP_NOTICE_EVENT_TYPE,
+        resource: { text },
+      }),
+    ).toEqual({ text });
   });
 
   it("ignores other resource events and a blank notice", () => {
@@ -79,6 +95,35 @@ describe("task outcome lines", () => {
         ticketId: "ticket_1",
       },
     ]);
+  });
+});
+
+describe("a done line with the task's whole result", () => {
+  const DETAIL = "## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry.";
+  const ITEM = {
+    ...NOTICE_ITEM,
+    event_type: TASK_OUTCOME_EVENT_TYPE,
+    resource: {
+      text: "T-12 is done: What changed Each writer gets its own folder…",
+      outcome: "done",
+      detail: DETAIL,
+    },
+  };
+
+  it("carries the result to the line's bubble, persisted or live", () => {
+    expect(readTaskNotice(ITEM)).toMatchObject({ detail: DETAIL });
+    const persisted = buildBubbles(itemsToBlocks([ITEM as unknown as ConversationItem]), null);
+    expect(persisted).toEqual([expect.objectContaining({ kind: "task_notice", detail: DETAIL })]);
+    expect(parseEvent("response.output_item.done", { item: ITEM })).toMatchObject({
+      type: "task_notice",
+      detail: DETAIL,
+    });
+  });
+
+  it("reads no result on a line without one", () => {
+    expect(
+      readTaskNotice({ ...ITEM, resource: { ...ITEM.resource, detail: " " } }),
+    ).not.toHaveProperty("detail");
   });
 });
 
@@ -185,5 +230,589 @@ describe("task notice in the thread", () => {
       itemId: "item_notice",
       responseId: "task_notice_abc",
     });
+  });
+});
+
+describe("a progress card", () => {
+  const CARD_ITEM = {
+    id: "item_card",
+    type: "resource_event",
+    response_id: "task_progress_abc",
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: 1 of 2 done. Next: Tag the release.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "progress",
+        done: 1,
+        total: 2,
+        finished: ["Merge the fix"],
+        planned: [],
+        take: "Merged; the export is faster.",
+        next: "Tag the release",
+        questions: 1,
+        posted_at: 1798675066,
+      },
+    },
+  };
+  const CARD = {
+    ticketId: "ticket_9",
+    number: 9,
+    title: "Ship the export",
+    state: "progress",
+    done: 1,
+    total: 2,
+    finished: ["Merge the fix"],
+    planned: [],
+    take: "Merged; the export is faster.",
+    next: "Tag the release",
+    questions: 1,
+    postedAt: 1798675066,
+  };
+
+  it("reads the card the server filled in", () => {
+    expect(readTaskNotice(CARD_ITEM)).toEqual({ text: CARD_ITEM.resource.text, card: CARD });
+  });
+
+  it("drops a malformed card and keeps the line", () => {
+    const item = { ...CARD_ITEM, resource: { text: "Ship it", card: { state: "later" } } };
+    expect(readTaskNotice(item)).toEqual({ text: "Ship it" });
+  });
+
+  it("carries the card persisted and live", () => {
+    const [bubble] = buildBubbles(itemsToBlocks([CARD_ITEM as unknown as ConversationItem]), null);
+    expect(bubble).toMatchObject({ kind: "task_notice", card: CARD });
+    expect(parseEvent("response.output_item.done", { item: CARD_ITEM })).toMatchObject({
+      type: "task_notice",
+      card: CARD,
+    });
+  });
+});
+
+describe("a new task's card", () => {
+  const newItem = (id: string, planned: string[]) => ({
+    id,
+    type: "resource_event",
+    response_id: `task_progress_${id}`,
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: New.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "new",
+        done: 0,
+        total: planned.length,
+        planned,
+        questions: 0,
+      },
+    },
+  });
+
+  it("shows the plan filed since on the first New card, and folds the later ones", () => {
+    const bubbles = buildBubbles(
+      itemsToBlocks([
+        newItem("n", []),
+        newItem("n2", ["Merge the fix"]),
+        newItem("n3", ["Merge the fix", "Tag the release"]),
+      ] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "n",
+        card: expect.objectContaining({ total: 2, planned: ["Merge the fix", "Tag the release"] }),
+      }),
+      expect.objectContaining({ itemId: "n2", folded: true }),
+      expect.objectContaining({ itemId: "n3", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("folds a task's New card away once its Done card follows, and keeps the Done card", () => {
+    const done = {
+      id: "d",
+      type: "resource_event",
+      response_id: "task_outcome_d",
+      event_type: TASK_OUTCOME_EVENT_TYPE,
+      resource_id: "ticket_9",
+      resource_type: "ticket",
+      resource: {
+        text: "T-9 is done.",
+        outcome: "done",
+        card: {
+          ticket_id: "ticket_9",
+          number: 9,
+          title: "Ship the export",
+          state: "done",
+          done: 1,
+          total: 1,
+          finished: ["Tag the release"],
+          planned: [],
+          take: "",
+          next: null,
+          questions: 0,
+          done_ids: ["ticket_10"],
+        },
+      },
+    };
+    const bubbles = buildBubbles(
+      itemsToBlocks([newItem("n", ["Tag the release"]), done] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([
+      expect.objectContaining({ itemId: "n", folded: true }),
+      expect.objectContaining({ itemId: "d", card: expect.objectContaining({ state: "done" }) }),
+    ]);
+    expect(bubbles[1]).not.toHaveProperty("folded");
+  });
+});
+
+describe("a question's card", () => {
+  const ASK = {
+    key: "ticket_10:4",
+    ticket_id: "ticket_10",
+    project_id: "project_1",
+    title: "Merge the fix",
+    reason: "question",
+    question: "Which profile should I use?",
+    options: [],
+    needs_human: "Which profile should I use?",
+  };
+  const cardItem = (id: string, state: string, ask: Record<string, unknown>) => ({
+    id,
+    type: "resource_event",
+    response_id: `task_progress_${id}`,
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: Waiting on you.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state,
+        done: 0,
+        total: 2,
+        questions: 1,
+        ask,
+      },
+    },
+  });
+  const REPLY = {
+    id: "reply",
+    type: "message",
+    role: "assistant",
+    response_id: "resp_reply",
+    content: [{ type: "output_text", text: "On it." }],
+  };
+  const notices = (items: Record<string, unknown>[]) =>
+    buildBubbles(itemsToBlocks(items as unknown as ConversationItem[]), null).filter(
+      (bubble) => bubble.kind === "task_notice",
+    );
+
+  it("reads the question, and drops a question's card that has none", () => {
+    expect(readTaskNotice(cardItem("w", "waiting", ASK))?.card?.ask).toEqual({
+      key: "ticket_10:4",
+      ticketId: "ticket_10",
+      projectId: "project_1",
+      title: "Merge the fix",
+      reason: "question",
+      question: "Which profile should I use?",
+      options: [],
+      needsHuman: "Which profile should I use?",
+    });
+    expect(readTaskNotice(cardItem("w", "waiting", {}))?.card).toBeUndefined();
+  });
+
+  it("turns the Waiting card Answered in place and folds the answer's item into it", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      REPLY,
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
+    ]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({
+          state: "answered",
+          ask: expect.objectContaining({ answer: "Use staging", answeredByYou: true }),
+        }),
+      }),
+      expect.objectContaining({ itemId: "a", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("leaves another question's card, and an answer whose card isn't loaded, as they are", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", { ...ASK, key: "ticket_10:9" }),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging" }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["waiting", undefined],
+      ["answered", undefined],
+    ]);
+  });
+
+  it("shows one card for a question posted twice, and retires it when nothing answered", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", ASK),
+      cardItem("w3", "waiting", ASK),
+      cardItem("r", "retired", ASK),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "retired", undefined],
+      ["w2", "waiting", true],
+      ["w3", "waiting", true],
+      ["r", "retired", true],
+    ]);
+  });
+
+  it("folds a question put in place of the open one into its card, showing the new question", () => {
+    const REPLACING = {
+      ...ASK,
+      key: "ticket_10:6",
+      question: "Which branch should I use?",
+      needs_human: "Which branch should I use?",
+    };
+    const bubbles = notices([cardItem("w", "waiting", ASK), cardItem("w2", "waiting", REPLACING)]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({
+          state: "waiting",
+          ask: expect.objectContaining({
+            key: "ticket_10:6",
+            question: "Which branch should I use?",
+          }),
+        }),
+      }),
+      expect.objectContaining({ itemId: "w2", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("gives an answered question asked again a fresh card", () => {
+    const AGAIN = { ...ASK, key: "ticket_10:9" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
+      cardItem("w3", "waiting", AGAIN),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["a", "answered", true],
+      ["w3", "waiting", undefined],
+    ]);
+  });
+
+  it("keeps two sub-tasks' questions in two cards, each answer in its own", () => {
+    const OTHER = {
+      ...ASK,
+      key: "ticket_11:5",
+      ticket_id: "ticket_11",
+      title: "Write the tests",
+      question: "Which test framework?",
+      needs_human: "Which test framework?",
+    };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("wb", "waiting", OTHER),
+      cardItem("ab", "answered", { ...OTHER, answer: "Vitest", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "waiting", undefined],
+      ["wb", "answered", undefined],
+      ["ab", "answered", true],
+    ]);
+  });
+
+  it("shows one answered card when the question a replacement took the place of is settled", () => {
+    const REPLACING = {
+      ...ASK,
+      key: "ticket_10:6",
+      question: "Which branch should I use?",
+      needs_human: "Which branch should I use?",
+    };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("a", "answered", { ...REPLACING, answer: "main", answered_by_you: true }),
+    ]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({ state: "answered" }),
+      }),
+      expect.objectContaining({ itemId: "w2", folded: true }),
+      expect.objectContaining({ itemId: "a", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("ends the card on the live question's verdict when the replaced cards settle first", () => {
+    const REPLACING = { ...ASK, key: "ticket_10:6", question: "Which branch should I use?" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("r", "retired", ASK),
+      cardItem("a", "answered", { ...REPLACING, answer: "main", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["w2", "waiting", true],
+      ["r", "retired", true],
+      ["a", "answered", true],
+    ]);
+  });
+
+  it("folds a settled item for an earlier question of a deployed card into it too", () => {
+    const REPLACING = { ...ASK, key: "ticket_10:6", question: "Which branch should I use?" };
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", REPLACING),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "answered", undefined],
+      ["w2", "waiting", true],
+      ["a", "answered", true],
+    ]);
+  });
+
+  it("settles the same way again over cards it already settled", () => {
+    const once = foldAnsweredCards(
+      notices([cardItem("w", "waiting", ASK), cardItem("a", "answered", ASK)]),
+    );
+    expect(
+      foldAnsweredCards(once).map((bubble) => (bubble as { folded?: boolean }).folded),
+    ).toEqual([undefined, true]);
+  });
+
+  it("shows a New card's time from its first post, and none when that post had none", () => {
+    const newCard = (id: string, postedAt?: number) => ({
+      id,
+      type: "resource_event",
+      response_id: `task_progress_${id}`,
+      event_type: TASK_PROGRESS_EVENT_TYPE,
+      resource_id: "ticket_9",
+      resource_type: "ticket",
+      resource: {
+        text: "Ship the export: New, 0 of 2 done.",
+        card: {
+          ticket_id: "ticket_9",
+          number: 9,
+          title: "Ship the export",
+          state: "new",
+          done: 0,
+          total: 2,
+          planned: ["Merge the fix", "Tag the release"],
+          ...(postedAt === undefined ? {} : { posted_at: postedAt }),
+        },
+      },
+    });
+    const timed = notices([newCard("first", 1798675066), newCard("later", 1798676000)]);
+    expect(timed[0]).toMatchObject({ itemId: "first", card: { postedAt: 1798675066 } });
+    expect(timed[1]).toMatchObject({ itemId: "later", folded: true });
+    const untimed = notices([newCard("first"), newCard("later", 1798676000)]);
+    expect(untimed[0]).toMatchObject({ itemId: "first", card: { postedAt: null } });
+  });
+});
+
+describe("a task's recording line", () => {
+  const LINE = "On it: recording \u201cShip the export\u201d\u2026";
+  const line = {
+    id: "line",
+    type: "resource_event",
+    response_id: "task_notice_line",
+    event_type: TASK_RECORDING_EVENT_TYPE,
+    resource_id: "rec_1",
+    resource_type: "task_recording",
+    resource: { text: LINE },
+  };
+  const settled = (ticketId: string | null) => ({
+    id: "settled",
+    type: "resource_event",
+    response_id: "task_notice_settled",
+    event_type: TASK_RECORDING_SETTLED_EVENT_TYPE,
+    resource_id: "rec_1",
+    resource_type: "task_recording",
+    resource: { ticket_id: ticketId },
+  });
+  const reply = {
+    id: "reply",
+    type: "message",
+    response_id: "turn_1",
+    role: "assistant",
+    model: "omni",
+    content: [{ type: "output_text", text: "I've added it to your tasks." }],
+  };
+  const newCard = {
+    id: "card",
+    type: "resource_event",
+    response_id: "task_progress_card",
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: New.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "new",
+        done: 0,
+        total: 1,
+        planned: ["Tag the release"],
+        questions: 0,
+      },
+    },
+  };
+  const notices = (items: unknown[]) =>
+    buildBubbles(itemsToBlocks(items as ConversationItem[]), null).filter(
+      (bubble) => bubble.kind !== "assistant",
+    );
+
+  it("reads the line and its settling item", () => {
+    expect(readTaskNotice(line)).toEqual({ text: LINE, recording: { id: "rec_1" } });
+    expect(readTaskNotice(settled("ticket_9"))).toEqual({
+      text: "",
+      recording: { id: "rec_1", settles: true, ticketId: "ticket_9" },
+    });
+    expect(readTaskNotice({ ...line, resource_id: "" })).toBeNull();
+  });
+
+  it("parses a live line, so it shows while the record call runs", () => {
+    expect(parseEvent("response.output_item.done", { item: line })).toEqual({
+      type: "task_notice",
+      text: LINE,
+      recording: { id: "rec_1" },
+      itemId: "line",
+      responseId: "task_notice_line",
+    });
+    expect(notices([line])).toEqual([
+      expect.objectContaining({ itemId: "line", text: LINE, recording: { id: "rec_1" } }),
+    ]);
+    expect(notices([line])[0]).not.toHaveProperty("folded");
+  });
+
+  it("gives way to the task's New card, in the line's place, however late the card comes", () => {
+    const bubbles = notices([line, settled("ticket_9"), reply, newCard]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "line",
+        folded: false,
+        card: expect.objectContaining({ ticketId: "ticket_9", state: "new" }),
+      }),
+      expect.objectContaining({ itemId: "settled", folded: true }),
+      expect.objectContaining({ itemId: "card", folded: true }),
+    ]);
+  });
+
+  it("folds away once its call ends with no card, or files nothing", () => {
+    for (const ticket of ["ticket_9", null]) {
+      expect(notices([line, settled(ticket), reply])).toEqual([
+        expect.objectContaining({ itemId: "line", folded: true }),
+        expect.objectContaining({ itemId: "settled", folded: true }),
+      ]);
+    }
+  });
+
+  const cardWith = (id: string, state: string, planned: string[]) => ({
+    ...newCard,
+    id,
+    resource: { ...newCard.resource, card: { ...newCard.resource.card, state, planned } },
+  });
+
+  it("takes the place of a New card posted before its call ended, and keeps its updates", () => {
+    const replanned = cardWith("card_2", "new", ["Tag the release", "Write the notes"]);
+    const bubbles = notices([line, newCard, settled("ticket_9"), reply, replanned]);
+    const shown = bubbles.filter((bubble) => !("folded" in bubble && bubble.folded));
+    expect(shown).toEqual([
+      expect.objectContaining({
+        itemId: "line",
+        card: expect.objectContaining({ planned: ["Tag the release", "Write the notes"] }),
+      }),
+    ]);
+  });
+
+  it("moves only the task's next card, so a reopened task's New card shows", () => {
+    const done = cardWith("card_done", "done", ["Tag the release"]);
+    const reopened = cardWith("card_reopened", "new", ["Fix the export"]);
+    const bubbles = notices([line, settled("ticket_9"), done, reopened]);
+    expect(bubbles.find((bubble) => "itemId" in bubble && bubble.itemId === "line")).toEqual(
+      expect.objectContaining({ folded: true }),
+    );
+    expect(
+      bubbles.filter(
+        (bubble) =>
+          !("folded" in bubble && bubble.folded) &&
+          "card" in bubble &&
+          bubble.card?.planned?.[0] === "Fix the export",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("leaves another task's New card where it was posted", () => {
+    const other = {
+      ...newCard,
+      resource: {
+        ...newCard.resource,
+        card: { ...newCard.resource.card, ticket_id: "ticket_8" },
+      },
+    };
+    expect(notices([line, settled("ticket_9"), other])).toEqual([
+      expect.objectContaining({ itemId: "line", folded: true }),
+      expect.objectContaining({ itemId: "settled", folded: true }),
+      expect.objectContaining({
+        itemId: "card",
+        card: expect.objectContaining({ ticketId: "ticket_8" }),
+      }),
+    ]);
   });
 });

@@ -10,7 +10,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { automationTaskFacts } from "@/hooks/useFactoryWatcher";
-import { agentManagerLock } from "./automationAgents";
+import { agentManagerLock, recentFirstAgents } from "./automationAgents";
 import { automationAction, automationDetailActions } from "./automationDetailActions";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
 
@@ -79,11 +79,22 @@ describe("an automation's row", () => {
     expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
   });
 
-  it("keeps the agent out of the text that shortens on a narrow row", () => {
+  it("on a narrow row, shortens the next run, then the agent's name, not the schedule", () => {
     renderRow(task({ omniAgentId: OMNI.id, omniAgent: OMNI, nextRunAt: "2026-03-10T16:00:30Z" }));
     const text = screen.getByTestId("task-schedule-text");
     expect(text).toHaveTextContent("Every day at 9:00 AM · Next run in 4 hours");
     expect(text).not.toContainElement(screen.getByTestId("task-agent"));
+    const schedule = screen.getByTestId("task-schedule-summary");
+    expect(schedule).toHaveTextContent(/^Every day at 9:00 AM$/);
+    // The schedule never shrinks; a schedule longer than the line stops short of the
+    // agent's stub and ends in an ellipsis.
+    expect(schedule).toHaveClass("shrink-0", "truncate", "max-w-[calc(100%-3rem)]");
+    expect(screen.getByTestId("task-next-run").parentElement).toHaveClass(
+      "shrink-[1000]",
+      "truncate",
+    );
+    expect(screen.getByTestId("task-agent").parentElement).toHaveClass("min-w-12");
+    expect(screen.getByTestId("task-agent").querySelector(".truncate")).toHaveTextContent(/^Omni$/);
   });
 
   it("marks a created agent with the sidebar's bot, not a letter", () => {
@@ -117,5 +128,25 @@ describe("the Manager-only lock", () => {
         reason: "Only the agent's Managers can change its automations.",
       });
     }
+  });
+});
+
+describe("recentFirstAgents", () => {
+  const agents = [{ id: "omni" }, { id: "a" }, { id: "b" }, { id: "c" }];
+  const used = (omniAgentId: string | null, createdAt: number, updatedAt = createdAt) => ({
+    omniAgentId,
+    createdAt,
+    updatedAt,
+  });
+
+  it("puts the agents of the latest made or changed automations first, newest first", () => {
+    expect(
+      recentFirstAgents(agents, [used("b", 10, 50), used("c", 40), used("b", 20), used(null, 99)]),
+    ).toEqual([{ id: "b" }, { id: "c" }, { id: "omni" }, { id: "a" }]);
+  });
+
+  it("keeps the server's order without automations", () => {
+    expect(recentFirstAgents(agents, undefined)).toEqual(agents);
+    expect(recentFirstAgents(agents, [used("gone", 5)])).toEqual(agents);
   });
 });

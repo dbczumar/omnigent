@@ -71,6 +71,8 @@ def test_ticket_writes_reach_shared_viewers_and_reconnect(
     board: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch, remote: bool, project_socket: bool
 ) -> None:
     app, client, project, ticket = board
+    # The server's own board scan listens for as long as it runs; only the sockets' must go.
+    server_listeners = list(app.state.factory._ticket_listeners)
     _shares(db_uri, project, LEVEL_READ)
     if not remote:
         # The writer wake must deliver even with no useful rescan interval.
@@ -118,7 +120,7 @@ def test_ticket_writes_reach_shared_viewers_and_reconnect(
     with client.websocket_connect(path, headers=AS_BOB) as socket:
         socket.send_json(watch)
         assert _next_ticket(socket) == changed
-    assert app.state.factory._ticket_listeners == []
+    assert app.state.factory._ticket_listeners == server_listeners
     assert app.state.factory._activity_by_project == {}
 
 

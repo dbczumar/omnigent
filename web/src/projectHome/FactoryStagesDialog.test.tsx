@@ -424,7 +424,7 @@ describe("Factory stage editor", () => {
     const ends = await within(dialog).findByRole("region", { name: "End stages" });
     const active = within(dialog).getByRole("region", { name: "Stages" });
     const dropped = within(ends).getByRole("radiogroup", { name: "Outcome of Dropped" });
-    expect(within(dropped).getByRole("radio", { name: "Cancelled" })).toBeChecked();
+    expect(within(dropped).getByRole("radio", { name: "Canceled" })).toBeChecked();
 
     fireEvent.click(within(ends).getByRole("button", { name: "Add end stage" }));
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Stage name 5" }), {
@@ -443,7 +443,7 @@ describe("Factory stage editor", () => {
     fireEvent.click(
       within(within(ends).getByRole("radiogroup", { name: "Outcome of Merged" })).getByRole(
         "radio",
-        { name: "Cancelled" },
+        { name: "Canceled" },
       ),
     );
     // Review becomes an end stage, after which Open is the only active stage.

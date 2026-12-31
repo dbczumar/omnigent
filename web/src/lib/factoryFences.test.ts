@@ -61,7 +61,7 @@ describe("a factory-team block", () => {
       title: TEAM_FENCE_TITLE_MAX_CHARS,
       summary: TEAM_FENCE_SUMMARY_MAX_CHARS,
       roles: TEAM_FENCE_MAX_ROLES,
-    }).toEqual({ fence: "factory-team", title: 80, summary: 120, roles: 20 });
+    }).toEqual({ fence: "factory-team", title: 80, summary: 120, roles: 30 });
   });
 
   it("reads the title and each role's id and summary, ignoring unknown keys", () => {
@@ -250,6 +250,26 @@ describe("an omni-memory-save block", () => {
     expect(save(JSON.stringify({ agent: hex("a") }))).toBeNull();
     expect(save(JSON.stringify({ agent: "../x", save: hex("b") }))).toBeNull();
     expect(save(JSON.stringify({ agent: hex("A"), save: hex("b") }))).toBeNull();
+    expect(save("not json")).toBeNull();
+  });
+});
+
+describe("an omni-skill-save block", () => {
+  const hex = (digit: string) => digit.repeat(32);
+  const save = (body: string) => parseFactoryFence("omni-skill-save", body);
+
+  it("names the agent and the pending save, as the server writes it", () => {
+    // `save_block` in omnigent/omni_agents/skills.py writes exactly this body.
+    expect(save(`{"agent": "${hex("a")}", "save": "${hex("b")}"}`)).toEqual({
+      kind: "skill-save",
+      agentId: hex("a"),
+      saveId: hex("b"),
+    });
+  });
+
+  it("stays code unless both ids are 32 lowercase hex digits", () => {
+    expect(save(JSON.stringify({ save: hex("b") }))).toBeNull();
+    expect(save(JSON.stringify({ agent: hex("a"), save: "../x" }))).toBeNull();
     expect(save("not json")).toBeNull();
   });
 });

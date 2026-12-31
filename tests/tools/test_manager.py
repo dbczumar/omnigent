@@ -69,6 +69,7 @@ _ALWAYS_PRESENT_TOOLS: frozenset[str] = frozenset(
         "sys_session_get_info",
         "sys_session_compact",
         "sys_session_rename",
+        "sys_scheduled_run_report",
         # Peer messaging is advertised unless the runner disables
         # peer_session_messaging; the server enforces its own flags.
         "sys_session_message",
@@ -96,6 +97,7 @@ _ALWAYS_PRESENT_TOOLS: frozenset[str] = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
         # Timers register unless the spec sets ``timers: false``, so a workflow
@@ -118,6 +120,7 @@ _ALWAYS_PRESENT_TOOLS: frozenset[str] = frozenset(
         # The owner-Inbox tools register on every agent too; the runner drops
         # them unless the server offers the Inbox. Schema-only; runner-dispatched.
         "sys_user_inbox_post",
+        "sys_user_inbox_withdraw",
         "sys_user_inbox_list",
         # Embedded-browser tools are always auto-registered (framework-
         # owned) so any agent can drive the desktop app's browser without
@@ -1845,6 +1848,7 @@ _TOOL_GROUP_MEMBERS: dict[str, frozenset[str]] = {
             "sys_scheduled_task_list",
             "sys_scheduled_task_update",
             "sys_scheduled_task_delete",
+            "sys_scheduled_task_run",
             "sys_reminder_set",
             "sys_trigger_subscription_update",
         }
@@ -1899,7 +1903,7 @@ def test_tool_groups_all_false_keeps_the_load_bearing_tools() -> None:
     """
     names = _tool_names(_grouped_spec(**dict.fromkeys(_TOOL_GROUP_MEMBERS, False)))
     gated = frozenset().union(*_TOOL_GROUP_MEMBERS.values())
-    assert len(gated) == 38
+    assert len(gated) == 39
     assert not (gated & names)
     assert {
         "sys_session_list",

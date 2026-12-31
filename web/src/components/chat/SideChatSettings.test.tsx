@@ -278,7 +278,7 @@ it("keeps compatible effort when changing a configured generic side chat model",
     </QueryClientProvider>,
   );
   expect(screen.getByRole("button", { name: "Side chat model and effort" })).toHaveTextContent(
-    "Model BHigh",
+    "Model B·High",
   );
   expect(cache.getQueryData(["session", "parent"])).toEqual(parent);
 });
@@ -477,7 +477,7 @@ it("keeps unsent settings per draft across remounts without updating the parent"
     </QueryClientProvider>,
   );
   expect(screen.getByRole("button", { name: "Side chat model and effort" })).toHaveTextContent(
-    "Model AHigh",
+    "Model A·High",
   );
 });
 
@@ -514,7 +514,9 @@ it.each(["live", "draft", "nested-draft"] as const)(
     await user.click(await screen.findByRole("button", { name: "Side chat model and effort" }));
     await user.click(screen.getByTestId("side-chat-model-edit"));
     await user.click(screen.getByRole("menuitemcheckbox", { name: "Model B" }));
-    expect(fetch).toHaveBeenCalledWith("/v1/hosts/host/harnesses/devin-native/model-options");
+    expect(fetch).toHaveBeenCalledWith("/v1/hosts/host/harnesses/devin-native/model-options", {
+      signal: expect.any(AbortSignal),
+    });
     if (draft) {
       expect(onChange).toHaveBeenCalledWith({ modelOverride: "model-b", reasoningEffort: null });
       expect(sessionsApi.updateSession).not.toHaveBeenCalled();

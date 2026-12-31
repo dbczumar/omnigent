@@ -19,6 +19,7 @@ from omnigent.factory.ticket_store import (
     TICKET_EVENT_CAP,
     EventActor,
     SqlAlchemyProjectTicketStore,
+    TicketParentNotFoundError,
     TicketRef,
     TicketStoreError,
 )
@@ -174,6 +175,67 @@ def test_a_back_link_its_parent_no_longer_backs_doesnt_hold_the_child(
     assert _parent(store, child) == kept
 
 
+def test_a_ticket_filed_under_a_parent_is_its_child_in_the_same_write(
+    store: SqlAlchemyProjectTicketStore,
+) -> None:
+    project = _project(store)
+    parent = _ticket(store, project, "Parent")
+
+    created, events, family = store.create_ticket_recording(
+        project, title="Child", description="", stage_id="open", actor=ACTOR, parent=parent
+    )
+
+    child = TicketRef(project, created.id)
+    assert family is not None
+    assert [event.kind for event in events] == ["created"]
+    assert _children(store, parent) == [child]
+    assert _parent(store, child) == parent
+    assert [event.payload["changes"]["children"]["action"] for event in family.parent_events] == [
+        "added"
+    ]
+    assert [event.payload["changes"] for event in family.child_events] == [
+        {"parent": parent.view()}
+    ]
+
+
+def test_a_ticket_without_a_parent_records_no_link(store: SqlAlchemyProjectTicketStore) -> None:
+    project = _project(store)
+
+    created, _events, family = store.create_ticket_recording(
+        project, title="Loose", description="", stage_id="open", actor=ACTOR
+    )
+
+    assert family is None
+    assert _parent(store, TicketRef(project, created.id)) is None
+
+
+def test_a_parent_that_cant_take_the_child_refuses_the_whole_create(
+    db_uri: str, store: SqlAlchemyProjectTicketStore
+) -> None:
+    project = _project(store)
+    gone = TicketRef(project, uuid.uuid4().hex)
+    with pytest.raises(TicketParentNotFoundError):
+        store.create_ticket(
+            project, title="Orphan", description="", stage_id="open", actor=ACTOR, parent=gone
+        )
+
+    parent = _ticket(store, project, "Full")
+    for index in range(CHILDREN_MAX):
+        store.place_child(parent, _ticket(store, project, f"C{index}"), position=None, actor=ACTOR)
+    with pytest.raises(TicketStoreError, match=f"at most {CHILDREN_MAX} children"):
+        store.create_ticket(
+            project, title="Late", description="", stage_id="open", actor=ACTOR, parent=parent
+        )
+
+    with get_or_create_engine(db_uri).connect() as connection:
+        titles = connection.execute(
+            sa.select(SqlProjectTicket.title)
+            .where(SqlProjectTicket.workspace_id == current_workspace_id())
+            .where(SqlProjectTicket.project_id == project)
+        ).scalars()
+        assert {"Orphan", "Late"}.isdisjoint(titles)
+
+
 def test_a_full_activity_log_doesnt_strand_a_link(
     db_uri: str, store: SqlAlchemyProjectTicketStore
 ) -> None:
@@ -194,3 +256,47 @@ def test_a_full_activity_log_doesnt_strand_a_link(
     assert (written.parent_events, written.child_events) == ([], [])
     assert _children(store, parent) == []
     assert _parent(store, child) is None
+
+
+def test_a_replacement_takes_the_childs_place_even_in_a_full_list(
+    store: SqlAlchemyProjectTicketStore,
+) -> None:
+    home, other = _project(store), _project(store)
+    parent = _ticket(store, home, "Outcome")
+    children = [_ticket(store, home, f"Step {index}") for index in range(CHILDREN_MAX)]
+    for child in children:
+        store.place_child(parent, child, position=None, actor=ACTOR)
+    copy = _ticket(store, other, "Step 3, moved")
+
+    written = store.replace_child(parent, children[3], copy, actor=ACTOR)
+
+    assert written is not None
+    added, gone = written
+    # Both halves are reported, so live views drop the original too.
+    assert [event.payload["changes"]["children"]["action"] for event in added.parent_events] == [
+        "removed",
+        "added",
+    ]
+    assert gone.child is not None and gone.child_events
+    assert _children(store, parent) == [*children[:3], copy, *children[4:]]
+    assert _parent(store, copy) == parent
+    assert _parent(store, children[3]) is None
+
+
+def test_a_refused_replacement_changes_nothing(store: SqlAlchemyProjectTicketStore) -> None:
+    home = _project(store)
+    parent, other_parent = _ticket(store, home, "Outcome"), _ticket(store, home, "Other")
+    child, taken, stray = (_ticket(store, home, name) for name in ("A", "B", "C"))
+    store.place_child(parent, child, position=None, actor=ACTOR)
+    store.place_child(other_parent, taken, position=None, actor=ACTOR)
+
+    # The replacement already has a parent.
+    with pytest.raises(TicketStoreError, match="already has a parent"):
+        store.replace_child(parent, child, taken, actor=ACTOR)
+    # What it replaces isn't a child.
+    with pytest.raises(TicketStoreError, match="isn't one of"):
+        store.replace_child(parent, stray, _ticket(store, home, "D"), actor=ACTOR)
+
+    assert _children(store, parent) == [child]
+    assert _parent(store, child) == parent
+    assert _parent(store, taken) == other_parent

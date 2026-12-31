@@ -26,6 +26,7 @@ from fastapi import FastAPI
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
 from omnigent.runtime import get_conversation_store
 from omnigent.server.auth import LEVEL_OWNER, RESERVED_USER_LOCAL
+from omnigent.server.feature_flags import Feature
 from omnigent.server.routes import sessions as sessions_routes
 from omnigent.server.routes._sessions import helpers as helpers_module
 from omnigent.server.routes._sessions.common import (
@@ -35,6 +36,7 @@ from omnigent.server.routes._sessions.common import (
 from omnigent.server.routes._sessions.helpers import MCP_RUNNER_UNREACHABLE_MESSAGE
 from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from tests._helpers.import_host_harness import serving_features
 from tests._helpers.statements import recorded_statements
 from tests.server.helpers import create_test_session, register_test_runner
 
@@ -271,9 +273,11 @@ async def test_mcp_tools_list_skips_the_reconnect_wait_for_another_replica(
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A runner whose tunnel is on another replica can't reconnect here, so don't wait."""
+    """Sharded, a runner whose tunnel is on another replica can't reconnect here: don't wait."""
     import omnigent.runner.routing as routing_module
+    import omnigent.server.routes._host_launch as host_launch_module
 
+    monkeypatch.setattr(host_launch_module, "_host_sharded", True)
     session = await create_test_session(client, name="mcp-list-elsewhere")
     assert get_conversation_store().set_runner_id(session["id"], "runner_elsewhere")
     monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
@@ -284,6 +288,81 @@ async def test_mcp_tools_list_skips_the_reconnect_wait_for_another_replica(
         _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=8)), timeout=5.0
     )
     assert resp.json()["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE
+
+
+async def test_mcp_tools_list_waits_while_a_rollout_moves_the_tunnel(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Unsharded, a call that lands on the new process mid-rollout waits for the tunnel.
+
+    The old process holds every host and runner tunnel until it recycles them, so
+    for a few seconds the host reads online but isn't on this process.
+    """
+    import omnigent.runner.routing as routing_module
+
+    session = await create_test_session(client, name="mcp-list-rollout")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_moving")
+    monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
+    monkeypatch.setattr(
+        app.state.runner_router, "host_is_on_another_replica", lambda host_id: host_id == "host_b"
+    )
+    schema = {"type": "function", "name": "tracker__update", "description": "Update."}
+
+    def runner_execute(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/v1/sessions/{session['id']}/mcp/execute"
+        return httpx.Response(200, json={"result": {"schemas": [schema]}})
+
+    # The fake tunnel can't answer requests, so serve the runner's endpoint here.
+    async with httpx.AsyncClient(
+        base_url="http://runner.example.invalid",
+        transport=httpx.MockTransport(runner_execute),
+    ) as runner_client:
+        monkeypatch.setattr(
+            app.state.runner_router, "_client_for_runner", lambda _runner_id: runner_client
+        )
+        call = asyncio.ensure_future(
+            _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=11))
+        )
+        await asyncio.sleep(0.3)
+        assert not call.done(), "the proxy failed the call before the tunnel moved here"
+        register_test_runner(app, "runner_moving")
+        resp = await asyncio.wait_for(call, timeout=10)
+
+    assert resp.status_code == 200
+    assert [tool["name"] for tool in resp.json()["result"]["tools"]] == ["tracker__update"]
+
+
+async def test_a_lookup_mid_rollout_stays_reconnectable(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unsharded, a lookup that misses mid-rollout stays reconnectable, which is what
+    lets tools/call answer "not started" for the runner to resend."""
+    import omnigent.runner.routing as routing_module
+
+    monkeypatch.setattr(helpers_module, "_MCP_RUNNER_RECONNECT_GRACE_S", 0.05)
+    session = await create_test_session(client, name="mcp-call-rollout")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_moving")
+    monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
+    monkeypatch.setattr(
+        app.state.runner_router, "host_is_on_another_replica", lambda host_id: host_id == "host_b"
+    )
+    request = AsyncMock()
+    request.app = app
+
+    lookup = await helpers_module._runner_client_for_mcp(
+        session["id"],
+        app.state.runner_router,
+        conversation_store=get_conversation_store(),
+        request=request,
+    )
+
+    assert lookup.client is None
+    assert lookup.reconnectable is True
 
 
 # ── Tests: tools/call validation ──────────────────────────
@@ -673,16 +752,22 @@ async def _call_guarded_tool(
 
 
 @pytest.mark.parametrize(
-    ("root_mode", "middle_labels", "skips_watcher_card"),
+    ("root_mode", "middle_labels", "skips_watcher_card", "task_review_on"),
     [
-        pytest.param("auto", None, True, id="same-mode-person-chain"),
+        pytest.param("auto", None, True, True, id="same-mode-person-chain"),
+        pytest.param("auto", None, True, False, id="same-mode-person-chain-task-review-off"),
         pytest.param(
-            "bypassPermissions", None, False, id="automatic-worker-under-full-access-root"
+            "bypassPermissions",
+            None,
+            False,
+            True,
+            id="automatic-worker-under-full-access-root",
         ),
         pytest.param(
             "auto",
             {SCHEDULED_TASK_ORIGIN_LABEL_KEY: "sched_0123456789abcdef"},
             False,
+            True,
             id="automation-in-chain",
         ),
     ],
@@ -694,11 +779,15 @@ async def test_a_watcher_from_a_person_started_chain_runs_without_its_card(
     root_mode: str,
     middle_labels: dict[str, str] | None,
     skips_watcher_card: bool,
+    task_review_on: bool,
 ) -> None:
     """A worker's ``sys_watch_set`` skips its card only in a person's chain.
 
-    Creating an automation from the same worker still asks.
+    In that chain, with ``worker_task_chain_review`` on, creating an automation from the
+    same worker gets the review a person's session in that mode would, so one that would
+    run skipping approval still asks. Off, every automation it creates asks.
     """
+    flags = {Feature.WORKER_TASK_CHAIN_REVIEW} if task_review_on else set()
     root_id = (await create_test_session(client, name="watch-root"))["id"]
     worker_id = await asyncio.to_thread(
         _build_person_chain,
@@ -731,7 +820,20 @@ async def test_a_watcher_from_a_person_started_chain_runs_without_its_card(
             _pending_policy_ask_writes.pop(elicitation_id, None)
             assert executions == []
 
-        task = await _call_guarded_tool(client, worker_id, runner_client, monkeypatch, _TASK_CALL)
+        call = _TASK_CALL
+        if skips_watcher_card and task_review_on:
+            with serving_features(flags):
+                task = await _call_guarded_tool(
+                    client, worker_id, runner_client, monkeypatch, _TASK_CALL
+                )
+            assert task["result"].get("resultType") != "input_required", task
+            [execution] = executions
+            assert execution["params"]["name"] == "sys_scheduled_task_create"
+            executions.clear()
+            widened = {**_VALID_TASK, "permission_mode": "bypassPermissions"}
+            call = {**_TASK_CALL, "arguments": widened}
+        with serving_features(flags):
+            task = await _call_guarded_tool(client, worker_id, runner_client, monkeypatch, call)
         assert task["result"]["resultType"] == "input_required", task
         [(task_elicitation_id, task_card)] = task["result"]["inputRequests"].items()
         assert _TASK_CARD in task_card["params"]["message"], task_card
@@ -773,3 +875,44 @@ async def test_a_watch_hop_statement_count_is_fixed(
     # Connection checkouts emit PRAGMAs, which vary with the pool and are not counted.
     queries = [sql for sql in statements if not sql.startswith("PRAGMA")]
     assert len(queries) == _WATCH_HOP_QUERIES, queries
+
+
+async def test_the_task_change_chain_review_reads_one_owner_per_session_and_none_while_off(
+    client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Load guard: off, a worker's task create reads no owners; on, one per chain session.
+
+    The create widens its permission mode, so it asks either way and only the chain review
+    differs. The chain's rows were already loaded by the policy build.
+    """
+    root_id = (await create_test_session(client, name="task-review-root"))["id"]
+    worker_id = await asyncio.to_thread(
+        _build_person_chain, db_uri, root_id, root_mode="auto", middle_labels=None
+    )
+
+    def runner(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": {"output": "ran"}})
+
+    widened = {
+        **_TASK_CALL,
+        "arguments": {**_VALID_TASK, "permission_mode": "bypassPermissions"},
+    }
+    owner_reads: dict[bool, int] = {}
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(runner), base_url="http://runner.test"
+    ) as runner_client:
+        for on in (False, True):
+            with (
+                serving_features({Feature.WORKER_TASK_CHAIN_REVIEW} if on else set()),
+                recorded_statements(db_uri) as statements,
+            ):
+                task = await _call_guarded_tool(
+                    client, worker_id, runner_client, monkeypatch, widened
+                )
+            assert task["result"]["resultType"] == "input_required", task
+            [elicitation_id] = task["result"]["inputRequests"]
+            _pending_policy_ask_writes.pop(elicitation_id, None)
+            owner_reads[on] = sum("FROM session_permissions" in sql for sql in statements)
+    assert owner_reads == {False: 0, True: 2}

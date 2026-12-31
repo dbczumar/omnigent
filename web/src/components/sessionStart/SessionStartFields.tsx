@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select";
 import { useAvailableAgents, type AvailableAgent } from "@/hooks/useAvailableAgents";
 import { useHosts } from "@/hooks/useHosts";
-import { defaultOnlineHost } from "@/lib/defaultHost";
+import { defaultOnlineHost, hostsThatCanRun } from "@/lib/defaultHost";
 import { readRecentWorkspaces, useRecentWorkspaces } from "@/hooks/useRecentWorkspaces";
 import { markSandboxLaunch } from "@/hooks/useSandboxLaunchSelectionCheck";
 import { previewIsUnsupported, useSandboxModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -248,36 +248,6 @@ export function useSessionStart(scope: string) {
     setBrowsing(false);
     if (sandboxHostChoiceProvider(value) === undefined) setWorkspace(startingWorkspace(value));
   };
-  // Start where this scope last ran a session, if it's still offered; else where
-  // the new-session page last ran, a sandbox or an online host; else on a sandbox,
-  // as that page does, or the first online host.
-  useEffect(() => {
-    if (target !== null || hosts === undefined || info === "loading") return;
-    const remembered = choices.target;
-    const rememberedOffered =
-      remembered !== null &&
-      (sandboxRows.some((row) => sandboxHostChoice(row) === remembered) ||
-        onlineHosts.some((h) => h.host_id === remembered));
-    const lastChoice = readLastHostChoice();
-    const lastProvider = readLastSandboxProvider();
-    const sandbox =
-      sandboxRows.length > 0
-        ? sandboxHostChoice(
-            sandboxRows.includes(lastProvider) ? lastProvider : (sandboxRows[0] ?? null),
-          )
-        : null;
-    const next =
-      (rememberedOffered ? remembered : null) ??
-      (lastChoice === SANDBOX_HOST_CHOICE ? sandbox : null) ??
-      onlineHosts.find((h) => h.host_id === lastChoice)?.host_id ??
-      sandbox ??
-      defaultOnlineHost(onlineHosts)?.host_id ??
-      null;
-    if (next === null) return;
-    setTarget(next);
-    if (sandboxHostChoiceProvider(next) === undefined) setWorkspace(startingWorkspace(next));
-  }, [target, hosts, info, onlineHosts, sandboxRows, choices, startingWorkspace]);
-
   // Repositories the sandbox clones: this scope's last ones, else the new-session page's.
   const [sandboxRepos, setSandboxRepos] = useState<LastSandboxRepo[]>(
     () => choices.repos ?? readLastSandboxRepos(),
@@ -367,6 +337,41 @@ export function useSessionStart(scope: string) {
   const harness = agent
     ? (nativeCodingAgentForAvailableAgent(agent)?.harness ?? agent.harness ?? null)
     : null;
+
+  // Start where this scope last ran a session, if it's still offered; else where
+  // the new-session page last ran, a sandbox or an online host; else on a sandbox,
+  // as that page does, or the first online host. A host is only picked when it reports the
+  // agent's harness ready, and the default waits for the agents so the harness is known.
+  useEffect(() => {
+    if (target !== null || hosts === undefined || info === "loading" || agents === undefined) {
+      return;
+    }
+    const hostChoices = hostsThatCanRun(hosts, harness);
+    const rememberedTarget = choices.target;
+    const rememberedOffered =
+      rememberedTarget !== null &&
+      (sandboxRows.some((row) => sandboxHostChoice(row) === rememberedTarget) ||
+        hostChoices.some((h) => h.host_id === rememberedTarget));
+    const lastChoice = readLastHostChoice();
+    const lastProvider = readLastSandboxProvider();
+    const sandbox =
+      sandboxRows.length > 0
+        ? sandboxHostChoice(
+            sandboxRows.includes(lastProvider) ? lastProvider : (sandboxRows[0] ?? null),
+          )
+        : null;
+    const next =
+      (rememberedOffered ? rememberedTarget : null) ??
+      (lastChoice === SANDBOX_HOST_CHOICE ? sandbox : null) ??
+      hostChoices.find((h) => h.host_id === lastChoice)?.host_id ??
+      sandbox ??
+      defaultOnlineHost(hostChoices)?.host_id ??
+      null;
+    if (next === null) return;
+    setTarget(next);
+    if (sandboxHostChoiceProvider(next) === undefined) setWorkspace(startingWorkspace(next));
+  }, [target, hosts, info, agents, harness, sandboxRows, choices, startingWorkspace]);
+
   const sandboxModelsOffered =
     sandboxSelected &&
     (capabilities?.inference_models === true || capabilities?.default_models === true);

@@ -481,6 +481,10 @@ interface FileViewerProps {
   onShowChanges?: () => void;
   /** The same frameless viewer fills the mobile viewport without remounting. */
   mobileOverlay?: boolean;
+  /** Extra class on the mobile overlay, for a caller's own phone rules. */
+  mobileOverlayClassName?: string;
+  /** Rendered under the body inside the frame, so a phone's overlay still shows it. */
+  footer?: ReactNode;
   /** Only the active viewport mounts the diff editor and synchronizes the URL. */
   viewport?: "desktop" | "mobile";
   /** Called after confirming unsaved edits when closing the active file tab. */
@@ -583,6 +587,8 @@ function FileViewerBody({
   toolbarTrailing,
   onShowChanges,
   mobileOverlay = false,
+  mobileOverlayClassName,
+  footer,
   viewport,
   onCommentsOpenChange,
   sort = DEFAULT_FILES_PANEL_PREFERENCES.sort,
@@ -3318,10 +3324,11 @@ function FileViewerBody({
           besideSidebar
             ? cn("bg-background", WORKSPACE_SIDEBAR_LAYOUT.page)
             : "flex flex-col flex-1 min-h-0 overflow-hidden bg-card",
-          mobileOverlay && "fixed inset-0 z-50 shadow-lg",
+          mobileOverlay && cn("fixed inset-0 z-50 shadow-lg", mobileOverlayClassName),
         )}
       >
         {innerContent}
+        {footer}
       </div>
     );
   }

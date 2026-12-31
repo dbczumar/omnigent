@@ -154,6 +154,8 @@ share the clone's `.git`, so one install covers them all.
   manual check is needed, read its exit code rather than grepping hook output.
 - To check by hand, `just lint` runs the hooks over staged files and
   `just lint-all` over the whole tree. Fix what they report, re-stage, commit.
+- Before a branch merges, run `just lint <base>` (e.g. `just lint origin/omni-agents`)
+  over its changes: a global `core.hooksPath` keeps the hooks off `git commit`.
 
 ## Local development shortcuts
 
@@ -294,6 +296,12 @@ the caller's intent rather than repeat SQL syntax; use a nested
 `query_name_scope` only when one transaction needs distinct names for important
 subqueries. Because the named session covers implicit flush and commit, don't
 add an explicit `flush()` only to make a query name observable.
+
+## Agent prompts, tool descriptions and skills
+
+Changes to Omni Agent prompt text (guidance, default mandate, tool descriptions,
+skills) must follow `omnigent/omni_agents/CLAUDE.md`: where a fix goes, the size
+budgets and how to prove it. Reviewers check prompt changes against it.
 
 ## Framework-owned instructions
 

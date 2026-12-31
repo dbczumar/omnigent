@@ -4115,7 +4115,36 @@ describe("useUpdateProjectConfig cache seeding", () => {
     });
     // The cached project reflects its newly saved mute setting.
     expect(queryClient.getQueryData(["projects"])).toEqual([
-      { id: "p_new", name: "Work", muted: true },
+      { id: "p_new", name: "Work", muted: true, factory_enabled: false },
+    ]);
+  });
+
+  it("keeps a listed project's agent and board marks when its config saves", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(
+      ["projects"],
+      [{ id: "p_omni", name: "Omni", omni_agent_id: "p_omni", sessions_follow_project_acl: true }],
+    );
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const config = { icon: "🦊", factory: { enabled: true } };
+    fetchMock.mockResolvedValueOnce(mockResponse({ id: "p_omni", name: "Omni", config }));
+
+    const { result } = renderHook(() => useUpdateProjectConfig(), { wrapper });
+    result.current.mutate({ id: "p_omni", name: "Omni", config });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    // Without its agent mark the sidebar would list the agent's project as a folder.
+    expect(queryClient.getQueryData(["projects"])).toEqual([
+      {
+        id: "p_omni",
+        name: "Omni",
+        icon: "🦊",
+        muted: false,
+        factory_enabled: true,
+        omni_agent_id: "p_omni",
+        sessions_follow_project_acl: true,
+      },
     ]);
   });
 });

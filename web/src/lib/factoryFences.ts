@@ -22,7 +22,8 @@ export interface MandateProposalFence {
 export const TEAM_FENCE = "factory-team";
 export const TEAM_FENCE_TITLE_MAX_CHARS = 80;
 export const TEAM_FENCE_SUMMARY_MAX_CHARS = 120;
-export const TEAM_FENCE_MAX_ROLES = 20;
+/** A board has 30 roles at most, counting its Lead. */
+export const TEAM_FENCE_MAX_ROLES = 30;
 
 /** A block listing roles by id, each with a line on what it does; names come from the team. */
 export interface TeamFence {
@@ -56,9 +57,27 @@ export interface MemorySaveFence {
   saveId: string;
 }
 
+/**
+ * The info string of a block an Omni Agent's chat ends on when a skill write waits for the
+ * person's OK (server: `SAVE_BLOCK` in omnigent/omni_agents/skills.py).
+ */
+export const SKILL_SAVE_FENCE = "omni-skill-save";
+
+/** A pending skill save by agent and id; the card loads the change from the server. */
+export interface SkillSaveFence {
+  kind: "skill-save";
+  agentId: string;
+  saveId: string;
+}
+
 /** Every card a fenced block can ask for. */
 export type FactoryFence =
-  MandateProposalFence | WorkRulesProposalFence | TeamFence | QuestionFence | MemorySaveFence;
+  | MandateProposalFence
+  | WorkRulesProposalFence
+  | TeamFence
+  | QuestionFence
+  | MemorySaveFence
+  | SkillSaveFence;
 
 // Proposal and role ids are 32 lowercase hex digits, as the server mints them.
 const PROPOSAL_ID = /^[0-9a-f]{32}$/;
@@ -74,7 +93,8 @@ const ROLE_ID = PROPOSAL_ID;
  */
 export function parseFactoryFence(language: string, body: string): FactoryFence | null {
   if (language === QUESTION_FENCE) return questionFence(body);
-  if (language === MEMORY_SAVE_FENCE) return memorySaveFence(body);
+  if (language === MEMORY_SAVE_FENCE) return pendingSaveFence("memory-save", body);
+  if (language === SKILL_SAVE_FENCE) return pendingSaveFence("skill-save", body);
   if (
     language !== MANDATE_PROPOSAL_FENCE &&
     language !== WORK_RULES_PROPOSAL_FENCE &&
@@ -93,13 +113,16 @@ export function parseFactoryFence(language: string, body: string): FactoryFence 
 }
 
 /** `{"agent": "<agent id>", "save": "<save id>"}`, both 32 lowercase hex digits. */
-function memorySaveFence(body: string): MemorySaveFence | null {
+function pendingSaveFence<K extends "memory-save" | "skill-save">(
+  kind: K,
+  body: string,
+): { kind: K; agentId: string; saveId: string } | null {
   const value = jsonObject(body);
   if (value === null) return null;
   const { agent, save } = value;
   if (typeof agent !== "string" || !PROPOSAL_ID.test(agent)) return null;
   if (typeof save !== "string" || !PROPOSAL_ID.test(save)) return null;
-  return { kind: "memory-save", agentId: agent, saveId: save };
+  return { kind, agentId: agent, saveId: save };
 }
 
 function jsonObject(body: string): Record<string, unknown> | null {
@@ -129,7 +152,7 @@ function line(value: unknown, max: number): string | null {
 
 /**
  * `{"title"?: "...", "roles": [{"id": "<identity id>", "summary": "<one line>"}]}`: the
- * Lead's `orchestrator` or a 32-hex role id, each once, with 1 to 20 roles. Unknown keys
+ * Lead's `orchestrator` or a 32-hex role id, each once, with 1 to 30 roles. Unknown keys
  * are ignored.
  */
 function teamFence(value: Record<string, unknown>): TeamFence | null {

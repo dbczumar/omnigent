@@ -1,9 +1,9 @@
-"""E2E: a project's Lead hands a shared agent work, hears its milestone, and Omni reaches it.
+"""E2E: a project's Lead hands a shared agent work, hears its progress, and Omni reaches it.
 
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, then
 drives it over HTTP through the same MCP gateway a native harness uses. Dave's Deploys
 agent is shared with Alice, whose Release board's Lead files on it and links the ticket
-under its own. Deploys' Lead reports a milestone, which the server saves as a turn on the
+under its own. Deploys' Lead reports progress, which the server saves as a turn on the
 Release Lead's session, and Alice's chat with Omni sends that Lead a message the same way.
 """
 
@@ -21,19 +21,27 @@ from omnigent.omni_agents.project_leads import (
     LEAD_REPORT_TOOL_NAME,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
-from tests.server.test_factory_tools import _call
+from tests.server.test_factory_tools import _call, _rpc
 from tests.server.test_omni_agent_create import _plain_board
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
 from tests.server.test_omni_project_leads import DAVE, _lead
 
 DAVES = {"X-Forwarded-Email": DAVE}
+
+
+async def _offered_project_leads(client: httpx.AsyncClient, headers: dict[str, str]) -> set[str]:
+    """The project-lead tools a session is offered on its real ``tools/list``."""
+    listed = await _rpc(client, headers, "tools/list")
+    assert listed.status_code == 200, listed.text
+    names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    return names & {AGENT_LIST_FOR_LEAD_TOOL_NAME, LEAD_REPORT_TOOL_NAME, LEAD_MESSAGE_TOOL_NAME}
 
 
 def _saved_turn(db_uri: str, session_id: str, needle: str) -> str:
@@ -51,6 +59,10 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     """Guards the three Done-when paths on a real server: hand off, report, Omni's message."""
     client, db_uri = factory_server
     board = _plain_board(db_uri)
+    # Saving a reader checks that the saver can read it, so Dave needs read on Alice's board.
+    board_project = SqlAlchemyProjectStore(db_uri).get(board, user_id=ALICE)
+    assert board_project is not None
+    SqlProjectShareProvider(db_uri).grant(board_project, DAVE, LEVEL_READ, actor=ALICE)
 
     # Dave's Deploys agent, shared with Alice and open to her Release board's filings.
     daves_omni = _agent_project(db_uri, owner=DAVE)
@@ -78,6 +90,8 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
 
     # 1. The Release Lead finds Deploys, files on it and links the ticket under its own.
     release_lead = _lead(db_uri, board, ALICE)
+    # A plain project's Lead is offered only the agent list; the other two can't succeed there.
+    assert await _offered_project_leads(client, release_lead) == {AGENT_LIST_FOR_LEAD_TOOL_NAME}
     failed, listed = await _call(client, release_lead, AGENT_LIST_FOR_LEAD_TOOL_NAME)
     assert not failed, listed
     row = next(row for row in listed["data"] if row["id"] == deploys)
@@ -120,7 +134,7 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     )
     assert not failed, sent
     assert sent["status"] == "queued"
-    report = _saved_turn(db_uri, lead_session, "Milestone report")
+    report = _saved_turn(db_uri, lead_session, "Progress report")
     assert parent["id"] in report and filed["id"] in report and "Staging green." in report
     failed, updated = await _call(
         client, release_lead, "ticket_update", ticket_id=parent["id"], stage_id="in_progress"
@@ -135,9 +149,11 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     alices_omni = next(row["id"] for row in listed.json()["data"] if row.get("builtin"))
     activated = await client.post(f"/v1/omni-agents/{alices_omni}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
+    omnis_chat = _session(db_uri, alices_omni, ALICE)
+    assert LEAD_MESSAGE_TOOL_NAME in await _offered_project_leads(client, omnis_chat)
     failed, sent = await _call(
         client,
-        _session(db_uri, alices_omni, ALICE),
+        omnis_chat,
         LEAD_MESSAGE_TOOL_NAME,
         project_id=board,
         message="Add a ticket to update the changelog.",

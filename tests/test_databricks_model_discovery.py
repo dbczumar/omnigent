@@ -5,7 +5,10 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from omnigent.models.databricks_model_discovery import discover_databricks_claude_catalog
+from omnigent.models.databricks_model_discovery import (
+    DatabricksClaudeCatalog,
+    discover_databricks_claude_catalog,
+)
 
 # One-shot stubs for the two discovery endpoints: ``(status, json_payload)``,
 # with a ``None`` payload meaning "no body" (a bare error response).
@@ -586,3 +589,37 @@ def test_discovery_sends_workspace_selector_only_when_known() -> None:
             "x-databricks-org-id" not in headers and headers.get("authorization") == "Bearer token"
             for headers in headers_seen
         )
+
+
+@pytest.mark.parametrize(
+    ("uc", "gateway", "complete"),
+    [
+        pytest.param(
+            (200, {"model_services": [{"name": "model-services/system.ai.claude-opus-5"}]}),
+            _GATEWAY_EMPTY,
+            True,
+            id="both-answered",
+        ),
+        # The answering listing still drives the launch, but it can't say a model is gone.
+        pytest.param(
+            _UC_DOWN,
+            (200, {"data": [{"id": "databricks-claude-opus-5"}]}),
+            False,
+            id="uc-down",
+        ),
+        pytest.param(
+            (200, {"model_services": [{"name": "model-services/system.ai.claude-opus-5"}]}),
+            (503, None),
+            False,
+            id="gateway-down",
+        ),
+    ],
+)
+def test_a_catalog_from_one_listing_is_marked_incomplete(
+    uc: _Stub, gateway: _Stub, complete: bool
+) -> None:
+    catalog = _discover(uc, gateway)
+
+    assert isinstance(catalog, DatabricksClaudeCatalog)
+    assert catalog.model_ids == ("system.ai.claude-opus-5",)
+    assert catalog.complete is complete

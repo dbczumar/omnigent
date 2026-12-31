@@ -675,6 +675,9 @@ const HOST_TUNNEL_SETTLE_WAITS_MS = [500, 1_500, 3_000] as const;
  */
 const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/events(?:[?#]|$)/;
 
+/** A session create, resent the same way only while each refusal says it wrote nothing. */
+const SESSION_CREATE_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions(?:[?#]|$)/;
+
 /**
  * The `error` object of the server's wrong-replica signal
  * ({@link WRONG_REPLICA_CODE}), or `null` for any other response. Gated on 400
@@ -684,11 +687,13 @@ const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/even
  * @param res The response to inspect.
  * @returns The JSON body's `error` when it carries `code === "wrong_replica"`.
  */
-async function _wrongReplicaError(res: Response): Promise<{ slice_key?: unknown } | null> {
+async function _wrongReplicaError(
+  res: Response,
+): Promise<{ slice_key?: unknown; replay_safe?: unknown } | null> {
   if (res.status !== 400) return null;
   try {
     const body = (await res.clone().json()) as {
-      error?: { code?: string; slice_key?: unknown };
+      error?: { code?: string; slice_key?: unknown; replay_safe?: unknown };
     };
     return body.error?.code === WRONG_REPLICA_CODE ? body.error : null;
   } catch {
@@ -986,12 +991,16 @@ async function fetchWithIdentity(
     hostId: string,
   ): Promise<Response> => {
     const method = (init?.method ?? "GET").toUpperCase();
-    if (method !== "POST" || !SESSION_EVENTS_PATH.test(url)) return refused;
+    if (method !== "POST") return refused;
+    const create = SESSION_CREATE_PATH.test(url);
+    if (!create && !SESSION_EVENTS_PATH.test(url)) return refused;
     if ((await _wrongReplicaResendKey(refused)) !== hostId) return refused;
     let res = refused;
     /* oxlint-disable no-await-in-loop -- each resend waits on the previous refusal */
     for (const waitMs of HOST_TUNNEL_SETTLE_WAITS_MS) {
-      if (!(await _isWrongReplica(res))) return res;
+      const refusal = await _wrongReplicaError(res);
+      if (refusal === null) return res;
+      if (create && refusal.replay_safe !== true) return res;
       // A keyed refusal names no key; one naming another host means the session moved.
       const named = await _wrongReplicaResendKey(res);
       if (named !== null && named !== hostId) return res;
@@ -1221,8 +1230,49 @@ async function fetchWithIdentity(
     // up navigations to a page we're already going to.
     const loginUrl = getCachedServerInfo()?.login_url ?? serverLoginUrl;
     if (loginUrl) redirectToLogin(loginUrl);
+    else checkSignInLost();
   }
   return res;
+}
+
+// With no login page to go to, a page whose sign-in the server has refused would
+// keep every poller and socket asking it, retries included, for as long as the tab
+// stays open. Once /v1/me confirms the refusal, the shell is replaced instead.
+const SIGN_IN_RECHECK_MS = 30_000;
+const signInLostListeners = new Set<() => void>();
+let signInLost = false;
+let signInLostCheck: Promise<void> | null = null;
+let signInCheckedAt = Number.NEGATIVE_INFINITY;
+
+/** Whether the server has refused this page's sign-in, confirmed against `/v1/me`. */
+export function isSignInLost(): boolean {
+  return signInLost;
+}
+
+/**
+ * Call *listener* once the server refuses this page's sign-in.
+ *
+ * @returns A function that removes the listener.
+ */
+export function onSignInLost(listener: () => void): () => void {
+  signInLostListeners.add(listener);
+  return () => signInLostListeners.delete(listener);
+}
+
+// A route may refuse for its own reasons while the sign-in still holds, so a 401
+// asks /v1/me before the page gives up, and at most once per SIGN_IN_RECHECK_MS.
+function checkSignInLost(): void {
+  if (signInLost || signInLostCheck !== null) return;
+  if (Date.now() - signInCheckedAt < SIGN_IN_RECHECK_MS) return;
+  // A gateway 403 may be lifted, and the signed-out page stays until a reload.
+  signInLostCheck = isSignInExpired(undefined, { countGatewayRefusal: false }).then((expired) => {
+    signInLostCheck = null;
+    signInCheckedAt = Date.now();
+    if (!expired || signInLost) return;
+    signInLost = true;
+    identityStatus = { kind: "signedOut" };
+    for (const listener of [...signInLostListeners]) listener();
+  });
 }
 
 // A light authenticated read the SPA already makes at boot. It reaches the same
@@ -1236,7 +1286,10 @@ const SIGN_IN_PROBE_PATH = "/v1/me";
  * so a 200 (such as a maintenance page) reads as not expired. A failed probe also
  * reads as not expired, and the caller keeps retrying.
  */
-export async function isSignInExpired(signal?: AbortSignal): Promise<boolean> {
+export async function isSignInExpired(
+  signal?: AbortSignal,
+  { countGatewayRefusal = true }: { countGatewayRefusal?: boolean } = {},
+): Promise<boolean> {
   try {
     const res = await observeServerResponse(
       () =>
@@ -1247,7 +1300,11 @@ export async function isSignInExpired(signal?: AbortSignal): Promise<boolean> {
         ),
       signal,
     );
-    return res.type === "opaqueredirect" || res.status === 401 || res.status === 403;
+    return (
+      res.type === "opaqueredirect" ||
+      res.status === 401 ||
+      (countGatewayRefusal && res.status === 403)
+    );
   } catch {
     return false;
   }

@@ -79,6 +79,15 @@ ROLE_SESSION_PATH = "/internal/v1/role-sessions"
 DELEGATED_ROLE_SESSION_PATH = ROLE_SESSION_PATH + "/delegated"
 ROLE_DELEGATION_HEADER = "X-Omnigent-Role-Delegation"
 TICKET_WRITE_PATH = "/internal/v1/ticket-writes"
+# Older receivers ignore unknown request fields, so they would drop priority and still
+# report success. A write that sets priority goes to these operations instead, which
+# older receivers answer with an unmarked 404 before writing, so the sender falls back.
+# No proxy may retry ticket writes: a retry that reached an older receiver after the first
+# attempt ran would get that 404, and the fallback would apply the write a second time.
+PRIORITY_CREATE_OPERATION = "create-with-priority"
+PRIORITY_UPDATE_OPERATION = "update-with-priority"
+GUARDED_UPDATE_OPERATION = "update-guarded"
+GUARDED_COMMENT_OPERATION = "comment-guarded"
 TICKET_WRITE_HEADER = "X-Omnigent-Ticket-Write"
 SESSION_PROMPT_ANSWER_PATH = "/internal/v1/session-prompts/answer"
 
@@ -379,6 +388,8 @@ class RoleSessionRequest(BaseModel):
     starter_authority: RoleSessionAuthority | None = None
     #: Set for one ticket's own session, which is labeled with it and not bound as the role's.
     ticket_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    #: The mode of the session that asked for a ticket's work; its worker runs no looser.
+    permission_ceiling: str | None = Field(default=None, max_length=64)
 
 
 class RoleSessionReply(BaseModel):
@@ -427,21 +438,24 @@ class TicketCreateRequest(TicketWriteRequest):
     title: str
     description: str = ""
     stage_id: str | None = None
+    priority: int = Field(default=0, ge=0, le=4)
     labels: list[dict[str, JsonValue]] = Field(default_factory=list)
     related_ids: list[str] = Field(default_factory=list)
     source_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
     follow_up_for: Literal["source_owner", "caller"] | None = None
     external_ref: str | None = None
-    priority: str | None = None
+    parent_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
 
 
 class TicketUpdateRequest(TicketWriteRequest):
     """Edit a ticket; null related_ids keeps links, while an empty list clears them."""
 
+    expected_last_position: int | None = Field(default=None, strict=True, ge=0, le=2**31 - 1)
     ticket_id: str
     title: str | None = None
     description: str | None = None
     stage_id: str | None = None
+    priority: int | None = Field(default=None, ge=0, le=4)
     add_labels: list[dict[str, JsonValue]] = Field(default_factory=list)
     remove_labels: list[str] = Field(default_factory=list)
     related_ids: list[str] | None = None
@@ -450,12 +464,12 @@ class TicketUpdateRequest(TicketWriteRequest):
     audience: str | None = None
     final: bool = False
     outputs: list[dict[str, JsonValue]] = Field(default_factory=list)
-    priority: str | None = None
 
 
 class TicketCommentRequest(TicketWriteRequest):
     """Post a comment and its reported outputs."""
 
+    expected_last_position: int | None = Field(default=None, strict=True, ge=0, le=2**31 - 1)
     ticket_id: str
     text: str
     audience: str | None = None
@@ -471,6 +485,7 @@ class TicketIntakeRequest(TicketWriteRequest):
     title: str
     description: str = ""
     priority: str | None = None
+    kind: Literal["review"] | None = None
 
 
 class TicketReceipt(BaseModel):
@@ -484,7 +499,7 @@ class TicketReceipt(BaseModel):
     stage_id: str
     labels: list[dict[str, JsonValue]]
     last_position: int
-    priority: str = "none"
+    priority: int = Field(default=0, ge=0, le=4)
 
 
 class TicketAskReceipt(BaseModel):
@@ -565,7 +580,12 @@ class TicketWriteError(BaseModel):
 
 
 class TicketWrites(Protocol):
-    """Dispatch each write once; unknown outcomes permit no retry or local fallback."""
+    """Dispatch each write once; unknown outcomes permit no retry or local fallback.
+
+    A writer may set ``supports_expected_last_position = True`` only if guarded
+    updates and comments enforce the position atomically, including across any
+    transport or wrapped writer. Absence of this capability means unsupported.
+    """
 
     async def create(self, request: TicketCreateRequest) -> TicketReceipt | TicketWriteError: ...
 

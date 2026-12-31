@@ -1353,6 +1353,8 @@ async def _drive_keeps_offline_host_selected(
             )
             await expect(stale_row).to_have_attribute("aria-disabled", "true")
             # Keyboard activation must also keep the menu open.
+            # A mouse left over a disabled host row would take focus back to the menu.
+            await page.mouse.move(0, 0)
             more = page.get_by_role("menuitem", name="Show more (2 remaining)")
             await more.focus()
             await more.press("Enter")
@@ -1499,7 +1501,10 @@ async def _drive_preserves_unavailable_remembered_host(base_url: str, session_id
                 await page.get_by_test_id("new-chat-button").click()
             await (await landing_hosts.value).finished()
             chip = page.get_by_test_id("new-chat-landing-host-chip")
-            await expect(chip).to_have_attribute("aria-label", "Host: No host selected")
+            # An empty slot also shows "Choose host", which leads the accessible name.
+            await expect(chip).to_have_attribute(
+                "aria-label", "Choose host. Host: No host selected"
+            )
 
             # A later host refresh reports the continuously preferred VM again.
             # The empty slot lets that saved choice heal automatically.

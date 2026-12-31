@@ -174,7 +174,12 @@ def _interrupted(conv: Conversation) -> bool:
         status == "failed"
         and error is not None
         and error.get("code")
-        in {"runner_disconnected", "runner_failed_to_start", RUNNER_PROCESS_CRASH}
+        in {
+            "runner_disconnected",
+            "server_restarted",
+            "runner_failed_to_start",
+            RUNNER_PROCESS_CRASH,
+        }
     )
 
 

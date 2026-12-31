@@ -54,6 +54,7 @@ import {
   ticketReferenceFromHref,
 } from "@/lib/factoryTicketReferences";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import { useDisplayedTranscriptId } from "@/components/chat/displayedTranscript";
 import { ZoomableImage } from "@/components/ImageLightbox";
 import { COMMAND_TOKEN_CLASS } from "@/components/composer/commandToken";
 import { VideoPlayer, type VideoPlayerProps } from "@/components/VideoPlayer";
@@ -61,6 +62,7 @@ import { isRemoteVideoUrl, isVideoFile } from "@/lib/video";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { withBasePath } from "@/lib/basePath";
 import {
+  projectFileContentIds,
   projectFileLinkWithoutSliceKey,
   projectViewerLinkWithoutSliceKey,
   withProjectSliceKey,
@@ -113,7 +115,11 @@ import {
   sessionGithubHosts,
   sessionPullRequestTarget,
 } from "@/lib/pullRequestReferences/reference";
-import { type CodeHostPullRequest, parseCodeHostPullRequestUrl } from "@/lib/codeHosts";
+import {
+  type CodeHostPullRequest,
+  parseCodeHostPullRequestUrl,
+  pullRequestLinkParts,
+} from "@/lib/codeHosts";
 import { isTempConvId } from "@/lib/tempConversationId";
 import { usePullRequestsV2 } from "@/lib/workspaceSurfaces";
 import { useChatPullRequestLinkBehavior } from "@/shell/pullRequestLinks/chatPullRequestLinkBehavior";
@@ -134,6 +140,7 @@ import {
 } from "@/shell/fileCommands/FilePathContextMenu";
 import { isOutputFilePath } from "@/shell/fileCommands/outputFilePath";
 import { usePullRequestMetadataSession } from "@/lib/pullRequestMetadata/react";
+import { ProjectFileLink } from "@/components/blocks/ProjectFileLink";
 
 // Streamdown hands each component override the source hast node alongside the
 // element's own props. Overrides here spread their props onto a DOM element, so
@@ -299,7 +306,7 @@ function useWorkspaceFileOpener(text: string, explicitLink = false): WorkspaceFi
  * independent of whether `MessageResponse` re-renders its parent.
  */
 // Inline code that is a link's text leaves the right-click to the link's own menu.
-const InsideMarkdownLinkContext = createContext(false);
+export const InsideMarkdownLinkContext = createContext(false);
 
 function WorkspacePathInlineCode({
   children: codeChildren,
@@ -371,9 +378,12 @@ function WorkspacePathInlineCode({
 // slot replaces its link component wholesale, so both must be reproduced here:
 // index.css keys the pointer cursor and the table-cell `overflow-wrap` rule
 // (which stops a link-only table column collapsing to ~2ch) on the attribute.
-const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
+export const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
 /** What Streamdown marks its links with, which the chat's link styles select. */
 const STREAMDOWN_LINK_DATA = { "data-streamdown": "link" };
+
+/** The shape of the ids a project file's panel tab is built from. */
+const PANEL_PROJECT_FILE_ID = /^[0-9a-f]{32}$/;
 
 function githubPullRequest(href: string | undefined): string | null {
   if (!href) return null;
@@ -559,11 +569,47 @@ export function WorkspaceFileLink({
   } = useWorkspaceFileOpener(path, true);
   // Scopes the desktop in-app browser route to this conversation's view.
   const conversationId = useFileViewerConversationId();
+  // A transcript can show its conversation before the viewer names it, so its links pin there.
+  const displayedTranscriptId = useDisplayedTranscriptId();
+  const pinConversationId =
+    displayedTranscriptId === undefined ? conversationId : (displayedTranscriptId ?? undefined);
   const rebasePath = useRebasePath();
   const inRouter = useInRouterContext();
   const { root, home } = useChatLinkWorkspacePaths();
 
   if (!path) {
+    // A project file's content link opens in the workspace panel, as its file card does. Only
+    // 32-hex ids reach the panel, the shape its tab token is built from.
+    const projectFile = target ? projectFileContentIds(target) : null;
+    if (
+      projectFile &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.projectId) &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.fileId) &&
+      !props.download
+    ) {
+      const projectDestination = withBasePath(projectHref ?? target ?? "");
+      return (
+        <ChatLinkPin href={projectDestination} conversationId={conversationId} label={children}>
+          <ProjectFileLink
+            projectId={projectFile.projectId}
+            fileId={projectFile.fileId}
+            anchor={{
+              ...props,
+              ...STREAMDOWN_LINK_DATA,
+              href: projectDestination,
+              className: cn(STREAMDOWN_LINK_CLASS, className),
+              title,
+              children,
+            }}
+            onOtherClick={
+              props.target === "_blank"
+                ? (event) => followLinkWithPopupFallback(event, projectDestination, conversationId)
+                : undefined
+            }
+          />
+        </ChatLinkPin>
+      );
+    }
     const pullRequestRef = parsePullRequestRefHref(href);
     if (pullRequestRef) {
       return (
@@ -597,7 +643,7 @@ export function WorkspaceFileLink({
         : null;
     if (spacePath) {
       return (
-        <ChatLinkPin href={rebased} conversationId={conversationId} label={children}>
+        <ChatLinkPin href={rebased} conversationId={pinConversationId} label={children}>
           <ServerSpaceLink
             href={rebased}
             path={spacePath}
@@ -648,7 +694,7 @@ export function WorkspaceFileLink({
     );
     if (!video) {
       return (
-        <ChatLinkPin href={rebased} conversationId={conversationId} label={children}>
+        <ChatLinkPin href={rebased} conversationId={pinConversationId} label={children}>
           <WithChatPullRequestMenu
             href={rebased}
             reference={
@@ -673,7 +719,7 @@ export function WorkspaceFileLink({
     }
     return (
       <>
-        <ChatLinkPin href={rebased} conversationId={conversationId} label={children}>
+        <ChatLinkPin href={rebased} conversationId={pinConversationId} label={children}>
           {link}
         </ChatLinkPin>
         <MessageVideo
@@ -882,7 +928,12 @@ interface ChatPullRequestReferenceLook {
  * plain click opens the PR where the user chose; a side chat's links act for the side chat's own
  * session, which reaches the sidebar on screen through the opener its menu registers.
  */
-function WithChatPullRequestMenu({
+function WithChatPullRequestMenu(props: React.ComponentProps<typeof ChatPullRequestMenu>) {
+  if (!props.resolved && (!props.href || !pullRequestLinkParts(props.href))) return props.children;
+  return <ChatPullRequestMenu {...props} />;
+}
+
+function ChatPullRequestMenu({
   href,
   resolved = null,
   reference,
@@ -1281,6 +1332,46 @@ function LeadingCommandToken({ children }: WithHastNode<React.ComponentPropsWith
 
 const LEADING_COMMAND_COMPONENTS = { ...FILE_PATH_AWARE_COMPONENTS, kbd: LeadingCommandToken };
 
+/**
+ * Stands in for a block element in the inline mode. The trailing space keeps the
+ * next block's text from running into this one on the same line.
+ */
+function InlineFlowBlock({ children }: WithHastNode<React.ComponentPropsWithoutRef<"span">>) {
+  return <span>{children} </span>;
+}
+
+/** An image in the inline mode is its alt text, so it can't grow the line. */
+function InlineFlowImage({ alt }: WithHastNode<React.ComponentPropsWithoutRef<"img">>) {
+  return alt ? <span>{alt} </span> : null;
+}
+
+function InlineFlowNothing() {
+  return null;
+}
+
+const INLINE_FLOW_COMPONENTS = {
+  ...FILE_PATH_AWARE_COMPONENTS,
+  img: InlineFlowImage,
+  hr: InlineFlowNothing,
+  table: InlineFlowBlock,
+  thead: InlineFlowBlock,
+  tbody: InlineFlowBlock,
+  tr: InlineFlowBlock,
+  th: InlineFlowBlock,
+  td: InlineFlowBlock,
+  p: InlineFlowBlock,
+  ul: InlineFlowBlock,
+  ol: InlineFlowBlock,
+  li: InlineFlowBlock,
+  blockquote: InlineFlowBlock,
+  h1: InlineFlowBlock,
+  h2: InlineFlowBlock,
+  h3: InlineFlowBlock,
+  h4: InlineFlowBlock,
+  h5: InlineFlowBlock,
+  h6: InlineFlowBlock,
+};
+
 // How often the live (growing) assistant bubble re-parses its markdown. The
 // store pump commits a new, longer text up to once per animation frame (~60/s);
 // without this the whole accumulated message is re-parsed on every commit. ~10/s
@@ -1334,16 +1425,26 @@ function longestUnbrokenRun(text: string): number {
  * Whether `text` should bypass the markdown pipeline because rendering it
  * there would risk locking the tab. See the constants above for the why.
  * `text` must be exactly what the renderer gets, math delimiters already
- * normalized to `$$`.
+ * normalized to `$$`. `maxLength` replaces the total-size bound for callers
+ * that limit document size themselves.
  */
-export function isPathologicalText(text: string): boolean {
-  if (text.length > MAX_MARKDOWN_TEXT_LENGTH) return true;
+export function isPathologicalText(
+  text: string,
+  {
+    allowLongTokens = false,
+    maxLength = MAX_MARKDOWN_TEXT_LENGTH,
+  }: { allowLongTokens?: boolean; maxLength?: number } = {},
+): boolean {
+  if (text.length > maxLength) return true;
   if (longestUnbrokenRun(text) <= MAX_UNBROKEN_TOKEN_LENGTH) return false;
+  if (text.length > MAX_MARKDOWN_TEXT_LENGTH) return true;
   // Math lays out its whole source unbroken, link syntax included.
   if (text.includes("$$")) return true;
   // Reject known parser-amplification shapes before parsing.
   if ((text.match(/\]\(<?https?:\/\//gi)?.length ?? 0) > MAX_PARSED_LINK_TAILS) return true;
   if ((text.match(/[[\]*_`~<|]/g)?.length ?? 0) > MAX_PARSED_DELIMITERS) return true;
+  // Project previews wrap long tokens, but still need the parser guards above.
+  if (allowLongTokens) return false;
   // Only parse when cutting every `](http…` tail, link or not, could bring the runs under the limit.
   const linkTailsCut = text.replace(/\]\(<?https?:\/\/\S*/gi, "");
   if (longestUnbrokenRun(linkTailsCut) > MAX_UNBROKEN_TOKEN_LENGTH) return true;
@@ -1610,6 +1711,18 @@ function remarkLeadingCommand(token: string) {
   };
 }
 
+/** Fenced code becomes inline code, so the inline mode keeps its text on one line. */
+function remarkFencedCodeAsInline() {
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "code") {
+      node.type = "inlineCode";
+      node.value = (node.value ?? "").replace(/\s*\n\s*/g, " ").trim();
+    }
+    node.children?.forEach(visit);
+  };
+  return visit;
+}
+
 /** Turns raw HTML nodes into text nodes holding the same source. */
 function remarkHtmlAsText() {
   const visit = (node: MarkdownNode) => {
@@ -1642,28 +1755,40 @@ function remarkHtmlAsText() {
  *
  * `leadingCommand` tints that token where it opens the text, without changing
  * how the rest parses. Only for text whose raw HTML renders as text.
+ *
+ * `inline` flattens blocks (paragraphs, lists, headings, quotes, fenced code) into
+ * one run of inline text, for a single-line preview of a Markdown source.
+ *
+ * `maxMarkdownLength` lets a document viewer that caps file size itself render
+ * longer text as Markdown; chat keeps the default bound.
  */
 export function FilePathAwareMessageResponse({
   children,
   breaks = false,
   literalHtml = false,
+  inline = false,
+  allowLongTokens = false,
   leadingCommand,
   isStreaming = false,
   linkPullRequestRefs = false,
   linkFactoryTicketRefs = false,
   personMentions = NO_PERSON_MENTIONS,
   roleMentions = NO_ROLE_MENTIONS,
+  maxMarkdownLength,
   components: componentOverrides,
   rehypePluginsAfterSanitizing,
   ...props
 }: React.ComponentProps<typeof MessageResponse> & {
   breaks?: boolean;
   literalHtml?: boolean;
+  allowLongTokens?: boolean;
   linkPullRequestRefs?: boolean | PullRequestRefOptions;
   linkFactoryTicketRefs?: boolean;
   personMentions?: readonly PersonMentionForm[];
   roleMentions?: readonly RoleMentionForm[];
   leadingCommand?: string;
+  inline?: boolean;
+  maxMarkdownLength?: number;
 }) {
   const outputPathMenu = useOutputFilePathMenu();
   const ticketScope = useFactoryTicketLinks();
@@ -1673,10 +1798,13 @@ export function FilePathAwareMessageResponse({
     [roleMentions, personMentions],
   );
   const components = useMemo(() => {
-    const defaults =
-      leadingCommand === undefined ? FILE_PATH_AWARE_COMPONENTS : LEADING_COMMAND_COMPONENTS;
+    const defaults = inline
+      ? INLINE_FLOW_COMPONENTS
+      : leadingCommand === undefined
+        ? FILE_PATH_AWARE_COMPONENTS
+        : LEADING_COMMAND_COMPONENTS;
     return componentOverrides ? { ...defaults, ...componentOverrides } : defaults;
-  }, [leadingCommand, componentOverrides]);
+  }, [inline, leadingCommand, componentOverrides]);
   const [videoRow, setVideoRow] = useState<HTMLElement | null>(null);
   const personMentionMarker = useMemo(() => `${PERSON_MENTION_TITLE_PREFIX}${randomUUID()}:`, []);
   const inlineCodeUrlMarker = useMemo(() => `${INLINE_CODE_URL_TITLE_PREFIX}${randomUUID()}`, []);
@@ -1716,6 +1844,7 @@ export function FilePathAwareMessageResponse({
         : []),
       ...(ticketProjectId ? [remarkFactoryTicketReferences] : []),
       ...(literalHtml ? [remarkHtmlAsText] : []),
+      ...(inline ? [remarkFencedCodeAsInline] : []),
       ...(leadingCommand !== undefined
         ? [[remarkLeadingCommand, leadingCommand] as [typeof remarkLeadingCommand, string]]
         : []),
@@ -1724,6 +1853,7 @@ export function FilePathAwareMessageResponse({
     [
       breaks,
       literalHtml,
+      inline,
       linkPullRequestRefs,
       ticketProjectId,
       mentionForms,
@@ -1770,8 +1900,10 @@ export function FilePathAwareMessageResponse({
   // It checks the throttled text, the exact string the renderer gets, so its
   // parse runs at most once per throttle window.
   const pathological = useMemo(
-    () => isString && isPathologicalText(throttledText),
-    [isString, throttledText],
+    () =>
+      isString &&
+      isPathologicalText(throttledText, { allowLongTokens, maxLength: maxMarkdownLength }),
+    [isString, throttledText, allowLongTokens, maxMarkdownLength],
   );
   if (pathological) {
     return <PlainTextFallback text={children as string} className={props.className} />;
@@ -1821,17 +1953,21 @@ export function ProseMarkdown({
   className,
   components,
   allowWorkspaceImages,
+  allowLongTokens,
   personMentions,
   roleMentions,
   linkPullRequestRefs,
+  maxMarkdownLength,
 }: {
   children: string;
   className?: string;
   components?: React.ComponentProps<typeof MessageResponse>["components"];
   allowWorkspaceImages?: boolean;
+  allowLongTokens?: boolean;
   personMentions?: readonly PersonMentionForm[];
   roleMentions?: readonly RoleMentionForm[];
   linkPullRequestRefs?: boolean | PullRequestRefOptions;
+  maxMarkdownLength?: number;
 }) {
   return (
     <FilePathAwareMessageResponse
@@ -1840,9 +1976,11 @@ export function ProseMarkdown({
       literalHtml
       components={components}
       allowWorkspaceImages={allowWorkspaceImages}
+      allowLongTokens={allowLongTokens}
       personMentions={personMentions}
       roleMentions={roleMentions}
       linkPullRequestRefs={linkPullRequestRefs}
+      maxMarkdownLength={maxMarkdownLength}
       className={cn(PROSE_MARKDOWN_CLASS, className)}
     >
       {children}

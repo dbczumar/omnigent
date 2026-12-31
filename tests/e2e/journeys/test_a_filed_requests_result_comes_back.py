@@ -1,0 +1,115 @@
+"""A request filed on a specialist's board brings its result back to the task, unasked.
+
+The agent's task needs a specialist's answer, so the agent files a request on that
+specialist's board. Once the specialist finishes the request, the requesting task gets a
+comment with the specialist's result, without the person or the agent asking for it.
+
+It runs the real server, host and Claude Code on a real model, and asserts the comment
+the app posts on the requesting task, never the model's wording.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from tests.e2e.journeys.conftest import OWNER
+from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, pin_app_model
+
+_SPECIALIST = "Startup Timing Specialist"
+#: A word the specialist puts in every result, so its result is found in the report.
+_MARK = "MARIGOLD"
+_POLL_S = 10.0
+#: The report is posted as the specialist's ticket finishes.
+_REPORT_S = 300.0
+_REPORT_SHAPE = "finished the request filed for this task"
+
+
+def _specialist(agent: AgentStack) -> dict[str, Any]:
+    client = agent.client(OWNER)
+    created = client.post(
+        "/v1/omni-agents",
+        json={
+            "name": _SPECIALIST,
+            "instructions": (
+                "You answer questions about why a program starts slowly. Answer from what "
+                "you're told; don't measure anything. End every result with the word "
+                f"{_MARK}."
+            ),
+        },
+    )
+    assert created.status_code == 200, created.text
+    activated = client.post(f"/v1/omni-agents/{created.json()['id']}/activate")
+    assert activated.status_code == 200, activated.text
+    pin_app_model(client, str(created.json()["id"]), agent.gateway)
+    return dict(created.json())
+
+
+def _listed(agent: AgentStack, path: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    after: str | None = None
+    while True:
+        response = agent.client(OWNER).get(path, params={"after": after} if after else {})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        rows.extend(body.get("data", []))
+        after = body.get("next_cursor")
+        if not after:
+            return rows
+
+
+def _wait(agent: AgentStack, check: Any, timeout: float, what: str) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if found := check():
+            return found
+        time.sleep(_POLL_S)
+    raise AssertionError(f"{what}\n{agent.stack.log_tail()}")
+
+
+def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
+    agent: AgentStack,
+) -> None:
+    specialist = _specialist(agent)
+    board = str(specialist["project_id"])
+    task = agent.file_task(
+        OWNER,
+        "Find out why the export tool starts slowly",
+        f"File a request on {_SPECIALIST}'s board (a ticket on its board, not a hand-off "
+        "to its chat) asking why a tool that reads a 2 GB folder at startup takes 10 s to "
+        "start. Then wait for its answer and finish this task with it.",
+    )
+
+    filed = _wait(
+        agent,
+        lambda: _listed(agent, f"/v1/projects/{board}/tickets"),
+        TASK_TIMEOUT_S,
+        "no request was filed on the specialist's board",
+    )
+    # The request itself, the oldest ticket: the specialist may file its own after it.
+    for ticket in filed[-1:]:
+        _wait(
+            agent,
+            lambda ticket=ticket: (
+                agent.client(OWNER)
+                .get(f"/v1/projects/{board}/tickets/{ticket['id']}")
+                .json()
+                .get("completed_at")
+            ),
+            TASK_TIMEOUT_S,
+            f"the specialist never finished {ticket['id']}",
+        )
+
+    reports = _wait(
+        agent,
+        lambda: [
+            comment
+            for comment in agent.comments(OWNER, task)
+            if _REPORT_SHAPE in str(comment.get("text"))
+        ],
+        _REPORT_S,
+        f"no report reached the requesting task\n{agent.task_text(OWNER, task)}",
+    )
+    assert len(reports) == 1, reports
+    assert _SPECIALIST in str(reports[0]["text"]), reports[0]
+    assert _MARK in str(reports[0]["text"]), reports[0]

@@ -37,11 +37,13 @@ import { useRunnerHealthRegistration } from "@/hooks/RunnerHealthProvider";
 import { useRecentWorkspaces } from "@/hooks/useRecentWorkspaces";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { sandboxOptionLabel, sandboxProviderOptions } from "@/lib/capabilities";
+import { getOmnigentConnectHostCommand } from "@/lib/host";
 import { sandboxHostChoice, sandboxHostChoiceProvider } from "@/lib/hostPreferences";
 import { managedSandboxHostId } from "@/lib/managedSandboxHost";
 import { isLegacyAttachRefusal, LEGACY_ATTACH_MESSAGE } from "@/lib/sandboxAttach";
 import { composeSandboxWorkspace, sandboxRepoProblem } from "@/lib/sandboxRepositories";
 import { getSessionSlim, launchManagedHost, launchRunner, updateSession } from "@/lib/sessionsApi";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import { captureLaunchStatus, useChatStore } from "@/store/chatStore";
 
 /**
@@ -134,7 +136,7 @@ export function ResumeWithDirectoryDialog({
   const defaultHostId = useMemo(() => {
     if (hasSource) return sourceHostOnline ? sourceHostId : null;
     const preferred = onlineHosts.find((h) => h.host_id === prefill?.hostId);
-    return (preferred ?? onlineHosts[0])?.host_id ?? null;
+    return (preferred ?? defaultOnlineHost(onlineHosts))?.host_id ?? null;
   }, [hasSource, sourceHostOnline, sourceHostId, onlineHosts, prefill?.hostId]);
 
   const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
@@ -446,10 +448,11 @@ export function ResumeWithDirectoryDialog({
                 wrapper,
                 harness,
                 // The source's host is offline here. With a host binding the
-                // owner re-registers the host (`omnigent host`); without one
-                // the runner is relaunched directly via the wrapper's resume
-                // form.
+                // owner re-registers the host (`omnigent host`, or the
+                // configured connect command); without one the runner is
+                // relaunched directly via the wrapper's resume form.
                 state: sourceHostId ? "host_offline" : "local_stranded",
+                connectHostCommand: getOmnigentConnectHostCommand(),
               })}
               testIdPrefix="resume-dir"
             />

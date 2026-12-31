@@ -29,6 +29,7 @@ import {
 import type { LanePage } from "./FactoryTicketBoard";
 import { Link, useSearchParams } from "@/lib/routing";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
+import { useAppName } from "@/lib/branding";
 import { relativeTime } from "@/lib/relativeTime";
 import { nearestScrollParent, scrollToCenterWithin } from "@/lib/scrollParent";
 import { FactoryAvatar } from "./FactoryAvatar";
@@ -49,6 +50,7 @@ import {
   groupTicketEvents,
   isAgentNote,
   isTaskProgressPost,
+  isWatchBookkeeping,
   labelsBeforeChanges,
   namedChildTicket,
   ticketEventFoldKeys,
@@ -114,16 +116,17 @@ function useEntryActor(
   viewerId: string | null,
 ): { name: string; avatar: ReactNode; title?: string } {
   const agent = useContext(ActivityAgentActorContext);
+  const appName = useAppName();
   const role = event.session_id && !agent ? roles.get(event.session_id) : undefined;
   const harness = useCachedFactoryHarness(
     !event.system && !agent && !role ? event.session_id : null,
   );
   if (event.system) {
-    // A move the board made itself, such as a task closing when its milestones finish.
+    // A move the board made itself, such as a task closing when its sub-tasks finish.
     const moved =
       event.kind === "updated" &&
       typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";
-    return { name: moved ? "Automatically" : "System", avatar: neutralAvatar };
+    return { name: moved ? "Automatically" : appName, avatar: neutralAvatar };
   }
   if (event.session_id) {
     if (agent) return { name: agent.name, title: agent.name, avatar: agent.avatar };
@@ -157,6 +160,7 @@ function useEntryActor(
 export function FactoryTicketActivity({
   projectId,
   ticketId,
+  openedAt,
   lastPosition,
   firstUnreadPosition,
   viewerId = null,
@@ -165,6 +169,7 @@ export function FactoryTicketActivity({
 }: {
   projectId: string;
   ticketId: string;
+  openedAt?: number;
   lastPosition?: number;
   firstUnreadPosition: number | null;
   viewerId?: string | null;
@@ -175,7 +180,7 @@ export function FactoryTicketActivity({
 }) {
   const [search] = useSearchParams();
   const target = parseEventPosition(search.get("event"));
-  const query = useFactoryTicketActivity(projectId, ticketId, target, lastPosition);
+  const query = useFactoryTicketActivity(projectId, ticketId, target, lastPosition, openedAt);
   const linkedPullRequests = useLoadedTicketPullRequests(projectId, ticketId);
   const identities = useFactoryIdentities(projectId);
   const boardAgent = useContext(ActivityAgentActorContext);
@@ -196,8 +201,9 @@ export function FactoryTicketActivity({
     const at = new Map<number, number>();
     const progressPosts: number[] = [];
     for (const entry of entries) {
-      // A task's progress already shows as its latest update and its sub-task count.
-      if (isTaskProgressPost(entry)) {
+      // A task's progress already shows as its latest update and its sub-task count, and the
+      // board's own bookkeeping isn't news to the person reading an agent's task.
+      if (isTaskProgressPost(entry) || (boardAgent && isWatchBookkeeping(entry))) {
         folded.add(entry.id);
         progressPosts.push(entry.position);
       }
@@ -213,7 +219,7 @@ export function FactoryTicketActivity({
       if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
     }
     return [shown, at] as const;
-  }, [entries, askFor]);
+  }, [entries, askFor, boardAgent]);
   // A link or the unread boundary at a folded entry lands on the entry that shows it.
   const shownTarget = target === null ? null : (commentAt.get(target) ?? target);
   const shownUnread =
@@ -631,7 +637,7 @@ function ActivityEntry({
     <li
       data-testid="factory-ticket-event"
       data-ticket-event-position={event.position}
-      className="relative flex scroll-mt-4 items-start gap-3 rounded-md aria-[current=true]:bg-brand-accent/[0.08] aria-[current=true]:ring-1 aria-[current=true]:ring-brand-accent/40"
+      className="relative flex scroll-mt-4 items-start gap-3 rounded-md aria-[current=true]:-mx-2 aria-[current=true]:-my-1.5 aria-[current=true]:bg-brand-accent/[0.08] aria-[current=true]:px-2 aria-[current=true]:py-1.5 aria-[current=true]:ring-1 aria-[current=true]:ring-brand-accent/40"
       aria-current={current ? "true" : undefined}
     >
       <span className="relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full bg-background [&>[data-slot=avatar]]:size-6">

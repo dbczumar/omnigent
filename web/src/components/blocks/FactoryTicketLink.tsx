@@ -22,10 +22,12 @@ import {
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { Link, useLocation, useNavigate } from "@/lib/routing";
 import { ApiError } from "@/lib/sessionsApi";
+import { cn } from "@/lib/utils";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail, type FocusedTaskRef } from "@/store/taskFocus";
 import { ticketAssignee } from "@/projectHome/factoryTicketLabels";
 import { readFactorySettings, useFactoryFeature } from "@/projectHome/useFactoryProject";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const SUMMARY_QUERY_OPTIONS = {
@@ -129,11 +131,15 @@ async function loadSummary(
   }
 }
 
-/** A task in an Omni Agent's chat, opened the way its Tasks panel opens one. */
-async function openAgentChatTask(
+/**
+ * A task in an Omni Agent's chat, opened the way its Tasks panel opens one: in the viewer's
+ * chat about it, or beside this chat when they can't chat about it.
+ */
+export async function openAgentChatTask(
   conversationId: string,
   projectId: string,
   ticketId: string,
+  navigate: (to: string) => void,
   number?: number | null,
 ): Promise<void> {
   const ticket = await getTicket(projectId, ticketId);
@@ -143,9 +149,13 @@ async function openAgentChatTask(
     number: number ?? ticket.number ?? null,
     title: ticket.title,
   };
-  openTask(conversationId, task);
-  showTaskDetail(conversationId);
-  openTasksTab(conversationId);
+  try {
+    await openAgentTask({ id: projectId }, task, navigate, conversationId);
+  } catch {
+    openTask(conversationId, task);
+    showTaskDetail(conversationId);
+    openTasksTab(conversationId);
+  }
 }
 
 /**
@@ -157,20 +167,23 @@ export function AgentTaskLink({
   projectId,
   ticket,
   children,
+  className,
 }: {
   conversationId: string;
   projectId: string;
   ticket: { reference: string } | { ticketId: string };
   children: ReactNode;
+  className?: string;
 }) {
+  const navigate = useNavigate();
   const open = async () => {
     try {
       if ("ticketId" in ticket) {
-        await openAgentChatTask(conversationId, projectId, ticket.ticketId);
+        await openAgentChatTask(conversationId, projectId, ticket.ticketId, navigate);
         return;
       }
       const found = await getTicketByNumber(projectId, ticket.reference);
-      await openAgentChatTask(conversationId, projectId, found.id, found.number);
+      await openAgentChatTask(conversationId, projectId, found.id, navigate, found.number);
     } catch {
       // Not readable by this person: the chat stays as it was.
     }
@@ -178,7 +191,10 @@ export function AgentTaskLink({
   return (
     <button
       type="button"
-      className="font-medium underline decoration-border underline-offset-2 hover:decoration-foreground"
+      className={cn(
+        "font-medium underline decoration-border underline-offset-2 hover:decoration-foreground",
+        className,
+      )}
       onClick={() => void open()}
     >
       {children}

@@ -6,7 +6,10 @@ this server hasn't flushed yet:
 
 - **Near the limit (80%)**, the agent's board gets one "waiting on you" task for its
   owner and Managers: raise the limit, or let new work wait until next month. There is
-  one per month and limit, and it closes once it's answered or the limit changes.
+  one per month and limit, and it closes once it's answered or the limit changes. Once
+  spend reaches the limit it says so, and raising the limit is its only answer. It's
+  a system item: no session is woken by it, and a person's answer to it doesn't wake the
+  coordinator either; the budget watch closes it.
 - **At the limit**, the agent's own team (its role sessions and the helpers they start)
   stops taking work:
 
@@ -15,15 +18,18 @@ this server hasn't flushed yet:
     new tickets and workers aren't handed comments (:class:`BudgetGatedDelivery`);
   - a team session that ends a turn is stopped (:class:`BudgetWatch`), so running work
     finishes its current turn and then waits;
-  - the agent's open tasks show "Paused · budget" (:func:`paused_reason`).
+  - the agent's open tasks say they're paused in their hover (:func:`paused_reason`).
+  - a task its chat hands to another agent isn't sent to that agent, whose work would
+    spend past this limit; it's sent when budget frees up.
 
   A person's chat with the agent (its front lead) isn't part of the team and keeps
   answering. Urgent work pauses like any other.
 - **When budget frees up** (a raised or removed limit, or a new month), paused work
   resumes in :func:`resume_order`: by priority, then earliest target date, then oldest,
   taking turns between requesters at each priority. Each ticket's worker is brought
-  back and told to carry on, and the coordinator is told the order. Resuming is
-  idempotent: every message has a stable id for the month and limit.
+  back and told to carry on. Only tickets with no worker to bring back are put to the
+  coordinator, in one short turn to triage them. Resuming is idempotent: every message
+  has a stable id for the month and limit.
 
 Nothing new is stored: whether an agent is paused is read from its spend and limit.
 Spend is approximate, as Factory's is, so an agent can go a little past its limit
@@ -41,7 +47,6 @@ import hashlib
 import logging
 import threading
 import time
-import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -53,7 +58,10 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.omni_agents import agent_block
+from omnigent.factory.stall import held_for_go
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
+from omnigent.omni_agents import agent_block, agent_name
+from omnigent.omni_agents.hand_offs import hand_off_held
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -69,8 +77,6 @@ _logger = logging.getLogger(__name__)
 
 #: The label on the "near the limit" task, valued ``YYYY-MM:<limit micros>``.
 BUDGET_LABEL = "omni-budget"
-#: Who the budget's own ticket writes are by: the agent's system, not a person.
-BUDGET_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:budget").hex
 #: How much of the limit has to be spent for the heads-up, in percent.
 NEAR_LIMIT_PERCENT = 80
 #: What a paused task's row says it waits on.
@@ -303,34 +309,50 @@ def _done_stage(project: Project) -> str | None:
     )
 
 
-_NEAR_TITLE = "This agent is near its monthly spend limit"
+def _named(project: Project) -> str:
+    # The ask also shows in the creator's panel, where "This agent" reads as the creator.
+    return agent_name(project.name, project.config)
 
 
-def _title(budget: Budget) -> str:
+_NEAR_TITLE_SUFFIX = " is near its monthly spend limit"
+
+
+def _near_title(project: Project) -> str:
+    return _named(project) + _NEAR_TITLE_SUFFIX
+
+
+#: The "near" title items filed before titles named the agent.
+_UNNAMED_NEAR_TITLE = "This agent" + _NEAR_TITLE_SUFFIX
+
+
+def _title(project: Project, budget: Budget) -> str:
     if budget.at_limit:
-        return "This agent has reached its monthly spend limit"
-    return _NEAR_TITLE
+        return f"{_named(project)} has reached its monthly spend limit"
+    return _near_title(project)
 
 
-def _question(budget: Budget) -> str:
+def _options(budget: Budget) -> list[str]:
+    # At the limit new work already waits, so waiting is no longer a choice to offer.
+    return [RAISE_OPTION] if budget.at_limit else [RAISE_OPTION, WAIT_OPTION]
+
+
+def _question(project: Project, budget: Budget) -> str:
     # Everyone the board is shared with reads its tickets, and spend is only for the owner
     # and Managers, so the amounts stay on the Settings page.
     assert budget.limit_micros is not None
     if budget.at_limit:
         return (
-            "This agent has reached its monthly spend limit, so its new work is paused. "
-            "Raise the limit, or let new work wait until next month?"
+            f"{_named(project)} has reached its monthly spend limit, so its new work is "
+            "paused until next month. Raise the limit to resume it?"
         )
     return (
-        "This agent is near its monthly spend limit; its Settings page shows how much is "
-        "left. Raise the limit, or let new work wait until next month?"
+        f"{_named(project)} is near its monthly spend limit. Raise the limit, or let new "
+        "work wait until next month?"
     )
 
 
-_DESCRIPTION_TAIL = (
-    "This task is for the agent's owner and Managers. Agents leave it alone: don't assign, "
-    "work or close it."
-)
+#: The last line of the description, which people read. Agents' own rule is in their guidance.
+_DESCRIPTION_TAIL = "This task is for the agent's owner and Managers."
 
 
 def _description(budget: Budget) -> str:
@@ -340,7 +362,7 @@ def _description(budget: Budget) -> str:
             "sessions start, and running ones stop after their current turn. Chat keeps "
             "answering.\n\n"
             "To resume the paused work, raise the limit on the agent's Settings page, or ask "
-            "the agent in chat to raise it. Or let new work wait until next month.\n\n"
+            "the agent in chat to raise it. Otherwise it resumes next month.\n\n"
             + _DESCRIPTION_TAIL
         )
     return (
@@ -373,7 +395,7 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
         ):
             _items_known.add(marker)
             return None
-        question = _question(budget)
+        question = _question(project, budget)
         owner = project.user_id
         try:
             managers = _managers(factory, project)
@@ -382,9 +404,9 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
             managers = []
         responders = list(dict.fromkeys([owner, *managers]))[:ASK_RESPONDERS_MAX]
         stages = project_stages(factory_settings(project.config))
-        ticket, events = factory.tickets.create_ticket_recording(
+        ticket, events, _ = factory.tickets.create_ticket_recording(
             project.id,
-            title=_title(budget),
+            title=_title(project, budget),
             description=_description(budget),
             actor=EventActor(agent_id=BUDGET_AGENT_ID),
             stage_id=stages.initial.id,
@@ -401,7 +423,7 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
                         "reason": "question",
                         "responders": [user for user in responders if user],
                         "question": question,
-                        "options": [RAISE_OPTION, WAIT_OPTION],
+                        "options": _options(budget),
                     },
                 )
             ],
@@ -427,8 +449,8 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
     if marker in _items_reached:
         return False
     stages = project_stages(factory_settings(project.config))
-    title = _title(budget)
-    question = _question(budget)
+    title = _title(project, budget)
+    question = _question(project, budget)
     changed = False
     items = _budget_items(factory, project, every_stage=False)
     # Set before writing, so an item that can't take the edit isn't retried every turn.
@@ -442,8 +464,9 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
             unanswered = NEEDS_HUMAN_LABEL in label_values(locked.labels)
             if (stage is not None and stage.is_complete) or not unanswered:
                 return TicketChange()
-            # Only the wording this module wrote at 80%; a renamed or reworded one stays.
-            if locked.title != _NEAR_TITLE:
+            # Only the wording this module wrote at 80%, under whatever name the agent had
+            # then; a title a person reworded stays.
+            if not locked.title.endswith(_NEAR_TITLE_SUFFIX):
                 return TicketChange()
             labels = [
                 {**label, "value": question[:200]}
@@ -458,7 +481,15 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
                 labels=labels,
                 payload={"system_actor": "budget"},
                 events=[
-                    (ASK_EVENT, {**ask, "question": question, ASK_REWORDED_PAYLOAD_KEY: True})
+                    (
+                        ASK_EVENT,
+                        {
+                            **ask,
+                            "question": question,
+                            "options": _options(budget),
+                            ASK_REWORDED_PAYLOAD_KEY: True,
+                        },
+                    )
                 ],
             )
 
@@ -531,13 +562,25 @@ def resume_text(ticket: Ticket) -> str:
     )
 
 
-def coordinator_resume_text(order: Sequence[Ticket], reason: str) -> str:
-    listed = ", ".join(_reference(ticket) for ticket in order[:50]) or "none"
+def triage_text(held: Sequence[Ticket]) -> str:
+    listed = ", ".join(_reference(ticket) for ticket in held[:50])
     return (
-        f"The agent's monthly budget has room again ({reason}), so paused work resumes. "
-        f"Open tickets, in the order they resume: {listed}. Their workers have been told "
-        "to carry on; triage any that has no one assigned yet, in that order."
+        "The agent's monthly budget has room again. These paused tickets have no worker "
+        f"yet, so please triage them: {listed}."
     )
+
+
+def _coordinator_session(factory: FactoryRuntime, project: Project) -> str | None:
+    from omnigent.factory.identities import router_identity
+
+    router_id = router_identity(factory, project)
+    identity = (
+        factory.identities.get_identity(project.id, router_id) if router_id is not None else None
+    )
+    if identity is None:
+        return None
+    live = factory.live_identity_session(project, identity, read_only=True)
+    return live.id if live is not None else None
 
 
 class BudgetGatedDelivery:
@@ -586,6 +629,7 @@ class BudgetWatch:
         self._removers: list[Callable[[], None]] = []
         self._tasks: set[concurrent.futures.Future[None]] = set()
         self._resumed: set[tuple[int, str, str]] = set()
+        self._hand_off_tools: Any = None
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -748,6 +792,13 @@ class BudgetWatch:
         if budget is None or budget.limit_micros is None:
             return False
         if budget.at_limit:
+            # Turn ends file and reword the heads-up, but the turn that crossed the limit can
+            # be counted only after it ended, and at the limit no team turn follows it.
+            try:
+                await asyncio.to_thread(ensure_item, factory, project, budget)
+                await asyncio.to_thread(mark_item_reached, factory, project, budget)
+            except Exception:
+                _logger.warning("Couldn't reword the budget heads-up", exc_info=True)
             return True
         marker = (_workspace(), project.id, budget.key)
         if marker in self._resumed:
@@ -771,27 +822,56 @@ class BudgetWatch:
         ]
         order = resume_order(tickets)
         workers = getattr(self._app.state, "ticket_workers", None)
+        held: list[Ticket] = []
         for ticket in order:
-            if workers is None:
-                break
-            session_id = await workers.reconcile(project.id, ticket.id)
-            if session_id is not None:
-                await self._deliver(
-                    project,
-                    session_id,
-                    resume_text(ticket),
-                    _stable_id(session_id, f"resume:{ticket.id}", budget.key),
-                )
-        coordinator = await asyncio.to_thread(_coordinator_session, factory, project)
-        if coordinator is not None:
+            if held_for_go(ticket.labels):
+                # The person said not to start it yet; the limit lifting doesn't change that.
+                continue
+            if hand_off_held(ticket):
+                # Another agent does it, so it starts when its request is sent.
+                await self.release_hand_off(project, ticket.id)
+                continue
+            session_id = (
+                None if workers is None else await workers.reconcile(project.id, ticket.id)
+            )
+            if session_id is None:
+                held.append(ticket)
+                continue
             await self._deliver(
                 project,
-                coordinator,
-                coordinator_resume_text(order, reason),
-                _stable_id(coordinator, "coordinator", budget.key),
+                session_id,
+                resume_text(ticket),
+                _stable_id(session_id, f"resume:{ticket.id}", budget.key),
             )
+        # A ticket with no worker gets no other message, so the coordinator triages it.
+        if held:
+            coordinator = await asyncio.to_thread(_coordinator_session, factory, project)
+            if coordinator is not None:
+                await self._deliver(
+                    project,
+                    coordinator,
+                    triage_text(held),
+                    _stable_id(coordinator, "triage", budget.key),
+                )
         _logger.info("Resumed %d tickets for agent %s (%s)", len(order), project.id, reason)
         return [ticket.id for ticket in order]
+
+    async def release_hand_off(self, project: Project, ticket_id: str) -> bool:
+        """Send a hand-off *project*'s limit held, if the limit allows it now."""
+        from omnigent.omni_agents.tools import OmniTaskTools
+
+        if self._hand_off_tools is None:
+            self._hand_off_tools = OmniTaskTools(self._factory)
+        try:
+            released: bool = await self._hand_off_tools.release_held_hand_off(
+                self._app, project, ticket_id
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _logger.warning("Couldn't send a held hand-off %s", ticket_id, exc_info=True)
+            return False
+        return released
 
     async def _deliver(self, project: Project, session_id: str, text: str, stable: str) -> None:
         from omnigent.planes.api import TurnDeliveryRequest
@@ -815,19 +895,6 @@ class BudgetWatch:
             raise
         except Exception:
             _logger.warning("Couldn't tell %s to resume", session_id, exc_info=True)
-
-
-def _coordinator_session(factory: FactoryRuntime, project: Project) -> str | None:
-    from omnigent.factory.identities import router_identity
-
-    router_id = router_identity(factory, project)
-    identity = (
-        factory.identities.get_identity(project.id, router_id) if router_id is not None else None
-    )
-    if identity is None:
-        return None
-    live = factory.live_identity_session(project, identity, read_only=True)
-    return live.id if live is not None else None
 
 
 _watch: BudgetWatch | None = None

@@ -37,8 +37,9 @@ import {
   slashCommandEchoText,
   structuredErrorFields,
 } from "./blocks";
-import { formatNativeLabel, formatToolArgsBrief } from "./blockStream";
+import { BlockStream, formatNativeLabel, formatToolArgsBrief } from "./blockStream";
 import {
+  type ApprovalVerdictItem,
   type CompactionItem,
   type ConversationItem,
   type ErrorItem,
@@ -58,6 +59,7 @@ import {
   isMessageItem,
   isNativeToolItem,
   isReasoningItem,
+  isApprovalVerdictItem,
   isRoutingDecisionItem,
   isSlashCommandItem,
   isTerminalCommandItem,
@@ -66,6 +68,7 @@ import {
 import { readHarnessSwitch } from "./harnessSwitch";
 import { nativeCodingAgentForAgentName, nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
+import { parseEvent } from "./sse";
 import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
@@ -93,6 +96,16 @@ const UNANSWERED_PERMISSION_REASON =
   "The permission request for this tool call ended before the user answered it. " +
   "They did not reject it. Don't retry it; tell the user the request expired and wait " +
   "for their reply.";
+// Claude Code's own result for a call whose permission prompt a Stop ended:
+// it records this even when the hook denied first with the stopped reason,
+// then its interrupt record. The variants that carry the user's feedback, or
+// say the call was stopped while running, aren't a stopped prompt, so only
+// the bare text matches, and only with the interrupt record right after it.
+const CLAUDE_TOOL_USE_INTERRUPT_RECORD = "[Request interrupted by user for tool use]";
+const CLAUDE_REJECTED_PERMISSION_REASON =
+  "The user doesn't want to proceed with this tool use. The tool use was rejected " +
+  "(eg. if it was a file edit, the new_string was NOT written to the file). " +
+  "STOP what you are doing and wait for the user to tell you how to proceed.";
 // Claude Code wraps some failed tool results in this tag.
 const TOOL_USE_ERROR_RE = /^<tool_use_error>([\s\S]*)<\/tool_use_error>$/;
 // The server truncates a live card's preview to this many characters.
@@ -116,6 +129,7 @@ const ANSWER_SEPARATOR = '"="';
 export function itemsToBlocks(items: ConversationItem[]): AnyBlock[] {
   const blocks: AnyBlock[] = [];
   const outputs = toolOutputsByCallId(items);
+  const interrupted = callIdsInterruptedAtTheirOutput(items);
   const agents = agentNamesByResponseId(items);
   const handbacks = new Set<string>();
   for (const item of items) {
@@ -128,9 +142,19 @@ export function itemsToBlocks(items: ConversationItem[]): AnyBlock[] {
         blocks.push(report);
         continue;
       }
-      const card = answeredElicitationBlock(item, args, outputs.get(item.call_id));
+      const card = answeredElicitationBlock(
+        item,
+        args,
+        outputs.get(item.call_id),
+        interrupted.has(item.call_id),
+      );
       if (card !== null) blocks.push(card);
       blocks.push(functionCallToBlock(item, args));
+      continue;
+    }
+    if (isApprovalVerdictItem(item)) {
+      const card = answeredApprovalCard(item);
+      if (card !== null) blocks.push(card);
       continue;
     }
     // The handback's result only confirms delivery; the report already shows.
@@ -168,6 +192,27 @@ function agentNamesByResponseId(items: ConversationItem[]): Map<string, string |
   return agents;
 }
 
+/** Calls whose result is followed straight away by Claude Code's interrupt record. */
+function callIdsInterruptedAtTheirOutput(items: ConversationItem[]): Set<string> {
+  const interrupted = new Set<string>();
+  items.forEach((item, index) => {
+    const next = items[index + 1];
+    if (
+      isFunctionCallOutputItem(item) &&
+      next !== undefined &&
+      isMessageItem(next) &&
+      next.role === "user" &&
+      next.content.some(
+        (block) =>
+          block.type === "input_text" && block.text?.trim() === CLAUDE_TOOL_USE_INTERRUPT_RECORD,
+      )
+    ) {
+      interrupted.add(item.call_id);
+    }
+  });
+  return interrupted;
+}
+
 function toolOutputsByCallId(items: ConversationItem[]): Map<string, string> {
   const outputs = new Map<string, string>();
   for (const item of items) {
@@ -190,6 +235,7 @@ function toolOutputsByCallId(items: ConversationItem[]): Map<string, string> {
  * @param output - The paired tool result, or undefined when this batch of
  *   items doesn't hold it (still outstanding, or split across history
  *   pages). Without it the answer is unknown, so no card is rebuilt.
+ * @param interrupted - Whether Claude Code's interrupt record follows it.
  * @returns The responded card, or ``null`` when this isn't a gated
  *   question / plan call or its answer can't be recovered.
  */
@@ -197,10 +243,11 @@ function answeredElicitationBlock(
   item: FunctionCallItem,
   args: Record<string, unknown>,
   output: string | undefined,
+  interrupted: boolean,
 ): ElicitationBlock | null {
   if (output === undefined) return null;
   const unanswered = nativeCodingAgentForAgentName(ctxFor(item).agent)
-    ? unansweredPermissionResponse(output)
+    ? unansweredPermissionResponse(output, interrupted)
     : null;
   if (item.name !== ASK_USER_QUESTION_TOOL && item.name !== EXIT_PLAN_MODE_TOOL) {
     return unanswered === null ? null : unansweredPermissionCard(item, args, unanswered);
@@ -232,16 +279,47 @@ function answeredElicitationBlock(
 }
 
 /**
+ * Rebuild an approval card from the verdict the server saved when it was answered.
+ *
+ * The saved request goes through the same parser and reducer as a live or
+ * cold-loaded card, so the responded card renders the same way. Question and
+ * plan cards are skipped: history already rebuilds them from their tool call.
+ */
+function answeredApprovalCard(item: ApprovalVerdictItem): ElicitationBlock | null {
+  const event = parseEvent("response.elicitation_request", item.request);
+  if (event === null) return null;
+  const [card] = new BlockStream().reduceSync([event]);
+  if (card?.type !== "elicitation" || card.askUserQuestion || card.exitPlanMode) return null;
+  // The card speaks for the agent; the answerer is not its author.
+  const { createdBy: _answerer, ...ctx } = ctxFor(item);
+  const { nativeDelivery: _delivery, ...answered } = card;
+  return {
+    ...answered,
+    ctx,
+    status: "responded",
+    response: { action: item.action, ...(item.content ? { content: item.content } : {}) },
+  };
+}
+
+/**
  * The card outcome a native tool's result records when its permission
  * prompt ended without an answer, or ``null`` for any other result.
  *
  * The whole result must be the hook's denial, so a tool that merely prints
  * the reason (a file read, a search) is not mistaken for one.
  */
-function unansweredPermissionResponse(output: string): ElicitationBlock["response"] {
+function unansweredPermissionResponse(
+  output: string,
+  interrupted: boolean,
+): ElicitationBlock["response"] {
   const trimmed = output.trim();
   const denial = (TOOL_USE_ERROR_RE.exec(trimmed)?.[1] ?? trimmed).trim();
-  if (denial === STOPPED_PERMISSION_REASON) return { action: "cancel" };
+  if (
+    denial === STOPPED_PERMISSION_REASON ||
+    (interrupted && denial === CLAUDE_REJECTED_PERMISSION_REASON)
+  ) {
+    return { action: "cancel" };
+  }
   if (denial === UNANSWERED_PERMISSION_REASON) {
     return { action: "auto_resolved", reason: "unanswered" };
   }
@@ -398,6 +476,9 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
       text: taskNotice.text,
       outcome: taskNotice.outcome,
       ticketId: taskNotice.ticketId,
+      detail: taskNotice.detail,
+      card: taskNotice.card,
+      recording: taskNotice.recording,
     } satisfies TaskNoticeBlock;
   }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.

@@ -9,12 +9,17 @@ from typing import TYPE_CHECKING, Any
 from omnigent.entities import Conversation
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harness_aliases import canonicalize_harness, native_terminal_name
-from omnigent.harness_availability import HARNESS_TMUX_UNAVAILABLE, harness_launch_availability
+from omnigent.harness_availability import (
+    HARNESS_NEEDS_AUTH,
+    HARNESS_TMUX_UNAVAILABLE,
+    SIGN_IN_REQUIRED_HARNESSES,
+    harness_launch_availability,
+)
 from omnigent.host.frames import CAP_CODEX_PLAN_AT_LAUNCH
 from omnigent.onboarding.provider_config import _EXECUTOR_TYPE_HARNESS_ALIASES
 from omnigent.stores import ConversationStore
 from omnigent.stores.conversation_store import CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY
-from omnigent.stores.host_store import HostStore
+from omnigent.stores.host_store import Host, HostStore
 from omnigent.util.tmux_compat import MIN_TMUX_VERSION_HINT
 
 if TYPE_CHECKING:
@@ -31,16 +36,17 @@ async def validate_create_harness_readiness(
     conversation_store: ConversationStore,
     host_store: HostStore | None,
     parent: Conversation | None = None,
-) -> None:
+) -> Host | None:
     """Check resolved placement after parent authorization and before persistence.
 
     Children on an existing runner use their ancestor's host. Legacy hosts
     without readiness reports remain unknown; host launch checks still apply.
+    Returns the caller's host it checked, so the create can reuse it, or ``None``.
     """
     from omnigent.server.routes._host_launch import resolve_host_owner
 
     if host_store is None or not harness or harness == "auto":
-        return
+        return None
     if inherited_runner_id is not None:
         from omnigent.runner.routing import routing_host_id
 
@@ -63,19 +69,27 @@ async def validate_create_harness_readiness(
     else:
         host = None
     if host is None:
-        return
+        return None
     # Sharing a parent session does not grant access to its host telemetry.
     if user_id is not None and host.user_id != user_id:
-        return
+        return None
     available, reason = harness_launch_availability(harness, host.configured_harnesses)
     if available is not False:
-        return
+        return host
     if reason == HARNESS_TMUX_UNAVAILABLE:
         raise OmnigentError(
             f"Harness {harness!r} needs tmux {MIN_TMUX_VERSION_HINT} or newer on the target "
             "host. Install or upgrade tmux there (macOS: `brew install tmux`), then check "
             "the harness again. If Omnigent still can't find it, quit and reopen the "
             "Omnigent app, or choose another harness.",
+            code=ErrorCode.HARNESS_NOT_CONFIGURED,
+        )
+    if reason == HARNESS_NEEDS_AUTH and (canonicalize_harness(harness) or harness) in (
+        SIGN_IN_REQUIRED_HARNESSES
+    ):
+        raise OmnigentError(
+            f"Harness {harness!r} can't run on the target host: Claude Code isn't signed in "
+            "on that host. Sign Claude Code in there, or choose another harness.",
             code=ErrorCode.HARNESS_NOT_CONFIGURED,
         )
     raise OmnigentError(

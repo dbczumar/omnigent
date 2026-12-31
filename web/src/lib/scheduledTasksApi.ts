@@ -106,6 +106,8 @@ export interface ScheduledTaskOmniAgent {
   name: string;
   /** `"omni"` for the built-in agent; `null` for an agent someone created. */
   builtin: string | null;
+  /** Its pixel avatar's name, as the sidebar draws it; absent on servers that predate it. */
+  icon?: string | null;
   /** False for a viewer who isn't one of the agent's Managers: they can't change its automations. */
   canManage: boolean;
 }
@@ -196,6 +198,8 @@ export interface ScheduledTask {
    * completion badge without a per-row `/runs` fetch.
    */
   lastRunStatus: ScheduledTaskRunStatus | null;
+  /** The most recent run's error code, e.g. `"host_offline"`; `null` when it has none. */
+  lastRunErrorCode?: string | null;
   lastRunConversationId: string | null;
   /**
    * ISO-8601 timestamp of the next scheduled fire, computed by the SERVER's
@@ -204,6 +208,14 @@ export interface ScheduledTask {
    * next-run can't match the server anchor for INTERVAL>1 rules.
    */
   nextRunAt: string | null;
+  /**
+   * Epoch seconds the watched source of a trigger automation (such as a Slack channel
+   * or Gmail) was last checked, or `null` if never. Absent on older servers and null
+   * for other automations.
+   */
+  lastCheckedAt?: number | null;
+  /** Whether a check of the watched source is running now. Absent (false) on older servers. */
+  checking?: boolean;
   /** `"viewer"` when the task is shared with the caller; absent (older servers) means owner. */
   viewerRole?: ScheduledTaskViewerRole;
   /** The owner's display name, sent to a viewer; `null` for the owner. */
@@ -440,8 +452,15 @@ interface ScheduledTaskWire {
   state: ScheduledTaskState;
   last_run_at: number | null;
   last_run_status: ScheduledTaskRunStatus | null;
+  // Absent on servers that predate it.
+  last_run_error_code?: string | null;
   last_run_conversation_id: string | null;
   next_run_at: string | null;
+  // Absent on servers that predate watched-source reporting. Trigger automations only:
+  // the time the watched source was last checked (null for other automations and
+  // never-checked ones), and whether a check is running now.
+  last_checked_at?: number | null;
+  checking?: boolean;
   // Absent on servers that predate sharing automations.
   viewer_role?: ScheduledTaskViewerRole;
   owner_display_name?: string | null;
@@ -452,6 +471,7 @@ interface ScheduledTaskWire {
     id: string;
     name: string;
     builtin?: string | null;
+    icon?: string | null;
     can_manage?: boolean;
   } | null;
 }
@@ -526,6 +546,18 @@ async function readJsonOrThrow<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
+// The codes a repeating automation's run is skipped with while its host is offline.
+const HOST_OFFLINE_ERROR_CODES: ReadonlySet<string> = new Set(["host_offline", "no_online_host"]);
+
+/** Whether the task's last run was skipped because its host was offline. */
+export function lastRunSkippedForOfflineHost(
+  task: Pick<ScheduledTask, "lastRunStatus" | "lastRunErrorCode">,
+): boolean {
+  return (
+    task.lastRunStatus === "skipped" && HOST_OFFLINE_ERROR_CODES.has(task.lastRunErrorCode ?? "")
+  );
+}
+
 function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
   return {
     id: wire.id,
@@ -566,8 +598,11 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
     state: wire.state,
     lastRunAt: wire.last_run_at,
     lastRunStatus: wire.last_run_status,
+    lastRunErrorCode: wire.last_run_error_code ?? null,
     lastRunConversationId: wire.last_run_conversation_id,
     nextRunAt: wire.next_run_at,
+    lastCheckedAt: wire.last_checked_at ?? null,
+    checking: wire.checking === true,
     viewerRole: wire.viewer_role ?? "owner",
     ownerDisplayName: wire.owner_display_name ?? null,
     shareable: wire.shareable ?? true,
@@ -577,6 +612,7 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
           id: wire.omni_agent.id,
           name: wire.omni_agent.name,
           builtin: wire.omni_agent.builtin ?? null,
+          icon: wire.omni_agent.icon ?? null,
           canManage: wire.omni_agent.can_manage !== false,
         }
       : null,
@@ -669,6 +705,29 @@ export async function listScheduledTaskRuns(id: string): Promise<ScheduledTaskRu
   const res = await authenticatedFetch(`/v1/scheduled-tasks/${encodeURIComponent(id)}/runs`);
   const body = await readJsonOrThrow<{ runs: ScheduledTaskRunWire[] }>(res);
   return (body.runs ?? []).map(runFromWire);
+}
+
+/**
+ * One page of a task's runs, most recent first. `nextCursor` is the `after` for the next page,
+ * or null on the last page.
+ */
+export async function listScheduledTaskRunsPage(
+  id: string,
+  { after, limit }: { after: string | null; limit: number },
+): Promise<{ runs: ScheduledTaskRun[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (after !== null) params.set("after", after);
+  const res = await authenticatedFetch(
+    `/v1/scheduled-tasks/${encodeURIComponent(id)}/runs?${params}`,
+  );
+  const body = await readJsonOrThrow<{
+    runs: ScheduledTaskRunWire[];
+    next_cursor?: string | null;
+  }>(res);
+  return {
+    runs: (body.runs ?? []).map(runFromWire),
+    nextCursor: body.next_cursor ?? null,
+  };
 }
 
 /** The outcomes a task's run counts are split by, in the order its chart stacks them. */
@@ -1058,6 +1117,8 @@ interface AutomationFailureWire {
   scheduled_at: number;
   finished_at: number | null;
   error_code: string | null;
+  /** The agent's one-line reason, for a failure it reported. Absent from older servers. */
+  reason?: string | null;
 }
 
 export interface AutomationFailure {
@@ -1067,6 +1128,8 @@ export interface AutomationFailure {
   scheduledAt: number;
   finishedAt: number | null;
   errorCode: string | null;
+  /** The agent's one-line reason, for a failure it reported. */
+  reason?: string | null;
 }
 
 export interface AutomationFailurePage {
@@ -1082,6 +1145,7 @@ function failureFromWire(wire: AutomationFailureWire): AutomationFailure {
     scheduledAt: wire.scheduled_at,
     finishedAt: wire.finished_at,
     errorCode: wire.error_code,
+    reason: wire.reason ?? null,
   };
 }
 

@@ -44,7 +44,13 @@ import {
   stripAutomationContext,
 } from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
-import { resolveStuckNotices } from "./taskNotice";
+import {
+  foldAnsweredCards,
+  foldRecordingLines,
+  resolveStuckNotices,
+  type TaskProgressCard,
+  type TaskRecording,
+} from "./taskNotice";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
 import type { ActiveResponse, UploadFailure } from "@/store/types";
 
@@ -179,6 +185,7 @@ export type RenderItem =
       askUserQuestion?: Record<string, unknown> | null;
       exitPlanMode?: Record<string, unknown> | null;
       fileEdit?: FileEditRequest | null;
+      gatedToolInput?: Record<string, unknown> | null;
       cwd?: string | null;
       codexCommand?: {
         command: string;
@@ -304,10 +311,27 @@ export type Bubble =
       text: string;
       outcome?: string;
       ticketId?: string;
+      detail?: string;
+      card?: TaskProgressCard;
+      recording?: TaskRecording;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
+      /** Set on the item that marks a Waiting card answered, which shows on that card. */
+      folded?: boolean;
     }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
+  /** A task a watch filed on the agent's board, as a line in the agent's chat. */
+  | {
+      kind: "filed_task";
+      itemId: string;
+      ticketId: string;
+      projectId: string;
+      title: string;
+      /** The source the watch reads, e.g. "Gmail". */
+      source: string;
+      /** Epoch seconds the run that filed the task was scheduled. */
+      filedAt: number;
+    }
   | {
       kind: "routing_decision";
       itemId: string;
@@ -464,18 +488,22 @@ export function buildBubbles(
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
     return markContinuedTurns(
-      resolveStuckNotices(
-        hideAgentRunTrailers(
-          walkBubbles(
-            blocks,
-            activeResponse,
-            interruptedResponses,
-            0,
-            [],
-            new Map(),
-            supersededRoutingChips(blocks),
-            liveTurnId,
-          ).bubbles,
+      foldAnsweredCards(
+        foldRecordingLines(
+          resolveStuckNotices(
+            hideAgentRunTrailers(
+              walkBubbles(
+                blocks,
+                activeResponse,
+                interruptedResponses,
+                0,
+                [],
+                new Map(),
+                supersededRoutingChips(blocks),
+                liveTurnId,
+              ).bubbles,
+            ),
+          ),
         ),
       ),
       activeResponse,
@@ -532,7 +560,9 @@ export function buildBubbles(
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
     cache.bubbles = markContinuedTurns(
-      resolveStuckNotices(hideAgentRunTrailers(rest.bubbles)),
+      foldAnsweredCards(
+        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+      ),
       activeResponse,
     );
     cache.lastBubbleStart = rest.lastBubbleStart;
@@ -557,7 +587,7 @@ export function buildBubbles(
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
   cache.bubbles = markContinuedTurns(
-    resolveStuckNotices(hideAgentRunTrailers(full.bubbles)),
+    foldAnsweredCards(foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles)))),
     activeResponse,
   );
   cache.lastBubbleStart = full.lastBubbleStart;
@@ -1133,6 +1163,9 @@ function walkBubbles(
         text: b.text,
         outcome: b.outcome,
         ticketId: b.ticketId,
+        detail: b.detail,
+        card: b.card,
+        recording: b.recording,
       });
       i += 1;
       continue;
@@ -1257,6 +1290,9 @@ function walkBubbles(
           text: nb.text,
           outcome: nb.outcome,
           ticketId: nb.ticketId,
+          detail: nb.detail,
+          card: nb.card,
+          recording: nb.recording,
         });
       }
     }
@@ -2077,6 +2113,7 @@ function buildAssistantItems(
         askUserQuestion: b.askUserQuestion,
         exitPlanMode: b.exitPlanMode,
         fileEdit: b.fileEdit,
+        gatedToolInput: b.gatedToolInput,
         cwd: b.cwd,
         codexCommand: b.codexCommand,
         allowAllEdits: b.allowAllEdits,
@@ -2317,11 +2354,29 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "task_notice" && b.kind === "task_notice") {
-    return a.itemId === b.itemId && a.text === b.text && a.resolved === b.resolved;
+    return (
+      a.itemId === b.itemId &&
+      a.text === b.text &&
+      a.detail === b.detail &&
+      // A card is fixed for its item, but each read parses a new copy of it.
+      JSON.stringify(a.card) === JSON.stringify(b.card) &&
+      JSON.stringify(a.recording) === JSON.stringify(b.recording) &&
+      a.resolved === b.resolved &&
+      a.folded === b.folded
+    );
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "filed_task" && b.kind === "filed_task") {
+    return (
+      a.itemId === b.itemId &&
+      a.title === b.title &&
+      a.source === b.source &&
+      a.filedAt === b.filedAt &&
+      a.projectId === b.projectId
+    );
   }
   if (a.kind === "subagent_activity" && b.kind === "subagent_activity") {
     return a.itemId === b.itemId && a.data === b.data;

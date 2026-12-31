@@ -33,6 +33,7 @@ from omnigent.harnesses.antigravity_native.bridge import (
 from omnigent.harnesses.claude_native import bridge as claude_native_bridge
 from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
+    CLAUDE_PASTE_DELIVERY_NOTE,
     ClaudeNativeHookInterpreterMismatchError,
     bridge_dir_for_bridge_id,
     prepare_bridge_dir,
@@ -172,6 +173,10 @@ class _ResumeSnapshotServerClient(NullServerClient):
                 return payload
 
         return _Response()
+
+
+#: What every Claude chat starts with when its agent adds nothing of its own.
+_CLAUDE_BASE_STARTUP = f"{WORKSPACE_IMAGE_INSTRUCTION}\n\n{CLAUDE_PASTE_DELIVERY_NOTE}"
 
 
 def _fresh_claude_startup_prompt(args: list[str]) -> str:
@@ -3573,6 +3578,7 @@ async def test_auto_create_claude_terminal_injects_ucode_gateway_config(
     )
     monkeypatch.setenv("OMNIGENT_CONFIG_HOME", str(config_home))
     monkeypatch.delenv("API_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("MCP_SERVER_CONNECTION_BATCH_SIZE", raising=False)
 
     monkeypatch.setattr(
         "omnigent.harnesses.claude_native.forwarder.supervise_forwarder",
@@ -3633,6 +3639,7 @@ async def test_auto_create_claude_terminal_injects_ucode_gateway_config(
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_ENV_FILE": claude_tool_env_file(),
         "API_TIMEOUT_MS": "120000",
+        "MCP_SERVER_CONNECTION_BATCH_SIZE": "64",
         **(
             {"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
             if provider_env.get("ANTHROPIC_BASE_URL") == "https://gateway.example.test/anthropic"
@@ -4237,9 +4244,9 @@ async def test_auto_create_claude_terminal_forwarder_skips_replayed_transcript_o
     if resumed:
         assert "--append-system-prompt" not in launched_args
         assert "--append-system-prompt-file" not in launched_args
-        assert startup_context.read_text(encoding="utf-8") == WORKSPACE_IMAGE_INSTRUCTION
+        assert startup_context.read_text(encoding="utf-8") == _CLAUDE_BASE_STARTUP
     else:
-        assert _fresh_claude_startup_prompt(launched_args) == WORKSPACE_IMAGE_INSTRUCTION
+        assert _fresh_claude_startup_prompt(launched_args) == _CLAUDE_BASE_STARTUP
         assert not startup_context.exists()
 
     permission_mode_index = launched_args.index("--permission-mode")
@@ -7682,7 +7689,7 @@ async def test_auto_create_claude_terminal_registers_permission_hook(
     # early no longer cascades into "no server running" (#540).
     assert spec.keep_alive_after_exit is True
     args = spec.args
-    assert _fresh_claude_startup_prompt(args) == WORKSPACE_IMAGE_INSTRUCTION
+    assert _fresh_claude_startup_prompt(args) == _CLAUDE_BASE_STARTUP
     settings = _load_claude_invocation_settings(args)
     assert "PermissionRequest" in settings["hooks"]
     permission_hook = settings["hooks"]["PermissionRequest"][0]["hooks"][0]
@@ -7909,7 +7916,7 @@ async def test_a_routed_claude_native_launch_keeps_the_spawn_gate_and_the_pin(
     )
     # A pinned session's spawns stay on the claude family, so it gets neither
     # the routed-spawn note nor the pre-approvals the cross-family hop needs.
-    assert _fresh_claude_startup_prompt(spec.args) == WORKSPACE_IMAGE_INSTRUCTION
+    assert _fresh_claude_startup_prompt(spec.args) == _CLAUDE_BASE_STARTUP
 
 
 async def test_an_auto_harness_launch_without_a_cost_control_stamp_is_still_routed(

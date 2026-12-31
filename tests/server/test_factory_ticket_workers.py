@@ -29,18 +29,22 @@ from omnigent.factory.runtime import collect_ticket_writes
 from omnigent.factory.ticket_workers import (
     COORDINATOR_RESTART_TEXT,
     TICKET_WORKER_LABEL_KEY,
+    NoConnectedHostForRole,
     TicketWorkers,
     open_ticket_worker,
     review_kickoff_text,
 )
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
     IDENTITY_AGENT_ID,
+    _online_host,
     _project_with_identity,
     client_for,
 )
@@ -94,6 +98,53 @@ async def _settled(workers: TicketWorkers) -> None:
         if not workers._tasks:
             return
         await asyncio.gather(*list(workers._tasks), return_exceptions=True)
+
+
+async def test_a_worker_names_the_category_its_ticket_was_filed_without(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        task = [*assigned, {"key": TASK_LABEL_KEY, "value": ""}]
+        filed = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[*task, {"key": "category", "value": "Certificates"}],
+        )
+        bare = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Book the room", labels=task
+        )
+        # A worker's own sub-ticket isn't a task: it's never shown with a category.
+        step = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Check the room's size", labels=assigned
+        )
+        await _settled(workers)
+
+        project = factory.project(project_id)
+        kickoffs = dict(turns.sent)
+        for ticket in (filed, bare, step):
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None, ticket
+            ticket["kickoff"] = kickoffs[worker.id]
+        assert "category" not in filed["kickoff"]
+        assert "category" not in step["kickoff"]
+        assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
+        assert "one or two words" in bare["kickoff"]
+        assert "at most 14 characters" in bare["kickoff"]
+        assert "`add_labels` with key `category`" in bare["kickoff"]
+        assert bare["kickoff"].endswith(
+            "Reuse one of the board's when it covers the work: Certificates; never add one "
+            "that overlaps them."
+        )
+    finally:
+        await workers.stop()
 
 
 async def test_each_assigned_ticket_gets_its_own_session_from_the_role(
@@ -718,13 +769,94 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
         await workers.stop()
 
 
-async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(
+async def _placed_board(
+    client: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, str]:
+    """An agent's board whose owner has a connected host its roles start on."""
+    host = _online_host(client._transport.app, monkeypatch)
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    return app, project_id, host
+
+
+async def test_a_board_role_start_places_its_session_on_a_connected_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role and board that save no host start on the owner's host, not on none."""
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    # Started while no host was connected, it never got one and never ran.
+    stranded = _coordinator(factory, project_id)
+    assert stranded is not None
+    session = conversations.get_conversation(stranded)
+    assert session is not None and session.host_id is None and session.runner_id is None
+
+    host = _online_host(app, monkeypatch)
+    started = await TicketWorkers(app, factory).start_role(project, LEAD_IDENTITY_UUID)
+    assert started is not None and started != stranded
+    assert _coordinator(factory, project_id) == started
+    placed = conversations.get_conversation(started)
+    assert placed is not None and placed.host_id == host
+    retired = conversations.get_conversation(stranded)
+    assert retired is not None and retired.archived
+
+
+async def test_a_board_role_start_with_no_connected_host_starts_nothing(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """The board watch's real start: no replacement, just the role's own identity start."""
     client = client_for("factory")
     app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    first = _coordinator(factory, project_id)
+    assert first is not None
+    conversations.update_conversation(first, archived=True)
+
+    with pytest.raises(NoConnectedHostForRole):
+        await TicketWorkers(app, factory).start_role(project, LEAD_IDENTITY_UUID)
+    assert _coordinator(factory, project_id) == first
+
+
+async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role keeps one session: the one a start replaced stops instead of lingering."""
+    client = client_for("factory")
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    workers = TicketWorkers(app, factory)
+    first = _coordinator(factory, project_id)
+    assert first is not None
+    conversations.set_labels(first, {CLOSED_LABEL_KEY: "true"})
+
+    second = await workers.start_role(project, LEAD_IDENTITY_UUID)
+    assert second is not None and second != first
+    assert _coordinator(factory, project_id) == second
+    replaced = conversations.get_conversation(first)
+    assert replaced is not None and replaced.archived
+
+
+async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The board watch's real start: no replacement, just the role's own identity start."""
+    client = client_for("factory")
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
     factory = app.state.factory
     conversations = SqlAlchemyConversationStore(db_uri)
     project = factory.project(project_id)
@@ -744,3 +876,126 @@ async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_on
     assert _coordinator(factory, project_id) == second
     restarted = conversations.get_conversation(second)
     assert restarted is not None and not restarted.archived
+
+
+async def test_a_board_role_start_replacing_its_live_session_starts_a_new_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that never ran the turn it was sent is set aside for a new one."""
+    client = client_for("factory")
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    workers = TicketWorkers(app, factory)
+    first = _coordinator(factory, project_id)
+    assert first is not None
+
+    second = await workers.start_role(project, LEAD_IDENTITY_UUID, replacing=first)
+    assert second is not None and second != first
+    assert _coordinator(factory, project_id) == second
+    replaced = conversations.get_conversation(first)
+    assert replaced is not None and replaced.archived
+
+
+def _lead_tools(client: Any, db_uri: str, project_id: str) -> dict[str, str]:
+    """Headers of the board's Lead calling the server's tools as its own runner."""
+    import uuid
+
+    from omnigent.runner.identity import (
+        ORCHESTRATION_SOURCE_HEADER,
+        RUNNER_TUNNEL_TOKEN_HEADER,
+        token_bound_runner_id,
+    )
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+    from tests.server.test_factory_tools import _with_tools
+
+    _with_tools(client, db_uri)
+    lead = _coordinator(client._transport.app.state.factory, project_id)
+    assert lead is not None
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).replace_runner_id(lead, token_bound_runner_id(token))
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, lead, LEVEL_OWNER)
+    return {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: lead,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+
+
+#: What the Lead's role start says when no connected host can run the role.
+_NO_HOST_REFUSAL = "None of the owner's connected hosts can run this role now"
+
+
+async def test_a_role_the_lead_starts_is_placed_on_a_connected_host_or_refused_without_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    client = client_for("factory")
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    lead = _lead_tools(client, db_uri, project_id)
+
+    failed, said = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert failed and _NO_HOST_REFUSAL in said, said
+
+    host = _online_host(app, monkeypatch)
+    failed, started = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, started
+    placed = SqlAlchemyConversationStore(db_uri).get_conversation(started["session_id"])
+    assert placed is not None and placed.host_id == host
+
+
+async def test_a_role_with_its_own_host_or_a_running_session_is_never_refused_for_no_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
+    from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
+    from tests.server.test_factory_tools import _call
+
+    client = client_for("factory")
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    projects = SqlAlchemyProjectStore(db_uri)
+    board = projects.get(project_id, user_id=ALICE)
+    assert board is not None
+    block = dict(board.config["omni_agent"])
+    projects.update(
+        project_id,
+        user_id=ALICE,
+        config={**board.config, "omni_agent": {**block, WORKER_HARNESS_KEY: harness}},
+    )
+    lead = _lead_tools(client, db_uri, project_id)
+    host = _online_host(app, monkeypatch)
+    failed, started = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, started
+
+    # The host no longer reports the role's harness usable: its running session is still
+    # joined, not refused, since joining it starts nothing.
+    app.state.host_store.update_harness_readiness(host, {harness: False})
+    failed, joined = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, joined
+    assert joined["session_id"] == started["session_id"]
+
+    # A role that names its own host is left to its own start, as it always was, with no
+    # such refusal up front.
+    SqlAlchemyConversationStore(db_uri).update_conversation(started["session_id"], archived=True)
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    role = identities.get_identity(project_id, role_id)
+    assert role is not None
+    identities.update_identity(
+        project_id,
+        role_id,
+        actor_user_id=ALICE,
+        session_overrides={**role.session_overrides, "host_id": host},
+    )
+    _failed, said = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert _NO_HOST_REFUSAL not in str(said), said

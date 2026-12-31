@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import time
 import uuid
 from collections import Counter
@@ -27,6 +29,7 @@ from omnigent.db.utils import get_or_create_engine
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import background, board_scan, ticket_store, tickets
 from omnigent.factory.assignees import Roles
+from omnigent.factory.beta.pr_metrics import pr_key
 from omnigent.factory.board_scan import (
     MERGE_CHECKS_PER_TICK,
     SYSTEM_ACTOR,
@@ -37,8 +40,12 @@ from omnigent.factory.board_scan import (
 )
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.notifications import FactoryNotifications
+from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ticket_batch_turn
-from omnigent.factory.ticket_store import NOTIFICATION_QUEUED, EventActor
+from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import WAITING_LABEL
+from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
+from omnigent.factory.ticket_store import NOTIFICATION_QUEUED, EventActor, TicketChange
 from omnigent.factory.tickets import event_view
 from omnigent.factory.work_rules import software_template, work_rules_fingerprint
 from omnigent.planes.api import TurnDeliveryRequest
@@ -67,6 +74,12 @@ def scan_board(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_
         yield board, clock
     finally:
         board.factory.close()
+
+
+@pytest.fixture
+def legacy_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store free-text waits as they were before the wait validator, which now refuses them."""
+    monkeypatch.setattr(tickets, "check_wait_value", lambda value: value)
 
 
 def _worker(
@@ -161,6 +174,117 @@ def _lead_delivery(board: _Board, project):
 
 
 @pytest.mark.asyncio
+async def test_a_due_timed_wait_wakes_on_the_next_tick_not_the_boards_next_turn(scan_board):
+    # A board's turn in the rotation can be many minutes away. A timed wait the scan has
+    # already read must still wake within a tick of its time.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    until = datetime.fromtimestamp(clock() + 150, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    scan = board.worker._board_scan
+    for _ in range(2):  # The second tick reads the waiting board, before the wait is due.
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+    assert _reminders(board, waiting_board, ticket) == []
+    clock.now += 61
+    # This tick's rotation is past the waiting board; the wait is due all the same.
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+    clock.now += 61
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_timed_wait_set_after_its_boards_read_wakes_on_the_next_tick(scan_board):
+    # The rotation has just read the board, so its next read is a whole rotation away. A
+    # wait set after that read must still wake within a tick of its time.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    scan = board.worker._board_scan
+    for _ in range(2):  # The second tick reads the waiting board, with no wait on it yet.
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    await scan.maybe_scan(leased=False)
+    assert _reminders(board, waiting_board, ticket) == []
+    clock.now += 61
+    # Due now; the rotation reads other boards this tick.
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_undeliverable_due_wait_is_left_to_the_rotation_after_one_early_scan(
+    scan_board, monkeypatch
+):
+    # A wake that can't be written keeps its label, and must not pull its board forward on
+    # every tick, which would crowd out every wait that comes due after it.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    until = datetime.fromtimestamp(clock() + 150, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    scan = board.worker._board_scan
+    for _ in range(2):
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+
+    async def unwritten(_ticket, **_fields):
+        return False
+
+    monkeypatch.setattr(scan, "_append_reminder", unwritten)
+    scanned: list[str] = []
+    project_scan = scan._project
+
+    async def recording(workspace, project_id, deadline, budget):
+        scanned.append(project_id)
+        await project_scan(workspace, project_id, deadline, budget)
+
+    monkeypatch.setattr(scan, "_project", recording)
+    clock.now += 61
+    await scan.maybe_scan(leased=False)
+    assert scanned.count(waiting_board.id) == 1
+    scanned.clear()
+    clock.now += 61
+    await scan.maybe_scan(leased=False)  # The rotation is back at the first four boards.
+    assert waiting_board.id not in scanned
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["open", "done"])
 async def test_due_wait_reaches_its_setter_once_across_scanner_restarts(scan_board, stage):
     # Finished tickets and a second scanner expose gaps hidden by active-only, local deduplication.
@@ -224,6 +348,7 @@ async def test_due_wait_reaches_its_setter_once_across_scanner_restarts(scan_boa
         "empty",
     ],
 )
+@pytest.mark.usefixtures("legacy_waits")
 async def test_wait_generations_revalidate_labels_and_choose_one_recipient(
     scan_board, case, caplog
 ):
@@ -505,7 +630,8 @@ async def test_finished_wait_cursor_rotates_without_adding_another_write_budget(
     assert sum(counts) == 10
     assert sum(counts[:8]) == 7 and sum(counts[8:]) == 3
     queries = [sql for sql in statements if not sql.startswith(("PRAGMA", "BEGIN"))]
-    assert len(queries) <= 83
+    # One read more than before: the scan's timer reads the open tickets for waits it can end.
+    assert len(queries) <= 84
     print(f"FINISHED WAIT BUDGET: {len(queries)} queries, ten atomic wakes")
     for _ in range(2):
         clock.now += 61
@@ -713,25 +839,24 @@ async def test_a_board_scan_after_a_pass_that_spent_its_budget_still_reminds_the
     ("wait", "silent_hours", "expected"),
     [
         ("untimed", 25, "stalled"),
-        ("untimed", 23, "quiet"),
+        ("untimed", 0.4, "quiet"),
         ("timed", 25, "due"),
         ("needs-human", 25, "quiet"),
         ("person", 25, "quiet"),
     ],
     ids=["untimed-25h", "untimed-23h", "timed-due", "needs-human-25h", "person-25h"],
 )
-async def test_untimed_wait_stalls_only_after_a_day_of_silence(
-    scan_board, wait, silent_hours, expected
-):
-    # An untimed wait in a working stage stays quiet for a day, then the stall path reminds the
-    # role. A timed wait still reaches its setter when due, and never as a stall. needs-human
-    # and a person's ticket never take the untimed path.
+async def test_untimed_wait_is_judged_like_an_idle_card(scan_board, wait, silent_hours, expected):
+    # An untimed wait in a working stage is judged like an idle card: quiet within the stage's
+    # stall time, then the stall path reminds the role. A timed wait still reaches its setter
+    # when due, and never as a stall. needs-human and a person's ticket never take the
+    # untimed path.
     board, clock = scan_board
     project = board.project()
     role = board.role(project, "Engineer")
     person = wait == "person"
     ticket = _ticket(board, project, None if person else role, stage_id="in_progress")
-    value = "tomorrow Check the schema"
+    value = "budget"
     if wait == "timed":
         value = datetime.fromtimestamp(clock() + 3600, UTC).isoformat() + " Check the schema"
     if person:
@@ -766,13 +891,83 @@ async def test_untimed_wait_stalls_only_after_a_day_of_silence(
     else:
         assert len(reminders) == 1
         assert "has stalled" in reminders[0].payload["text"]
-        assert UNTIMED_WAIT_NOTE in reminders[0].payload["text"]
+        # A wait form the watch can end needs no fixing, so no note tells the setter otherwise.
+        assert UNTIMED_WAIT_NOTE not in reminders[0].payload["text"]
         assert (
             ticket_store.notification_singleton_recipient(reminders[0]) == role.active_session_id
         )
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
+async def test_a_legacy_free_text_wait_that_stalls_is_told_how_to_fix_it(scan_board):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": "tomorrow Check the schema"}],
+    )
+    clock.now += 1801
+    await board.worker._board_scan.maybe_scan(leased=False)
+    [reminder] = _reminders(board, project, ticket)
+    assert UNTIMED_WAIT_NOTE in reminder.payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_on_a_ticket_ends_on_the_board_scan_timer(scan_board):
+    # No push runs for this write, so the scan's timer is what ends the wait.
+    board, _clock = scan_board
+    project = board.project()
+    done = next(
+        stage.id
+        for stage in project_stages(factory_settings(project.config)).stages
+        if stage.is_complete
+    )
+    blocker = _ticket(board, project, stage_id="in_progress")
+    number = board.factory.tickets.get_ticket(project.id, blocker["id"])
+    assert number is not None and number.number is not None
+    waiting = _ticket(board, project, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting["id"],
+        add_labels=[{"key": "waiting", "value": f"on T-{number.number}"}],
+    )
+    tickets.update_ticket(board.factory, board.person(project), blocker["id"], stage_id=done)
+    await board.worker._board_scan.maybe_scan(leased=False)
+    stored = board.factory.tickets.get_ticket(project.id, waiting["id"])
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
+async def test_an_untimed_wait_first_reminds_when_the_stage_stall_time_passes(scan_board):
+    # The stage's stall time, not a day, is the first reminder's delay for a wait no time can end.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role, stage_id="in_progress")
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": "budget"}],
+    )
+    clock.now += 1799
+    await board.worker._board_scan.maybe_scan(leased=False)
+    assert _reminders(board, project, ticket) == []
+    clock.now += 61
+    await board.worker._board_scan.maybe_scan(leased=False)
+    [reminder] = _reminders(board, project, ticket)
+    assert "has stalled" in reminder.payload["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_relabels_remind_until_the_linked_work_starts(scan_board):
     """Model the Lead's hand-off by relabelling its queue, then moving to Building."""
     board, clock = scan_board
@@ -836,17 +1031,19 @@ async def test_prose_wait_relabels_remind_until_the_linked_work_starts(scan_boar
         board.comment(
             project, ticket["id"], "Running the first import check", by=role.active_session_id
         )
+        # The legacy wait is still stored, so once the work is under way it is judged like an
+        # idle card: each stretch of silence past the stage's stall time reminds the role again.
         for _ in range(2):
             clock.now += 1801
             await board.worker._run_owned_pass()
-        assert len(_reminders(board, project, ticket)) == 2
-        assert len(_turns_to(board, role.active_session_id, "stalled")) == 2
+        assert len(_reminders(board, project, ticket)) == 4
         assert all(_reminders(board, project, control) == [] for control in controls)
     finally:
         await inputs.shutdown()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_generation_dedupes_across_scans_activity_and_restart(scan_board):
     """Unchanged queue labels keep one reminder even when other activity arrives."""
     board, clock = scan_board
@@ -877,6 +1074,7 @@ async def test_prose_wait_generation_dedupes_across_scans_activity_and_restart(s
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_waits")
 async def test_prose_wait_without_an_earlier_label_snapshot_reminds_once(scan_board, caplog):
     """Truncated label history keeps a bounded clock and durable dedupe without warnings."""
     board, clock = scan_board
@@ -1010,6 +1208,47 @@ async def test_stall_exclusion_grid(scan_board, excluded):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [None, "untimed"], ids=["unlabelled", "untimed-wait"])
+async def test_a_worker_stopped_on_its_parents_open_question_is_not_stalled(scan_board, wait):
+    # It reported the wait on a person; it stalls again once that question is answered. An
+    # untimed wait in a working stage takes the untimed path, and the question holds it too.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    parent = _ticket(board, project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        parent["id"],
+        add_labels=[{"key": "needs-human", "value": "OK to publish?"}],
+    )
+    child = _ticket(
+        board,
+        project,
+        role,
+        parent_ticket_id=parent["id"],
+        **({"stage_id": "in_progress"} if wait else {}),
+    )
+    if wait:
+        tickets.update_ticket(
+            board.factory,
+            board.agent(project, role.active_session_id),
+            child["id"],
+            add_labels=[{"key": "waiting", "value": "budget"}],
+        )
+    for _ in range(2):
+        clock.now += 25 * 3600 if wait else 1801
+        await board.worker._board_scan.maybe_scan(leased=False)
+        assert _reminders(board, project, child) == []
+    tickets.update_ticket(
+        board.factory, board.person(project), parent["id"], remove_labels=["needs-human"]
+    )
+    clock.now += 1801
+    await board.worker._board_scan.maybe_scan(leased=False)
+    assert len(_reminders(board, project, child)) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("people", "link_reads"), [(None, 0), ("label", 0), ("unlabelled", 1)])
 async def test_person_tickets_add_at_most_one_batched_link_read_per_page(
     scan_board, people, link_reads
@@ -1100,6 +1339,7 @@ async def test_board_ownership_and_delivery(scan_board, github, monkeypatch, cas
     board, clock = scan_board
     foreign, project = (board.project(digit * 32) for digit in "12")
     lead = board.lead(project)
+    _ticket(board, foreign)  # The scan rotation only visits projects with tickets.
     role = board.role(project, "Engineer")
     retry_count = {"ten_retries": 10, "eleven_retries": 11}.get(case, 0)
     if retry_count:
@@ -1483,6 +1723,94 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_server_stops_noting_waits(scan_board):
+    board, clock = scan_board
+    worker = _worker(board, clock)
+    noting = worker._board_scan._note_waits_set
+    assert noting in board.factory._ticket_listeners
+    await worker.stop()
+    assert noting not in board.factory._ticket_listeners
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_the_lease_keeps_no_timed_wait_notes(scan_board):
+    # Every server sees the writes it serves, but only the lease holder wakes waits: the
+    # others drop their notes rather than keep one for every wait set through them.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    first = board.worker
+    second = _worker(board, clock)
+    await _flush_usage(board)
+    await first._board_scan.maybe_scan(leased=True)
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    assert second._board_scan._timed_waits
+    await second._board_scan.maybe_scan(leased=True)
+    assert second._board_scan._timed_waits == {}
+    clock.now += 61
+    await first._board_scan.maybe_scan(leased=True)
+    await second._board_scan.maybe_scan(leased=True)
+    assert len(_reminders(board, project, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scan_tick_says_why_the_boards_it_visited_were_inactive(scan_board, caplog):
+    # A tick that visits boards but finds none active must say which gate shut them.
+    board, clock = scan_board
+    active = board.project()
+    _ticket(board, active, board.role(active, "Engineer"))
+    off = board.project()
+    _ticket(board, off, board.role(off, "Engineer"))
+    board.factory.settings.update(off.id, actor_user_id=OWNER, changes={"enabled": False})
+    await _flush_usage(board)
+    clock.now += 1801
+    with caplog.at_level(logging.INFO, logger="omnigent.factory.board_scan"):
+        await board.worker._board_scan.maybe_scan(leased=True)
+    (tick,) = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Board scan tick")
+    ]
+    assert "2 board keys, 2 visited, 1 active (inactive: 1 factory off);" in tick
+    assert tick.endswith("rotation after the start")
+
+
+@pytest.mark.asyncio
+async def test_each_scan_tick_logs_how_far_it_got(scan_board, caplog):
+    # A scan that never reaches a board on a deployment must say why in its logs.
+    board, clock = scan_board
+    project = board.project()
+    _ticket(board, project, board.role(project, "Engineer"))
+    first = board.worker
+    second = _worker(board, clock)
+    await _flush_usage(board)
+    clock.now += 1801
+    with caplog.at_level(logging.INFO, logger="omnigent.factory.board_scan"):
+        await first._board_scan.maybe_scan(leased=True)
+        await second._board_scan.maybe_scan(leased=True)
+        first._board_scan._next_at = 0
+        first._board_scan._enabled = lambda: False
+        await first._board_scan.maybe_scan(leased=True)
+        # Still closed a minute later: the same gates aren't logged again.
+        first._board_scan._closed_logged_at = -math.inf
+        await first._board_scan.maybe_scan(leased=True)
+    ticks = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Board scan tick")
+    ]
+    assert ticks[0].startswith("Board scan tick 1: scanned; 1 board keys, 1 visited, 1 active;")
+    assert ticks[1].startswith(
+        f"Board scan tick 1: lease held by {first._board_scan._holder} until "
+    )
+    assert ticks[2].startswith("Board scan tick skipped: closed (enabled False,")
+    assert len(ticks) == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("system_count", [1, 21])
 async def test_other_system_writers_do_not_reset_activity_or_truncate_into_a_stall(
     scan_board, system_count, caplog
@@ -1583,6 +1911,8 @@ async def test_project_read_failure_does_not_stall_other_projects(scan_board, ca
     board, clock = scan_board
     projects = [board.project(f"{number:x}" + "0" * 31) for number in range(1, 6)]
     broken, following, _, _, last = projects
+    for project in projects:
+        _ticket(board, project)  # The scan rotation only visits projects with tickets.
     board.lead(following)
     board.lead(last)
     role = board.role(following, "Engineer", running=False)
@@ -1610,10 +1940,8 @@ async def test_project_read_failure_does_not_stall_other_projects(scan_board, ca
     sa.event.listen(engine, "before_cursor_execute", fail_project_read)
     try:
         await board.worker._board_scan.maybe_scan(leased=False)
+        # Boards without a Lead don't take an active board's slot, so one tick reaches both.
         assert len(_reminders(board, following, next_ticket)) == 1
-        assert _reminders(board, last, last_ticket) == []
-        clock.now += 61
-        await board.worker._board_scan.maybe_scan(leased=False)
         assert len(_reminders(board, last, last_ticket)) == 1
     finally:
         sa.event.remove(engine, "before_cursor_execute", fail_project_read)
@@ -1726,7 +2054,7 @@ async def test_untriaged_exclusions_remain_quiet(scan_board, reason, caplog):
     if reason in ("assignee", "waiting", "needs-human"):
         key, value = {
             "assignee": ("assignee", role.name),
-            "waiting": ("waiting", "later"),
+            "waiting": ("waiting", datetime.fromtimestamp(clock() + 86_400, UTC).isoformat()),
             "needs-human": ("needs-human", "question"),
         }[reason]
         tickets.update_ticket(
@@ -1864,9 +2192,10 @@ def _in_review(board: _Board, project, role, numbers: list[int], stage_id: str =
     ],
 )
 async def test_external_merge_wakes_the_role_once_across_rescans_and_restarts(
-    scan_board, github, question, sign_off, cleared
+    scan_board, github, question, sign_off, cleared, caplog
 ):
     """External merges settle only their merge asks, atomically with a durable, deduped wake."""
+    caplog.set_level("INFO", logger=board_scan.__name__)
     board, clock = scan_board
     project = board.project()
     if sign_off:
@@ -1934,6 +2263,13 @@ async def test_external_merge_wakes_the_role_once_across_rescans_and_restarts(
         await board.worker.run_pass()
     assert len(_reminders(board, project, ticket)) == 1
     assert len([turn for turn in board.sent.turns if _PR.format(7) in turn.text]) == 1
+    # The restarted scanner reads the merge again, but logs it only with the first reminder.
+    merges = [
+        (record.attributes["ticket_id"], record.attributes["pr_key"])
+        for record in caplog.records
+        if getattr(record, "event_name", None) == "factory_pr_merged"
+    ]
+    assert merges == [(ticket["id"], pr_key(url))]
     stored = board.factory.tickets.get_ticket(project.id, ticket["id"])
     assert stored is not None and stored.stage_id == "review"  # Only the role closes it.
     current = tickets.get_ticket(board.factory, board.person(project), ticket["id"])
@@ -2307,6 +2643,32 @@ async def test_an_unreadable_link_skips_only_its_ticket(scan_board, github):
     activity = board.factory.tickets.scan_ticket_activity(project.id, [damaged["id"]])
     assert not any(event.actor.agent_id == SYSTEM_ACTOR for event in activity[damaged["id"]])
     assert len(_reminders(board, project, healthy)) == 1
+
+
+def test_the_failure_watch_reads_as_system_and_a_persons_wait_removal_as_theirs(scan_board):
+    board, _clock = scan_board
+    project = board.project()
+    blocker = _ticket(board, project)
+    ticket = _ticket(board, project)
+    board.factory.tickets.edit_ticket(
+        project.id,
+        ticket["id"],
+        actor=EventActor(user_id=OWNER, agent_id=FAILURE_WATCH_AGENT_ID),
+        edit=lambda _project, _ticket, _event: TicketChange(
+            comment={"text": "The back office wasn't running, so it was started again."}
+        ),
+    )
+    person = board.person(project)
+    wait = {"key": "waiting", "value": f"on T-{blocker['number']}"}
+    tickets.update_ticket(board.factory, person, ticket["id"], add_labels=[wait])
+    tickets.update_ticket(board.factory, person, ticket["id"], remove_labels=["waiting"])
+    events = board.factory.tickets.list_events(project.id, ticket["id"]).items
+    revived = next(event for event in events if event.actor.agent_id == FAILURE_WATCH_AGENT_ID)
+    removed = events[-1]
+
+    assert event_view(revived, Roles())["system"] is True
+    assert removed.actor.agent_id is None
+    assert "system" not in event_view(removed, Roles())
 
 
 def test_system_reminder_reads_as_system_in_activity_and_digest(scan_board):

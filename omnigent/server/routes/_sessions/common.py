@@ -475,6 +475,11 @@ _MANAGED_RUNNER_REPLACEMENT_WAIT_S = 15 * 60.0
 _HOST_RUNNER_STATUS_TIMEOUT_S = 3.0
 
 
+# How late a healthy peer's answer to a ping may arrive before the wake check
+# counts its tunnel as stale.
+_MANAGED_RESUMABLE_TUNNEL_LATE_REPLY_MARGIN_S = 5.0
+
+
 _MANAGED_RESUMABLE_TUNNEL_STALE_S = 30.0
 
 
@@ -626,8 +631,14 @@ _RUNNER_RELAY_READY_TIMEOUT_S = 5.0
 _RUNNER_FORWARD_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=10.0)
 
 
+# Item types only the server writes: an approval verdict records a person's answer,
+# so a client posting one would show an answer nobody gave.
+SERVER_WRITTEN_ITEM_TYPES: frozenset[str] = frozenset({"approval_verdict"})
+
 # Event types clients post; ``/v1/info`` advertises these as ``session_event_types``.
-CLIENT_SESSION_EVENT_TYPES: frozenset[str] = frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) | {
+CLIENT_SESSION_EVENT_TYPES: frozenset[str] = (
+    frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) - SERVER_WRITTEN_ITEM_TYPES
+) | {
     _INTERRUPT_TYPE,
     _APPROVAL_TYPE,
     _MCP_ELICITATION_TYPE,
@@ -699,6 +710,9 @@ _session_last_running_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCa
 _session_turn_end_notifications: WorkspaceScopedCache[str, tuple[int, deque[str]]] = (
     WorkspaceScopedCache()
 )
+# Turn ends recorded for host recovery, per session, so a prompt mirror still being
+# written when its turn ended can tell it no longer opens that turn.
+_session_recovery_turn_ends: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
 # Intake of the latest failure-label write, and a lock per session while one runs, so a
 # delayed failure record can't restore labels a newer status edge already cleared.
 _session_error_label_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
@@ -811,6 +825,12 @@ def _lift_interrupt_fence(session_id: str) -> None:
     _interrupt_fence_runners.pop(session_id, None)
 
 
+# Sessions whose runner dropped while a prompt was pending. Their turn waits on that prompt,
+# so its approval card stays up past the re-park grace. Cleared when the runner returns or
+# the session is stopped.
+_approval_held_sessions: WorkspaceScopedSet[str] = WorkspaceScopedSet()
+
+
 # Markers belong to one runner and expire after teardown plus disconnect grace.
 # Do not evict live markers under load: each one suppresses an expected drop.
 _intentional_stop_sessions: WorkspaceScopedCache[str, str] = WorkspaceScopedCache(
@@ -898,7 +918,7 @@ class _MirroredToolCall:
     """
     Tool identity of a forwarder-mirrored ``function_call``.
 
-    Cached by ``call_id`` so a later ``function_call_output`` (which
+    Cached by ``(session_id, call_id)`` so a later ``function_call_output`` (which
     carries only ``call_id`` + ``output``) can recover the tool it
     belongs to and correlate it to a parked permission prompt. See
     :data:`_recent_mirrored_tool_calls`.
@@ -907,17 +927,23 @@ class _MirroredToolCall:
     :param tool_input: Parsed tool arguments, e.g.
         ``{"command": "ls"}``; ``{}`` when the arguments were absent or
         not a JSON object.
+    :param session_id: Session the call was mirrored into, e.g.
+        ``"conv_abc123"``.
+    :param answered: ``True`` once the call's ``function_call_output`` has
+        been seen, so a repeated result cannot resolve a prompt again.
     """
 
     tool_name: str
     tool_input: dict[str, Any]
+    session_id: str = ""
+    answered: bool = False
 
 
 # Workspace-scoped: a native call_id can be derived from the conversation id
 # (e.g. Antigravity's ``agy_call_<conversation_id>_<step>``), which collides
 # across workspaces for an imported session.
-_recent_mirrored_tool_calls: WorkspaceScopedCache[str, _MirroredToolCall] = WorkspaceScopedCache(
-    lambda: cachetools.LRUCache(maxsize=2048)
+_recent_mirrored_tool_calls: WorkspaceScopedCache[tuple[str, str], _MirroredToolCall] = (
+    WorkspaceScopedCache(lambda: cachetools.LRUCache(maxsize=2048))
 )
 
 
@@ -1389,6 +1415,7 @@ __all__ = [
     "_LAST_TASK_ERROR_REMEDIATION_LABEL_KEY",
     "_LAST_TASK_ERROR_TITLE_LABEL_KEY",
     "_MANAGED_LAUNCH_FAILURE_RECORD_TIMEOUT_S",
+    "_MANAGED_RESUMABLE_TUNNEL_LATE_REPLY_MARGIN_S",
     "_MANAGED_RESUMABLE_TUNNEL_STALE_S",
     "_MANAGED_RUNNER_REPLACEMENT_WAIT_S",
     "_MAX_TERMINAL_LAUNCH_ARGS",
@@ -1441,6 +1468,7 @@ __all__ = [
     "_RelayHandle",
     "_RelayStatusSnapshot",
     "_RunnerStatusProbeBackoff",
+    "_approval_held_sessions",
     "_browser_action_claim_events",
     "_browser_action_claims",
     "_browser_action_mac_chrome",
@@ -1484,6 +1512,7 @@ __all__ = [
     "_session_forwarded_input_ids",
     "_session_last_applied_intake",
     "_session_mcp_startup_cache",
+    "_session_recovery_turn_ends",
     "_session_response_opener_cache",
     "_session_sandbox_status_cache",
     "_session_status_cache",

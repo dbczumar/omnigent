@@ -161,6 +161,17 @@ async def test_dont_ask_again_carries_to_the_persons_next_worker_and_no_one_else
         headers=AS_BOB,
     )
     assert everyone.status_code == 403
+    # The owner is a Manager: everyone's list has Bob's rule, and her own list is empty.
+    managed = await client.get(
+        f"/v1/omni-agents/{authoring}/standing-approvals",
+        params={"owner": "all"},
+        headers=AS_ALICE,
+    )
+    assert managed.status_code == 200, managed.text
+    assert [r["id"] for r in managed.json()["data"]] == [rule["id"]]
+    hers = await client.get(f"/v1/omni-agents/{authoring}/standing-approvals", headers=AS_ALICE)
+    assert hers.status_code == 200, hers.text
+    assert hers.json()["data"] == []
 
     # Bob's second task's new worker starts Claude Code with Bash allowed.
     _, second_worker = await _worker(client, db_uri, authoring, BOB)

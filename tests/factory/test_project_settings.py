@@ -21,6 +21,7 @@ from omnigent.db.db_models import (
 from omnigent.db.envelope import FACTORY_ENVELOPE_DOMAIN, set_envelope_cipher
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import identity_store, project_settings, redaction, ticket_store
+from omnigent.factory.board_team import TEAM_SETTING
 from omnigent.factory.helper_limit import (
     MAX_CONCURRENT_HELPERS_CEILING,
     MAX_CONCURRENT_HELPERS_SETTING,
@@ -28,6 +29,7 @@ from omnigent.factory.helper_limit import (
 )
 from omnigent.factory.identity_store import (
     EXTRA_REVIEWERS_SETTING,
+    IDENTITY_MAX_COUNT,
     LEAD_IDENTITY_UUID,
     REVIEWER_CHOICE_OPEN_SETTING,
     REVIEWER_SETTING,
@@ -42,6 +44,7 @@ from omnigent.factory.project_settings import (
     factory_settings,
     factory_turned_on,
 )
+from omnigent.factory.repo_attribution import REPO_ATTRIBUTION_SETTING, repo_policy
 from omnigent.factory.stages import default_stages, project_stages
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.stores.project_store.access import (
@@ -239,7 +242,10 @@ def test_identity_settings_name_the_projects_identities_and_stay_bounded(
     refused(ErrorCode.INVALID_INPUT, router_identity="x")
     refused(ErrorCode.INVALID_INPUT, retired_roles={role.id: {"retired_at": 1}})
     refused(ErrorCode.INVALID_INPUT, retired_roles={role.id: {**retired, "reason": "x" * 201}})
-    refused(ErrorCode.INVALID_INPUT, retired_roles={uuid.uuid4().hex: retired for _ in range(21)})
+    refused(
+        ErrorCode.INVALID_INPUT,
+        retired_roles={uuid.uuid4().hex: retired for _ in range(IDENTITY_MAX_COUNT + 1)},
+    )
     refused(ErrorCode.INVALID_INPUT, retired_roles={LEAD_IDENTITY_UUID: retired})
     refused(ErrorCode.NOT_FOUND, router_identity=uuid.uuid4().hex)
     refused(ErrorCode.NOT_FOUND, retired_roles={uuid.uuid4().hex: retired})
@@ -824,6 +830,7 @@ def test_manager_settings_need_manage_from_anyone_but_the_owner(
         REVIEWER_CHOICE_OPEN_SETTING: LEVEL_MANAGE,
         "retired_roles": LEVEL_MANAGE,
         MAX_CONCURRENT_HELPERS_SETTING: LEVEL_MANAGE,
+        TEAM_SETTING: LEVEL_MANAGE,
     }
     # No key needs more than MANAGE, so the owner's rights are only the owner-only keys.
     assert set(NON_OWNER_SETTINGS.values()) <= set(GRANTABLE_LEVELS)
@@ -1306,3 +1313,43 @@ def test_a_same_workspace_read_of_opened_settings_makes_no_key_call(
     finally:
         set_envelope_cipher(None, domain=FACTORY_ENVELOPE_DOMAIN)
         clear_opened_settings_cache()
+
+
+def test_the_repo_attribution_is_owner_only_and_checked_on_write(
+    projects: SqlAlchemyProjectStore, settings: SqlAlchemyFactorySettingsStore
+) -> None:
+    project_id = uuid.uuid4().hex
+    projects.create(project_id, "Board", OWNER)
+    settings.update(project_id, actor_user_id=OWNER, changes={"enabled": True})
+    assert REPO_ATTRIBUTION_SETTING in SETTINGS_KEYS
+    assert REPO_ATTRIBUTION_SETTING not in NON_OWNER_SETTINGS
+    policy = {
+        "repos": [
+            {
+                "repo": "example-org/example-repo",
+                "public": True,
+                "signoff": "Jane Example <jane@example.com>",
+                "forbidden_text": ["Example Assistant"],
+            }
+        ]
+    }
+    stored = settings.update(
+        project_id, actor_user_id=OWNER, changes={REPO_ATTRIBUTION_SETTING: policy}
+    )
+    assert stored is not None
+    found = repo_policy(factory_settings(stored.config), "example-org/example-repo")
+    assert found is not None and found.forbidden_text == ["Example Assistant"]
+    for changes in ({"repos": "x"}, {"repos": [{"repo": "bad", "public": True}]}):
+        with pytest.raises(OmnigentError) as refused:
+            settings.update(
+                project_id, actor_user_id=OWNER, changes={REPO_ATTRIBUTION_SETTING: changes}
+            )
+        assert refused.value.code == ErrorCode.INVALID_INPUT, changes
+    with pytest.raises(OmnigentError) as refused:
+        settings.update(
+            project_id,
+            actor_user_id=MANAGER,
+            actor_level=LEVEL_MANAGE,
+            changes={REPO_ATTRIBUTION_SETTING: {"repos": []}},
+        )
+    assert refused.value.code == ErrorCode.FORBIDDEN

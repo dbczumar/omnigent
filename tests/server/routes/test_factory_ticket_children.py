@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import httpx
@@ -210,3 +211,29 @@ async def test_placement_refusals_read_as_invalid_input(
     assert negative.status_code == 422, negative.text
     missing = await client.delete(f"{url}/{parent}", headers=AS_ALICE)
     assert missing.status_code == 400 and "isn't one of" in missing.text, missing.text
+
+
+async def test_a_ticket_filed_under_a_parent_is_its_child_from_the_start(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project = await _project(client, db_uri, "Home")
+    parent = await _ticket(client, project, "Parent")
+    filed = await client.post(
+        f"/v1/projects/{project}/tickets",
+        headers=AS_ALICE,
+        json={"title": "Child", "parent_ticket_id": parent},
+    )
+    assert filed.status_code == 200, filed.text
+    family = (
+        await client.get(f"/v1/projects/{project}/tickets/{parent}/children", headers=AS_ALICE)
+    ).json()
+    assert _order(family) == [(project, filed.json()["id"])]
+
+    orphan = await client.post(
+        f"/v1/projects/{project}/tickets",
+        headers=AS_ALICE,
+        json={"title": "Orphan", "parent_ticket_id": uuid.uuid4().hex},
+    )
+    assert orphan.status_code == 404, orphan.text

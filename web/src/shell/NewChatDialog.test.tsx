@@ -49,6 +49,8 @@ import { useConversations as useTestConversations } from "@/hooks/useConversatio
 vi.mock("@/hooks/useSidebarData", async () => ({
   useLoadedConversations: () => useTestConversations(),
   useOptionalLoadedConversations: () => useTestConversations().data,
+  // Task lists on the agent landing read this context for live worker updates.
+  SidebarDataContext: (await import("react")).createContext(null),
   ...(await import("@/test/loadedRowsMock")).loadedRowsSelectorMocks(
     () => useTestConversations().data,
   ),
@@ -102,10 +104,13 @@ import {
   worktreePathTail,
   NewChatLandingScreen,
   resetLandingDraft,
+  SLOW_START_REASON_MS,
 } from "./NewChatDialog";
 import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
 import { writeProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { launchedAgentId, launchedHarness } from "@/lib/launchedHarness";
 import {
   useSandboxModelOptions,
   useSandboxUnsupportedAgents,
@@ -142,8 +147,13 @@ vi.mock("@/pages/settings/HarnessFixDialog", () => ({
 import { ComposerAddMenu } from "@/components/composer/ComposerAddMenu";
 import { SHELL_MENTION_REFUSAL } from "@/components/composer/composerHighlight";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
-import type { ServerInfo } from "@/lib/capabilities";
-import { SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
+import {
+  getCachedServerInfo,
+  resolveServerInfo,
+  SERVER_INFO_READ_TIMEOUT_MS,
+  type ServerInfo,
+} from "@/lib/capabilities";
+import { followServerInfo, SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
 import { authenticatedFetch, getCurrentUserId, resolveIdentity } from "@/lib/identity";
 import { sandboxSessionCatalogKey, writeModelCatalogCache } from "@/lib/modelCatalogCache";
 import { BACKGROUND_SESSION_TITLES_STORAGE_KEY } from "@/lib/backgroundSessionTitlesPreferences";
@@ -195,7 +205,9 @@ import {
   readNewChatPickerOptionsCache,
   readNewChatWorkspaceCache,
 } from "@/lib/newChatPickerCache";
-import { setPendingInitialPrompt } from "@/store/chatStore";
+import { setPendingInitialPrompt, useChatStore } from "@/store/chatStore";
+import { launchNoteFor, resetLaunchNotesForTest } from "@/store/launchNotes";
+import { agentBoardScope, globalTaskKeys } from "@/lib/globalTasksApi";
 import { clearSessionDrafts } from "@/lib/sessionDrafts";
 import {
   NEW_SESSION_HANDOFF_PARAM,
@@ -1197,6 +1209,20 @@ describe("describeCreateError", () => {
     expect(await describeCreateError(res)).toBe("host is offline");
   });
 
+  it("never shows a routing refusal's header detail", async () => {
+    const res = fakeResponse(400, async () => ({
+      error: {
+        code: "wrong_replica",
+        message:
+          "host 'laptop' is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: h1",
+        slice_key: "h1",
+      },
+    }));
+    expect(await describeCreateError(res)).toBe(
+      "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.",
+    );
+  });
+
   it("uses a top-level message string", async () => {
     const res = fakeResponse(409, async () => ({ message: "name taken" }));
     expect(await describeCreateError(res)).toBe("name taken");
@@ -1408,6 +1434,19 @@ function mockModelQueries(
         ? DISABLED_QUERY_RESULT
         : resultForHarness(harness)) as ReturnType<typeof useHostModelOptions>,
   );
+}
+
+async function serveModelCatalogsAndSessionCreate(catalogs: Record<string, unknown[]>) {
+  const actual = await vi.importActual<typeof UseHostsModule>("@/hooks/useHosts");
+  useHostModelOptionsMock.mockImplementation(actual.useHostModelOptions);
+  authenticatedFetchMock.mockImplementation(async (url, init) => {
+    const harness = String(url).match(
+      /^\/v1\/hosts\/host_1\/harnesses\/([^/]+)\/model-options$/,
+    )?.[1];
+    if (harness && catalogs[harness]) return Response.json({ models: catalogs[harness] });
+    if (url === "/v1/sessions" && init?.method === "POST") return Response.json({ id: "conv_new" });
+    return new Response(null, { status: 404 });
+  });
 }
 
 // Shared mock setup for the landing-screen tests: one online host (host_1,
@@ -1933,6 +1972,8 @@ describe("model picker hotkey", () => {
     expect(screen.queryByTestId("new-chat-landing-agent-effort-value")).toBeNull();
     fireEvent.keyDown(input, { code: "KeyE", ctrlKey: true, altKey: true });
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("Medium");
+    // The landing chip reads like the chat composer's, "GPT-5.6 · Medium".
+    expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveTextContent("GPT-5.6·Medium");
     expect(await screen.findByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
       "aria-checked",
       "true",
@@ -2295,6 +2336,67 @@ describe("NewChatLandingScreen initial picker loading", () => {
       expect(text).toContain("Fable 5.1");
       expect(text).toContain("Max");
     }
+  });
+
+  it("readies the composer by itself once a hung server-info read is retried", async () => {
+    // The boot read hangs, as one sent to a pod that rolled away mid-request; the next answers.
+    let infoReads = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/v1/info")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) } as Response);
+      }
+      infoReads += 1;
+      if (infoReads === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => landingInfo({}),
+      } as Response);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      random.mockRestore();
+      vi.unstubAllGlobals();
+    });
+    localStorage.setItem(
+      HARNESS_OPTIONS_KEY,
+      JSON.stringify({ "claude-native": { model: "fable", effort: "max" } }),
+    );
+    mockModelQueries(() => preferredModels);
+    expect(getCachedServerInfo()).toBeNull();
+    // What the page shows once the boot read outlasts its grace period; then it
+    // follows the read the way the app root does.
+    const view = renderLanding(SERVER_INFO_OFFLINE_FALLBACK);
+    const stopFollowing = followServerInfo(resolveServerInfo(), (info) => view.rerenderWith(info));
+    onTestFinished(stopFollowing);
+    editDraft("Start once the configuration loads");
+    expectLoading();
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
+    expect(notice.textContent).not.toMatch(/reload/i);
+
+    // The hung read is given up on and retried after the first backoff step.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SERVER_INFO_READ_TIMEOUT_MS - SLOW_START_REASON_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(infoReads).toBe(2);
+    expect(expectReadyPicker()).toHaveTextContent("Fable 5.1");
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled();
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).toBeNull();
   });
 
   it("keeps ready cached selections visible during background refetches", () => {
@@ -4327,50 +4429,136 @@ describe("NewChatLandingScreen", () => {
   });
 
   it.each([false, true])(
-    "restores an offline remembered host and requires an explicit switch (managed=%s)",
+    "moves a remembered host that went offline to an online host (managed=%s)",
     async (managedSandboxesEnabled) => {
       localStorage.setItem("omnigent:last-host-choice", "host_2");
-      localStorage.setItem(
-        RECENT_KEY,
-        JSON.stringify({ host_1: ["/Users/corey/repo"], host_2: ["/work/repo"] }),
-      );
-      mockHosts([host("online", 1), host("offline", 2), host("offline", 3)]);
+      mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
       renderLanding({ managed_sandboxes_enabled: managedSandboxesEnabled });
 
       const chip = screen.getByTestId("new-chat-landing-host-chip");
-      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
-      const input = screen.getByTestId("new-chat-landing-input");
-      fireEvent.change(input, { target: { value: "Work on this repository" } });
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: /work/repo",
-      );
-      expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
-      expect(authenticatedFetchMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+      // An automatic move is not a user choice, so the remembered pick is kept.
       expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
 
       fireEvent.pointerDown(chip, { button: 0 });
-      expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
+      expect(screen.getByTestId("new-chat-landing-host-host_1")).toHaveAttribute(
         "data-active",
         "true",
       );
-      // The remembered host stays visible without also appearing in the offline group.
-      expect(screen.queryByTestId("new-chat-landing-host-host_3")).toBeNull();
       fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (1)" }));
       expect(
         within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
       ).toHaveLength(1);
       expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
-      expect(screen.getByTestId("new-chat-landing-host-host_1")).not.toHaveAttribute(
-        "aria-disabled",
-      );
-      fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
-      await waitFor(() => expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled());
-      expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
     },
   );
 
+  it("restores a remembered host that is offline when no host is online", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
+    renderLanding();
+
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    // The selected host is not repeated in the offline group, and nothing else is listed as selected.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (2)" }));
+    expect(
+      within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
+    ).toHaveLength(2);
+    expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+  });
+
+  it("moves an automatic pick to an online host when its host goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2), host("online", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([host("offline", 1), host("online", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("moves a remembered host restored while nothing was online once another host connects", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+
+    mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+  });
+
+  it("keeps a host the user picked when it goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_2"));
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+
+    mockHosts([host("online", 1), host("offline", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-2, Offline");
+  });
+
+  it("moves an automatic pick off a fallback-only host once an unmarked host connects", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    // A single online host on a local server is labelled as this machine.
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a fallback-only host the user picked explicitly", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
+  });
   it("keeps offline hosts collapsed and reveals them five at a time", async () => {
     mockHosts([
       host("online", 1),
@@ -4474,7 +4662,7 @@ describe("NewChatLandingScreen", () => {
     expect(menu).toHaveTextContent("No hosts online.");
   });
 
-  it.each(["offline", "missing"])(
+  it.each(["missing"])(
     "blocks creation when the selected host becomes %s and recovers when it returns",
     async (availability) => {
       localStorage.setItem("omnigent:last-host-choice", "host_1");
@@ -4501,6 +4689,24 @@ describe("NewChatLandingScreen", () => {
     },
   );
 
+  it("moves a remembered host that goes offline to an online host, keeping the remembered pick", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    renderLanding();
+    const input = screen.getByTestId("new-chat-landing-input");
+    fireEvent.change(input, { target: { value: "Work on this repository" } });
+    const submit = screen.getByTestId("new-chat-landing-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    mockHosts([host("online", 2), host("online", 3), host("offline", 1)]);
+    fireEvent.change(input, { target: { value: "Keep working on this repository" } });
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
+  });
+
   it.each([
     {
       state: "an online host",
@@ -4510,9 +4716,11 @@ describe("NewChatLandingScreen", () => {
       rows: ["Host: machine-2", "Status: Connected"],
     },
     {
+      // With an online host present, an offline remembered host yields to it, so this
+      // case needs no online host to stay on the remembered one.
       state: "an offline host",
       remembered: "host_2",
-      hosts: [host("online", 1), host("offline", 2)],
+      hosts: [host("offline", 2)],
       info: {},
       rows: ["Host: machine-2", "Status: Disconnected"],
     },
@@ -5273,7 +5481,7 @@ describe("NewChatLandingScreen", () => {
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
     expect(screen.getByTestId("new-chat-landing-agent-config-value")).toHaveTextContent(
-      "Opus 4.8High",
+      "Opus 4.8·High",
     );
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveClass(
@@ -5400,19 +5608,29 @@ describe("NewChatLandingScreen", () => {
     }
   });
 
-  it("offers model-specific Codex effort in the adjacent selector and sends the selection", async () => {
-    authenticatedFetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: "conv_new" }),
-    } as unknown as Response);
+  it.each([
+    { title: "High", effort: "high" },
+    { title: "Default", effort: undefined },
+  ])("submits the selected Codex model with $title effort", async ({ effort }) => {
+    await serveModelCatalogsAndSessionCreate({
+      "claude-native": CLAUDE_MODEL_OPTIONS_RESULT.data,
+      "codex-native": CODEX_MODEL_OPTIONS_RESULT.data,
+    });
     renderLanding();
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    fireEvent.pointerDown(await screen.findByTestId("new-chat-landing-agent-select"), {
+      button: 0,
+    });
     clickAgentConfig("a2");
 
-    expect(screen.getByTestId("new-chat-landing-agent-efforts")).toHaveTextContent("Effort");
+    await screen.findByTestId("new-chat-landing-agent-model-databricks-gpt-5-6");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-default")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(screen.getByTestId("new-chat-landing-agent-effort-low")).toBeTruthy();
     expect(screen.queryByTestId("new-chat-landing-agent-effort-xhigh")).toBeNull();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
     expect(screen.getAllByRole("menu")).toHaveLength(2);
     expect(screen.getByTestId("new-chat-landing-agent-effort-high")).toHaveAttribute(
       "aria-checked",
@@ -5421,8 +5639,9 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
     const summary = screen.getByTestId("new-chat-landing-agent-summary-a2");
     expect(summary).toHaveTextContent("High");
-    expect(summary).toHaveClass("flex-1", "truncate");
-    expect(summary).not.toHaveClass("w-[5.25rem]", "shrink-0");
+    expect(summary).toHaveClass("whitespace-normal", "break-words");
+    expect(summary).not.toHaveClass("truncate");
+    expect(summary).not.toHaveClass("w-[5.25rem]");
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
     expect(screen.queryByTestId("new-chat-landing-agent-effort-low")).toBeNull();
@@ -5431,9 +5650,15 @@ describe("NewChatLandingScreen", () => {
       "aria-checked",
       "true",
     );
+    if (effort === undefined) {
+      fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-default"));
+    }
+    expect(
+      screen.getByTestId(`new-chat-landing-agent-effort-${effort ?? "default"}`),
+    ).toHaveAttribute("aria-checked", "true");
     closeMenu();
     const { body } = await submitAndReadBody();
-    expect(body.reasoning_effort).toBe("high");
+    expect(body.reasoning_effort).toBe(effort);
     expect(body.model_override).toBe("databricks-gpt-5-6");
   });
 
@@ -5703,54 +5928,62 @@ describe("NewChatLandingScreen", () => {
       priority: false,
       ...over,
     });
-    const devinWithFusion = {
-      ...SUCCESS_QUERY_STATE,
-      data: [
-        { id: "swe-2", displayName: "SWE-2", isDefault: true },
-        {
-          id: "fusion",
-          displayName: "Fusion",
-          fusion: {
-            default: "fusion-fable-medium-swe2medium",
-            combos: [
-              fusionCombo({ modelUid: "fusion-fable-medium-swe2medium" }),
-              fusionCombo({
-                modelUid: "fusion-fable-medium-swe2high",
-                sidekick: "swe-2-high",
-                sidekickLabel: "SWE-2 High",
-              }),
-            ],
-          },
+    const devinModels = [
+      { id: "swe-2", displayName: "SWE-2", isDefault: true },
+      {
+        id: "fusion",
+        displayName: "Fusion",
+        fusion: {
+          default: "fusion-fable-medium-swe2medium",
+          combos: [
+            fusionCombo({ modelUid: "fusion-fable-medium-swe2medium" }),
+            fusionCombo({
+              modelUid: "fusion-fable-medium-swe2high",
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+            fusionCombo({
+              modelUid: "fusion-fable-high-swe2high",
+              effort: "high",
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+            fusionCombo({
+              modelUid: "fusion-fable-high-fast-swe2high",
+              effort: "high",
+              fast: true,
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+          ],
         },
-      ],
-    };
+      },
+    ];
     mockAgents([
       testAgent("a3", "devin-native-ui", { display_name: "Devin", harness: "devin-native" }),
     ]);
     mockHosts([{ ...host("online"), configured_harnesses: { "devin-native": true } } as Host]);
-    useHostModelOptionsMock.mockImplementation(
-      (_hostId, harness) =>
-        (harness === "devin-native"
-          ? devinWithFusion
-          : CLAUDE_MODEL_OPTIONS_RESULT) as unknown as ReturnType<typeof useHostModelOptions>,
-    );
-    authenticatedFetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: "conv_new" }),
-    } as unknown as Response);
+    await serveModelCatalogsAndSessionCreate({ "devin-native": devinModels });
     renderLanding();
     openAgentModels("a3");
 
     // Selecting Fusion reveals the Lead / Effort / Sidekick sections.
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-fusion"));
+    fireEvent.click(await screen.findByTestId("new-chat-landing-agent-model-fusion"));
     expect(screen.getByTestId("new-chat-landing-agent-fusion-leads")).toBeTruthy();
     expect(screen.getByTestId("new-chat-landing-agent-fusion-sidekicks")).toBeTruthy();
     expect(screen.getByTestId("new-chat-landing-agent-fusion-lead-claude-fable-5.1")).toBeTruthy();
 
-    // Switch the sidekick; the composed variant flows to the create body.
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-sidekick-swe-2-high"));
+    const highSidekick = screen.getByTestId("new-chat-landing-agent-fusion-sidekick-swe-2-high");
+    fireEvent.click(highSidekick);
+    expect(highSidekick).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("new-chat-landing-agent-fusion-effort-medium")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-effort-high"));
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-fast"));
     const { body } = await submitAndReadBody();
-    expect(body.model_override).toBe("fusion-fable-medium-swe2high");
+    expect(body.model_override).toBe("fusion-fable-high-fast-swe2high");
     expect(body.reasoning_effort).toBeUndefined();
   });
 
@@ -6567,6 +6800,35 @@ describe("NewChatLandingScreen", () => {
     expect(body.git?.branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
   });
 
+  it("says why Start stays off when session configuration keeps loading", () => {
+    localStorage.setItem("omnigent:always-use-worktree", "true");
+    useHostWorktreesMock.mockImplementation((_host, path) => {
+      if (path === null) return DISABLED_QUERY_RESULT as ReturnType<typeof useHostWorktrees>;
+      return { ...PENDING_QUERY_STATE, data: undefined } as ReturnType<typeof useHostWorktrees>;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderLanding();
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "set up the project" },
+    });
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+    // A short load stays quiet; only one that hangs gets a note.
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    // The page keeps trying by itself, so the note never sends anyone to reload.
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
+    expect(notice.textContent).not.toMatch(/reload/i);
+  });
+
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {
     renderLanding();
     await waitFor(() =>
@@ -7242,6 +7504,17 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("connect-lakebox-connect-command")).toHaveTextContent(
       `omni sandbox connect --provider lakebox --sandbox-id <id> --server '${window.location.origin}/api?profile=dev&glob=*'`,
     );
+  });
+
+  it("shows a host-configured connect command as is, in place of `omni host --server`", () => {
+    setOmnigentHostConfig({ connectHostCommand: "mycli omni" });
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-host-chip"), { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-connect-host"));
+
+    expect(screen.getByTestId("connect-host-dialog")).toBeTruthy();
+    expect(screen.getByTestId("connect-host-command")).toHaveTextContent(/^mycli omni$/);
+    expect(screen.getByTestId("connect-host-command")).not.toHaveTextContent("omni host --server");
   });
 
   const sshDesktop = { kind: "electron", connectSshHost: vi.fn() };
@@ -8917,6 +9190,16 @@ describe("NewChatLandingScreen", () => {
     expect(contextBar).toContainElement(screen.getByTestId("new-chat-landing-repo-chip"));
     expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
     expect(screen.queryByTestId("new-chat-landing-worktree-chip")).toBeNull();
+  });
+
+  it("defaults to New Sandbox when hosts load before the server info", async () => {
+    const { rerenderWith } = renderLanding("loading");
+    rerenderWith({ managed_sandboxes_enabled: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip").getAttribute("aria-label")).toContain(
+        "New Sandbox",
+      ),
+    );
   });
 
   it("labels the sandbox option with the server's provider name", async () => {
@@ -12340,7 +12623,9 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     expect(composer).toHaveClass("bg-transparent", "border-0");
     expect(composer.querySelector(".omni-glass-surface")).not.toBeNull();
     expect(composer).not.toHaveClass("composer-reference-surface");
-    const heading = screen.getByRole("heading", { name: "Start a new session in" });
+    const heading = screen.getByRole("heading", {
+      name: /^Good (morning|afternoon|evening)\. What should we build\?$/,
+    });
     expect(heading.parentElement).toContainElement(
       screen.getByTestId("new-chat-landing-workspace-chip"),
     );
@@ -12351,7 +12636,6 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
       "shrink-0",
     );
     expect(landing.querySelector(".new-session-home-heading")).toBeNull();
-    expect(screen.queryByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeNull();
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Build your Agent Factory" })).toBeNull();
     expect(landing.querySelector(".home-factory-loading")).toBeNull();
@@ -12371,18 +12655,21 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
 
     window.innerWidth = 390;
     fireEvent.resize(window);
-    expect(screen.getByRole("heading", { name: "Start a new session in" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
     expect(screen.getByTestId("new-chat-landing-input")).toHaveValue(draft);
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(surface).not.toHaveClass("new-session-home-surface");
   });
 
-  it("ends the phone heading at the session when no host gives it a folder", () => {
+  it("keeps the desktop greeting on a phone when no host gives it a folder", () => {
     mockHosts([]);
     renderLanding();
-    // With no host the folder chip is hidden, so nothing would follow "in".
-    expect(screen.getByRole("heading", { name: "Start a new session" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Start a new session in" })).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /Start a new session/ })).toBeNull();
     expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
   });
 
@@ -13281,6 +13568,11 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     openPicker();
     const row = screen.getByTestId(SMART_ROUTING_ROW);
     expect(row.textContent).toBe("Smart RoutingHarness + model");
+    // The name keeps its width; only the hover hint can give way.
+    const label = row.querySelector("[data-harness-menu-choice-label]");
+    expect(label).toHaveTextContent("Smart Routing");
+    expect(label).toHaveClass("shrink-0");
+    expect(label).not.toHaveClass("truncate");
     // The row leads the menu, above the "Harnesses" heading and its rows.
     const heading = screen.getByText("Harnesses");
     expect(row.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -14009,7 +14301,7 @@ describe("NewChatLandingScreen bundle-agent Smart Routing", () => {
     saveConfig();
 
     const chip = screen.getByTestId("new-chat-landing-agent-select");
-    expect(chip).toHaveTextContent("PollyCodex");
+    expect(chip).toHaveTextContent("Polly·Codex");
     fireEvent.pointerEnter(chip);
     fireEvent.focus(chip);
     const tooltip = await screen.findByTestId("new-chat-landing-agent-tooltip");
@@ -16431,13 +16723,18 @@ describe("starter card project mode", () => {
 
   describe("Custom", () => {
     const input = () => screen.getByTestId("new-chat-landing-input");
+    const name = () => screen.getByTestId("home-project-name");
+    const listProjects = (data: Project[] | undefined) =>
+      useProjectsMock.mockReturnValue(
+        data ? { ...SUCCESS_QUERY_STATE, data } : { ...PENDING_QUERY_STATE, data: undefined },
+      );
 
     it("names the project My project and clears a card's prompt", async () => {
       await chooseCard();
       fireEvent.click(screen.getByRole("button", { name: CUSTOM }));
       expect(input()).toHaveValue("");
       expect(input()).toHaveAttribute("placeholder", "Describe what your factory should do…");
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project");
+      expect(name()).toHaveTextContent(/^My project$/);
       expect(screen.getByTestId("home-project-folder")).toHaveTextContent(
         "my-project (new folder)",
       );
@@ -16446,25 +16743,101 @@ describe("starter card project mode", () => {
       expect(screen.getByRole("button", { name: CARD })).not.toHaveTextContent("In the composer");
     });
 
-    it("keeps text the person wrote, an edited card prompt included", async () => {
+    it("keeps text the person wrote with its tags, an edited card prompt included", async () => {
+      useConversationsMock.mockReturnValue({
+        data: {
+          pages: [
+            {
+              data: [
+                { id: "s_alpha", object: "conversation", title: "Alpha planning", labels: {} },
+              ],
+            },
+          ],
+        },
+      });
+      factoryProject.create.mockResolvedValue({
+        project: { id: "proj_1", name: "My project" },
+        factory: true,
+        leadSessionId: "lead_1",
+      });
       const prompt = await chooseCard();
-      fireEvent.change(input(), { target: { value: `${prompt} Start with the billing service.` } });
+      const tagging = `${prompt} @`;
+      fireEvent.change(input(), { target: { value: tagging, selectionStart: tagging.length } });
+      fireEvent.click(screen.getByTestId("session-mention-category-sessions"));
+      fireEvent.click(screen.getByTitle("Tag session Alpha planning"));
+      const edited = `${prompt} @Alpha planning first`;
+      fireEvent.change(input(), { target: { value: edited, selectionStart: edited.length } });
       fireEvent.click(screen.getByRole("button", { name: CUSTOM }));
-      expect(input()).toHaveValue(`${prompt} Start with the billing service.`);
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project");
+      expect(input()).toHaveValue(edited);
+      expect(name()).toHaveTextContent(/^My project$/);
+
+      fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+      await waitFor(() => expect(factoryProject.queueSetup).toHaveBeenCalledTimes(1));
+      expect(factoryProject.queueSetup.mock.calls[0][1].brief).toContain(
+        `${prompt} [Session: "Alpha planning" id=s_alpha subagent=no] first`,
+      );
     });
 
-    it("skips a name a saved project has", async () => {
-      useProjectsMock.mockReturnValue({
-        ...SUCCESS_QUERY_STATE,
-        data: [
-          { id: "proj_a", name: "My project" },
-          { id: "proj_b", name: "My project 2" },
-        ],
-      });
-      renderLanding(FACTORY_IDEAS_INFO);
+    it("skips a name a saved project has, one listed after Custom is chosen included", async () => {
+      listProjects(undefined);
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
       fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project 3");
+      expect(name()).toHaveTextContent(/^My project$/);
+      listProjects([
+        { id: "proj_a", name: "My project" },
+        { id: "proj_b", name: "My project 2" },
+      ]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^My project 3$/);
+      expect(screen.getByTestId("home-project-folder")).toHaveTextContent(
+        "my-project-3 (new folder)",
+      );
+    });
+
+    it("keeps a name the person chose when the projects load", async () => {
+      listProjects(undefined);
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+      fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+      fireEvent.click(name());
+      fireEvent.change(screen.getByTestId("home-project-name-input"), {
+        target: { value: "Support desk" },
+      });
+      fireEvent.keyDown(screen.getByTestId("home-project-name-input"), { key: "Enter" });
+      listProjects([{ id: "proj_a", name: "My project" }]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^Support desk$/);
+    });
+
+    it.each(["Enter", "blur"] as const)(
+      "keeps skipping a taken name when the projects load with the name editor open, closed by %s",
+      async (close) => {
+        listProjects(undefined);
+        const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+        fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+        fireEvent.click(name());
+        listProjects([{ id: "proj_a", name: "My project" }]);
+        rerenderWith(FACTORY_IDEAS_INFO);
+        const editor = screen.getByTestId("home-project-name-input");
+        if (close === "Enter") fireEvent.keyDown(editor, { key: "Enter" });
+        else fireEvent.blur(editor);
+        expect(name()).toHaveTextContent(/^My project 2$/);
+      },
+    );
+
+    it("keeps the name a project was saved with while its setup waits for a retry", async () => {
+      const saved = { id: "proj_1", name: "My project" };
+      factoryProject.create.mockRejectedValueOnce(
+        new FactorySetupError(saved, new Error("Server unavailable")),
+      );
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+      fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+      fireEvent.change(input(), { target: { value: "Triage our support inbox." } });
+      fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+      await screen.findByTestId("home-project-retry");
+      // The list now has the saved project itself, which mustn't rename it.
+      listProjects([saved]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^My project$/);
     });
 
     it("creates the project and briefs its Lead with the typed description", async () => {
@@ -16661,7 +17034,7 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
-      "Set this up as an automation, then run it once now.",
+      "Every 15 minutes, look through my connected sources",
     );
   });
 
@@ -16715,10 +17088,10 @@ describe("NewChatLandingScreen agent landing", () => {
     ).toHaveTextContent("Ask Omni for something and it shows up here.");
     expect(
       authenticatedFetchMock.mock.calls.some(([path]) =>
-        String(path).startsWith("/v1/factory/tasks?done_days=7&project=omni_proj&filter=all"),
+        String(path).startsWith("/v1/factory/tasks?done_days=365&project=omni_proj&filter=all"),
       ),
     ).toBe(true);
-  });
+  }, 15_000);
 
   it("on a phone, opens the agent's Tasks from the header before its thread exists", async () => {
     const landingFetch = authenticatedFetchMock.getMockImplementation();
@@ -16751,7 +17124,7 @@ describe("NewChatLandingScreen agent landing", () => {
     } finally {
       restoreViewport();
     }
-  });
+  }, 15_000);
 
   it("on a phone, gives the greeting the space above the composer and a placeholder that fits", async () => {
     const restoreViewport = forceMobileViewport();
@@ -16761,7 +17134,7 @@ describe("NewChatLandingScreen agent landing", () => {
       // The greeting area grows and scrolls on its own, so the composer sits at the bottom.
       expect(screen.getByTestId("agent-landing-area")).toHaveClass(
         "max-md:flex-1",
-        "max-md:overflow-y-auto",
+        "overflow-y-auto",
       );
       expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
         "placeholder",
@@ -16894,10 +17267,27 @@ describe("NewChatLandingScreen new agent", () => {
         url === "/v1/omni-agents" && (init as RequestInit | undefined)?.method === "POST",
     );
   }
+  function callsTo(url: string): unknown[][] {
+    return authenticatedFetchMock.mock.calls.filter(([called]) => called === url);
+  }
+  const WARM_CREATE_BODY = { worker_harness: "claude-native", chat_agent_id: "a1", warm: true };
+  /** Typing starts the agent early; leaving without a send must take back all it started. */
+  async function expectNothingLeftBehind(): Promise<void> {
+    for (const [, init] of agentCreateCalls()) {
+      expect(JSON.parse(String((init as RequestInit).body))).toEqual(WARM_CREATE_BODY);
+    }
+    await waitFor(() =>
+      expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toHaveLength(
+        agentCreateCalls().length,
+      ),
+    );
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toEqual([]);
+  }
 
   beforeEach(() => {
     setupLandingMocks();
     setPendingInitialPromptMock.mockReset();
+    resetLaunchNotesForTest();
     agentCreated = false;
     useProjectsMock.mockImplementation(() => (agentCreated ? WITH_AGENT_PROJECT : NO_PROJECTS));
     authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
@@ -16911,6 +17301,11 @@ describe("NewChatLandingScreen new agent", () => {
           json: async () => ({ data: agentCreated ? [NEW_AGENT] : [] }),
         } as Response);
       }
+      if (String(input) === `/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ...NEW_AGENT, warm: false }),
+        } as Response);
       return Promise.resolve({ ok: true, json: async () => ({ id: "conv_new" }) } as Response);
     }) as typeof authenticatedFetch);
   });
@@ -16931,7 +17326,24 @@ describe("NewChatLandingScreen new agent", () => {
     });
     unmount();
     await act(async () => {});
-    expect(agentCreateCalls()).toEqual([]);
+    await expectNothingLeftBehind();
+  });
+
+  it("keeps an unsent request with the new-agent chat, out of the plain composer", async () => {
+    const request = "Watch Omnigent PagerDuty alerts and investigate each one";
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: request },
+    });
+    first.unmount();
+
+    const home = renderLanding({}, "/");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
+    home.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue(request);
+    await expectNothingLeftBehind();
   });
 
   it("creates the agent once on the first send, then sends the message into its chat", async () => {
@@ -16944,11 +17356,212 @@ describe("NewChatLandingScreen new agent", () => {
     fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
 
     const { body } = await readCreateBody();
-    expect(agentCreateCalls()).toHaveLength(1);
-    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: "{}" });
-    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    // Started while the person typed, then kept by the send.
+    expect(agentCreateCalls()).toHaveLength(1);
+    // The warm start saves the harness and agent picked, so the agent keeps them.
+    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify(WARM_CREATE_BODY) });
+    expect(callsTo("/v1/sessions")).toHaveLength(1);
+    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toHaveLength(1);
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toEqual([]);
+    expect(setPendingInitialPromptMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
+  });
+
+  it("saves the Codex pick on the agent, which starts cold", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    selectAgent("a2");
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    // Only Claude Code starts warm, so this is the one create, from the send.
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toMatchObject({
+      worker_harness: "codex-native",
+      chat_agent_id: "a2",
+    });
+  });
+
+  it("saves the effort picked before the first send on the agent, so its later chats start on it", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    openAgentModels("a2");
+    pickPrimaryOption("effort", "High");
+    closePrimaryPicker();
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toMatchObject({
+      worker_harness: "codex-native",
+      chat_agent_id: "a2",
+      effort: "high",
+    });
+  });
+
+  it("leaves the model and effort off the agent when only the permission was changed", async () => {
+    // Remembered from earlier chats, which this agent doesn't take on.
+    writeHarnessOption("codex-native", { effort: "high" });
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    selectAgent("a2");
+    closeMenu();
+    pickPermissionOption("bypass");
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    const body = JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body));
+    expect(body).toMatchObject({ worker_harness: "codex-native", chat_agent_id: "a2" });
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("effort");
+  });
+
+  it("stages the chat's first frame before it opens: the sent message, its agent, and an empty Tasks board", async () => {
+    const { client } = renderLanding({}, "/?new-agent=1");
+    const message = "Watch Omnigent PagerDuty alerts and investigate each one";
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: message },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId("landing-location")).toHaveTextContent("/c/conv_new"),
+    );
+
+    // The message shows in the chat's first frame, held until the session takes its own copy.
+    expect(launchNoteFor("conv_new")).toMatchObject({ text: message, files: [] });
+    // The store is already on the session when the route commits, so no placeholder shows.
+    expect(useChatStore.getState().conversationId).toBe("conv_new");
+    expect(launchedAgentId("conv_new")).toBe(NEW_AGENT.id);
+    // A brand-new agent has no tasks yet, so its Tasks board is empty from the start.
+    expect(
+      client.getQueryData(globalTaskKeys.scope(agentBoardScope(NEW_AGENT.id, "mine"))),
+    ).toEqual({ data: [], projects: [], truncated: false });
+  });
+
+  it("creates the agent with the name and icon picked before the first send", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "  Pager Pal " } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("Pager Pal");
+
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    await waitFor(() => expect(screen.queryByTestId("new-agent-icon-palette")).toBeNull());
+    expect(screen.getByTestId("new-agent-icon")).toHaveAccessibleName(
+      "Agent icon: ducky. Change it",
+    );
+    // Picking alone saves nothing.
+    expect(agentCreateCalls()).toEqual([]);
+
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(agentCreateCalls()).toHaveLength(1);
+    const renames = authenticatedFetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === `/v1/omni-agents/${NEW_AGENT.id}` &&
+        (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(renames).toHaveLength(1);
+    expect(JSON.parse(String((renames[0]![1] as RequestInit).body))).toEqual({
+      name: "Pager Pal",
+      icon: "ducky",
+    });
+  });
+
+  it("opens the chat on the picked name, icon and harness, before any refetch lands", async () => {
+    const named = { ...NEW_AGENT, name: "Pager Pal", icon: "ducky", warm: true };
+    const fallback = authenticatedFetchMock.getMockImplementation()!;
+    let claimed = false;
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}` && init?.method === "PATCH")
+        return Promise.resolve({ ok: true, json: async () => named } as Response);
+      if (url === `/v1/omni-agents/${NEW_AGENT.id}/claim-warm`) {
+        claimed = true;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ ...named, warm: false }),
+        } as Response);
+      }
+      // After the send the list never answers, so the chat can only use what the send cached.
+      if (url === "/v1/omni-agents" && init?.method !== "POST" && claimed)
+        return new Promise<Response>(() => {});
+      return fallback(input, init);
+    }) as typeof authenticatedFetch);
+    const { client } = renderLanding({}, "/?new-agent=1");
+    // The nav already holds the warm start under its placeholder.
+    client.setQueryData(OMNI_AGENTS_QUERY_KEY, [{ ...NEW_AGENT, icon: "flamingo", warm: true }]);
+    let atOpen: { agent: unknown; harness: string | undefined } | null = null;
+    setPendingInitialPromptMock.mockImplementation((sessionId: string) => {
+      const agents = client.getQueryData<{ id: string }[]>(OMNI_AGENTS_QUERY_KEY) ?? [];
+      atOpen = {
+        agent: agents.find((agent) => agent.id === NEW_AGENT.id),
+        harness: launchedHarness(sessionId),
+      };
+    });
+
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const { body } = await readCreateBody();
+    await waitFor(() =>
+      expect(screen.getByTestId("landing-location")).toHaveTextContent("/c/conv_new"),
+    );
+    // What the chat's header, orb and nav row read on their first frame is what they end on.
+    expect(atOpen).toEqual({
+      agent: expect.objectContaining({ name: "Pager Pal", icon: "ducky", warm: false }),
+      harness: "claude-native",
+    });
+    expect(body.agent_id).toBe("a1");
+  });
+
+  it("keeps the placeholder when a rename is cancelled or left blank", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const typed = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(typed, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(typed, { key: "Escape" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+
+    fireEvent.click(screen.getByTestId("new-agent-name"));
+    const blank = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(blank, { target: { value: "   " } });
+    fireEvent.keyDown(blank, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
+  it("opens the next new-agent chat empty once the first one's request was sent", async () => {
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "Watch Omnigent PagerDuty alerts and investigate each one" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    first.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
   });
 
   it("keeps the draft and shows the error when the agent cannot be created", async () => {

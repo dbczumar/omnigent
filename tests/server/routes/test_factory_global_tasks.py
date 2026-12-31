@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_URGENT
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.statements import recorded_statements
@@ -142,13 +143,29 @@ async def test_tasks_list_narrows_to_one_board(server: Any, db_uri: str) -> None
 
 
 @pytest.mark.asyncio
+async def test_tasks_list_times_its_steps(server: Any, db_uri: str) -> None:  # noqa: F811
+    """Which step of the list is slow depends on the deployed data, so the response says."""
+    client, _provider, _app = await server("factory")
+    project = await _project(client, db_uri)
+    await _file(client, project, "Fix the export", AS_ALICE)
+
+    listed = await client.get("/v1/factory/tasks", headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    steps = dict(
+        entry.strip().split(";dur=") for entry in listed.headers["server-timing"].split(",")
+    )
+    assert {"projects", "tickets", "rows", "workers"} <= steps.keys(), steps
+    assert all(value.isdigit() for value in steps.values()), steps
+
+
+@pytest.mark.asyncio
 async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str) -> None:  # noqa: F811
     """The Tasks lists sort and mark by priority, so each row names its level."""
     client, _provider, _app = await server("factory")
     project = await _project(client, db_uri)
     urgent = await client.post(
         f"/v1/projects/{project}/tickets",
-        json={"title": "Checkout is down", "priority": "urgent"},
+        json={"title": "Checkout is down", "priority": PRIORITY_URGENT},
         headers=AS_ALICE,
     )
     assert urgent.status_code == 200, urgent.text
@@ -159,6 +176,46 @@ async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str
     rows = {row["id"]: row for row in listed.json()["data"]}
     assert rows[urgent.json()["id"]]["priority"] == "urgent"
     assert rows[plain]["priority"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_a_finished_task_asks_nothing(server: Any, db_uri: str) -> None:  # noqa: F811
+    """A question raised before a task finished, such as a down role's Stuck flag, isn't
+    one the person still answers once it's done or canceled; an open task's still is."""
+    client, _provider, _app = await server("factory")
+    project = await _project(client, db_uri)
+    tickets = f"/v1/projects/{project}/tickets"
+    flagged = {
+        "add_labels": [
+            {"key": "needs-human", "value": "The coordinator isn't running. Check it."},
+            {"key": "stuck", "value": "the coordinator isn't running"},
+        ]
+    }
+    open_one = await _file(client, project, "Still waiting", AS_ALICE)
+    finished = await _file(client, project, "Write a haiku about snow", AS_ALICE)
+    dropped = await _file(client, project, "Dropped idea", AS_ALICE)
+    for ticket in (open_one, finished, dropped):
+        raised = await client.patch(f"{tickets}/{ticket}", json=flagged, headers=AS_ALICE)
+        assert raised.status_code == 200, raised.text
+    for ticket, stage in ((finished, "done"), (dropped, "canceled")):
+        moved = await client.patch(
+            f"{tickets}/{ticket}", json={"stage_id": stage}, headers=AS_ALICE
+        )
+        assert moved.status_code == 200, moved.text
+        # The flag stays on the ticket: only the stage moves.
+        assert any(label["key"] == "needs-human" for label in moved.json()["labels"])
+
+    listed = await client.get("/v1/factory/tasks", params={"show": "all"}, headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()["data"]}
+    for ticket in (finished, dropped):
+        row = rows[ticket]
+        assert row["state"] == "done"
+        assert row["ask"] is None and row["approval"] is None, row
+        assert row["needs_you"] is False and row["ask_needs_you"] is False
+        assert row["needs_human"] is None and row["stuck"] is False
+    assert rows[open_one]["stuck"] is True
+    assert rows[open_one]["ask"] is not None
 
 
 @pytest.mark.asyncio
@@ -174,7 +231,7 @@ async def test_a_task_nobody_has_picked_up_reads_as_not_started(server: Any, db_
     finished = await _file(client, project, "Finished", AS_ALICE)
     tickets = f"/v1/projects/{project}/tickets"
     for ticket, change in (
-        (edited, {"priority": "high"}),
+        (edited, {"priority": PRIORITY_HIGH}),
         (moved, {"stage_id": "in_progress"}),
         (finished, {"stage_id": "done"}),
     ):
@@ -250,6 +307,7 @@ async def test_a_task_whose_worker_waits_on_an_approval_waits_on_its_requester(
             "native_delivery_action": None,
             "remember": None,
             "remember_fingerprint": None,
+            "tool_name": None,
         }
         assert rows[working]["approval"] is None
         assert rows[working]["needs_you"] is False
@@ -286,11 +344,11 @@ def _prompt(session_id: str, command: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first(
+async def test_a_sub_tasks_approval_waits_on_its_task_unless_an_ask_comes_first(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """A prompt in a milestone's worker stops the task it belongs to as well, and a
+    """A prompt in a sub-task's worker stops the task it belongs to as well, and a
     question on the ticket is shown before the prompt."""
     from omnigent.runtime import pending_elicitations
 
@@ -337,8 +395,9 @@ async def test_a_milestones_approval_waits_on_its_task_unless_an_ask_comes_first
         "native_delivery_action": None,
         "remember": None,
         "remember_fingerprint": None,
+        "tool_name": None,
     }
-    # The list shows the task, not its milestones.
+    # The list shows the task, not its sub-tasks.
     assert step not in rows
     assert rows[task]["approval"] == expected
     assert rows[task]["needs_you"] is True
@@ -364,8 +423,9 @@ async def _place(client: Any, task_board: str, task: str, board: str, child: str
 
 @pytest.mark.asyncio
 async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: str) -> None:  # noqa: F811
-    """Mine is what the caller requested, From my projects is milestones of tasks on
-    boards they're on, and All is every task, for Managers only."""
+    """Mine is what the caller requested, From my projects is sub-tasks of tasks on
+    boards they're on, and All is every task the caller can see: the whole board for a
+    Manager, and only the other two filters' tasks for an Editor."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
     shared_project = await _project(client, db_uri)
@@ -402,9 +462,8 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     assert raised.status_code == 200, raised.text
     assert await ids("projects", AS_BOB) == {shared_step, bobs}
 
-    # All is the Managers': an Editor is refused, and others' requests stay hidden.
-    refused = await _agent_tasks(client, board, "all", AS_BOB)
-    assert refused.status_code == 403, refused.text
+    # An Editor's All is their own and their projects' tasks; others' requests stay hidden.
+    assert await ids("all", AS_BOB) == {bobs, shared_step}
     _share(db_uri, board, LEVEL_MANAGE)
     everything = await _agent_tasks(client, board, "all", AS_BOB)
     assert everything.status_code == 200, everything.text
@@ -415,3 +474,80 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     # A filter is for one board.
     unscoped = await client.get("/v1/factory/tasks", params={"filter": "mine"}, headers=AS_BOB)
     assert unscoped.status_code == 400, unscoped.text
+
+
+@pytest.mark.asyncio
+async def test_a_task_lists_its_sub_tasks_in_order_with_their_own_state(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A task's row carries its sub-tasks as rows, in the task's order, while the list
+    keeps them out of its top level. A sub-task on a board the viewer can't read is
+    counted but not shown."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    other = await _project(client, db_uri)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _file(client, board, "Ship the release", AS_ALICE)
+    steps = [await _file(client, board, title, AS_ALICE) for title in ("Tag", "Build", "Post")]
+    private = await _file(client, other, "Tell the press", AS_ALICE)
+    for step in steps:
+        await _place(client, board, task, board, step)
+    await _place(client, board, task, other, private)
+    finished = await client.patch(
+        f"/v1/projects/{board}/tickets/{steps[0]}", json={"stage_id": "done"}, headers=AS_ALICE
+    )
+    assert finished.status_code == 200, finished.text
+    asked = await client.patch(
+        f"/v1/projects/{board}/tickets/{steps[1]}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": "Which build?"}],
+            "comment": "@" + ALICE + " Which build?",
+        },
+        headers=AS_BOB,
+    )
+    assert asked.status_code == 200, asked.text
+    # A sub-task with its own sub-task waiting on Alice reads as waiting on her too.
+    nested = await _file(client, board, "Pick the venue", AS_ALICE)
+    await _place(client, board, steps[2], board, nested)
+    nested_ask = await client.patch(
+        f"/v1/projects/{board}/tickets/{nested}",
+        json={
+            "add_labels": [{"key": "needs-human", "value": "Which venue?"}],
+            "comment": "@" + ALICE + " Which venue?",
+        },
+        headers=AS_BOB,
+    )
+    assert nested_ask.status_code == 200, nested_ask.text
+
+    async def task_row(headers: dict[str, str], **params: str) -> dict[str, Any]:
+        listed = await client.get(
+            "/v1/factory/tasks", params={"show": "all", **params}, headers=headers
+        )
+        assert listed.status_code == 200, listed.text
+        rows = {row["id"]: row for row in listed.json()["data"]}
+        # Sub-tasks show under their task, not as tasks of their own.
+        assert not {*steps, private} & rows.keys()
+        return rows[task]
+
+    row = await task_row(AS_ALICE)
+    assert row["progress"]["done"] == 1 and row["progress"]["total"] == 4
+    subs = row["sub_tasks"]
+    assert [sub["id"] for sub in subs] == [*steps, private]
+    assert [sub["state"] for sub in subs] == ["done", "in_progress", "in_progress", "in_progress"]
+    assert [sub["needs_you"] for sub in subs] == [False, True, True, False]
+    assert subs[2]["waiting_on"]["ticket_id"] == nested
+    assert subs[1]["ask"]["question"]
+    # Each is a full row: the same columns as a task's.
+    assert {"project_name", "agent", "updated_at", "title"} <= subs[3].keys()
+    assert all("sub_tasks" not in sub for sub in subs)
+
+    # One board's list still shows a sub-task on another board the viewer can read.
+    narrowed = await task_row(AS_ALICE, project=board)
+    assert [sub["id"] for sub in narrowed["sub_tasks"]] == [*steps, private]
+    assert narrowed["sub_tasks"][3]["project_id"] == other
+
+    # Bob can't read the other board, so its sub-task is counted but not shown.
+    bob = await task_row(AS_BOB)
+    assert bob["progress"]["total"] == 4
+    assert [sub["id"] for sub in bob["sub_tasks"]] == steps

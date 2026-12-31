@@ -14,7 +14,8 @@ missing agent.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +26,13 @@ from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.server.auth import LEVEL_MANAGE, AuthProvider, canonical_grantee_id
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes.scheduled_task_permissions import request_from_agent
+
+if TYPE_CHECKING:
+    from omnigent.entities import Project
+
+_logger = logging.getLogger(__name__)
+# Lead briefs a share started; held so they run to the end.
+_BRIEF_TASKS: set[asyncio.Task[None]] = set()
 
 
 class TaskShare(BaseModel):
@@ -66,7 +74,11 @@ def create_omni_activation_router(auth_provider: AuthProvider | None) -> APIRout
     ) -> dict[str, Any]:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.module import SHARE_LEVELS, _manager_warning
-        from omnigent.omni_agents.task_projects import scale_up, scale_up_view
+        from omnigent.omni_agents.task_projects import (
+            brief_project_lead,
+            scale_up,
+            scale_up_view,
+        )
         from omnigent.server.routes.sessions import announce_projects_changed
         from omnigent.server.session_sharing import is_reserved_grantee
 
@@ -85,14 +97,16 @@ def create_omni_activation_router(auth_provider: AuthProvider | None) -> APIRout
             raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
 
         made = False
+        scaled: Project | None = None
 
         def share() -> dict[str, Any]:
-            nonlocal made
+            nonlocal made, scaled
             board = factory.project(agent_id, refresh_gate=False)
             if board is None or board.user_id != user_id or agent_block(board.config) is None:
                 raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
             caller = FactoryCaller(user_id, board, LEVEL_MANAGE)
             project, made = scale_up(factory, caller, task_id)
+            scaled = project
             factory.grant_project(project, grantee, level, actor=user_id)
             shared = {**scale_up_view(project, made), "user_id": grantee, "level": body.level}
             if level == LEVEL_MANAGE and (warning := _manager_warning(project)):
@@ -100,10 +114,26 @@ def create_omni_activation_router(auth_provider: AuthProvider | None) -> APIRout
             return shared
 
         try:
-            return await asyncio.to_thread(share)
+            shared = await asyncio.to_thread(share)
         finally:
             # A project made before a failed grant still shows in the owner's nav.
             if made:
                 announce_projects_changed(user_id)
+        if made and scaled is not None:
+            # Briefing may wait for a host; the share is done, so it doesn't hold the reply.
+            project = scaled
+
+            async def brief() -> None:
+                try:
+                    await brief_project_lead(
+                        request.app, factory, project, handoff=None, made=True
+                    )
+                except Exception:
+                    _logger.warning("Couldn't brief the lead of %s", project.id, exc_info=True)
+
+            task = asyncio.get_running_loop().create_task(brief())
+            _BRIEF_TASKS.add(task)
+            task.add_done_callback(_BRIEF_TASKS.discard)
+        return shared
 
     return router

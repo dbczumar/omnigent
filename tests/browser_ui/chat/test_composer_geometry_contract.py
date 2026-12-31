@@ -543,6 +543,15 @@ def test_reply_quote_dismiss_sits_centered_inside_its_card(
     assert_no_overlap(parts["preview"], remove)
 
 
+_LABEL_FITS = """els => els.map(e => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    const style = getComputedStyle(e);
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    return [e.textContent.trim(), range.getBoundingClientRect().width, e.clientWidth - padding];
+})"""
+
+
 @pytest.mark.parametrize("surface", ["landing", "live"])
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_picker_rows_follow_the_row_grid(
@@ -596,7 +605,7 @@ def test_picker_rows_follow_the_row_grid(
         selected_model="opus[1m]",
     )
     chat.update_session(
-        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="medium"
     )
     _surface(page, chat, surface, viewport)
     if surface == "landing":
@@ -604,11 +613,49 @@ def test_picker_rows_follow_the_row_grid(
         rows = page.locator(".composer-agent-menu .composer-agent-row")
         expect(rows.first).to_be_visible()
         _settle_menu(page.locator(".composer-agent-menu").first)
-        values = [box(rows.nth(index)) for index in range(min(rows.count(), 3))]
+        count = min(rows.count(), 3)
+        values = [box(rows.nth(index)) for index in range(count)]
         assert len(values) >= 2
-        assert_row_grid(values)
+        active_rows = [
+            index
+            for index in range(count)
+            if rows.nth(index).locator("[data-active='true']").count() > 0
+        ]
+        assert len(active_rows) == 1
+        active = active_rows[0]
+        # The active row's model and effort may wrap below its label, so only it can be taller.
+        resting = [value for index, value in enumerate(values) if index != active]
+        base_height = resting[0]["height"]
+        for value in values:
+            assert value["x"] == pytest.approx(values[0]["x"], abs=TOLERANCE)
+            assert value["width"] == pytest.approx(values[0]["width"], abs=TOLERANCE)
+        for value in resting:
+            assert value["height"] == pytest.approx(base_height, abs=TOLERANCE)
+        assert values[active]["height"] >= base_height - TOLERANCE
+        for before, after in pairwise(values):
+            assert after["y"] - before["y"] == pytest.approx(before["height"], abs=TOLERANCE)
+        active_row = rows.nth(active)
+        active_label = active_row.locator("[data-harness-menu-choice-label]")
+        # The harness name shows whole, never clipped to a stub.
+        assert active_label.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        active_label_box = box(active_label)
+        active_summary = box(active_row.locator("[data-testid*='agent-summary-']"))
+        on_label_line = active_summary["y"] < (
+            active_label_box["y"] + active_label_box["height"] - TOLERANCE
+        )
+        if on_label_line:
+            assert active_summary["x"] >= (
+                active_label_box["x"] + active_label_box["width"] - TOLERANCE
+            )
+        else:
+            assert active_summary["y"] >= (
+                active_label_box["y"] + active_label_box["height"] - TOLERANCE
+            )
+        assert_no_overlap(active_summary, box(active_row.locator("[data-harness-edit]").first))
         icons = [box(rows.nth(index).locator("img, svg").first) for index in range(2)]
-        labels = [box(rows.nth(index).locator("span.truncate").first) for index in range(2)]
+        labels = [
+            box(rows.nth(index).locator("[data-harness-menu-choice-label]")) for index in range(2)
+        ]
         summaries = [
             box(rows.nth(index).locator("[data-testid*='agent-summary-']")) for index in range(2)
         ]
@@ -618,32 +665,51 @@ def test_picker_rows_follow_the_row_grid(
             summaries[1]["x"] + summaries[1]["width"], abs=TOLERANCE
         )
     else:
-        # On the phone the one config row opens a page holding the model and effort
-        # rows, which share one grid across the section break. On desktop the
-        # models sit in the menu itself and each opens its own Effort flyout.
+        # On the phone the models list in the menu itself under one segmented Effort row.
+        # On desktop each model opens its own Effort flyout.
         phone = viewport is PHONE
         page.get_by_test_id("composer-config-gear").click()
-        if phone:
-            page.get_by_test_id("composer-agent-edit").click()
         submenu = page.get_by_test_id("composer-agent-config-menu")
         expect(submenu).to_be_visible()
         _settle_menu(page.locator(".composer-agent-menu").first)
         _settle_menu(submenu)
         model_rows = submenu.get_by_test_id("composer-agent-models").locator("[data-model-id]")
-        if not phone:
+        model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
+        assert len(model_boxes) >= 2
+        assert_row_grid(model_boxes)
+        if phone:
+            segments = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemradio")
+            segment_boxes = [box(segments.nth(index)) for index in range(segments.count())]
+            assert len(segment_boxes) >= 2
+            first = segment_boxes[0]
+            for segment in segment_boxes:
+                assert segment["y"] == pytest.approx(first["y"], abs=TOLERANCE)
+                assert segment["height"] == pytest.approx(first["height"], abs=TOLERANCE)
+                # The levels share the row evenly, so a picked "Medium" doesn't crowd "High".
+                assert segment["width"] == pytest.approx(first["width"], abs=TOLERANCE)
+            assert first["y"] + first["height"] <= model_boxes[0]["y"]
+            # Equal widths never cut a label, down to a 360px phone: each level's text fits
+            # inside its segment's content box.
+            for width in (PHONE["width"], 360):
+                page.set_viewport_size({"width": width, "height": PHONE["height"]})
+                _settle_menu(submenu)
+                for name, text_width, content_width in segments.evaluate_all(_LABEL_FITS):
+                    assert text_width <= content_width + 0.5, (name, width)
+        else:
             submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
             effort_menu = page.get_by_test_id("composer-agent-effort-menu")
             expect(effort_menu).to_be_visible()
             _settle_menu(effort_menu)
-        effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemcheckbox")
-        model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
-        effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
-        assert len(model_boxes) >= 2 and len(effort_boxes) >= 2
-        assert_row_grid(model_boxes)
-        assert_row_grid(effort_boxes)
-        # Rows in separate desktop menus share only their height.
-        for key in ("x", "width", "height") if phone else ("height",):
-            assert effort_boxes[0][key] == pytest.approx(model_boxes[0][key], abs=TOLERANCE)
+            effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role(
+                "menuitemcheckbox"
+            )
+            effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
+            assert len(effort_boxes) >= 2
+            assert_row_grid(effort_boxes)
+            # Rows in separate desktop menus share only their height.
+            assert effort_boxes[0]["height"] == pytest.approx(
+                model_boxes[0]["height"], abs=TOLERANCE
+            )
     if surface == "landing":
         menu = page.locator(".composer-agent-menu").first
         smart_routing = page.get_by_test_id("new-chat-landing-harness-smart-routing")
@@ -682,7 +748,7 @@ def test_picker_rows_follow_the_row_grid(
         assert navigation_boxes[0]["height"] == pytest.approx(
             navigation_boxes[1]["height"], abs=TOLERANCE
         )
-        assert navigation_boxes[0]["height"] == pytest.approx(values[0]["height"], abs=TOLERANCE)
+        assert navigation_boxes[0]["height"] == pytest.approx(base_height, abs=TOLERANCE)
         assert box(navigation_chevrons[0])["x"] == pytest.approx(
             box(navigation_chevrons[1])["x"], abs=TOLERANCE
         )
@@ -694,7 +760,37 @@ def test_picker_rows_follow_the_row_grid(
         assert choice_xs[0] - box(navigation_labels[0])["x"] > TOLERANCE
 
 
-def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
+def test_phone_model_menu_shows_the_whole_model_list(
+    page: Page,
+    chat_session_contract: ChatSessionContract,
+) -> None:
+    chat = chat_session_contract
+    chat.set_catalog(
+        harness="claude-native",
+        models=[
+            model_option(f"model-{index}", display_name=f"Model {index}", is_default=index == 0)
+            for index in range(6)
+        ],
+        selected_model="model-0",
+    )
+    chat.update_session(
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+    )
+    open_live(page, chat, PHONE)
+    page.get_by_test_id("composer-config-gear").click()
+    menu = page.get_by_test_id("composer-agent-menu")
+    expect(menu).to_be_visible()
+    _settle_menu(menu)
+    models = page.get_by_test_id("composer-agent-config-menu")
+    # Effort, six models and the Harness row fit a phone screen, so none hides in a scroller.
+    assert models.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+    expect(models.locator("[data-model-id]")).to_have_count(6)
+    menu_box = box(menu)
+    assert_within_viewport(menu_box, PHONE["width"])
+    assert menu_box["y"] + menu_box["height"] <= PHONE["height"] + TOLERANCE
+
+
+def test_model_flyout_opens_right_over_the_workspace_in_a_browser(
     page: Page,
     chat_session_contract: ChatSessionContract,
 ) -> None:
@@ -717,16 +813,18 @@ def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
     flyout_menu = page.get_by_test_id("composer-agent-effort-menu")
     expect(flyout_menu).to_be_visible()
     _settle_menu(flyout_menu)
-    chat_pane = box(page.get_by_role("main"))
     picker = box(page.get_by_test_id("composer-agent-menu"))
     flyout = box(flyout_menu)
     rail_left = box(workspace)["x"]
-    # The flyout fits on neither side of the picker inside this pane.
+    viewport = page.viewport_size
+    assert viewport is not None
+    # Only the desktop app's native browser view covers popups, so in a web browser the
+    # flyout keeps to the window, not the chat pane: it opens right, over the rail.
     assert picker["x"] + picker["width"] + flyout["width"] > rail_left
-    assert picker["x"] - flyout["width"] < chat_pane["x"]
-    assert flyout["x"] >= chat_pane["x"] - TOLERANCE
-    pane_right = min(rail_left, chat_pane["x"] + chat_pane["width"])
-    assert flyout["x"] + flyout["width"] <= pane_right + TOLERANCE
+    # Flyouts tuck a few pixels under the row they open from, so compare centers.
+    assert flyout["x"] > picker["x"] + picker["width"] / 2
+    assert flyout["x"] + flyout["width"] > picker["x"] + picker["width"]
+    assert flyout["x"] + flyout["width"] <= viewport["width"] + TOLERANCE
 
 
 @pytest.mark.parametrize("surface", ["landing", "live"])

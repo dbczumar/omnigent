@@ -172,7 +172,14 @@ def _view(
                 else:
                     reason = "Only a selected approver with edit access can approve"
         elif commit:
-            reason = "Commit actions need a verified reviewed head for each pull request"
+            # The app records the pull request's current head, read when the person signs off.
+            person = caller.source_session_id is None and caller.level >= LEVEL_EDIT
+            if recorded:
+                reason = "Already recorded for a commit"
+            elif person and (caller.is_owner if key == APPROVED_LABEL else caller.acts_as_owner):
+                action = "approve"
+            else:
+                reason = "Only the project owner, in person, can sign off this commit"
         elif recorded:
             if owner:
                 action = "withdraw"
@@ -319,7 +326,7 @@ def approve_sign_off(
             )
         labels = tickets.labels_after(
             ticket.labels,
-            [] if withdraw else [{"key": key, "value": ""}],
+            [] if withdraw else [{"key": key, "value": sha or ""}],
             [key] if withdraw else [],
         )
         # Deprecated key event alias; remove in 0.30.0.
@@ -343,9 +350,10 @@ def approve_sign_off(
             if settled.cleared_by is not None:
                 payload["cleared_by"] = settled.cleared_by
         payload["changes"] = {"labels": labels}
+        line = f"{'Withdrew' if withdraw else 'Gave'} {key} sign-off"
         return TicketChange(
             labels=labels,
-            latest_update=f"{'Withdrew' if withdraw else 'Gave'} {key} sign-off",
+            latest_update=None if tickets._is_real_update(ticket.latest_update) else line,
             payload=payload,
         )
 
@@ -367,6 +375,7 @@ def approve_sign_off(
         project_id=caller.project.id,
         user_id=None if caller.source_session_id else caller.user_id,
         session_id=caller.source_session_id,
+        author=caller.author_kind,
         subject_id=result[0].id,
         props={
             "action": "withdraw" if withdraw else "approve",

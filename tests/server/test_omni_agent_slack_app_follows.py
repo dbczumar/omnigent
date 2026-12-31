@@ -333,3 +333,44 @@ def test_a_follows_row_drops_its_oldest_to_stay_small(tmp_path: Any) -> None:
     # Past the byte cap well before the count cap.
     assert kept[-1]["ticket_id"] == "t149" and 1 < len(kept) < FOLLOWS_MAX
     assert len(json.dumps(kept).encode()) <= FOLLOWS_MAX_BYTES
+
+
+def test_the_follower_stops_and_restarts_across_event_loops() -> None:
+    """An app served again on a new loop neither awaits nor keeps the old loop's task."""
+    import asyncio
+    import threading
+
+    follower = AppThreadFollower(object(), object(), object(), interval=3600)  # type: ignore[arg-type]
+    loop_a = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop_a.run_forever, daemon=True)
+    thread.start()
+    try:
+
+        async def start_on_a() -> asyncio.Task[None]:
+            follower.start()
+            assert follower._task is not None
+            return follower._task
+
+        old = asyncio.run_coroutine_threadsafe(start_on_a(), loop_a).result(5)
+
+        async def on_b() -> asyncio.Task[None]:
+            follower.start()  # The stale task is replaced with one on this loop.
+            fresh = follower._task
+            assert fresh is not None and fresh is not old
+            assert fresh.get_loop() is asyncio.get_running_loop()
+            await follower.stop()
+            await follower.stop()  # A second stop is a no-op.
+            return fresh
+
+        fresh = asyncio.run(on_b())
+        assert fresh.cancelled()
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop_a).result(5)
+        assert old.cancelled()
+
+        asyncio.run_coroutine_threadsafe(start_on_a(), loop_a).result(5)
+        asyncio.run(follower.stop())  # Started on A, stopped from B: cancelled on A, no raise.
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop_a).result(5)
+    finally:
+        loop_a.call_soon_threadsafe(loop_a.stop)
+        thread.join(5)
+        loop_a.close()

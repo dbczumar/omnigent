@@ -97,8 +97,9 @@ REVIEWER_CHOICE_OPEN_SETTING = "reviewer_choice_open"
 REVIEWER_IDENTITY_MAX = 5
 RETIRED_SETTING = "retired_roles"
 RETIRE_REASON_MAX_CHARS = 200
-#: Most identities a project may define besides its Lead, retired ones included.
-IDENTITY_MAX_COUNT = 20
+#: Most identities a project may define besides its Lead, retired ones included; with
+#: the Lead, a board has 30 roles at most.
+IDENTITY_MAX_COUNT = 29
 IDENTITY_NAME_MAX_CHARS = 60
 IDENTITY_INSTRUCTIONS_MAX_BYTES = 8_000
 SESSION_OVERRIDES_MAX_BYTES = 8_192
@@ -689,9 +690,9 @@ class SqlAlchemyProjectIdentityStore:
         names = self._other_names(session, project.id, exclude_id=None)
         if len(names) >= IDENTITY_MAX_COUNT:
             raise _invalid(
-                f"A project can have at most {IDENTITY_MAX_COUNT} identities besides its "
-                "Lead, retired ones included; delete one, such as an old retired "
-                "identity, to free a slot"
+                f"A board can have at most {IDENTITY_MAX_COUNT + 1} roles, counting its "
+                "Lead, retired ones included; delete one, such as an old retired role, "
+                "to free a slot"
             )
         if stored_name.casefold() in names:
             raise OmnigentError(
@@ -1001,6 +1002,40 @@ class SqlAlchemyProjectIdentityStore:
         page = rows[:limit]
         cursor = f"{page[-1].created_at}:{page[-1].id}" if len(rows) > limit else None
         return Page([_identity(row, self._session_ids) for row in page], cursor)
+
+    def list_identities_for_projects(
+        self, project_ids: Sequence[str], *, limit: int
+    ) -> dict[str, list[ProjectIdentity]]:
+        """The first *limit* identities of each project, in creation order, from one read per
+        batch of projects, so a list over many boards doesn't read each board's roles."""
+        if limit < 1:
+            raise _invalid("limit must be positive")
+        # Keyed by the caller's ids; a project id that doesn't parse has no identities.
+        by_parsed = {
+            pid: value for value in dict.fromkeys(project_ids) if (pid := parse_id(value))
+        }
+        found: dict[str, list[ProjectIdentity]] = {value: [] for value in project_ids}
+        parsed = list(by_parsed)
+        for start in range(0, len(parsed), IDENTITY_PAGE_MAX):
+            stmt = (
+                select(SqlProjectIdentity)
+                .where(
+                    SqlProjectIdentity.workspace_id == current_workspace_id(),
+                    SqlProjectIdentity.project_id.in_(parsed[start : start + IDENTITY_PAGE_MAX]),
+                )
+                .order_by(
+                    SqlProjectIdentity.project_id,
+                    SqlProjectIdentity.created_at,
+                    SqlProjectIdentity.id,
+                )
+            )
+            with self._session("list_project_identities_for_projects") as session:
+                rows = select_envelope_rows(session, stmt, SqlProjectIdentity)
+            for row in rows:
+                value = by_parsed.get(row.project_id)
+                if value is not None and len(found[value]) < limit:
+                    found[value].append(_identity(row, self._session_ids))
+        return found
 
     def update_placement(
         self,
