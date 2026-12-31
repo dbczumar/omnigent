@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.omni_agents import skill_tools
 from omnigent.omni_agents.skills import SkillChange, read_skill, write_skill
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -116,3 +117,63 @@ async def test_the_auditor_adds_to_skills_but_leaves_a_persons_steps(
     failed, deleted = await _call(client, alice, "omni_skill_delete", name="review-migrations")
     assert not failed, deleted
     assert read_skill(factory, project_id, "review-migrations") is None
+
+
+async def test_the_auditors_write_is_checked_again_on_the_skill_it_saves_over(
+    app_client: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = app_client
+    project_id = await _shared_agent(client, db_uri)
+    factory = client._transport.app.state.factory
+    auditor = _auditor(db_uri, project_id)
+    # The tool reads the skill before saving. Answering that read with what was stored
+    # earlier stands in for a person's edit landing between the read and the save.
+    stale: dict[str, Any] = {}
+    monkeypatch.setattr(skill_tools, "read_skill", lambda _f, _p, name: stale.get(name))
+
+    # Alice reworded a step since the auditor's read: its write would undo her change.
+    stale["review-migrations"] = write_skill(
+        factory,
+        project_id,
+        SkillChange(name="review-migrations", description="Checklist", instructions=STEPS),
+        by=ALICE,
+    )[0]
+    write_skill(
+        factory,
+        project_id,
+        SkillChange(name="review-migrations", instructions=STEPS.replace("both ways", "twice")),
+        by=ALICE,
+    )
+    failed, text = await _call(
+        client,
+        auditor,
+        "omni_skill_write",
+        parse_json=False,
+        name="review-migrations",
+        instructions=STEPS + "- Note any table locks.\n",
+    )
+    assert failed and text.startswith("Refused:"), text
+    saved = read_skill(factory, project_id, "review-migrations")
+    assert saved is not None and saved.instructions == STEPS.replace("both ways", "twice")
+
+    # Alice made the skill since the auditor saw none: its write would replace hers.
+    write_skill(
+        factory,
+        project_id,
+        SkillChange(name="triage-alerts", description="Sorting alerts", instructions=STEPS),
+        by=ALICE,
+    )
+    failed, text = await _call(
+        client,
+        auditor,
+        "omni_skill_write",
+        parse_json=False,
+        name="triage-alerts",
+        description="How to sort new alerts",
+        instructions="- Group alerts by service.\n",
+    )
+    assert failed and text.startswith("Refused:"), text
+    saved = read_skill(factory, project_id, "triage-alerts")
+    assert saved is not None and saved.instructions == STEPS

@@ -381,10 +381,17 @@ def read_skill(factory: FactoryRuntime, project_id: str, name: str) -> AgentSkil
 
 
 def write_skill(
-    factory: FactoryRuntime, project_id: str, change: SkillChange, *, by: str | None
+    factory: FactoryRuntime,
+    project_id: str,
+    change: SkillChange,
+    *,
+    by: str | None,
+    check: Callable[[Mapping[str, Any] | None], None] | None = None,
 ) -> tuple[AgentSkill, bool]:
     """Apply *change*, creating the skill if it's new. No access check.
 
+    :param check: Raises to refuse the change, given the stored skill it applies to
+        (``None`` when it's new), as the save reads it.
     :returns: The saved skill, and whether it was created.
     """
     refuse_system_skill(change.name)
@@ -400,6 +407,8 @@ def write_skill(
                 current: dict[str, Any], refusal: list[OmnigentError] = refusal
             ) -> dict[str, Any] | None:
                 try:
+                    if check is not None:
+                        check(current)
                     return change.applied(current, by=by)
                 except OmnigentError as error:
                     refusal.append(error)
@@ -409,6 +418,8 @@ def write_skill(
                 break
             if refusal:
                 raise refusal[0]
+            if check is not None:
+                check(None)
             payload = change.applied(None, by=by)
             try:
                 factory.beta.put_doc(

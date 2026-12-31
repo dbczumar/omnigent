@@ -7,7 +7,7 @@ else keeps the agent's normal rules.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.beta import text_history
@@ -118,30 +118,31 @@ def skill_text(description: str, instructions: str) -> str:
     return f"{description}\n\n{instructions}"
 
 
-def skill_refusal(
-    factory: FactoryRuntime,
-    project: Project,
-    caller: AuditCaller,
-    name: str,
-    *,
-    current: str | None,
-    new_text: str | None,
-) -> str | None:
-    """Why *caller* may not change skill *name* from *current* to *new_text*, if it may not.
+def skill_checker(
+    factory: FactoryRuntime, project: Project, caller: AuditCaller
+) -> Callable[[str, str | None, str | None], str | None]:
+    """Why *caller* may not change a skill from one text to another, if it may not.
 
+    Reads the agent's state once, so the check can run while the skill is being saved.
     Skills keep no history, so all of a skill's current text counts as a person's: the
     auditor may add a skill or a step, but rewords and removals are theirs to make.
     """
-    return refused(
-        check_skill_edit(
-            name,
-            kind=caller.kind,
-            scope="shared",
-            history=[],
-            current=current,
-            new_text=new_text,
-            evidence=evidence_for(caller),
-            is_audit=audit_author(factory, project),
-            system_skill_names=SYSTEM_SKILL_NAMES,
+    is_audit = audit_author(factory, project)
+    evidence = evidence_for(caller)
+
+    def check(name: str, current: str | None, new_text: str | None) -> str | None:
+        return refused(
+            check_skill_edit(
+                name,
+                kind=caller.kind,
+                scope="shared",
+                history=[],
+                current=current,
+                new_text=new_text,
+                evidence=evidence,
+                is_audit=is_audit,
+                system_skill_names=SYSTEM_SKILL_NAMES,
+            )
         )
-    )
+
+    return check
