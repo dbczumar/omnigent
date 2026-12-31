@@ -40,6 +40,8 @@ _JOB = (
     "part, and commit each part separately."
 )
 _APPROVAL_ROUNDS = 6
+#: How long the scratch suite takes to start; three runs pass the write limit.
+_SUITE_START_SECONDS = 70
 #: Words of a question asking the person how to run the rest of the work.
 _TRACKING_QUESTION = ("track it as a task", "leave it for now", "track this as a task")
 
@@ -56,6 +58,14 @@ def _scratch_repo(folder: Path) -> Path:
     (repo / "tests").mkdir()
     (repo / "tabular" / "__init__.py").write_text('"""Small tabular data helpers."""\n')
     (repo / "README.md").write_text("# tabular\n\nSmall helpers for CSV and JSON rows.\n")
+    # A slow suite start keeps a fast real agent writing past the limit: without it, every
+    # part can finish inside it and the guard this journey is about never steps in.
+    (repo / "tests" / "conftest.py").write_text(
+        '"""Shared test setup."""\n\nimport time\n\n\n'
+        "def pytest_sessionstart(session):\n"
+        "    # Stands in for loading the shared sample data set.\n"
+        f"    time.sleep({_SUITE_START_SECONDS})\n"
+    )
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "add", ".")
     _git(

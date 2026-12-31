@@ -10452,10 +10452,10 @@ export async function pumpStreamEvents(
           block.status === "completed" &&
           get().activeResponse?.state !== "cancelled";
         set((s) => {
-          const live = s.blocks.some(isLiveProvisionalBlock)
+          const settled = s.blocks.some(isLiveProvisionalBlock)
             ? s.blocks.filter((b) => !isLiveProvisionalBlock(b))
             : s.blocks;
-          const blocks = (completed ? withoutStatusOnlyErrors(live) : null) ?? live;
+          const blocks = (completed ? withoutStatusOnlyErrors(settled) : null) ?? settled;
           return {
             status: "idle",
             blocks:

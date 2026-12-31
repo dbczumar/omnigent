@@ -1,6 +1,7 @@
 import type * as IdentityModule from "@/lib/identity";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bubbleKey } from "@/components/chat/chatBubbleParts";
 import { buildBubbles } from "@/lib/renderItems";
 import {
   handleSessionEvent,
@@ -53,9 +54,9 @@ function Transcript() {
   const activeResponse = useChatStore((s) => s.activeResponse);
   return (
     <>
-      {buildBubbles(blocks, activeResponse).map((bubble, index) =>
+      {buildBubbles(blocks, activeResponse).map((bubble) =>
         "items" in bubble ? (
-          <BlockRenderer key={index} items={bubble.items} sessionStatus="idle" />
+          <BlockRenderer key={bubbleKey(bubble)} items={bubble.items} sessionStatus="idle" />
         ) : null,
       )}
     </>

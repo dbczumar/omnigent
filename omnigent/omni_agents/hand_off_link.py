@@ -717,6 +717,12 @@ def _sync(
         labels = _without(locked, STUCK_LABEL) if clear_stuck else None
         if close is not None:
             labels = without_wait(labels if labels is not None else locked.labels)
+            closing = sender_stages.get(close)
+            if closing is not None:
+                # Recorded as a move, so the task gets its completion date and reads as closed.
+                payload["changes"] = {"stage_id": close}
+                payload["stage"] = closing.snapshot()
+                payload["previous_stage"] = current.snapshot()
         return TicketChange(
             stage_id=close,
             labels=labels,
