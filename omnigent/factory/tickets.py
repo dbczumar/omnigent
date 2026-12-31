@@ -1271,6 +1271,26 @@ def _ask_events(
 # ── Writes ──────────────────────────────────────────────────────────────────
 
 
+def _with_parent_source(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    labels: Sequence[Mapping[str, Any]],
+    parent_ticket_id: str | None,
+) -> Sequence[Mapping[str, Any]]:
+    """*labels* with the source of the ticket a follow-up or child is filed for, when they
+    name none and there's room."""
+    from omnigent.omni_agents.task_source import has_source, inherited_source_labels
+
+    parent_id = parse_id(parent_ticket_id) if parent_ticket_id is not None else None
+    if parent_id is None or has_source(labels):
+        return labels
+    parent = factory.tickets.get_ticket(caller.project.id, parent_id)
+    inherited = inherited_source_labels(parent.labels) if parent is not None else []
+    if not inherited or len(labels) + len(inherited) > LABELS_MAX:
+        return labels
+    return [*labels, *inherited]
+
+
 def create_ticket(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -1325,6 +1345,7 @@ def create_ticket(
     if escalation.applies(caller.project):
         escalation.check_filing(factory, caller, labels)
         labels = escalation.with_defaults(caller.project, labels)
+    labels = _with_parent_source(factory, caller, labels, source_ticket_id or parent_ticket_id)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
     _refuse_repeat_rule_conflict(factory, caller, [], stored, None)

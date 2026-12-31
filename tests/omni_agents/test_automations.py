@@ -44,6 +44,7 @@ from omnigent.omni_agents.automations import (
     turn_ended_hook,
 )
 from omnigent.omni_agents.notice import BUDGET_STOP_NOTICE_EVENT_TYPE
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgent
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
@@ -1018,6 +1019,64 @@ def test_a_quick_answer_to_a_listed_item_files_a_task_linked_to_the_item(
         ticket.labels
     )
     assert {"key": "source", "value": "via PagerDuty · Triage incidents"} in ticket.labels
+
+
+def test_an_automations_task_records_its_service_item_and_automation_as_its_source(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Paged the database owner.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    check_run_id = "e" * 32
+    item = "https://pd.example.com/incidents/7 — Database replica lag over 5 minutes"
+    store.set_labels(conversation_id, {match_label_key(check_run_id, 0): item})
+    run = replace(
+        _run(conversation_id, trigger_key=match_trigger_key(conversation_id, check_run_id, 0)),
+        fired_at=1_767_000_000,
+    )
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+
+    assert resolve_run_outcome(
+        task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    ticket_id = run_outcome_fields(store, factory, run, agent_project.id)["agent_ticket"]["id"]
+    ticket = factory.tickets.get_ticket(agent_project.id, ticket_id)
+    assert ticket is not None
+    assert task_source(ticket.labels) == {
+        "kind": "pagerduty",
+        "name": "PagerDuty",
+        "where": None,
+        "who": None,
+        "when": 1_767_000_000,
+        "url": "https://pd.example.com/incidents/7",
+        "quote": "Database replica lag over 5 minutes",
+        "automation": {"id": task.id, "name": "Triage incidents"},
+    }
+
+
+def test_a_scheduled_automations_task_has_the_schedule_as_its_source(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "TASK: Rotate the leaked key")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    run = _run(conversation_id)
+    assert resolve_run_outcome(
+        task=_task(), run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    ticket_id = run_outcome_fields(store, factory, run, agent_project.id)["agent_ticket"]["id"]
+    ticket = factory.tickets.get_ticket(agent_project.id, ticket_id)
+    assert ticket is not None
+    source = task_source(ticket.labels)
+    assert source is not None
+    assert (source["kind"], source["name"], source["url"], source["quote"]) == (
+        "schedule",
+        "Schedule",
+        None,
+        None,
+    )
+    assert source["automation"] == {"id": "a" * 32, "name": "Triage incidents"}
+    assert isinstance(source["when"], int) and source["when"] > 0
 
 
 def test_a_quick_answer_to_an_omnigent_event_stays_in_its_run_history(
