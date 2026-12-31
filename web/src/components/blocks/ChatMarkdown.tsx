@@ -1723,6 +1723,47 @@ function remarkFencedCodeAsInline() {
   return visit;
 }
 
+interface PositionedMarkdownNode extends MarkdownNode {
+  position?: { start: { offset?: number }; end: { offset?: number } };
+}
+
+/**
+ * Shows `__name__` as written where Markdown would bold it, so names like
+ * `__pycache__` and `__init__.py` keep their underscores. `**name**` and
+ * `__several words__` stay bold.
+ */
+function remarkUnderscoreNamesAsText() {
+  return (tree: PositionedMarkdownNode, file: { value?: unknown }) => {
+    const source = String(file.value ?? "");
+    const isUnderscoreName = (node: PositionedMarkdownNode) => {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      const only = node.children?.length === 1 ? node.children[0] : undefined;
+      return (
+        start !== undefined &&
+        end !== undefined &&
+        only?.type === "text" &&
+        /^[\w.-]+$/.test(only.value ?? "") &&
+        source.slice(start, end) === `__${only.value}__`
+      );
+    };
+    const visit = (node: PositionedMarkdownNode) => {
+      node.children = node.children?.map((child: PositionedMarkdownNode) => {
+        if (child.type === "strong" && isUnderscoreName(child)) {
+          return {
+            type: "text",
+            value: `__${child.children?.[0]?.value}__`,
+            position: child.position,
+          };
+        }
+        visit(child);
+        return child;
+      });
+    };
+    visit(tree);
+  };
+}
+
 /** Turns raw HTML nodes into text nodes holding the same source. */
 function remarkHtmlAsText() {
   const visit = (node: MarkdownNode) => {
@@ -1759,6 +1800,9 @@ function remarkHtmlAsText() {
  * `inline` flattens blocks (paragraphs, lists, headings, quotes, fenced code) into
  * one run of inline text, for a single-line preview of a Markdown source.
  *
+ * `keepUnderscoreNames` shows `__name__` as written instead of bolding it, for text
+ * that names files and folders such as `__pycache__`.
+ *
  * `maxMarkdownLength` lets a document viewer that caps file size itself render
  * longer text as Markdown; chat keeps the default bound.
  */
@@ -1775,6 +1819,7 @@ export function FilePathAwareMessageResponse({
   personMentions = NO_PERSON_MENTIONS,
   roleMentions = NO_ROLE_MENTIONS,
   maxMarkdownLength,
+  keepUnderscoreNames = false,
   components: componentOverrides,
   rehypePluginsAfterSanitizing,
   ...props
@@ -1789,6 +1834,7 @@ export function FilePathAwareMessageResponse({
   leadingCommand?: string;
   inline?: boolean;
   maxMarkdownLength?: number;
+  keepUnderscoreNames?: boolean;
 }) {
   const outputPathMenu = useOutputFilePathMenu();
   const ticketScope = useFactoryTicketLinks();
@@ -1843,6 +1889,7 @@ export function FilePathAwareMessageResponse({
           ]
         : []),
       ...(ticketProjectId ? [remarkFactoryTicketReferences] : []),
+      ...(keepUnderscoreNames ? [remarkUnderscoreNamesAsText] : []),
       ...(literalHtml ? [remarkHtmlAsText] : []),
       ...(inline ? [remarkFencedCodeAsInline] : []),
       ...(leadingCommand !== undefined
@@ -1853,6 +1900,7 @@ export function FilePathAwareMessageResponse({
     [
       breaks,
       literalHtml,
+      keepUnderscoreNames,
       inline,
       linkPullRequestRefs,
       ticketProjectId,

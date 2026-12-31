@@ -1418,6 +1418,7 @@ export function TaskNoticeResult({
           // Streamdown memoizes its plugins, so a change to the task's files must remount it.
           key={[...hrefByName].join("|")}
           mode="static"
+          keepUnderscoreNames
           components={TASK_NOTICE_LINK_COMPONENTS}
           rehypePluginsAfterSanitizing={plugins}
         >
