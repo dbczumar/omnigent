@@ -121,12 +121,15 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL || 'databricks-claude-opus-5-5' }}
+          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL }}
           E2E_TMP_BASE: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}
         run: |
           mkdir -p "$E2E_TMP_BASE"
-          model_args=()
-          if [ -n "$MODEL" ]; then model_args=(--model "$MODEL"); fi
+          # Unset, the suites run on the app's model, which they check every case against.
+          if [ -z "$MODEL" ]; then
+            MODEL="$(uv run --no-sync python -c 'from tests.e2e.learning._stack import APP_MODEL; print(APP_MODEL)')"
+          fi
+          model_args=(--model "$MODEL")
           # No --showlocals: locals hold the key, and the junit artifact isn't masked.
           uv run --no-sync pytest "tests/e2e/$SUITE" -m live \
             --llm-api-key "$LLM_API_KEY" --profile "$GATEWAY_PROFILE" "${model_args[@]}" \

@@ -260,6 +260,7 @@ def ask_for_refusal(factory: FactoryRuntime, conversation: Conversation, questio
     if project is None:
         return False
     stages = project_stages(factory_settings(project.config))
+    owner = project.user_id
     raised = False
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
@@ -270,9 +271,7 @@ def ask_for_refusal(factory: FactoryRuntime, conversation: Conversation, questio
         if any(label.get("key") == NEEDS_HUMAN_LABEL for label in locked.labels):
             return TicketChange()
         raised = True
-        responders = [
-            user for user in dict.fromkeys([project.user_id, locked.requested_by]) if user
-        ]
+        responders = [user for user in dict.fromkeys([owner, locked.requested_by]) if user]
         return TicketChange(
             labels=[*locked.labels, {"key": NEEDS_HUMAN_LABEL, "value": question[:200]}],
             events=[

@@ -60,9 +60,7 @@ class _ItemsClient:
             start = next(i for i, item in enumerate(self.items) if item["id"] == after) + 1
         page = self.items[start:]
         request = httpx.Request("GET", f"http://runner.test{url}")
-        return httpx.Response(
-            200, request=request, json={"data": page, "has_more": False}
-        )
+        return httpx.Response(200, request=request, json={"data": page, "has_more": False})
 
 
 @pytest.fixture(autouse=True)

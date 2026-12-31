@@ -620,3 +620,18 @@ def test_an_asked_for_sources_check_leaves_the_mandate_as_it_is() -> None:
         "changes no mandate.",
     )
     assert_lives_in("skill:omni-automations", "it leaves your mandate as it is.")
+
+
+def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> None:
+    # Asked to chase people it had no list for, an agent turned the chase on, ran it at once
+    # and wrote itself a rule to answer people in the person's name.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "then pause each one right away with `sys_scheduled_task_update` (`state` `paused`), "
+        "and run no first pass.",
+        "ask one question, in one sentence: who the people are, where their replies or "
+        "submissions show up, and whether messages go out in the person's name.",
+        "set each automation's `state` back to `active`, and run the first pass.",
+        "never write it, or any rule to answer or reply for them, into your mandate or an "
+        "automation's prompt.",
+    )

@@ -1954,6 +1954,7 @@ function TaskProjectRow({
   const project = useQuery({
     queryKey: projectByIdKey(projectId),
     queryFn: ({ signal }) => getProject(projectId, signal),
+    // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
     retry: false,
   });
   // A project the viewer can't open has no name to show, and its id says nothing. As on the

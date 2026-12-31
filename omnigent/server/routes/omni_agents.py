@@ -33,10 +33,10 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.list_executor import WORKING_POLLS, single_flight
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
-from omnigent.factory.ticket_store import Ticket
 from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
 from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
@@ -59,6 +59,7 @@ from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_sc
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    Ticket,
     factory_enabled,
     validate_mandate,
 )
@@ -119,6 +120,10 @@ class CreateOmniAgentRequest(BaseModel):
     worker_harness: str | None = Field(default=None, min_length=1, max_length=64)
     #: The agent picked for that harness, which the agent's chats start on.
     chat_agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The model picked for the agent before it was made; its chats and workers start on it.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort picked the same way.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
@@ -382,7 +387,10 @@ def create_omni_agents_router(
                 now=int(time.time()),
             )
 
-        return {"object": "omni_agents.working", **await asyncio.to_thread(read)}
+        return {
+            "object": "omni_agents.working",
+            **await single_flight(("working", user_id), WORKING_POLLS, read),
+        }
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:
@@ -395,6 +403,14 @@ def create_omni_agents_router(
     @router.post("/omni-agents")
     async def create_omni_agent(request: Request, body: CreateOmniAgentRequest) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        if body.model is not None or body.effort is not None:
+            if request_from_agent(request):
+                raise OmnigentError(
+                    "Only a person can set an agent's model or effort", code=ErrorCode.FORBIDDEN
+                )
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
+            )
         agent = await asyncio.to_thread(
             lambda: service.create(
                 user_id,
@@ -407,6 +423,8 @@ def create_omni_agents_router(
                 warm_at=int(time.time()) if body.warm else None,
                 worker_harness=body.worker_harness,
                 chat_agent_id=body.chat_agent_id,
+                model=body.model,
+                effort=body.effort,
             )
         )
         announce_projects_changed(user_id)
@@ -884,7 +902,8 @@ def create_omni_agents_router(
                 ):
                     moves["reasoning_effort"] = new_effort
                 if moves:
-                    conversation_store.update_conversation_with_changes(chat_id, **moves)
+                    changes: dict[str, Any] = dict(moves)
+                    conversation_store.update_conversation_with_changes(chat_id, **changes)
                 return moves
 
             candidates = await asyncio.to_thread(unsent_candidates)
@@ -986,7 +1005,7 @@ def create_omni_agents_router(
             # The page sends only into a claimed agent, which a claim can no longer make this
             # one; this catches a message posted to its session some other way meanwhile.
             if only_if_unused and not unused(deleting, agent):
-                deleting.restore(agent)
+                deleting.restore(agent, user_id)
                 return None
             return deleting.purge_targets(agent)
 
@@ -1030,7 +1049,7 @@ def create_omni_agents_router(
 
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            return deletion(request).restore(agent)
+            return deletion(request).restore(agent, user_id)
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)

@@ -408,7 +408,7 @@ def post_new_card(
         if not (card["total"] > 0 and card["done"] == 0):
             return None
         return card if post_card(factory, project, chat_id, card) else None
-    except Exception:  # noqa: BLE001 -- The task is recorded either way.
+    except Exception:
         _logger.warning("Couldn't post a new task's card", exc_info=True)
         return None
 
@@ -416,14 +416,14 @@ def post_new_card(
 def done_card(
     factory: FactoryRuntime,
     project: Project,
-    chat_id: str,
+    chat_ids: Collection[str],
     ticket: Ticket,
     take: str,
     *,
     doer: str | None = None,
 ) -> dict[str, Any] | None:
-    """The Done card for a task in *chat_id*, the chat the caller resolved, or ``None`` when
-    it can't be read.
+    """The Done card for a task, the chats the caller resolved it for, or ``None`` when it
+    can't be read.
 
     :param doer: The agent that did a handed-off task, named on its card.
     """
@@ -431,11 +431,11 @@ def done_card(
         store = factory.conversation_store
         recorded = recording_chat(ticket)
         # The chat it was recorded in can hold the cards posted before the person opened theirs.
-        chats = [chat_id] if recorded in (None, chat_id) else [chat_id, recorded]
+        chats = list(dict.fromkeys([*chat_ids, *([recorded] if recorded else [])]))
         shown = shown_done_ids(store, chats, ticket.id) if store is not None else None
         card = build_card(factory, project, ticket, "done", take=take, shown_done=shown)
         return {**card, "doer": doer} if doer else card
-    except Exception:  # noqa: BLE001 -- The outcome line still says it's done.
+    except Exception:
         _logger.warning("Couldn't read a done task's card", exc_info=True)
         return None
 
@@ -800,7 +800,7 @@ def sync_task_cards(
         from omnigent.omni_agents.task_outcomes import outcome_item_id, post_outcome
 
         item_id = outcome_item_id(task.id, closing.id)
-        if all(store.get_item(chat, item_id) is None for chat in chats):
+        if any(store.get_item(chat, item_id) is None for chat in chats):
             post_outcome(factory, project, closing)
         # Some closings never get a line here (another chat, a sync close); try each once.
         _OUTCOMES_TRIED[closing.id] = None

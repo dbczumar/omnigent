@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.journeys.conftest import OWNER
 from tests._helpers.polling import poll_until
+from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack
 
 _APP_URL = "https://git.example.com/team/app.git"
@@ -89,8 +89,10 @@ def _worker_branch(agent: AgentStack) -> str:
         for marker in Path(f"{_clone(agent)}-worktrees").glob("**/.git"):
             tree = marker.parent
             notes = tree / "NOTES.md"
-            if notes.exists() and _LINE in notes.read_text() and "NOTES.md" in _git(
-                tree, "log", "-1", "--name-only", "--format="
+            if (
+                notes.exists()
+                and _LINE in notes.read_text()
+                and "NOTES.md" in _git(tree, "log", "-1", "--name-only", "--format=")
             ):
                 found.append(_git(tree, "rev-parse", "--abbrev-ref", "HEAD"))
                 return True

@@ -65,10 +65,9 @@ _DOERS_TOLD_MAX = 4096
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
-    from omnigent.factory.ticket_store import TicketFamily
     from omnigent.omni_agents.task_outcomes import DoerMemo
     from omnigent.planes.api import TurnDelivery
-    from omnigent.planes.project_records import TicketEvent
+    from omnigent.planes.project_records import TicketEvent, TicketFamily
 
 _logger = logging.getLogger(__name__)
 
@@ -541,7 +540,7 @@ class TaskBriefs:
             return False
         try:
             started = await self._delivery.deliver(chat_id, request)
-        except Exception:  # noqa: BLE001 -- Not woken: the next read of the task sends it again.
+        except Exception:
             _logger.warning("Couldn't tell a chat that part of its task finished", exc_info=True)
             return False
         if started:
@@ -555,7 +554,7 @@ class TaskBriefs:
                 held = await asyncio.to_thread(
                     holds_delivery, self._factory, request.project_id, chat_id
                 )
-            except Exception:  # noqa: BLE001 -- Unknown: sent again on the next read.
+            except Exception:
                 _logger.warning("Couldn't check the budget for %s", chat_id, exc_info=True)
                 return False
             return not held

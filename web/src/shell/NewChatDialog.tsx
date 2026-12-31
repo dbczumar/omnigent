@@ -7846,7 +7846,18 @@ function NewChatLandingContent({
       ...(picked !== null && model ? { model } : {}),
       ...(picked !== null && effort ? { effort } : {}),
       ...(costControlOverride ? { costControl: costControlOverride } : {}),
+      ...(picked?.[MODEL_CHOSEN_KEY] ? { modelChosen: true } : {}),
     };
+  };
+  /** The model and effort picked here for the new agent, which its later chats start on. */
+  const pickedAgentModel = (): { model?: string; effort?: string } => {
+    // Only a model or effort the person chose: a permission-only edit keeps the defaults.
+    if (pickerEdits?.agentId !== effectiveAgentId || !pickerEdits.options[MODEL_CHOSEN_KEY])
+      return {};
+    const { model, effort } = launchModelSettings(
+      agentList.find((entry) => entry.id === effectiveAgentId),
+    );
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
   };
   const warmNewAgent = useWarmNewAgent();
   // Started once the person shows they're making one: typing, or picking how it runs.
@@ -8000,6 +8011,7 @@ function NewChatLandingContent({
         ...(pickedNative && effectiveAgentId
           ? { worker_harness: pickedNative.harness, chat_agent_id: effectiveAgentId }
           : {}),
+        ...pickedAgentModel(),
       });
       await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
       showListedAgent(agent);
@@ -10755,8 +10767,9 @@ function NewChatLandingContent({
                 </p>
               )}
             {(failedConfigReads.length > 0 || retryingConfigReads) && (
+              // On a phone, Retry's 44px hit area would reach into the composer's edge above.
               <div
-                className="flex items-center gap-1 pl-2 text-xs text-destructive"
+                className="flex items-center gap-1 pl-2 text-xs text-destructive max-md:mt-2"
                 role="alert"
                 data-testid="new-chat-landing-config-error"
               >
@@ -10764,7 +10777,7 @@ function NewChatLandingContent({
                 <Button
                   size="sm"
                   variant="link"
-                  className="h-auto p-0 text-xs"
+                  className="mobile-hit-area h-auto p-0 text-xs"
                   loading={retryingConfigReads}
                   onClick={retryConfigReads}
                 >

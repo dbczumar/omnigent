@@ -1096,6 +1096,8 @@ describe("NewChatLandingScreen project prefill", () => {
       });
       const retry = within(failure).getByRole("button", { name: "Retry" });
       expect(retry).not.toHaveAttribute("aria-busy");
+      // Drawn as inline text, with a 44px hit area around it on a phone.
+      expect(retry).toHaveClass("mobile-hit-area");
       fireEvent.click(retry);
       // The Button's own loading state while the read is out, so a click visibly did something.
       await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));

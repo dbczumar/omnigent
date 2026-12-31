@@ -113,7 +113,8 @@ def test_a_ticket_filed_to_a_just_made_role_gets_a_worker_within_a_minute(
     agent: AgentStack,
 ) -> None:
     before = {
-        identity["id"] for identity in _listed(agent, f"/v1/projects/{agent.project_id}/identities")
+        identity["id"]
+        for identity in _listed(agent, f"/v1/projects/{agent.project_id}/identities")
     }
     task_id = agent.file_task(
         OWNER,
@@ -147,5 +148,7 @@ def test_a_ticket_filed_to_a_just_made_role_gets_a_worker_within_a_minute(
     )
     waited = float(link["created_at"]) - filed_at
     assert waited <= _WORKER_WITHIN_S, (
-        f"the new role's ticket waited {waited:.0f}s for a worker", ticket, link
+        f"the new role's ticket waited {waited:.0f}s for a worker",
+        ticket,
+        link,
     )

@@ -100,14 +100,15 @@ export function AutomationRunLine({
   prompt: string;
   createdAtS?: number;
 }) {
-  const parts = [name ? `Automation run · ${name}` : "Automation run"];
-  if (createdAtS !== undefined && Number.isFinite(createdAtS)) {
-    parts.push(formatMessageTimestamp(createdAtS));
-  }
+  const time =
+    createdAtS !== undefined && Number.isFinite(createdAtS)
+      ? formatMessageTimestamp(createdAtS)
+      : undefined;
   return (
     <SystemRow
       icon={RepeatIcon}
-      label={parts.join(" · ")}
+      label={name ? `Automation run · ${name}` : "Automation run"}
+      trailing={time}
       body={prompt}
       testId="automation-run-line"
       truncateLabel
@@ -123,6 +124,7 @@ function SystemRow({
   testId,
   kind,
   truncateLabel = false,
+  trailing,
 }: {
   icon: LucideIcon;
   label: ReactNode;
@@ -131,15 +133,25 @@ function SystemRow({
   kind?: SystemMessageKind;
   /** Keep the label on one line; its full text shows on hover. Only for a string label. */
   truncateLabel?: boolean;
+  /** Text after the label that a clipped label never cuts, such as its time. */
+  trailing?: string;
 }) {
   const [open, setOpen] = useState(false);
   const hasBody = body.trim().length > 0;
-  const labelText = truncateLabel ? (
-    <span className="min-w-0 truncate" title={typeof label === "string" ? label : undefined}>
-      {label}
+  const fullLabel =
+    typeof label === "string" ? [label, trailing].filter(Boolean).join(" · ") : undefined;
+  // No flex gap between the label and its trailing text, so a clipped label keeps that room.
+  const labelText = (
+    <span className="flex min-w-0 items-center">
+      {truncateLabel ? (
+        <span className="min-w-0 truncate" title={fullLabel}>
+          {label}
+        </span>
+      ) : (
+        <span>{label}</span>
+      )}
+      {trailing && <span className="shrink-0 whitespace-pre">{` · ${trailing}`}</span>}
     </span>
-  ) : (
-    <span>{label}</span>
   );
   return (
     <div
@@ -152,8 +164,10 @@ function SystemRow({
           type="button"
           onClick={() => setOpen((v) => !v)}
           className={cn(
-            "flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground",
-            truncateLabel && "min-w-0 max-w-full",
+            // On touch screens an invisible 44px-tall layer gives the toggle a full-size hit area
+            // without spacing the rows apart.
+            "relative flex items-center gap-1.5 rounded py-0.5 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:-translate-y-1/2 pointer-coarse:after:content-['']",
+            truncateLabel ? "min-w-0 max-w-full px-0" : "px-1.5",
           )}
           aria-expanded={open}
         >
@@ -166,8 +180,8 @@ function SystemRow({
       ) : (
         <div
           className={cn(
-            "flex items-center gap-1.5 px-1.5 py-0.5",
-            truncateLabel && "min-w-0 max-w-full",
+            "flex items-center gap-1.5 py-0.5",
+            truncateLabel ? "min-w-0 max-w-full px-0" : "px-1.5",
           )}
         >
           <Icon className="size-3.5 shrink-0" />
@@ -175,7 +189,7 @@ function SystemRow({
         </div>
       )}
       {hasBody && open && (
-        <div className="mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
+        <div className="relative mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
           {body}
         </div>
       )}
