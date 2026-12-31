@@ -3201,6 +3201,12 @@ async def test_a_turn_after_claude_relaunches_still_has_the_relay_tools(
                 await send_turn(client)
                 assert seen[0], "first turn had no relay tools"
                 assert "sys_session_message" in seen[-1], seen[-1]
+                # A relay another session sharing the dir advertised stays that session's.
+                other = {"url": "http://127.0.0.1:9/other", "session_id": "conv_other"}
+                (bridge_dir / "tool_relay.json").write_text(json.dumps({**other, "tools": []}))
+                await send_turn(client)
+                kept = json.loads((bridge_dir / "tool_relay.json").read_text())
+                assert {k: kept.get(k) for k in other} == other
             finally:
                 await client.delete(f"/v1/sessions/{session_id}")
     finally:

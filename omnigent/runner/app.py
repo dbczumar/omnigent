@@ -7497,6 +7497,7 @@ def create_runner_app(
             post_tools_changed,
             relay_caller_thread_id,
             start_tool_relay,
+            tool_relay_present,
         )
 
         workflows_enabled = await server_workflows_enabled(server_client)
@@ -7570,8 +7571,9 @@ def create_runner_app(
             and current.memory_suppressed == memory_suppressed
             and not (relist_failed_mcp and current.mcp_discovery_failed)
             and known_bridge_dir is None
-            # A Claude relaunched while the runner stayed up starts with no advertisement.
-            and current.relay.advertised()
+            # A Claude relaunched while the runner stayed up starts with no advertisement;
+            # one another session sharing the dir wrote is left to that session.
+            and tool_relay_present(current.bridge_dir)
         ):
             return
 
@@ -7599,7 +7601,7 @@ def create_runner_app(
             and current.memory_suppressed == memory_suppressed
             and not (relist_failed_mcp and current.mcp_discovery_failed)
             and current.bridge_dir == bridge_dir
-            and current.relay.advertised()
+            and tool_relay_present(current.bridge_dir)
         ):
             return
 
@@ -7675,7 +7677,7 @@ def create_runner_app(
                 and current.memory_suppressed == memory_suppressed
                 and not (relist_failed_mcp and current.mcp_discovery_failed)
                 and current.bridge_dir == bridge_dir
-                and current.relay.advertised()
+                and tool_relay_present(current.bridge_dir)
             ):
                 if remaining_mcp is not None:
                     remaining_mcp.cancel()
