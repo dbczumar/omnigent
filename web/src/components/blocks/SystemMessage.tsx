@@ -6,10 +6,11 @@ import {
   CheckCircle2Icon,
   ChevronRightIcon,
   InfoIcon,
+  RepeatIcon,
   TerminalIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { formatMessageTimestamp } from "@/lib/relativeTime";
 import type { ParsedSystemMessage, SystemMessageKind } from "@/lib/systemMessage";
 import { cn } from "@/lib/utils";
@@ -55,10 +56,8 @@ interface SystemMessageViewProps {
  * because the Agents rail already owns that status.
  */
 export function SystemMessageView({ message }: SystemMessageViewProps) {
-  const [open, setOpen] = useState(false);
   if (message.kind === "subagent_wake" || message.kind === "session_resumed") return null;
   const Icon = KIND_ICON[message.kind];
-  const hasBody = message.body.trim().length > 0;
   // A fired reminder reads as one of the user's own reminders, not a runtime
   // system event, so its row drops the "System:" prefix and carries the
   // reminder's title and local fire time instead. A host note is a quiet status
@@ -74,33 +73,91 @@ export function SystemMessageView({ message }: SystemMessageViewProps) {
   );
 
   return (
+    <SystemRow
+      icon={Icon}
+      label={labelContent}
+      body={message.body}
+      testId="system-message"
+      kind={message.kind}
+    />
+  );
+}
+
+/**
+ * The line an agent's automation run shows in place of the prompt it sent: the person
+ * never typed it, so it doesn't sit in their bubble. The prompt opens beneath it.
+ *
+ * :param name: The automation's name, or ``null`` when the run didn't say.
+ * :param prompt: What the run asked, shown when the line is opened.
+ * :param createdAtS: When the run sent it, in epoch seconds.
+ */
+export function AutomationRunLine({
+  name,
+  prompt,
+  createdAtS,
+}: {
+  name: string | null;
+  prompt: string;
+  createdAtS?: number;
+}) {
+  const parts = [name ? `Automation run · ${name}` : "Automation run"];
+  if (createdAtS !== undefined && Number.isFinite(createdAtS)) {
+    parts.push(formatMessageTimestamp(createdAtS));
+  }
+  return (
+    <SystemRow
+      icon={RepeatIcon}
+      label={parts.join(" · ")}
+      body={prompt}
+      testId="automation-run-line"
+    />
+  );
+}
+
+/** A centered, muted row whose body, if any, opens beneath it on click. */
+function SystemRow({
+  icon: Icon,
+  label,
+  body,
+  testId,
+  kind,
+}: {
+  icon: LucideIcon;
+  label: ReactNode;
+  body: string;
+  testId: string;
+  kind?: SystemMessageKind;
+}) {
+  const [open, setOpen] = useState(false);
+  const hasBody = body.trim().length > 0;
+  return (
     <div
       className="my-1 flex flex-col items-center gap-1 text-muted-foreground text-sm"
-      data-testid="system-message"
-      data-system-kind={message.kind}
+      data-testid={testId}
+      data-system-kind={kind}
     >
       {hasBody ? (
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground"
+          className="flex min-w-0 max-w-full items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground"
           aria-expanded={open}
         >
           <Icon className="size-3.5 shrink-0" />
-          <span>{labelContent}</span>
+          <span className="min-w-0 truncate">{label}</span>
           <ChevronRightIcon
             className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
           />
         </button>
       ) : (
-        <div className="flex items-center gap-1.5 px-1.5 py-0.5">
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 px-1.5 py-0.5">
           <Icon className="size-3.5 shrink-0" />
-          <span>{labelContent}</span>
+          <span className="min-w-0 truncate">{label}</span>
         </div>
       )}
       {hasBody && open && (
         <div className="mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
-          {message.body}
+          {body}
         </div>
       )}
     </div>

@@ -580,6 +580,34 @@ export function stripAgentRunBrief(text: string): string {
   return found ? trimmed.slice(0, found.index) : text;
 }
 
+/** A Python ``repr`` of a str, as the brief quotes the automation's name, read back. */
+function unquotePythonRepr(quoted: string): string {
+  const quote = quoted[0];
+  if ((quote !== "'" && quote !== '"') || quoted.length < 2 || !quoted.endsWith(quote)) {
+    return quoted;
+  }
+  return quoted.slice(1, -1).replace(/\\(.)/g, (escape, char: string) => {
+    if (char === "\\" || char === "'" || char === '"') return char;
+    if (char === "n" || char === "t") return " ";
+    return escape;
+  });
+}
+
+/**
+ * The automation's name when ``text`` (after the run-context note is removed) ends with
+ * the agent-run brief, or ``null`` when it carries none, which tells an agent's run from a
+ * person's message.
+ */
+export function agentRunAutomationName(text: string): string | null {
+  const trimmed = text.trimEnd();
+  const found = AGENT_RUN_BRIEF_RE.exec(trimmed);
+  if (!found) return null;
+  const intro = found[0].slice(BRIEF_OPEN.length);
+  // The name sits on one line that ends with the intro's tail, which the regex checked.
+  const quoted = intro.slice(0, intro.indexOf("\n") + 1 - BRIEF_INTRO_TAIL.length);
+  return unquotePythonRepr(quoted).trim();
+}
+
 const TRAILER_OUTCOME_RE = /^\s*OUTCOME:\s*(.+?)\s*$/i;
 const TRAILER_TASK_RE = /^\s*TASK:\s*(.+?)\s*$/i;
 const TRAILER_MATCH_RE = /^\s*MATCH:\s*(.+?)\s*$/i;
