@@ -741,6 +741,9 @@ export function ChatPage() {
         (name, args, id) =>
           sendSlashCommand(name, args, id, { pinnedConversationId: effectiveConvId }),
       );
+      // The sent message now belongs to the pending bubble. A failed or stopped send
+      // rolls that bubble back, and the note must not return over the restored draft.
+      forgetLaunchNote(effectiveConvId);
     },
     [effectiveConvId],
   );
