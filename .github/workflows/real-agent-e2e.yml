@@ -2,27 +2,22 @@
 # server and host with Claude Code on a real model. They fail rather than skip when the
 # model is missing, so a green run always means the cases ran.
 #
-# Triggers:
-#   pull_request   PRs into omni-agents that touch the agent or factory code, or the suites.
-#   schedule       nightly (the fork's default branch is omni-agents).
-#   workflow_dispatch
+# Trigger: workflow_dispatch only, for now. The repo has no model gateway secrets yet, and
+# with none every run fails, so PR and nightly triggers would put a red check on every
+# agent or factory PR. When LLM_API_KEY and GATEWAY_BASE_URL (the same pair
+# flake-stress-e2e.yml uses) are set, restore:
 #
-# Needs the LLM_API_KEY and GATEWAY_BASE_URL secrets (the same pair flake-stress-e2e.yml
-# uses). Until both are set, the first step fails with one line saying so.
+#   pull_request:
+#     branches: [omni-agents]
+#     paths: [omnigent/omni_agents/**, omnigent/factory/**, tests/e2e/learning/**,
+#             tests/e2e/journeys/**, .github/workflows/real-agent-e2e.yml]
+#   schedule:
+#     - cron: "30 9 * * *"
+#
+# Until both secrets are set, the first step fails with one line saying so.
 name: Real-agent E2E
 
 on:
-  pull_request:
-    branches:
-      - omni-agents
-    paths:
-      - 'omnigent/omni_agents/**'
-      - 'omnigent/factory/**'
-      - 'tests/e2e/learning/**'
-      - 'tests/e2e/journeys/**'
-      - '.github/workflows/real-agent-e2e.yml'
-  schedule:
-    - cron: "30 9 * * *"
   workflow_dispatch:
 
 permissions:
@@ -126,7 +121,7 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL }}
+          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL || 'databricks-claude-opus-5-5' }}
           E2E_TMP_BASE: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}
         run: |
           mkdir -p "$E2E_TMP_BASE"
