@@ -56,6 +56,23 @@ async def test_an_agent_session_cannot_patch_the_task_link(
     assert stored is not None and TASK_PROJECT_CONFIG_KEY not in stored.config
 
 
+async def test_an_agent_session_cannot_create_a_project_with_a_task_link(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    board = _plain_board(db_uri)
+    agent = _session(db_uri, board, ALICE)
+    created = await client.post(
+        "/v1/projects",
+        headers=agent,
+        json={"name": "Forged", "config": {TASK_PROJECT_CONFIG_KEY: _link(board, "t1")}},
+    )
+    assert created.status_code == 403, created.text
+    names = [p.name for p in SqlAlchemyProjectStore(db_uri).list(user_id=ALICE)]
+    assert "Forged" not in names
+
+
 async def test_a_person_can_still_patch_the_task_link(
     client_for: Any,  # noqa: F811
     db_uri: str,

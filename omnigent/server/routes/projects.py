@@ -267,6 +267,13 @@ def create_projects_router(
                 {"project_id": ""},
             )
         _check_auto_compact_window(body.config)
+        if body.config and TASK_PROJECT_CONFIG_KEY in body.config and request_from_agent(request):
+            # Only scaling a task up links a project to it; otherwise an agent could make a
+            # project naming any task and then point that task's label at it.
+            raise OmnigentError(
+                "Only a person can change a project's rules, approvals or task link",
+                code=ErrorCode.FORBIDDEN,
+            )
         if body.factory_enabled:
             await _validate_factory_runtime(request, user_id, body.config)
         project = await asyncio.to_thread(
