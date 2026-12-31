@@ -610,6 +610,12 @@ def _agent_board(db_uri: str, name: str) -> Any:
     [
         ("Cancelled: the release note was moved to Docs Helper at the owner's request.", True),
         ("Docs Helper will write it instead.", True),
+        # The agent it moves from may be named beside the one it moves to.
+        (
+            "Canceled: Docs Helper will write this note instead of Helper A, so it's tracked "
+            "as a new task. I've told Helper A to stop.",
+            True,
+        ),
         # Naming an agent alone may say why the task ended, not where it went.
         ("Not needed: Docs Helper already covered it.", False),
         ("Moved off the plan.", False),

@@ -740,11 +740,13 @@ def _named_move(
         for key, name in named.items()
         if not any(key != other and _names(other, key) for other in named)
     }
+    # The agent it's moving from may be named too: "instead of Notes Helper".
+    was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
+    named.pop(was, None)
     if len(named) != 1:
         return None
     key, name = next(iter(named.items()))
-    was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
-    return name if key != was and _moves_to(closing, key) else None
+    return name if _moves_to(closing, key) else None
 
 
 def _replacement(
