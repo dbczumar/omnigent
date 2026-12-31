@@ -750,6 +750,8 @@ class FailureWatch:
         delivery: TurnDelivery,
         *,
         reconcile: Reconcile | None = None,
+        retry_start: Callable[[str, str], bool] | None = None,
+        start_under_way_for: Callable[[str, str], float | None] | None = None,
         replace_worker: ReplaceWorker | None = None,
         resume_inputs: ResumeInputs | None = None,
         owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
@@ -769,6 +771,10 @@ class FailureWatch:
         self._replace_worker = replace_worker
         self._resume_inputs = resume_inputs
         self._start_role = start_role
+        self._retry_start = retry_start
+        self._start_under_way_for = start_under_way_for
+        #: When each first-stage ticket no worker picked up was last started again.
+        self._unstarted_retried_at: dict[tuple[str, str], float] = {}
         # When each board role was last revived and the session it got, by (project, identity).
         self._revived: dict[tuple[str, str], tuple[float, str | None]] = {}
         self._revive_times: dict[tuple[str, str], list[float]] = {}
@@ -1864,60 +1870,135 @@ class FailureWatch:
     async def _unstarted(
         self, workspace: int, project: Project, roles: Roles, ticket: Ticket, role: str
     ) -> bool:
-        """Start a first-stage ticket's missing worker again, and flag it Stuck while none does.
+        """Flag a first-stage ticket Stuck while its role hasn't picked it up, and start it again.
 
         Its start is only tried on a ticket write, and a failed one is only logged, so a
-        ticket whose worker never started would sit with nothing said. A start still under
-        way isn't waited on, since one can wait on its host for an hour; the flag goes up
-        regardless, and lifts once a worker is on the ticket.
+        ticket whose worker never started would sit with nothing said. The flag goes up first;
+        the start is then tried again in the background, never waited on, since one can wait on
+        its host for an hour. The next pass reads what it did, and lifts the flag once a worker
+        is on the ticket.
 
         :returns: Whether a worker is on the ticket, for the usual checks to go on.
         """
+        key = (project.id, ticket.id)
+        on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
+        worker = (
+            await asyncio.to_thread(open_ticket_worker, self._factory, project, ticket.id, role)
+            if on
+            else None
+        )
+        # A worker that never got a host can't run, so it hasn't started either.
+        hostless = (
+            worker is not None
+            and worker.host_id is None
+            and worker.runner_id is None
+            and self._clock() - worker.created_at >= STRANDED_AFTER_SECONDS
+        )
         stuck = label_value(ticket, STUCK_LABEL)
         ours = stuck is not None and is_role_unstarted_reason(stuck)
-        on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
-        if not on and await asyncio.to_thread(
-            ticket_worker_id, self._factory, project, ticket.id, role
+        if (
+            held_for_go(ticket.labels)
+            # Unplaced, or flagged by a person or another check: that flag says why.
+            or (stuck is not None and not ours)
+            or (
+                not on
+                and await asyncio.to_thread(
+                    ticket_worker_id, self._factory, project, ticket.id, role
+                )
+            )
         ):
-            # A worker was here and its part ended; it's not one that never started.
-            return False
-        held = held_for_go(ticket.labels)
-        if not on and not held and self._reconcile is not None:
-            try:
-                await self._reconcile(project.id, ticket.id)
-            except Exception:
-                _logger.warning("Failure watch could not start a ticket worker", exc_info=True)
-            on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
-        waited = self._clock() - ticket.created_at
-        if on and not ours:
+            # Not started because it may not be yet, or a worker was here and its part ended.
+            self._unstarted_retried_at.pop(key, None)
+            return on
+        if on and not hostless:
+            self._unstarted_retried_at.pop(key, None)
+            if ours:
+                await self._start_flag(
+                    workspace,
+                    project,
+                    ticket,
+                    started=True,
+                    flag_prefix=stuck or "",
+                    reason=stuck or "",
+                    applies=lambda locked: assignee_role(locked.labels) == role,
+                    started_text="Work on it has started.",
+                    marker=("role_picked_up", "role_not_picked_up"),
+                    notice="",
+                    seed="omni-role-picked-up",
+                )
             return True
-        if not on and (held or stuck is not None or waited < UNSTARTED_FLAG_SECONDS):
-            return False
-        reason = role_unstarted_reason(roles.names.get(role) or "Its role", waited)
-        await self._start_flag(
-            workspace,
-            project,
-            ticket,
-            started=on,
-            flag_prefix=stuck if on and stuck is not None else reason,
-            reason=reason,
-            applies=lambda locked: (
-                locked.stage_id == ticket.stage_id
-                and assignee_role(locked.labels) == role
-                and not _own_work(locked)
-            ),
-            started_text="Work on it has started.",
-            marker=("own_work_started", "own_work_stalled"),
-            notice=(
-                f"{watch_notice_header('Task not started', waited)}\n"
-                f"Work on {_reference(ticket)} hasn't started {_minutes(waited)} min after it "
-                "was filed, so the task is marked Stuck.\n\n{details}\n\nThe app has tried "
-                "to start it again. Don't do it here as well. Tell the person now, warmly and "
-                "in one line, what's happening."
-            ),
-            seed="omni-role-work-unstarted",
+        waited = self._clock() - await asyncio.to_thread(self._ready_since, project, ticket, role)
+        under_way = (
+            self._start_under_way_for(project.id, ticket.id)
+            if self._start_under_way_for is not None
+            else None
         )
+        if (
+            stuck is None
+            and waited >= UNSTARTED_FLAG_SECONDS
+            # A start under way may yet work, unless it has itself run that long.
+            and (under_way is None or under_way >= UNSTARTED_FLAG_SECONDS)
+        ):
+            reason = role_unstarted_reason(roles.names.get(role) or "Its role", waited)
+            await self._start_flag(
+                workspace,
+                project,
+                ticket,
+                started=False,
+                flag_prefix=reason,
+                reason=reason,
+                applies=lambda locked: (
+                    locked.stage_id == ticket.stage_id
+                    and assignee_role(locked.labels) == role
+                    and not held_for_go(locked.labels)
+                    and not _own_work(locked)
+                ),
+                started_text="Work on it has started.",
+                marker=("role_picked_up", "role_not_picked_up"),
+                notice=(
+                    f"{watch_notice_header('Task not started', waited)}\n"
+                    f"No one has picked up {_reference(ticket)} {_minutes(waited)} min after it "
+                    "was assigned, so the task is marked Stuck.\n\n{details}\n\nThe app is "
+                    "trying to start it again. Don't do it here as well. Tell the person now, "
+                    "warmly and in one line, what's happening."
+                ),
+                seed="omni-role-not-picked-up",
+            )
+        # The write's own start gets a pass first, then a try every stall window. A worker
+        # with no host is the usual checks' to restart.
+        last = self._unstarted_retried_at.get(key)
+        if (
+            not hostless
+            and under_way is None
+            and self._retry_start is not None
+            and waited >= _CHECK_SECONDS
+            and (last is None or self._clock() - last >= HAND_OFF_STALL_SECONDS)
+            and self._retry_start(project.id, ticket.id)
+        ):
+            self._unstarted_retried_at[key] = self._clock()
         return on
+
+    def _ready_since(self, project: Project, ticket: Ticket, role: str) -> float:
+        """When *ticket* last became *role*'s to start: filed, assigned to it, or let go.
+
+        Read from its label edits, newest first: the edit after the latest one that left it
+        another role's or held. An edit's labels are the ticket's whole labels after it.
+        """
+        events = self._factory.tickets.list_events(
+            project.id, ticket.id, newest_first=True, limit=_EVENTS_READ
+        ).items
+        since: float = ticket.created_at
+        newer: TicketEvent | None = None
+        for event in events:
+            changes = event.payload.get("changes") if isinstance(event.payload, dict) else None
+            labels = changes.get("labels") if isinstance(changes, dict) else None
+            if not isinstance(labels, list):
+                continue
+            if assignee_role(labels) != role or held_for_go(labels):
+                return float(newer.created_at) if newer is not None else since
+            newer = event
+        # Its oldest edit read may itself have assigned it; counting from it never flags early.
+        return max(since, float(newer.created_at)) if newer is not None else since
 
     async def _may_go_quiet(self, project: Project, ticket: Ticket, worker: Any) -> bool:
         """Whether a quiet worker means its task stopped, not that it's busy or waiting.

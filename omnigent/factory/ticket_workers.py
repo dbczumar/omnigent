@@ -916,6 +916,8 @@ class TicketWorkers:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        #: When the reconcile holding each ticket's lock began.
+        self._began: dict[tuple[str, str], float] = {}
         self._coordinator_locks: dict[tuple[int, str], asyncio.Lock] = {}
         #: Projects whose coordinator check is in flight, and when a failed start may retry.
         self._coordinator_checks: set[tuple[int, str]] = set()
@@ -968,30 +970,45 @@ class TicketWorkers:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def retry_start(self, project_id: str, ticket_id: str) -> bool:
+        """Reconcile the ticket in the background unless one is under way; whether it began.
+
+        Never waits: a start can wait on its host for up to an hour.
+        """
+        lock = self._locks.get((project_id, ticket_id))
+        if self._stopped or (lock is not None and lock.locked()):
+            return False
+        self._schedule(current_workspace_id(), project_id, ticket_id)
+        return True
+
+    def start_under_way_for(self, project_id: str, ticket_id: str) -> float | None:
+        """Seconds the reconcile under way on the ticket has run, or ``None`` if none is."""
+        lock = self._locks.get((project_id, ticket_id))
+        if lock is None or not lock.locked():
+            return None
+        began = self._began.get((project_id, ticket_id))
+        return 0.0 if began is None else max(time.time() - began, 0.0)
+
     async def reconcile(
         self,
         project_id: str,
         ticket_id: str,
         *,
         workspace_id: int | None = None,
-        if_idle: bool = False,
     ) -> str | None:
-        """Bring the ticket's worker in line with the ticket; returns its session id.
-
-        With *if_idle*, a ticket whose reconcile is already under way returns ``None`` at
-        once rather than waiting: a start can wait on its host for up to an hour.
-        """
+        """Bring the ticket's worker in line with the ticket; returns its session id."""
         # One reconcile per ticket at a time, so two quick writes start one worker.
         key = (project_id, ticket_id)
-        busy = self._locks.get(key)
-        if if_idle and busy is not None and busy.locked():
-            return None
         lock = self._locks.setdefault(key, asyncio.Lock())
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
         try:
             async with lock:
-                with background_scope(workspace):
-                    return await self._reconcile(project_id, ticket_id)
+                self._began[key] = time.time()
+                try:
+                    with background_scope(workspace):
+                        return await self._reconcile(project_id, ticket_id)
+                finally:
+                    self._began.pop(key, None)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1786,7 +1803,14 @@ class TicketWorkers:
             return
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            flagged = any(label.get("key") == STUCK_LABEL for label in locked.labels)
+            from omnigent.omni_agents.hand_offs import is_role_unstarted_reason
+
+            # The no-host cause is the more useful one to show than a role not picking it up.
+            flagged = any(
+                label.get("key") == STUCK_LABEL
+                and not is_role_unstarted_reason(str(label.get("value") or ""))
+                for label in locked.labels
+            )
             if (unplaced and flagged) or (not unplaced and not ours(locked)):
                 # Another cause's flag is left as it is.
                 return TicketChange()

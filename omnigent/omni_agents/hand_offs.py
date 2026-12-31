@@ -92,8 +92,9 @@ def own_work_stall_reason(waited_seconds: float) -> str:
     return f"Work on it hasn't started after {max(int(waited_seconds // 60), 1)} min"
 
 
-#: Between a role's name and the minutes, in why a ticket no worker started is Stuck.
-_ROLE_UNSTARTED = " hasn't started it after "
+#: Between a role's name and the minutes, in why a ticket no worker started is Stuck. Unlike
+#: the hand-off stall's wording, so the two flags are told apart.
+_ROLE_UNSTARTED = " hasn't picked it up after "
 
 
 def role_unstarted_reason(role_name: str, waited_seconds: float) -> str:
