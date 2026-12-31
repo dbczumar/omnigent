@@ -4,7 +4,7 @@
   listed as a team member of the board; no new board-only role is made for the review.
 - A task a person scales up to a project gives the project's worker the agent's saved skill.
 
-Each case is a strict xfail until its ticket's fix merges.
+The review case is a strict xfail until its fix merges; the skill case runs live.
 """
 
 from __future__ import annotations
@@ -139,10 +139,6 @@ def test_a_review_goes_to_a_reused_specialist_agent_listed_as_a_team_member(
     assert _board_tickets(agent, specialist_board), "the review never reached the specialist"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a scaled-up project's worker follows the agent's saved skill",
-)
 def test_a_scaled_up_projects_worker_follows_the_agents_saved_skill(agent: AgentStack) -> None:
     agent.put_skill(
         OWNER,
