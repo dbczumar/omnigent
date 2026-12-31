@@ -83,6 +83,7 @@ from omnigent.factory.ticket_workers import (
     NoConnectedHostForRole,
     first_worker_at,
     open_ticket_worker,
+    role_placed_at_start,
     ticket_worker_id,
     ticket_workers_on,
     worker_still_on,
@@ -699,9 +700,9 @@ def _lead_handed_to_person(tickets: Sequence[Ticket]) -> bool:
 
 
 def _never_placed(session: Conversation | None, now: float) -> bool:
-    """Whether a board role's *session* never got a host or a runner, past its start's wait.
+    """Whether a board role's *session* has no host or runner past its start's wait.
 
-    It reads idle, but nothing runs it: no later launch places a session started without one.
+    Where the start that made it names its host, it reads idle but nothing runs it.
     """
     return (
         session is not None
@@ -2456,7 +2457,13 @@ class FailureWatch:
             # The same judgement a worker gets: a missing, closed, archived or disconnected
             # session is down; an idle one is fine, unless it never got a host to run on.
             now = self._clock()
-            unplaced = _never_placed(session, now)
+            unplaced = (
+                session is not None
+                and _never_placed(session, now)
+                and await asyncio.to_thread(
+                    role_placed_at_start, self._factory, project, identity_id, session
+                )
+            )
             found = (
                 Assessment("dead", "its session never got a host")
                 if unplaced
@@ -2930,7 +2937,7 @@ class FailureWatch:
             except NoConnectedHostForRole:
                 # Nothing started, so this try doesn't count against the cap, and the role
                 # isn't marked as having failed to start. A person is asked once, not per try.
-                self._revive_times[key].remove(now)
+                (self._revive_times if cut_at is None else self._uncounted_times)[key].remove(now)
                 if key not in self._no_host_asked:
                     self._no_host_asked.add(key)
                     await self._flag_stuck(

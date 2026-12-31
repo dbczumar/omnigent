@@ -214,7 +214,7 @@ class _RecordingDelivery:
 ROLE_HOST = uuid.uuid4().hex
 
 
-def _role_session(db_uri: str, project_id: str, role: str, *, placed: bool = True) -> str:
+def _role_session(db_uri: str, project_id: str, role: str, *, placed: bool = False) -> str:
     """A role's session made its active one; *placed* puts it on a host, as a start does."""
     conversations = SqlAlchemyConversationStore(db_uri)
     session = conversations.create_conversation(
@@ -2875,7 +2875,7 @@ class _RoleStarts:
             raise NoConnectedHostForRole(identity_id)
         if self.fail:
             raise RuntimeError("no host is available")
-        session = _role_session(self._db_uri, project.id, identity_id)
+        session = _role_session(self._db_uri, project.id, identity_id, placed=True)
         self.started.append(session)
         return session
 
@@ -2894,8 +2894,8 @@ async def _board_with_work(client_for: Any, db_uri: str) -> Any:  # noqa: F811
     assert project is not None
     roles = project_roles(factory.identities, project)
     assert roles.router is not None
-    coordinator = _role_session(db_uri, project_id, roles.router)
-    back_office = _role_session(db_uri, project_id, BACK_OFFICE_IDENTITY_UUID)
+    coordinator = _role_session(db_uri, project_id, roles.router, placed=True)
+    back_office = _role_session(db_uri, project_id, BACK_OFFICE_IDENTITY_UUID, placed=True)
     building = project_stages(factory_settings(project.config)).stages[1]
     tickets = SqlAlchemyProjectTicketStore(db_uri)
     ticket = tickets.create_ticket(
@@ -3017,7 +3017,7 @@ async def test_a_back_office_that_lost_its_role_gets_its_running_session_back_no
     if lost == "pointer":
         assert identities.set_active_session(board.project_id, BACK_OFFICE_IDENTITY_UUID, None)
     else:
-        hostless = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID, placed=False)
+        hostless = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
         permissions.grant(ALICE, hostless, LEVEL_OWNER)
     # A ticket's worker for the role, newer and on a host, is still not the role's session.
     worker = _ticket_worker(db_uri, board.project_id, board.ticket.id, BACK_OFFICE_IDENTITY_UUID)
@@ -3056,7 +3056,7 @@ async def test_a_fresh_start_keeps_the_role_and_a_quiet_session_with_a_host_does
     board.conversations.set_host_id(sibling, uuid.uuid4().hex, workspace="/work")
     _say(board.conversations, sibling, "assistant")
     permissions.grant(ALICE, sibling, LEVEL_OWNER)
-    starting = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID, placed=False)
+    starting = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
     permissions.grant(ALICE, starting, LEVEL_OWNER)
     watch = FailureWatch(
         board.factory,
@@ -5180,7 +5180,7 @@ async def test_a_coordinator_that_never_got_a_host_is_started_again_or_flagged_o
 ) -> None:
     """A coordinator session with no host and no runner reads idle, but nothing runs it."""
     board = await _board_with_work(client_for, db_uri)
-    hostless = _role_session(db_uri, board.project_id, board.roles.router, placed=False)
+    hostless = _role_session(db_uri, board.project_id, board.roles.router)
     waiting = _lead_ticket(board, db_uri, "Triage the import errors")
     starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
     starts.no_host = host == "none"
@@ -5262,3 +5262,72 @@ async def test_a_restarted_coordinator_is_woken_for_the_tickets_its_predecessor_
     ]
     assert len(wakes) == 1
     assert f"T-{waiting.number} “Mitigate the failing export”" in wakes[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", ["sandbox", "named host"])
+async def test_a_coordinator_whose_start_places_it_elsewhere_is_not_replaced_for_no_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    placement: str,
+) -> None:
+    """A sandbox still provisioning, or a role on a board that names its host, is left be."""
+    board = await _board_with_work(client_for, db_uri)
+    store = SqlAlchemyProjectStore(db_uri)
+    project = store.get(board.project_id, user_id=ALICE)
+    assert project is not None
+    host = "__sandbox__" if placement == "sandbox" else uuid.uuid4().hex
+    store.update(board.project_id, user_id=ALICE, config={**project.config, "host_id": host})
+    starting = _role_session(db_uri, board.project_id, board.roles.router)
+    if placement == "sandbox":
+        board.conversations.set_labels(starting, {STARTUP_LABEL: "pending"})
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    for _ in range(3):
+        clock[0] += IDENTITY_START_TIMEOUT_SECONDS + 1
+        await watch.check_once()
+    assert starts.replacing == []
+    assert starts.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_cut_with_no_host_to_restart_it_on_is_flagged_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    starts = _RoleStarts(db_uri)
+    starts.no_host = True
+    clock = [time.time() + BOARD_CUT_AFTER_S + 60]
+    # Its host restarted under it after a long run, and no other host is connected.
+    board.conversations.set_labels(board.coordinator, _cut_by_restart(clock[0] - 30))
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    def stuck() -> list[Any]:
+        return [
+            event
+            for event in _watch_events(board.tickets, board.project_id, board.ticket.id)
+            if event.payload[MARKER_KEY]["kind"] == "stuck"
+        ]
+
+    # Asked at the first try, and not again on the next.
+    for tries in (1, 2):
+        await watch.check_once()
+        assert len(starts.calls) == tries
+        assert len(stuck()) == 1
+        assert stuck()[0].payload[MARKER_KEY]["cause"] == "no_host"
+        clock[0] += RESTART_COOLDOWN_S + 1
