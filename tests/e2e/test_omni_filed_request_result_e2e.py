@@ -34,6 +34,14 @@ RESULT = (
     "Of the 10 seconds, reading the folder took 7.9, warming up the model 1.4 and drawing "
     "the page 0.7. With the fix, nine in ten startups should take under 2.6 seconds."
 )
+#: Longer than a sub-task's clipped brief, so only the whole result carries its end.
+LONG_RESULT = (
+    f"{RESULT} The folder is now read in the background after the first prompt shows, "
+    "and the model warms up while the page draws instead of before it. Measured over "
+    "forty cold starts on a slow disk, the median dropped from 9.8 to 2.1 seconds and "
+    "the slowest from 14.2 to 3.4. The one remaining cost is the settings file, which "
+    "is still read first; it averages 0.3 seconds and is left for now."
+)
 PR_URL = "https://github.com/example/omnigent/pull/123"
 #: How long the requesting task may take to hear the specialist's result.
 REPORT_SECONDS = 60
@@ -62,10 +70,14 @@ def _report_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _finished_request(served: Server, *, placed: bool) -> list[dict[str, Any]]:
+def _finished_request(
+    served: Server, *, placed: bool, promise: str | None = None, nested: bool = False
+) -> list[dict[str, Any]]:
     """File a request on a new specialist, finish it, and return the task's activity.
 
     *placed* makes the request the task's sub-task too, as an agent does to follow it.
+    *promise* is a note the agent leaves the person while it waits for the answer.
+    *nested* has the specialist do the request as its own sub-task, which closes it.
     """
     builder = _agent(served, "Builder")
     task = _json(
@@ -104,6 +116,11 @@ def _finished_request(served: Server, *, placed: bool) -> list[dict[str, Any]]:
             child_project_id=specialist,
         )
 
+    if promise is not None:
+        _tool(
+            served, office, "ticket_comment", ticket_id=task["id"], text=promise, audience="human"
+        )
+
     coordinator = _bound(served, _coordinator(served, specialist))
     role = _json(
         _tool(served, coordinator, "identity_create", name="Profiler", instructions="Profile it.")
@@ -115,14 +132,26 @@ def _finished_request(served: Server, *, placed: bool) -> list[dict[str, Any]]:
         ticket_id=filed["id"],
         add_labels=[{"key": "assignee", "value": f"identity:{role['id']}"}],
     )
-    worker = _bound(served, _worker(served, specialist, filed["id"], role["id"]))
+    done_id = filed["id"]
+    if nested:
+        done_id = _json(
+            _tool(
+                served,
+                coordinator,
+                "ticket_create",
+                title="Profile startup",
+                parent_ticket_id=filed["id"],
+                labels=[{"key": "assignee", "value": f"identity:{role['id']}"}],
+            )
+        )["id"]
+    worker = _bound(served, _worker(served, specialist, done_id, role["id"]))
     _tool(
         served,
         worker,
         "ticket_update",
-        ticket_id=filed["id"],
+        ticket_id=done_id,
         stage_id="done",
-        comment=f"{RESULT} The fix is ready for review: {PR_URL}",
+        comment=f"{LONG_RESULT if nested else RESULT} The fix is ready for review: {PR_URL}",
         final=True,
         outputs=[{"type": "pull_request", "url": PR_URL}],
     )
@@ -167,3 +196,27 @@ def test_a_request_placed_as_the_tasks_sub_task_still_reports_as_it_closes_the_t
     ]
     assert closes, events
     assert closes[0]["position"] < report["position"], (closes[0], report)
+
+
+def test_a_task_closed_by_its_request_on_another_board_gives_the_answer_as_its_final_update(
+    server: Server,  # noqa: F811
+) -> None:
+    promise = "I've asked a startup specialist; I'll share their answer here once it's in."
+    events = _finished_request(server, placed=True, promise=promise)
+    finals = [
+        str(event["payload"].get("text") or "")
+        for event in events
+        if event["kind"] == "comment" and event["payload"].get("final") is True
+    ]
+    # The person reads what the specialist found, not the note written while it was out.
+    assert finals, events
+    assert "reading the folder took 7.9" in finals[-1], finals
+    assert promise not in finals[-1], finals
+
+
+def test_a_request_its_specialist_did_as_a_sub_task_reports_the_whole_result(
+    server: Server,  # noqa: F811
+) -> None:
+    # The sub-task's finish closes the request, whose own brief is only a clipped summary.
+    report = _assert_one_report(_finished_request(server, placed=True, nested=True))
+    assert "left for now" in str(report["payload"]["text"]), report

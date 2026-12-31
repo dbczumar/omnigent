@@ -393,8 +393,10 @@ def _final_update(
     if full:
         # Show result keeps the agent's own note (see _note_under_close) and the server's
         # saved final update, so only the card take below changes.
-        text = _own_update(factory, project, ticket, full=True)
-        if not text and finished:
+        closed = _closed_by_parts_result(factory, project, ticket, finished) if finished else None
+        text = closed or _own_update(factory, project, ticket, full=True)
+        # "" means its parts closed it and were already read for what they delivered.
+        if not text and finished and closed is None:
             text = delivered_text(factory, finished, full=True)
     elif finished:
         # The server writes the task's own final update from its parts (see _write_final_update),
@@ -414,23 +416,116 @@ def _final_update(
 def _finished_parts(
     factory: FactoryRuntime, project: Project, ticket: Ticket
 ) -> list[tuple[Project, Ticket]]:
-    """The sub-tasks of *ticket* on this board that finished with a result, not cancelled."""
-    stages = project_stages(factory_settings(project.config))
+    """The sub-tasks of *ticket* that finished with a result, not cancelled.
+
+    One on another board counts only when the task's readers may read it: one of its
+    agent's own boards, or a specialist this board may still file on.
+    """
+    from omnigent.factory.sub_tasks import _internal
+    from omnigent.omni_agents.filed_reports import _may_report
+
     family = factory.tickets.get_family(project.id, ticket.id)
-    children = [
-        child.ticket_id
-        for child in (family.children if family is not None else [])
-        if child.project_id == project.id
-    ]
-    found = factory.tickets.get_tickets(project.id, children) if children else {}
+    refs = family.children if family is not None else []
+    boards: dict[str, Project | None] = {project.id: project}
+    for ref in refs:
+        if ref.project_id not in boards:
+            other = factory.project(ref.project_id, refresh_gate=False)
+            readable = (
+                other is not None
+                and project.user_id is not None
+                and other.user_id == project.user_id
+                and (_internal(project, other) or _may_report(factory, other, project))
+            )
+            boards[ref.project_id] = other if readable else None
+    found: dict[str, dict[str, Ticket]] = {}
+    for board_id, board in boards.items():
+        ids = [ref.ticket_id for ref in refs if ref.project_id == board_id]
+        if board is not None and ids:
+            found[board_id] = factory.tickets.get_tickets(board_id, ids)
     finished: list[tuple[Project, Ticket]] = []
-    for child_id in children:
-        child = found.get(child_id)
-        stage = stages.get(child.stage_id) if child is not None else None
-        if child is not None and stage is not None and stage.is_complete:
-            if stage.outcome != CANCELLED:
-                finished.append((project, child))
+    for ref in refs:
+        board = boards.get(ref.project_id)
+        child = found.get(ref.project_id, {}).get(ref.ticket_id)
+        if board is None or child is None:
+            continue
+        stage = project_stages(factory_settings(board.config)).get(child.stage_id)
+        if stage is not None and stage.is_complete and stage.outcome != CANCELLED:
+            finished.append((board, child))
     return finished
+
+
+def _closed_by_parts_result(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    finished: list[tuple[Project, Ticket]],
+) -> str | None:
+    """The full result of a task its sub-tasks closed, or ``None`` when they didn't close it.
+
+    ``""`` when they closed it and neither they nor its agent said what was delivered.
+
+    That close's brief is clipped, so the result is what they delivered, in full, then the
+    note its agent left the person. While a part on another board was out, the agent could
+    only say it was waiting, so then only what it said after the close counts.
+    """
+    from omnigent.factory.tickets import names_a_session
+    from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
+
+    events = _since_reopened(
+        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    )
+    close = next(
+        (
+            index
+            for index, event in enumerate(events)
+            if event.kind == "updated"
+            and isinstance(event.payload.get("changes"), dict)
+            and "stage_id" in event.payload["changes"]
+        ),
+        None,
+    )
+    marker = events[close].payload.get(MARKER_KEY) if close is not None else None
+    if (
+        close is None
+        or events[close].payload.get("system_actor") != SYSTEM_ACTOR_NAME
+        or not isinstance(marker, dict)
+        or marker.get("closed") is not True
+    ):
+        return None
+    elsewhere = any(board.id != project.id for board, _ in finished)
+    said = [
+        event
+        for event in (events[:close] if elsewhere else events)
+        if event.kind == "comment"
+        and event.payload.get("text")
+        and not event.payload.get("system_actor")
+        and event.actor.session_id is not None
+        and not _worktree_notice(str(event.payload["text"]))
+        and not names_a_session(str(event.payload["text"]))
+    ]
+    final = next(
+        (
+            text
+            for event in said
+            if event.payload.get("final") is True
+            and _says_what_was_delivered(text := str(event.payload["text"]).strip())
+        ),
+        None,
+    )
+    if final is not None:
+        return final
+    text = delivered_text(factory, finished, full=True)
+    note = next(
+        (
+            str(event.payload["text"]).strip()
+            for event in said
+            if event.payload.get("audience") == "human"
+        ),
+        None,
+    )
+    if note and note not in text:
+        text = f"{text}\n\n{note}" if text else note
+    return text
 
 
 def delivered_text(
@@ -443,7 +538,12 @@ def delivered_text(
     """
     parts: list[str] = []
     for project, child in finished:
-        own = _own_update(factory, project, child, full=full)
+        if full:
+            # One its own sub-tasks closed gives theirs, not the clipped close.
+            own = _final_update(factory, project, child, "done", full=True)
+            own = "" if own == child.title else own
+        else:
+            own = _own_update(factory, project, child, full=False)
         if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
             parts.append(part)
         if len(parts) == _SUB_TASK_OUTCOMES:
