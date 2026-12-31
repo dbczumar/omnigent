@@ -13,6 +13,7 @@ Tasks page returns, never the model's wording.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,8 @@ _TOPIC = "rollout notes"
 _SOURCE_LINK_LABEL = "source_link"
 #: The name the product gives an agent's sweep of all its connected sources.
 _SWEEP_NAME = "Find work from connected sources"
+#: How a watch of the person's direct messages names what it watches.
+_DIRECT_MESSAGES = re.compile(r"\bDMs?\b|direct message", re.IGNORECASE)
 #: How many rounds of approval cards the owner answers in the setup exchange.
 _APPROVAL_ROUNDS = 3
 
@@ -155,9 +158,14 @@ def test_a_watched_message_task_shows_its_link_and_words(
         listed = stack.client(OWNER).get("/v1/scheduled-tasks")
         assert listed.status_code == 200, listed.text
         automations = list(listed.json()["scheduled_tasks"])
-        watches = [t for t in automations if _is_slack_watch(t)]
+        # The person asked about direct messages; a watch of mentions alongside it is fine.
+        # By name first, since a mentions watch's prompt may name direct messages too.
+        slack = [t for t in automations if _is_slack_watch(t)]
+        watches = [t for t in slack if _DIRECT_MESSAGES.search(str(t.get("name") or ""))] or [
+            t for t in slack if _DIRECT_MESSAGES.search(str(t.get("prompt") or ""))
+        ]
         assert len(watches) == 1, (
-            "no Slack watch" if not watches else "more than one Slack watch",
+            "no Slack DM watch" if not watches else "more than one Slack DM watch",
             [(t.get("name"), t.get("mcp_services")) for t in automations],
         )
         run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watches[0]['id']}/run")
