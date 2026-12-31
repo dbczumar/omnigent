@@ -152,6 +152,10 @@ class AgentStack:
         )
         assert response.status_code in (200, 201, 204), response.text
 
+    def host_home(self, who: str) -> Path:
+        """The home *who*'s host runs with; files put there before it starts are its own."""
+        return self._root / f"host-home-{who.split('@')[0]}"
+
     def start_host(self, who: str) -> str:
         """Start *who*'s own host, signed in as them; return its id once online."""
         person = self.people[who]
@@ -159,7 +163,7 @@ class AgentStack:
             return person.host_id
         assert self._resources is not None
         name = who.split("@")[0]
-        home = self._root / f"host-home-{name}"
+        home = self.host_home(who)
         config_home = home / "omnigent-config"
         claude_config = home / "claude-config"
         workspace = self.stack.workspace
