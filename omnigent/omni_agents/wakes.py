@@ -24,12 +24,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
-from omnigent.factory.identity_store import identity_key
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL, assignee_role
 from omnigent.omni_agents import agent_block
-from omnigent.planes.project_records import parent_on_another_project
+from omnigent.planes.project_records import identity_key, parent_on_another_project
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

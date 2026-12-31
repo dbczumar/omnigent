@@ -1617,7 +1617,9 @@ async def _relay_line(
 
     def read() -> str | None:
         target = factory.session_conversation(session_id)
-        return relay_line(factory, source, target) if target is not None else None
+        if source is None or target is None:
+            return None
+        return relay_line(factory, source, target)
 
     try:
         return await asyncio.to_thread(read)
@@ -2292,7 +2294,7 @@ def register_events_routes(
         interrupt_target: Conversation | None = None,
         before_stop: Callable[[], Awaitable[None]] | None = None,
         activity: ActivityLog,
-    ) -> dict[str, bool | str]:
+    ) -> dict[str, Any]:
         """
         Submit a session event (input message, tool output,
         approval, or interrupt).

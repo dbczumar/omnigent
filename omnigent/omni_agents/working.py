@@ -125,7 +125,9 @@ def working(
         "needs_you_asks": {agent id: [ask key, ...]}}``, the numbers oldest first.
     """
     by_project = {agent.project.id: agent for agent in agents}
-    shared = _SharedReads(factory, user_id, list(by_project.values()))
+    shared = (
+        _SharedReads(factory, user_id, list(by_project.values())) if factory is not None else None
+    )
     running_agents: set[str] = set()
     try:
         ids = store.list_running_session_ids(list(by_project), limit=RUNNING_SESSIONS_MAX)

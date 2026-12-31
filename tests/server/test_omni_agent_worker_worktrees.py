@@ -989,7 +989,7 @@ async def test_a_clone_that_cant_be_fetched_still_starts_its_worker_and_says_so(
         between=go_offline,
     )
 
-    first, second = run["sessions"]
+    _first, second = run["sessions"]
     assert second is not None and Path(second.workspace).is_dir()
     assert _git(Path(second.workspace), "log", "-1", "--format=%s") == "start"
     notes = [
@@ -1518,7 +1518,7 @@ async def test_worker_repo_from_a_clone_that_cant_be_fetched_says_so_on_the_task
         e.payload["text"]
         for e in events
         if e.kind == "comment" and "may be stale" in e.payload.get("text", "")
-    ] == [note]  # noqa: E501
+    ] == [note]
 
 
 async def test_worker_repo_is_refused_to_a_worker_labeled_for_another_ticket(

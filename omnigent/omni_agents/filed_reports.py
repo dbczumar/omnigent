@@ -19,9 +19,8 @@ from typing import TYPE_CHECKING, Any
 from omnigent.factory.instructions import fenced_data
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
-from omnigent.factory.ticket_store import EventActor
 from omnigent.omni_agents.task_outcomes import task_result
-from omnigent.planes.project_records import factory_settings
+from omnigent.planes.project_records import EventActor, factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
