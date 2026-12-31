@@ -24,6 +24,11 @@ PER_CALLER_READ = re.compile(r"\bFROM (projects|project_shares|project_identitie
 CALLER_READS_MAX = 8
 #: Each agent board's own ticket read, plus its staffing and worker reads when it has open work.
 PER_BOARD_READS = 3
+#: Every read the working poll makes for ten agent boards with open work plus the Omni board.
+#: The fixed-size batched reads keep this flat; one scan per board needs about four times as many.
+WORKING_READS_MAX = 14
+#: Every read a Tasks list over eight boards makes, batched across the boards.
+TASKS_READS_MAX = 12
 
 
 async def _file(client: Any, project_id: str, title: str) -> str:
@@ -65,6 +70,7 @@ async def test_working_poll_reads_each_callers_boards_once(client_for: Any, db_u
     caller_reads = [statement for statement in reads if PER_CALLER_READ.search(statement)]
     assert len(caller_reads) <= CALLER_READS_MAX, caller_reads
     assert len(reads) <= len(agents) * PER_BOARD_READS + CALLER_READS_MAX, len(reads)
+    assert len(reads) <= WORKING_READS_MAX, reads
 
 
 @pytest.mark.asyncio
@@ -84,6 +90,7 @@ async def test_tasks_list_reads_roles_for_all_boards_in_one_read(
         )
     assert listed.status_code == 200, listed.text
     assert len({row["project_id"] for row in listed.json()["data"]}) == len(boards)
+    assert len(_real(statements)) <= TASKS_READS_MAX, _real(statements)
 
     # Each board's roles are the identity rows the roles read selects, not the lead check.
     role_reads = [
