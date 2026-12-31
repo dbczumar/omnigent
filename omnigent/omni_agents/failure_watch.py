@@ -99,7 +99,7 @@ from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE
-from omnigent.omni_agents.hand_off_check_in import CHECK_IN_WHAT, due_check_in
+from omnigent.omni_agents.hand_off_check_in import due_check_in
 from omnigent.omni_agents.hand_off_delivery import (
     DELIVERY_NOTE_KIND,
     delivery_state,
@@ -1588,7 +1588,7 @@ class FailureWatch:
             workspace,
             project,
             ticket,
-            f"{watch_notice_header(CHECK_IN_WHAT, due.quiet_seconds)}\n{due.body}",
+            f"{watch_notice_header(due.what, due.quiet_seconds)}\n{due.body}",
             due.stable,
         )
 
