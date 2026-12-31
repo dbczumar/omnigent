@@ -275,16 +275,23 @@ async def test_a_sub_task_on_the_tasks_scaled_up_project_says_nothing(
         briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
         failed, kept = await _call(client, chat, "omni_task_record", title="Plan the launch")
         assert not failed, kept
+        failed, step = await _call(
+            client, chat, "ticket_create", title="Book the venue", related_ids=[kept["id"]]
+        )
+        assert not failed, step
+        await _place(client, omni_id, kept["id"], step["id"], omni_id)
 
-        # Scaled up, the task's own project holds its work: not another agent.
+        # Scaled up, the step moves to the task's own project: not another agent.
         failed, scaled = await _call(client, chat, "omni_task_scale_up", task_id=kept["id"])
         assert not failed, scaled
         project = scaled["project_id"]
-        lead = _session(db_uri, project, ALICE, role=True)
-        failed, step = await _call(client, lead, "ticket_create", title="Book the venue")
-        assert not failed, step
-        await _place(client, omni_id, kept["id"], step["id"], project)
-        await briefs.heard(project, step["id"])
+        family = await client.get(
+            f"/v1/projects/{omni_id}/tickets/{kept['id']}/children", headers=HEADERS
+        )
+        assert family.status_code == 200, family.text
+        [moved] = family.json()["children"]
+        assert moved["project_id"] == project
+        await briefs.heard(project, moved["ticket_id"])
 
         await briefs.heard(omni_id, kept["id"])
 

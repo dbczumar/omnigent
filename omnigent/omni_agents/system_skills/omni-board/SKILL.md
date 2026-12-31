@@ -1,6 +1,6 @@
 ---
 name: omni-board
-description: "Load for their board, tasks or agents, what's on their plate, or a catch-up"
+description: "Load for their board, tasks, agents, plate, a catch-up or moving a backlog"
 ---
 
 # Work from the board
@@ -28,3 +28,9 @@ description: "Load for their board, tasks or agents, what's on their plate, or a
 - Each item that needs them becomes a task with `omni_task_record`, its title naming where it came from (for example "Review PR #12 in acme/api"), so its worker starts on it: reviewing the pull request, drafting the reply, preparing for the meeting. Record it in the same turn and skip items already on your board.
 - Name each source you couldn't read in one plain line, with its `how_to_connect`.
 - Reply with a short summary: what's waiting from each source, the tasks you started and what isn't connected. It replaces the one-line hand-off reply.
+
+## Keeping a backlog moving
+- A run that keeps a board moving starts with `ticket_summary`: its `in_flight` names the running, held, stale and unshipped tasks. Count work in flight as `in_flight.count`, or as the rows whose `work` is `running`. Count only those against the target. Never count stages, or "not done or canceled": those also hold tasks held on a question, stuck, idle, or done with nothing shipped.
+- `held` tasks wait on an open question. Name each question once in one line, say how many newest tasks it holds, and point to the question: "The newest 3 are blocked on one open question: <question>, on <task title>." Don't report each held task.
+- `done_without_pr` and `stale` tasks are items to act on, not to count. If the job covers this board, for each one chase it through its worker with a comment on its ticket, or reopen it to its open stage with a comment saying why, or close it with a comment saying why. Don't leave one as it is.
+- While work in flight is under the target, start new work from the backlog in the same run. Never end a run with "nothing finished" while under target.
