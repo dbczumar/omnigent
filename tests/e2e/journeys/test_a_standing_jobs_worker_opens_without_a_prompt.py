@@ -6,7 +6,7 @@ one working stage as the worker starts. So the worker's first move isn't a stage
 category label, and the first card a person sees is the one for the task's final move.
 
 The task is filed on the board the way a standing job's run files one: with its ``source``
-label reading "via …" and assigned to the agent's back office. The model is real and never
+label reading "via …" and assigned to a role already on the board. The model is real and never
 scripted. Every check reads the worker's saved calls and the session's approval cards, never
 the model's wording.
 """
@@ -23,7 +23,6 @@ import pytest
 pytest.importorskip("tests.e2e.learning._stack", reason="needs the real-agent stack")
 
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.omni_agents.automations import SOURCE_TICKET_LABEL_KEY
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests.e2e.journeys.conftest import OWNER
@@ -38,9 +37,20 @@ _OPENING_STAGE = "open"
 _WORKING = "Works this ticket"
 
 
+def _role(stack: AgentStack) -> str:
+    """A role for the task made up front, so no card for making one comes first: its id."""
+    response = stack.client(OWNER).post(
+        f"/v1/projects/{stack.project_id}/identities",
+        json={"name": "File counter", "instructions": "Count files when a task asks."},
+    )
+    assert response.status_code in (200, 201), response.text
+    return str(response.json()["id"])
+
+
 def _file_standing_jobs_task(stack: AgentStack) -> str:
     """A read-only task on the board as a standing job's run files one: its ticket id."""
     stack.start_host(OWNER)
+    role_id = _role(stack)
     response = stack.client(OWNER).post(
         f"/v1/projects/{stack.project_id}/tickets",
         json={
@@ -53,7 +63,7 @@ def _file_standing_jobs_task(stack: AgentStack) -> str:
             "labels": [
                 {"key": TASK_LABEL_KEY, "value": ""},
                 {"key": SOURCE_TICKET_LABEL_KEY, "value": "via Weekly file count"},
-                {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+                {"key": ASSIGNEE_LABEL, "value": identity_assignee(role_id)},
             ],
         },
     )
