@@ -102,6 +102,7 @@ import {
   openSessionStream,
   postEvent,
   rewindSession,
+  type PostEventResponse,
   type RewindAttachment,
   SIGN_IN_EXPIRED_CODE,
   type SessionItemsPage,
@@ -2194,6 +2195,31 @@ const sendChains = new Map<string | symbol, SendChain>();
  */
 const inFlightSends = new Map<string, boolean>();
 
+/**
+ * Pending ids a session's Stop cancelled, and when the Stop was answered. A send whose POST
+ * reply lands after that answer still needs them: its bubble was cancelled, not sent.
+ */
+const CANCELLED_PENDING_IDS_TTL_MS = 60_000;
+const cancelledPendingIdsBySession = new Map<string, { ids: ReadonlySet<string>; at: number }>();
+
+function rememberCancelledPendingIds(sessionId: string, ids: readonly string[]): void {
+  const now = Date.now();
+  for (const [key, entry] of cancelledPendingIdsBySession) {
+    if (now - entry.at > CANCELLED_PENDING_IDS_TTL_MS) cancelledPendingIdsBySession.delete(key);
+  }
+  cancelledPendingIdsBySession.set(sessionId, { ids: new Set(ids), at: now });
+}
+
+function wasCancelledByStop(sessionId: string, pendingId: string): boolean {
+  const entry = cancelledPendingIdsBySession.get(sessionId);
+  if (!entry) return false;
+  if (Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
+    cancelledPendingIdsBySession.delete(sessionId);
+    return false;
+  }
+  return entry.ids.has(pendingId);
+}
+
 // Sends with no conversation id yet (brand-new chat) serialize together: the
 // session is created inside the chained work, so they can't key by id. A
 // non-string key can never collide with a conversation id.
@@ -3944,6 +3970,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         endPlanStop();
         settleServerOutage(sessionId);
         noteFirstInputAccepted(sessionId, text);
+        // The Stop's answer came first and named this send as cancelled: its bubble goes.
+        const cancelledByStop =
+          postResult.pendingId !== undefined && wasCancelledByStop(sessionId, postResult.pendingId);
         // POST accepted: the server can now account for this message
         // (native: pending_inputs replay until the round-trip commits it;
         // non-native: already persisted). Mark the bubble settled — that is
@@ -3953,7 +3982,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         setterFor(sessionId)((s) => ({
           // A command whose receipt beat this reply is already in the transcript.
           pendingUserMessages:
-            postResult.pendingId && s.settledCommandIds.includes(postResult.pendingId)
+            postResult.pendingId &&
+            (cancelledByStop || s.settledCommandIds.includes(postResult.pendingId))
               ? s.pendingUserMessages.filter((p) => p.tempId !== tempId)
               : s.pendingUserMessages.map((p) =>
                   p.tempId === tempId
@@ -4625,18 +4655,28 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       state.pendingUserMessages.filter((p) => p.posted || p.replayed).map((p) => p.tempId),
     );
     settle({ stopRequested: true });
-    const taken = () => {
+    const taken = (reply?: PostEventResponse) => {
       if (!owns()) return;
       pendingInterrupts.delete(sessionId);
+      // The server names the sends it cancelled. Without that (an older server), fall back to
+      // the sends that were already posted when Stop was pressed.
+      const cancelledIds = reply?.cancelledPendingIds;
+      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds);
+      else cancelledPendingIdsBySession.delete(sessionId);
+      const cancelled = new Set(cancelledIds ?? []);
+      const clearedByStop = (p: PendingUserMessage) =>
+        cancelledIds
+          ? cancelled.has(p.tempId) || (p.pendingId !== undefined && cancelled.has(p.pendingId))
+          : heldAtStop.has(p.tempId);
       let stopped = false;
       settle((s) => {
         // The turn ended on its own while the interrupt waited.
         if (!s.stopRequested) return {};
         stopped = true;
         const patch: Partial<ChatState> = {
-          // The stop cancels what the server held when it was pressed. A send still on its
-          // way gets there after, so it stays live and keeps its bubble until it's saved.
-          pendingUserMessages: s.pendingUserMessages.filter((p) => !heldAtStop.has(p.tempId)),
+          // Only the sends the server cancelled are removed. A send still on its way gets there
+          // after the Stop, so it stays live and keeps its bubble until it's saved.
+          pendingUserMessages: s.pendingUserMessages.filter((p) => !clearedByStop(p)),
           status: "idle",
           sessionStatus: "idle",
           backgroundTaskCount: 0,
@@ -11059,6 +11099,15 @@ function recoverShellInputs(state: ChatState, blocks: AnyBlock[]) {
 /** Bound replay protection to the server's maximum pending queue size. */
 const MAX_SETTLED_SHELL_INPUTS = 64;
 
+/** A send whose POST has not settled and that no receipt has cleared yet. */
+function isInFlightBubble(bubble: PendingUserMessage | undefined): boolean {
+  return bubble !== undefined && !bubble.posted && !bubble.replayed;
+}
+
+function settledWithReceipt(settled: readonly string[], receiptId: string): string[] {
+  return [...settled, receiptId].slice(-MAX_SETTLED_SHELL_INPUTS);
+}
+
 /**
  * Normalized texts of the committed user-message blocks in `blocks`,
  * dropping empties (image-only messages). The dedup baseline for the
@@ -11992,6 +12041,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           }
           if (s.pendingUserMessages.length === 0 || s.pendingUserMessages[0]?.initialDraft)
             return {};
+          // A receipt that names no bubble is not for the in-flight head: keep the head, and
+          // remember the id so its POST reply clears its own bubble.
+          if (cleared && isInFlightBubble(s.pendingUserMessages[0])) {
+            return { settledCommandIds: settledWithReceipt(s.settledCommandIds, cleared) };
+          }
           return { pendingUserMessages: s.pendingUserMessages.slice(1) };
         }
 
@@ -12035,10 +12089,14 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    `[System: …]` notice DOES have a pending entry, but the server
         //    drains it and names it via `clearedPendingId`, so it lands on
         //    branch 1 and never reaches this fallback.
+        // A named receipt that matched no bubble may be for an in-flight send whose POST reply
+        // is still pending; the head is that send's bubble to keep, not to pop.
+        const namedHeadInFlight = !!named && isInFlightBubble(s.pendingUserMessages[0]);
         const head =
           settledShell ||
           ownsNoBubble ||
           unmatchedEnvelope ||
+          namedHeadInFlight ||
           (eventContent !== null && isSystemUserContent(eventContent)) ||
           s.pendingUserMessages[0]?.initialDraft
             ? undefined
@@ -12067,6 +12125,9 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    event payload fresh.
         if (eventContent === null) return {};
         return {
+          ...(namedHeadInFlight && named
+            ? { settledCommandIds: settledWithReceipt(s.settledCommandIds, named) }
+            : {}),
           pendingUserMessages:
             origin !== undefined
               ? withoutSavedEcho(s.pendingUserMessages, origin, eventContent)

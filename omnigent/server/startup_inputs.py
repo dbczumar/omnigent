@@ -2284,7 +2284,8 @@ class ManagedStartupInputs:
                 )
         return PendingInputRetryResult(changed=changed, waiting=waiting or changed)
 
-    async def cancel(self, session_id: str) -> None:
+    async def cancel(self, session_id: str) -> list[str]:
+        """Cancel the session's queued inputs; return the pending ids cancelled."""
         items = await asyncio.to_thread(self.conversations.list_pending_inputs, session_id)
         # Skip an idle queue. Settlement rechecks the state under lock before
         # changing any inputs, even if a failure committed after this read.
@@ -2294,15 +2295,25 @@ class ManagedStartupInputs:
             )
             state = labels.get(STARTUP_LABEL)
             if state == "failed" or (not items and state != "pending"):
-                return
+                return []
         key = (current_workspace_id(), session_id)
         interrupted = await to_thread_joined(
             self.conversations.settle_pending_inputs, session_id, cancel=True
         )
+        # Settling deletes unsent inputs and returns only the submitted ones it cancelled.
+        remaining = {
+            item.id
+            for item in await to_thread_joined(self.conversations.list_pending_inputs, session_id)
+        }
+        deleted = [item.id for item in items if item.id not in remaining]
         task = self._deliveries.get(key)
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        cancelled_pending_ids = [
+            pending_inputs.make_pending_id(session_id, item_id)
+            for item_id in dict.fromkeys([*deleted, *interrupted])
+        ]
         for item_id in interrupted:
             pending_inputs.mark_interrupted(
                 session_id, [pending_inputs.make_pending_id(session_id, item_id)]
@@ -2310,6 +2321,7 @@ class ManagedStartupInputs:
             self._watch_receipt(session_id, item_id)
         if (drain := self._drains.get(key)) is not None:
             drain[1].set()
+        return cancelled_pending_ids
 
     async def _report_failure(
         self,

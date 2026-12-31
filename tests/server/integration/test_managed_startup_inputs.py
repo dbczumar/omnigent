@@ -1492,9 +1492,16 @@ async def test_stop_before_host_ready_cancels_all_saved_inputs(
         assert followup.status_code == 202, followup.text
     assert len(env.conv_store.list_pending_inputs(session_id)) == 3
     entry = env.conv_store.list_pending_inputs(session_id)[0]
+    saved_ids = [
+        pending_inputs.make_pending_id(session_id, item.id)
+        for item in env.conv_store.list_pending_inputs(session_id)
+    ]
     response = await env.client.post(f"/v1/sessions/{session_id}/events", json={"type": control})
     assert response.status_code == 202, response.text
     assert env.conv_store.list_pending_inputs(session_id) == []
+    if control == "interrupt":
+        # The client clears exactly these bubbles.
+        assert sorted(response.json()["cancelled_pending_ids"]) == sorted(saved_ids)
     # SDK startup/reconnect loads this endpoint and resumes a trailing user item.
     history = await env.client.get(f"/v1/sessions/{session_id}/items")
     assert history.status_code == 200, history.text

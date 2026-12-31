@@ -98,6 +98,12 @@ export interface PostEventResponse {
   recovery?: "already_connected" | "native_terminal_ready" | "runner_relaunched";
   /** The session a claude-sdk `clear` continued in; absent for other events. */
   sessionId?: string;
+  /**
+   * Pending-input ids the interrupt cancelled, e.g. ``["pending_a1b2c3"]``.
+   * Absent from servers that predate it; a Stop then falls back to the
+   * client's own view of which sends were held.
+   */
+  cancelledPendingIds?: string[];
 }
 
 /**
@@ -485,6 +491,7 @@ function postEventResponseFromWire(wire: {
   recovered?: boolean;
   recovery?: PostEventResponse["recovery"];
   session_id?: string;
+  cancelled_pending_ids?: string[];
 }): PostEventResponse {
   return {
     queued: wire.queued,
@@ -497,6 +504,7 @@ function postEventResponseFromWire(wire: {
     recovered: wire.recovered,
     recovery: wire.recovery,
     sessionId: wire.session_id,
+    ...(wire.cancelled_pending_ids ? { cancelledPendingIds: wire.cancelled_pending_ids } : {}),
   };
 }
 
@@ -2312,6 +2320,7 @@ export async function postEvent(
     recovered?: boolean;
     recovery?: PostEventResponse["recovery"];
     session_id?: string;
+    cancelled_pending_ids?: string[];
   };
   return postEventResponseFromWire(body);
 }
