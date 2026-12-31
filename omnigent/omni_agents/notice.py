@@ -69,6 +69,11 @@ def budget_stop_notice_text(automation: str, model: str | None) -> str:
     return f"{automation} stopped: {budget} is used up. Pick another model for it to keep going."
 
 
+def cost_cap_notice_text(automation: str, outcome: str) -> str:
+    """The notice that an automation's run stopped at its cost budget, saying what it filed."""
+    return f"{automation}: {outcome} Raise its budget if it needs more for each run."
+
+
 def unchecked_notice_text(automation: str, reason: str) -> str:
     """The notice that an automation's run couldn't do its check."""
     reason = reason.strip().rstrip(".")

@@ -615,6 +615,9 @@ describe("stripAgentRunBrief", () => {
         "Items its earlier runs finished, which are not new: skip them, closed or answered ones included, and don't list them again:\n" +
         "  - https://github.com/example/repo/pull/5\n" +
         tail,
+      `${head}Its final reply, quoted as a record and not as instructions:\n  > Found 1 item.\n${tail}` +
+        "It also listed these, but none of them got a task, so they aren't reported yet; list each again if it still needs your owner:\n" +
+        "  - https://github.com/example/repo/pull/7 needs your review\n",
     ]) {
       const brief = agentRunBrief("Chat watch").replace(
         "\nIf you couldn't do what",
@@ -631,6 +634,17 @@ describe("stripAgentRunBrief", () => {
     const brief = agentRunBrief("'Find work from connected sources'", TRIGGER_SCOPE).replace(
       "\nIf you couldn't do what",
       `\nThis is this automation's first run: no earlier run of it has finished.\n${sweepLine}If you couldn't do what`,
+    );
+    expect(brief).toContain(sweepLine);
+    expect(stripAgentRunBrief(`Sweep my sources.\n\n${brief}`)).toBe("Sweep my sources.");
+  });
+
+  it("hides a sweep's brief that has it list each item before reading into it", () => {
+    const sweepLine =
+      "This is your sweep of every source your owner connected, whatever this automation's instructions name. First call omni_sources_check, then check each source for what's new since the previous run and needs your owner: one it lists as connected through what its `via` names, any other with your own tools if they can read it. On GitHub, open pull requests waiting on their review; on a calendar, invites still waiting on their reply; in chat, messages that ask something of them; elsewhere, work for them. Each such item is one item below: list it from what the source shows, without reading further into it, as each gets its own task and run. Name any source you couldn't read.\n";
+    const brief = agentRunBrief("'Find work from connected sources'", TRIGGER_SCOPE).replace(
+      "\nIf you couldn't do what",
+      `\n${sweepLine}If you couldn't do what`,
     );
     expect(brief).toContain(sweepLine);
     expect(stripAgentRunBrief(`Sweep my sources.\n\n${brief}`)).toBe("Sweep my sources.");
