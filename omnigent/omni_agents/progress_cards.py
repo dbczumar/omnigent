@@ -22,7 +22,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.asks import Ask, needs_human
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.signoffs import SIGN_OFFS
-from omnigent.factory.stages import project_stages
+from omnigent.factory.stages import DONE, project_stages
 from omnigent.factory.sub_tasks import SubTask, task_ask, task_progress
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 from omnigent.planes.project_records import factory_settings
@@ -470,6 +470,24 @@ def _task_cards(
     return waiting, settled, newest, progressed
 
 
+#: Closing events this process already tried to post a Done line for, oldest first.
+_OUTCOMES_TRIED: dict[str, None] = {}
+_OUTCOMES_TRIED_MAX = 4096
+
+
+def _done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
+    """The event that moved *task* into its done stage, when the task is done now."""
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    if stage is None or not stage.is_complete or stage.outcome != DONE:
+        return None
+    events = factory.tickets.list_events(project.id, task.id, newest_first=True, limit=50).items
+    for event in events:
+        changes = event.payload.get("changes")
+        if event.kind == "updated" and isinstance(changes, dict) and "stage_id" in changes:
+            return event if changes["stage_id"] == task.stage_id else None
+    return None
+
+
 #: Pages of an asking ticket's activity read for what settled its question.
 _ANSWER_PAGES = 5
 
@@ -589,4 +607,17 @@ def sync_task_cards(
             by_you = author is not None and author == _chat_person(factory, chat_id)
             ask.update(answer=answer, answered_by_you=by_you)
         written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
+    closing = _done_event(factory, project, task)
+    if closing is not None and closing.id not in _OUTCOMES_TRIED:
+        # The notifier writes this line too, under the same id, so whichever pass runs first
+        # writes it and the other finds it there. Without this, a task closed while the
+        # notifier skipped its event never gets a Done card.
+        from omnigent.omni_agents.task_outcomes import outcome_item_id, post_outcome
+
+        if store.get_item(chat_id, outcome_item_id(task.id, closing.id)) is None:
+            post_outcome(factory, project, closing)
+        # Some closings never get a line here (another chat, a sync close); try each once.
+        _OUTCOMES_TRIED[closing.id] = None
+        while len(_OUTCOMES_TRIED) > _OUTCOMES_TRIED_MAX:
+            _OUTCOMES_TRIED.pop(next(iter(_OUTCOMES_TRIED)))
     return written
