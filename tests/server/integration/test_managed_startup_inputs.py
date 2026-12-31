@@ -1679,18 +1679,17 @@ async def test_interrupt_a_ready_runner_takes_during_startup_names_what_it_cance
         await runner.aclose()
 
 
-async def test_interrupt_after_the_first_turn_is_claimed_keeps_the_later_sends(
+async def test_interrupt_after_the_first_turn_is_claimed_cancels_every_saved_input(
     startup_env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A turn claimed just before the interrupt may have run: it is interrupted, not withdrawn.
-
-    The sends saved after it stay queued and go out once the turn's receipt arrives.
-    """
+    """A turn claimed just before the interrupt may already be going out, so only a
+    stopped startup reliably holds it back: everything is cancelled, as a Stop would."""
     env = startup_env
     session_id = await _create(env)
     [turn] = env.conv_store.list_pending_inputs(session_id)
     await _send_followup(env, session_id, "Then count to three")
     await _send_followup(env, session_id, "Just say hi")
+    later = [item.id for item in env.conv_store.list_pending_inputs(session_id)[1:]]
     cancel_inputs = env.conv_store.cancel_pending_inputs
 
     def claim_before_cleanup(session: str, **options: Any) -> PendingInputCancellation:
@@ -1705,33 +1704,18 @@ async def test_interrupt_after_the_first_turn_is_claimed_keeps_the_later_sends(
         f"/v1/sessions/{session_id}/events", json={"type": "interrupt"}
     )
     assert response.status_code == 202, response.text
-    turn_pending_id = pending_inputs.make_pending_id(session_id, turn.id)
-    assert response.json()["cancelled_pending_ids"] == [turn_pending_id]
-    # It may have run, so no viewer shows it as not sent.
-    assert "unsent_pending_ids" not in response.json()
-    assert [event.get("cancelled_pending_ids") for event in published] == [[turn_pending_id]]
-    assert "unsent_pending_ids" not in published[0]
-    assert [
-        (item.id == turn.id, item.status)
-        for item in env.conv_store.list_pending_inputs(session_id)
-    ] == [(True, "incomplete"), (False, "in_progress"), (False, "in_progress")]
-    assert env.conv_store.get_conversation(session_id).labels[STARTUP_LABEL] != "cancelled"
-    monkeypatch.undo()
-
-    # The interrupted turn's echo settles its row; the later sends then go out in order.
-    assert env.conv_store.transition_pending_input(
-        session_id, turn.id, expected="incomplete", status=None
+    assert sorted(response.json()["cancelled_pending_ids"]) == sorted(
+        pending_inputs.make_pending_id(session_id, item_id) for item_id in [turn.id, *later]
     )
-    forwarded: list[dict[str, Any]] = []
-    runner = _stub_runner(monkeypatch, forwarded)
-    try:
-        await _deliver_through_host_worker(env, session_id)
-    finally:
-        await runner.aclose()
-    assert _forwarded_turns(forwarded) == [
-        _text_content("Then count to three"),
-        _text_content("Just say hi"),
+    # It may have run, so no viewer shows it as not sent; viewers drop every saved send.
+    assert "unsent_pending_ids" not in response.json()
+    assert len(published) == 1
+    assert "cancelled_pending_ids" not in published[0]
+    assert "unsent_pending_ids" not in published[0]
+    assert [(item.id, item.status) for item in env.conv_store.list_pending_inputs(session_id)] == [
+        (turn.id, "incomplete")
     ]
+    assert env.conv_store.get_conversation(session_id).labels[STARTUP_LABEL] == "cancelled"
 
 
 async def test_interrupt_past_a_pending_startup_cancels_every_saved_input(

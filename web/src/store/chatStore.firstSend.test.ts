@@ -3106,74 +3106,89 @@ describe("chatStore — cancel first message during session creation", () => {
     expect(useChatStore.getState().failedSendDraft?.text).toBe("cancel saved input");
   });
 
-  it("shows the create-accepted first message as interrupted when Interrupt cancels it, and keeps the message sent after it", async () => {
-    seedSession("conv_cold");
-    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url === "/v1/sessions/conv_cold/events" && init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { type: string };
-        if (body.type === "interrupt") {
-          // The server publishes the stop before it answers, as it does with no agent running.
-          handleSessionEvent(
-            {
-              type: "session_interrupted",
-              requestedAt: 0,
-              cancelledPendingIds: ["pending_count"],
-              unsentPendingIds: ["pending_count"],
-            },
-            "conv_cold",
-          );
-          return Promise.resolve(
-            mockResponse({
-              queued: false,
-              cancelled_pending_ids: ["pending_count"],
-              unsent_pending_ids: ["pending_count"],
-            }),
-          );
+  it.each([
+    { event: "before the reply", unsent: true },
+    { event: "after the reply", unsent: true },
+    { event: "never", unsent: true },
+    { event: "before the reply", unsent: false },
+    { event: "after the reply", unsent: false },
+    { event: "never", unsent: false },
+  ])(
+    "labels the cancelled first message from the Stop's reply and its event alike (event $event, unsent $unsent)",
+    async ({ event, unsent }) => {
+      // Its own session: a Stop's answer is remembered per session for late send replies.
+      const sessionId = `conv_cold_${event.replaceAll(" ", "_")}_${unsent}`;
+      seedSession(sessionId);
+      // A first turn the agent already received is cancelled but not named unsent.
+      const ids = {
+        cancelledPendingIds: ["pending_count"],
+        ...(unsent ? { unsentPendingIds: ["pending_count"] } : {}),
+      };
+      const publish = () =>
+        handleSessionEvent({ type: "session_interrupted", requestedAt: 0, ...ids }, sessionId);
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === `/v1/sessions/${sessionId}/events` && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { type: string };
+          if (body.type === "interrupt") {
+            if (event === "before the reply") publish();
+            return Promise.resolve(
+              mockResponse({
+                queued: false,
+                cancelled_pending_ids: ids.cancelledPendingIds,
+                ...(unsent ? { unsent_pending_ids: ["pending_count"] } : {}),
+              }),
+            );
+          }
+          return Promise.resolve(mockResponse({ queued: true, pending_id: "pending_hi" }));
         }
-        return Promise.resolve(mockResponse({ queued: true, pending_id: "pending_hi" }));
-      }
-      return Promise.resolve(defaultFetchHandler(input, init));
-    });
-    const { tempConvId, pendingMsgTempId } = beginLocalConversation(
-      "Count slowly to 60",
-      undefined,
-    )!;
-    hydrateLocalConversation(
-      tempConvId,
-      "conv_cold",
-      "agent_xyz",
-      "Count slowly to 60",
-      undefined,
-      pendingMsgTempId,
-      null,
-      () => {},
-      undefined,
-      undefined,
-      true,
-    );
-    // The create's answer names the saved first message.
-    noteAcceptedFirstInputPendingId("conv_cold", pendingMsgTempId, "pending_count");
-    await tick();
-    await useChatStore.getState().send("Just say hi", "agent_xyz");
-    await tick();
+        return Promise.resolve(defaultFetchHandler(input, init));
+      });
+      const { tempConvId, pendingMsgTempId } = beginLocalConversation(
+        "Count slowly to 60",
+        undefined,
+      )!;
+      hydrateLocalConversation(
+        tempConvId,
+        sessionId,
+        "agent_xyz",
+        "Count slowly to 60",
+        undefined,
+        pendingMsgTempId,
+        null,
+        () => {},
+        undefined,
+        undefined,
+        true,
+      );
+      // The create's answer names the saved first message.
+      noteAcceptedFirstInputPendingId(sessionId, pendingMsgTempId, "pending_count");
+      await tick();
+      await useChatStore.getState().send("Just say hi", "agent_xyz");
+      await tick();
 
-    useChatStore.getState().stop();
-    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+      useChatStore.getState().stop();
+      await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+      if (event === "after the reply") publish();
 
-    const state = useChatStore.getState();
-    // The message sent after it still waits for the agent.
-    expect(state.pendingUserMessages).toEqual([
-      expect.objectContaining({ content: [{ type: "input_text", text: "Just say hi" }] }),
-    ]);
-    // The cancelled one is no longer waiting to be delivered; it shows as interrupted.
-    expect(state.cancelledInputs).toEqual([
-      expect.objectContaining({
-        pendingId: "pending_count",
-        content: [{ type: "input_text", text: "Count slowly to 60" }],
-      }),
-    ]);
-  });
+      const state = useChatStore.getState();
+      // The message sent after it still waits for the agent.
+      expect(state.pendingUserMessages).toEqual([
+        expect.objectContaining({ content: [{ type: "input_text", text: "Just say hi" }] }),
+      ]);
+      // The cancelled one is no longer waiting; only one the agent never got shows as not sent.
+      expect(state.cancelledInputs).toEqual(
+        unsent
+          ? [
+              expect.objectContaining({
+                pendingId: "pending_count",
+                content: [{ type: "input_text", text: "Count slowly to 60" }],
+              }),
+            ]
+          : [],
+      );
+    },
+  );
 
   it("cancels locally and restores the original text and raw attachments immediately", () => {
     const file = new File(["unfinished instructions"], "instructions.txt", { type: "text/plain" });

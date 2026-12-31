@@ -1807,15 +1807,17 @@ def test_cancelling_only_the_turn_keeps_the_inputs_saved_after_it(db_uri, head_s
     remaining = store.list_pending_inputs(conversation.id)
     labels = store.get_labels(conversation.id, (STARTUP_LABEL,))
     if head_submitted:
-        # It reached the agent and may have run, so it stays to await its receipt.
-        assert (cancellation.submitted, cancellation.deleted) == ([head.id], [])
-        assert [item.id for item in remaining] == [head.id, *(item.id for item in later)]
+        # A claimed turn may be under way, so the startup stops as a Stop's would.
+        assert cancellation.submitted == [head.id]
+        assert sorted(cancellation.deleted) == sorted(item.id for item in later)
+        assert [item.id for item in remaining] == [head.id]
+        assert labels == {STARTUP_LABEL: "cancelled"}
     else:
         assert (cancellation.submitted, cancellation.deleted) == ([], [head.id])
         assert [item.id for item in remaining] == [item.id for item in later]
-    assert [item.status for item in remaining if item.id != head.id] == ["in_progress"] * 2
-    # The startup goes on delivering them.
-    assert labels == {STARTUP_LABEL: "pending"}
+        assert [item.status for item in remaining] == ["in_progress"] * 2
+        # The startup goes on delivering them.
+        assert labels == {STARTUP_LABEL: "pending"}
 
 
 def test_cancelling_only_the_last_unsent_turn_ends_the_startup(db_uri):

@@ -145,7 +145,8 @@ class StartupInputCancellation(NamedTuple):
     """The saved sends a Stop took off the session's queue.
 
     :param pending_ids: Every saved send it took off, e.g. ``["pending_a1", "pending_b2"]``.
-    :param unsent_pending_ids: Those that never reached the agent, e.g. ``["pending_b2"]``.
+    :param unsent_pending_ids: The starting turn it cancelled before the agent received
+        it, when it kept the later sends, e.g. ``["pending_b2"]``; otherwise empty.
     :param kept_later_sends: Whether it cancelled only the starting turn, leaving the
         sends saved after it for delivery.
     """
@@ -2451,13 +2452,12 @@ class ManagedStartupInputs:
             self._watch_receipt(session_id, item_id)
         if (drain := self._drains.get(key)) is not None:
             drain[1].set()
+        # The store cancels everything once a turn was claimed, since it may have run.
+        kept_later_sends = turn_only and not interrupted and bool(cancellation.deleted)
         return StartupInputCancellation(
             cancelled_pending_ids,
-            [
-                pending_inputs.make_pending_id(session_id, item_id)
-                for item_id in cancellation.deleted
-            ],
-            kept_later_sends=turn_only,
+            cancelled_pending_ids if kept_later_sends else [],
+            kept_later_sends=kept_later_sends,
         )
 
     async def _report_failure(

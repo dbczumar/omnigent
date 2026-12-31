@@ -7483,8 +7483,9 @@ def _publish_interrupted(
     :param cancelled_pending_ids: The saved inputs the Stop cancelled, when it
         kept the others for delivery, e.g. ``["pending_a1b2c3"]``. Omitted, clients
         drop every saved send.
-    :param unsent_pending_ids: The cancelled saved inputs the agent never
-        received, e.g. ``["pending_a1b2c3"]``. Omitted when empty.
+    :param unsent_pending_ids: With *cancelled_pending_ids*, the cancelled
+        first turn the agent never received, e.g. ``["pending_a1b2c3"]``.
+        Omitted when empty.
     """
     event = SessionInterruptedEvent(
         type="session.interrupted",

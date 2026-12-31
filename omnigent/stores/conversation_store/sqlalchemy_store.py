@@ -5961,14 +5961,9 @@ class SqlAlchemyConversationStore(ConversationStore):
                     if row.status == encode_item_status("in_progress"):
                         row.status = encode_item_status("failed")
                 return PendingInputCancellation(submitted, [])
-            if turn_only and submitted:
-                # The turn reached the agent and may have run, so it is interrupted rather
-                # than withdrawn. The startup goes on: its receipt or expiry frees the
-                # inputs saved after it.
-                return PendingInputCancellation(
-                    [_earliest_pending_input(session, conversation_id, submitted)], []
-                )
-            if turn_only:
+            if turn_only and not submitted:
+                # A claimed turn falls through and cancels everything: its delivery may
+                # already be under way, so only a stopped startup reliably holds it back.
                 # Nothing has reached the agent, so the turn is the first unsent input; the
                 # ones sent after it wait, as they would behind a running turn.
                 unsent = {

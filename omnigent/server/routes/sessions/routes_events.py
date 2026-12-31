@@ -3511,7 +3511,7 @@ def register_events_routes(
             "cancelled_pending_ids": cancelled_pending_ids,
         }
         if startup_cancellation.unsent_pending_ids:
-            # Of those, the ones the agent never received.
+            # Of those, the starting turn the agent never received.
             stop_reply["unsent_pending_ids"] = startup_cancellation.unsent_pending_ids
         # A startup interrupt kept the later saved sends, so viewers clear only what
         # it cancelled. Without a list they drop every saved send the agent hadn't taken.

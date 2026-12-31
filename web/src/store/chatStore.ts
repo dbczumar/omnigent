@@ -606,8 +606,9 @@ function suspendQueuedMessages(conversationId: string): void {
 
 /**
  * Take the saved sends a Stop cancelled out of the pending bubbles. The ones *unsent*
- * picks, which never reached the agent, stay in the transcript as not sent, so the
- * person sees which message the Stop cancelled; any other cancelled send's bubble just goes.
+ * picks, which the server named as never reaching the agent, stay in the transcript as
+ * not sent, so the person sees which message the Stop cancelled; any other cancelled
+ * send's bubble just goes.
  */
 function withoutCancelledSends(
   s: ChatState,
@@ -649,7 +650,7 @@ export function noteAcceptedFirstInputPendingId(
     const bubble = s.pendingUserMessages.find((p) => p.tempId === tempId);
     if (bubble === undefined || bubble.pendingId !== undefined) return {};
     if (wasCancelledByStop(conversationId, pendingId)) {
-      const unsent = s.startupPending && wasUnsentWhenCancelled(conversationId, pendingId);
+      const unsent = wasUnsentWhenCancelled(conversationId, pendingId);
       return withoutCancelledSends(
         s,
         (p) => p.tempId === tempId,
@@ -4826,10 +4827,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...withoutCancelledSends(
             s,
             clearedByStop,
-            (p) =>
-              s.startupPending &&
-              (unsentIds.has(p.tempId) ||
-                (p.pendingId !== undefined && unsentIds.has(p.pendingId))),
+            // The server names only a starting chat's cancelled first turn, as on the event.
+            (p) => unsentIds.has(p.pendingId ?? p.tempId),
           ),
           status: "idle",
           sessionStatus: "idle",

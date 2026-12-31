@@ -12324,7 +12324,7 @@
               }
             ],
             "default": null,
-            "description": "The cancelled saved inputs the agent never received, e.g. `[\"pending_a1b2c3\"]`, which clients can show as not sent. One the agent received may have run.",
+            "description": "With `cancelled_pending_ids`, the cancelled first turn the agent never received, e.g. `[\"pending_a1b2c3\"]`, which clients show as not sent. Absent otherwise: what else a Stop cancels may have reached the agent.",
             "title": "Unsent Pending Ids"
           }
         },

@@ -5376,9 +5376,10 @@ class SessionInterruptedPayload(BaseModel):
         cancelled only a starting chat's first turn, e.g. ``["pending_a1b2c3"]``.
         Clients keep the other saved sends, which wait for the agent. Absent,
         every saved send the agent had not taken was cancelled.
-    :param unsent_pending_ids: The cancelled saved inputs the agent never
-        received, e.g. ``["pending_a1b2c3"]``, which clients can show as not
-        sent. One the agent received may have run.
+    :param unsent_pending_ids: With ``cancelled_pending_ids``, the cancelled
+        first turn the agent never received, e.g. ``["pending_a1b2c3"]``, which
+        clients show as not sent. Absent otherwise: what else a Stop cancels may
+        have reached the agent.
     """
 
     requested_at: int
