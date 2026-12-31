@@ -27,8 +27,8 @@ def test_the_guidance_writes_a_line_before_the_record() -> None:
 def test_the_guidance_acknowledges_in_one_line_before_the_first_tool_call() -> None:
     talk = flat(OMNI_GUIDANCE.partition("### How you talk")[2].partition("### Pick a mode")[0])
     assert (
-        "Before work that takes more than a quick lookup, say in one friendly line what "
-        "you'll do, then a short line as each step starts or fails."
+        "Before your first tool call, say in one friendly line what you'll do, then a "
+        "short line as each step starts or fails."
     ) in talk
 
 
@@ -83,3 +83,25 @@ def test_a_recorded_follow_ups_reply_says_what_was_added_without_done() -> None:
     assert 'don\'t open with "Done", which is only for finished work' in follow_up
     # The finished-task reply still says it's done.
     assert "say it's done in your final reply" in follow_up
+
+
+def test_the_naming_tool_comes_after_the_opening_line() -> None:
+    # A new agent's first tool call is its naming, so the line has to come before it.
+    from omnigent.omni_agents.tools import _introduce_schema
+
+    assert (
+        "right after your first line to the person, never before it"
+        in (_introduce_schema()["description"])
+    )
+
+
+def test_an_unnamed_agent_handing_off_names_itself_before_the_record() -> None:
+    # Both the naming and the record ask to come first; the hand-off yields to the naming.
+    assert f"`{TASK_TOOL_NAME}` as the first tool call after any naming" in _HAND_OFF
+
+
+def test_an_automation_setup_says_what_it_will_set_up_before_its_next_call() -> None:
+    automations = flat(skill_text("omni-automations")).partition("## Automations")[2]
+    assert automations.lstrip().startswith(
+        "If you haven't yet, say in one line what you'll set up before your next tool call."
+    )
