@@ -57,6 +57,9 @@ from tests.e2e.learning._fake_mcp import FakeMcp, FakeMcpService, fake_mcp
 APP_MODEL = "databricks-claude-opus-5-5"
 APP_EFFORT = "medium"
 
+#: ``OMNIGENT_CI_PIPELINE`` in the workflow that must run these cases on a real model.
+REAL_AGENT_PIPELINE = "real-agent-e2e"
+
 TURN_TIMEOUT_S = 600.0
 TASK_TIMEOUT_S = 1800.0
 _POLL_S = 2.0
@@ -121,7 +124,8 @@ class AgentStack:
     owner: str
     agent_id: str = ""
     project_id: str = ""
-    _env: dict[str, str] = field(default_factory=dict)
+    #: Holds the model key: kept out of the repr that failed assertions print.
+    _env: dict[str, str] = field(default_factory=dict, repr=False)
     _root: Path = field(default_factory=Path)
     _resources: ExitStack | None = None
     #: The canned outside accounts passed as ``mcp_services``, if any.
@@ -162,11 +166,14 @@ class AgentStack:
             HOST_NAME_ENV_VAR: f"learning-{name}",
         }
         # The machine's own /etc/claude-code would route Claude Code off the gateway.
-        bootstrap = self._resources.enter_context(
+        # On the stack's own resources, ahead of the host, so teardown runs in reverse:
+        # stop the host, reap what it left under its home, then remove the /etc overlay.
+        bootstrap = self.stack._resources.enter_context(
             system_config_module_bootstrap(
                 {}, "omnigent.host._daemon_entry", ("--server", self.stack.base_url)
             )
         )
+        self.stack._resources.callback(_reap_home, home)
         person.host_launch = lambda: self.stack._spawn(
             f"host-{name}", ["-c", bootstrap], home, env, cwd=workspace
         )
@@ -588,6 +595,31 @@ def _wait(check: Callable[[], bool], timeout: float, message: str) -> None:
     raise AssertionError(message)
 
 
+def _reap_home(home: Path) -> None:
+    """Stop every process still running with *home* as HOME: tmux, Claude Code, runners.
+
+    The host daemon's own shutdown should leave none; this catches detached ones, which
+    would otherwise keep running on the real model after the case ends.
+    """
+    import psutil
+
+    needle = str(home)
+    left = []
+    for process in psutil.process_iter():
+        with contextlib.suppress(psutil.Error, OSError):
+            if process.pid != os.getpid() and process.environ().get("HOME") == needle:
+                left.append(process)
+    for process in left:
+        with contextlib.suppress(psutil.Error, OSError):
+            process.terminate()
+    _, alive = psutil.wait_procs(left, timeout=10)
+    for process in alive:
+        with contextlib.suppress(psutil.Error, OSError):
+            process.kill()
+    _, survivors = psutil.wait_procs(alive, timeout=5)
+    assert not survivors, f"processes outlived the stack under {home}: {survivors}"
+
+
 def _write_model_config(config_home: Path, gateway: ModelGateway) -> None:
     """The host's providers: Claude Code on the gateway, nothing from the developer."""
     config_home.mkdir(parents=True, exist_ok=True)
@@ -763,8 +795,9 @@ def real_model_gateway(config: Any, suite: str) -> ModelGateway:
         )
     if found is None:
         missing = f"the {suite} suite needs a real model: pass --llm-api-key and --profile"
-        if os.environ.get("CI"):
-            # A green skip would hide that CI never ran a case.
+        if os.environ.get("OMNIGENT_CI_PIPELINE") == REAL_AGENT_PIPELINE:
+            # A green skip would hide that the real-agent workflow never ran a case. The
+            # ordinary e2e gate has no model and skips these cases.
             pytest.fail(f"{missing} (CI gave none: check its model gateway secrets)")
         pytest.skip(missing)
     for cli in ("claude", "tmux"):
