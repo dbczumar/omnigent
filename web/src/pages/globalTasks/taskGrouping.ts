@@ -260,6 +260,8 @@ export interface ActiveTaskGroup {
 export interface TaskGroups {
   /** The recovery ask each stalled task is answered through, by `recoveryKey`. */
   recoveries: ReadonlyMap<string, RecoveryAsk>;
+  /** How many listed open tasks each recovery ask covers, an agent-wide one's included. */
+  tasksPerAsk: ReadonlyMap<RecoveryAsk, number>;
   needsYou: GlobalTask[];
   /** Open groups; a To do group holds work nobody has picked up, the rest is in progress. */
   active: ActiveTaskGroup[];
@@ -333,20 +335,19 @@ function inNeedsYou(task: GlobalTask, recoveries: ReadonlyMap<string, RecoveryAs
  */
 export function tasksHeldUp(
   task: GlobalTask,
-  recoveries: ReadonlyMap<string, RecoveryAsk>,
-  coveredByAsk: ReadonlyMap<RecoveryAsk, number> = tasksPerAsk(recoveries),
+  groups: Pick<TaskGroups, "recoveries" | "tasksPerAsk">,
 ): number {
-  const recovery = recoveries.get(recoveryKey(task));
-  if (recovery) return coveredByAsk.get(recovery) ?? 1;
+  const recovery = groups.recoveries.get(recoveryKey(task));
+  if (recovery) return groups.tasksPerAsk.get(recovery) ?? 1;
   const waitingSubtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
   const ownQuestion = task.ask_needs_you ?? waitingSubtasks.length === 0;
   return Math.max((ownQuestion ? 1 : 0) + waitingSubtasks.length, 1);
 }
 
 /** How many listed open tasks each recovery ask covers. */
-function tasksPerAsk(recoveries: ReadonlyMap<string, RecoveryAsk>): Map<RecoveryAsk, number> {
+function countTasksPerAsk(covered: ReadonlyMap<string, RecoveryAsk>): Map<RecoveryAsk, number> {
   const counts = new Map<RecoveryAsk, number>();
-  for (const ask of recoveries.values()) counts.set(ask, (counts.get(ask) ?? 0) + 1);
+  for (const ask of covered.values()) counts.set(ask, (counts.get(ask) ?? 0) + 1);
   return counts;
 }
 
@@ -370,8 +371,9 @@ export function groupTasks(
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
-  const coveredByAsk = tasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
-  const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries, coveredByAsk);
+  // Counted from every task an ask covers: an agent-wide ask is listed on only one of them.
+  const tasksPerAsk = countTasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
+  const holds = (task: GlobalTask) => tasksHeldUp(task, { recoveries, tasksPerAsk });
   // The answers that hold up the most tasks lead, but only under the default order: any
   // other sort orders Needs you by its own key.
   const needsYou = tasks
@@ -398,7 +400,7 @@ export function groupTasks(
       });
     if (toDo.length)
       active.push({ key: "to-do", title: "To do", state: "to-do", kind: "state", tasks: toDo });
-    return { recoveries, needsYou, active, done };
+    return { recoveries, tasksPerAsk, needsYou, active, done };
   }
   const byKey = new Map<string, ActiveTaskGroup>();
   for (const task of inProgress) {
@@ -421,6 +423,7 @@ export function groupTasks(
   }
   return {
     recoveries,
+    tasksPerAsk,
     needsYou,
     // Agent tasks, with no project, come after the projects.
     active: [...byKey.values()].sort(

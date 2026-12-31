@@ -334,7 +334,7 @@ describe("taskGrouping", () => {
       ];
       const groups = groupTasks(tasks, "state", [stillDown]);
       expect(groups.needsYou.map((t) => t.id)).toEqual(["older"]);
-      expect(tasksHeldUp(groups.needsYou[0], groups.recoveries)).toBe(2);
+      expect(tasksHeldUp(groups.needsYou[0], groups)).toBe(2);
       expect(needsYouItemCount(tasks, [stillDown])).toBe(1);
     });
 
