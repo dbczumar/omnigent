@@ -1,0 +1,72 @@
+# The tools a native Claude Code launch sends on its first model call, through a local
+# gateway that refuses the betas a Databricks gateway refuses. No model and no secrets:
+# the CLI talks only to the test's own server. A developer machine with a managed Claude
+# Code policy skips these cases, so this runner is the reference.
+name: Claude tool payload
+
+on:
+  pull_request:
+    branches:
+      - omni-agents
+    paths:
+      - 'omnigent/harnesses/claude_native/**'
+      - 'omnigent/inner/claude_sdk_executor.py'
+      - 'tests/e2e/test_claude_native_tool_payload_e2e.py'
+      - '.github/workflows/claude-tool-payload.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-tool-payload-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OMNIGENT_SKIP_WEB_UI: "true"
+  UV_INDEX_URL: https://pypi.org/simple
+  PIP_INDEX_URL: https://pypi.org/simple
+  ANTHROPIC_API_KEY: ""
+
+jobs:
+  payload:
+    name: payload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: true
+
+      - name: Install project and test dependencies
+        run: uv sync --locked --extra all --group test
+
+      - name: Install Claude Code CLI
+        uses: ./.github/actions/setup-harness-cli
+        with:
+          harness: claude
+
+      - name: Run payload cases
+        run: |
+          uv run --no-sync pytest tests/e2e/test_claude_native_tool_payload_e2e.py \
+            -v --tb=short -r a -p no:cacheprovider --junitxml=payload-junit.xml
+
+      - name: Fail if no case ran
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("payload-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          ran = sum(int(s.get("tests", 0)) - int(s.get("skipped", 0)) for s in suites)
+          if ran == 0:
+              raise SystemExit("No payload case ran: every case was skipped.")
+          PY
