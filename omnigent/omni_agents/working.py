@@ -59,6 +59,9 @@ _busy: dict[tuple[str, str | None], tuple[float, _BoardRead]] = {}
 FORGET_GRACE_SECONDS = 2.0
 #: When each board last changed (monotonic), for the scans that overlap a change.
 _changed_at: dict[str, float] = {}
+#: When each board last had a task filed (monotonic). A scan that overlaps a filing shares
+#: nothing, so the new task spins on the next poll.
+_filed_at: dict[str, float] = {}
 #: How long a change is remembered: longer than any scan it could overlap.
 CHANGE_MEMORY_SECONDS = 120.0
 
@@ -69,6 +72,7 @@ class _Scan:
     def __init__(self) -> None:
         self.done = threading.Event()
         self.read: _BoardRead | None = None
+        self.started = time.monotonic()
 
 
 #: The scan under way for each (board, caller); a read that misses the cache while one
@@ -83,19 +87,30 @@ def clear_busy_cache() -> None:
     with _busy_lock:
         _busy.clear()
         _changed_at.clear()
+        _filed_at.clear()
 
 
-def forget_board_busy(project_id: str) -> None:
-    """Let one board's shared answers go stale within :data:`FORGET_GRACE_SECONDS`."""
+def forget_board_busy(project_id: str, filed: bool = False) -> None:
+    """Let one board's shared answers go stale within :data:`FORGET_GRACE_SECONDS`.
+
+    :param filed: The change filed a task, so drop them now: the new task must spin on the
+        next poll, and filings are rare enough that skipping the grace costs little.
+    """
     current = time.monotonic()
     with _busy_lock:
         _changed_at[project_id] = current
+        if filed:
+            _filed_at[project_id] = current
         forgotten = current - CHANGE_MEMORY_SECONDS
-        for stale in [pid for pid, at in _changed_at.items() if at < forgotten]:
-            del _changed_at[stale]
+        for changes in (_changed_at, _filed_at):
+            for stale in [pid for pid, at in changes.items() if at < forgotten]:
+                del changes[stale]
         for key in [key for key in _busy if key[0] == project_id]:
             until, read = _busy[key]
-            _busy[key] = (min(until, current + FORGET_GRACE_SECONDS), read)
+            if filed:
+                del _busy[key]
+            else:
+                _busy[key] = (min(until, current + FORGET_GRACE_SECONDS), read)
 
 
 def _turn_running(session: Conversation, now: int) -> bool:
@@ -270,7 +285,10 @@ def _board_read(
         # Another poll is scanning this board: take its answer rather than scanning too,
         # however long the scan runs, since a slow scan is when a second one costs most.
         if running.done.wait(max(0.0, deadline - time.monotonic())):
-            if running.read is not None:
+            with _busy_lock:
+                filed = _filed_at.get(key[0])
+            # A task filed while that scan ran must spin now, so its answer won't do.
+            if running.read is not None and (filed is None or filed < running.started):
                 return running.read
             continue
         return _scan_board(factory, agent, user_id, key, shared, phases)
@@ -344,6 +362,9 @@ def _scan_board(
         # The board changed while this scan ran, so its answer may predate the change.
         if changed is not None and changed >= current:
             until = min(until, changed + FORGET_GRACE_SECONDS)
+        filed = _filed_at.get(key[0])
+        if filed is not None and filed >= current:
+            until = min(until, filed)
         for stale in [k for k, (expiry, _) in _busy.items() if expiry <= ended]:
             del _busy[stale]
         _busy[key] = (until, read)

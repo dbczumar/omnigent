@@ -55,7 +55,7 @@ def install_task_filed(
     factory: FactoryRuntime,
     *,
     announce: Callable[[str | None, str, str], None] | None,
-    forget_busy: Callable[[str], None] | None,
+    forget_busy: Callable[[str, bool], None] | None,
 ) -> Callable[[], None]:
     """Listen for task filings and stage moves on *factory*; returns a function that stops it.
 
@@ -64,8 +64,8 @@ def install_task_filed(
 
     :param announce: Called as ``(reader, project_id, ticket_id)`` for each reader who may
         read the board, on the delivery thread.
-    :param forget_busy: Called with the board's id on the writer's thread, so the next
-        busy read for that board scans it again.
+    :param forget_busy: Called with the board's id and whether the write filed a task, on
+        the writer's thread, so the next busy read for that board scans it again.
     """
     previous = getattr(factory, _STOP_ATTRIBUTE, None)
     if previous is not None:
@@ -75,7 +75,8 @@ def install_task_filed(
         if not is_task_news(change):
             return
         if forget_busy is not None:
-            forget_busy(change.project_id)
+            filed = any(event.kind == "created" for event in change.events)
+            forget_busy(change.project_id, filed)
         if announce is not None:
             _submit(
                 contextvars.copy_context().run,
