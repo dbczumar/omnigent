@@ -275,16 +275,23 @@ async def test_a_sub_task_on_the_tasks_scaled_up_project_says_nothing(
         briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
         failed, kept = await _call(client, chat, "omni_task_record", title="Plan the launch")
         assert not failed, kept
+        failed, step = await _call(
+            client, chat, "ticket_create", title="Book the venue", related_ids=[kept["id"]]
+        )
+        assert not failed, step
+        await _place(client, omni_id, kept["id"], step["id"], omni_id)
 
-        # Scaled up, the task's own project holds its work: not another agent.
+        # Scaled up, the step moves to the task's own project: not another agent.
         failed, scaled = await _call(client, chat, "omni_task_scale_up", task_id=kept["id"])
         assert not failed, scaled
         project = scaled["project_id"]
-        lead = _session(db_uri, project, ALICE, role=True)
-        failed, step = await _call(client, lead, "ticket_create", title="Book the venue")
-        assert not failed, step
-        await _place(client, omni_id, kept["id"], step["id"], project)
-        await briefs.heard(project, step["id"])
+        family = await client.get(
+            f"/v1/projects/{omni_id}/tickets/{kept['id']}/children", headers=HEADERS
+        )
+        assert family.status_code == 200, family.text
+        [moved] = family.json()["children"]
+        assert moved["project_id"] == project
+        await briefs.heard(project, moved["ticket_id"])
 
         await briefs.heard(omni_id, kept["id"])
 
@@ -462,6 +469,65 @@ async def test_a_sub_task_the_chat_placed_itself_says_nothing(
             del store.list_events_of_kind
         assert (omni_id, kept["id"], "updated") not in paged
         assert _lines(db_uri, chat_id) == [] and delivery.sent == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_new_hand_off_placed_under_a_task_taken_back_says_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, deploys, thread_id, thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, omni_id, ALICE, role=True)
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+
+        # The chat hands a task to Deploys, which never starts it, and takes it back.
+        failed, sent = await _call(
+            client, chat, "omni_task_record", title="Fix the sign-in", handed_to=deploys
+        )
+        assert not failed, sent
+        failed, flagged = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=sent["id"],
+            add_labels=[{"key": STUCK_LABEL, "value": hand_off_stall_reason("Deploys", 301)}],
+        )
+        assert not failed, flagged
+        failed, taken = await _call(
+            client, chat, "omni_task_record", title="Fix the sign-in", take_over=sent["id"]
+        )
+        assert not failed, taken
+
+        # Then it hands a new task to Deploys, and Deploys' ticket for that one is placed
+        # under the task taken back.
+        failed, new = await _call(
+            client, chat, "omni_task_record", title="Fix the certificates", handed_to=deploys
+        )
+        assert not failed, new
+        failed, filed = await _call(
+            client,
+            thread,
+            "omni_task_record",
+            title="Fix the certificates",
+            asked_by_session=chat_id,
+            hand_off_ref=_delivered_reference(db_uri, thread_id, new["id"]),
+        )
+        assert not failed, filed
+        await _place(client, omni_id, sent["id"], filed["id"], deploys)
+        await briefs.heard(omni_id, sent["id"])
+        await briefs.heard(deploys, filed["id"])
+
+        # The chat named Deploys for the new task already; the old task's line would be false.
+        assert _lines(db_uri, chat_id) == []
+        assert delivery.sent == []
     finally:
         for stop in unregister:
             stop()

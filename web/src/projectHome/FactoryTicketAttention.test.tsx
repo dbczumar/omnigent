@@ -458,6 +458,10 @@ it("folds a long whole question at a word and shows all of it behind Show more",
   // Folded on a whole word, not mid-word.
   expect(detail).toHaveTextContent(/the two local…Show more/);
   const showMore = within(detail).getByRole("button", { name: "Show more" });
+  // A phone's touch floor: each control is drawn at least 44px tall.
+  for (const name of ["Show more", "Reply", "See the full ask"]) {
+    expect(within(detail).getByRole("button", { name })).toHaveClass("max-md:min-h-11");
+  }
   fireEvent.click(showMore);
   expect(detail).toHaveTextContent(question_);
   expect(detail).not.toHaveTextContent("hasn’t loaded");

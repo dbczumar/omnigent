@@ -19,7 +19,7 @@ import asyncio
 import copy
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request, Response
@@ -36,6 +36,7 @@ from omnigent.factory.assignees import (
     assigned_identity,
     names_a_role,
     project_roles,
+    project_roles_many,
     shown_labels,
 )
 from omnigent.factory.priority import priority_name
@@ -807,6 +808,8 @@ def list_tasks(
     source: str | None = None,
     own_board: bool = False,
     phases: ListPhases | None = None,
+    visible: Sequence[tuple[Project, int]] | None = None,
+    known_roles: Mapping[str, Roles] | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -840,7 +843,8 @@ def list_tasks(
     phases = phases or ListPhases()
     reads = _ListReads(factory)
     factory = cast(FactoryRuntime, reads)
-    visible = factory.task_projects(user_id)
+    # A caller that scans many boards passes the one read of what the caller can see.
+    visible = list(visible) if visible is not None else factory.task_projects(user_id)
     phases.mark("projects")
     if project_id is not None and all(project.id != project_id for project, _level in visible):
         # A board shared past the first shared page is still the one the caller asked for.
@@ -912,7 +916,11 @@ def list_tasks(
     # Only boards with a task assigned to a role read their roles, to show its name and to
     # tell a live role's task from a retired or missing one.
     roled = {ticket.project_id for ticket in tickets if names_a_role(ticket.labels)}
-    roles = {key: project_roles(factory.identities, projects[key][0]) for key in roled}
+    known = known_roles or {}
+    read_roles = project_roles_many(
+        factory.identities, [projects[key][0] for key in roled if key not in known]
+    )
+    roles = {key: known[key] if key in known else read_roles[key] for key in roled}
     # Only boards with an open ask are read again, for the ask's routing.
     asks: dict[tuple[str, str], Any] = {}
     for project_id, ticket_ids in asked.items():
@@ -932,7 +940,11 @@ def list_tasks(
             if sub.ticket is None or sub.project is None or sub.project.id in roles:
                 continue
             if names_a_role(sub.ticket.labels):
-                roles[sub.project.id] = project_roles(factory.identities, sub.project)
+                roles[sub.project.id] = (
+                    known[sub.project.id]
+                    if sub.project.id in known
+                    else project_roles(factory.identities, sub.project)
+                )
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
     agents_by_name: dict[str, list[Project]] = {}

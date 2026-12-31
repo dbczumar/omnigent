@@ -10,6 +10,7 @@ marker rather than disappearing from a partial answer.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -38,6 +39,7 @@ PUBLIC_CACHE_TTL_S = 300.0
 #: Cache scope of reads made without credentials, which every viewer may share.
 PUBLIC_SCOPE = "public"
 _CONCURRENT_READS = 4
+_logger = logging.getLogger(__name__)
 API_BASE = "https://api.github.com/"
 #: The media type GitHub's REST API answers in.
 ACCEPT = "application/vnd.github+json"
@@ -94,6 +96,20 @@ def is_github_pull_request(url: str) -> bool:
     return _PR_URL.match(url) is not None
 
 
+# A pull request's page or one of its tabs, as an item may link it.
+_PR_PAGE_URL = re.compile(
+    r"^(?P<url>https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/(?!\.+/)[A-Za-z0-9_.-]+"
+    r"/pull/[1-9][0-9]*)(?:[/?#].*)?$"
+)
+
+
+def canonical_pull_request_url(url: str) -> str | None:
+    """The ``https://github.com/<owner>/<repo>/pull/<n>`` URL of the pull request whose page,
+    or one of whose tabs, *url* is; ``None`` for any other link."""
+    match = _PR_PAGE_URL.match(url)
+    return match["url"] if match and is_github_pull_request(match["url"]) else None
+
+
 def pull_request_parts(url: str) -> tuple[str, str, int] | None:
     """*url*'s ``(owner, repo, number)``, or ``None`` when it isn't a GitHub pull request."""
     match = _PR_URL.match(url)
@@ -109,11 +125,18 @@ async def viewer_credential(app_state: Any, user_id: str | None) -> tuple[str, s
 
     :returns: ``(scope, token)``; *token* is ``None`` for unauthenticated reads.
     """
+    if getattr(app_state, "github_store", None) is None:
+        return PUBLIC_SCOPE, None
+    return await asyncio.to_thread(viewer_credential_blocking, app_state, user_id)
+
+
+def viewer_credential_blocking(app_state: Any, user_id: str | None) -> tuple[str, str | None]:
+    """:func:`viewer_credential`, reading the stored connection on the calling thread."""
     store = getattr(app_state, "github_store", None)
     if store is None:
         return PUBLIC_SCOPE, None
     user = user_id if user_id is not None else RESERVED_USER_LOCAL
-    connection = await asyncio.to_thread(store.get, user, with_tokens=True)
+    connection = store.get(user, with_tokens=True)
     if connection is None:
         return PUBLIC_SCOPE, None
     usable = usable_token(
@@ -505,6 +528,130 @@ async def pull_request_files(
     return files
 
 
+#: How long a PR's title is reused. Titles name a task once, so they rarely need a fresh read,
+#: and reads without credentials share a small hourly allowance.
+TITLE_CACHE_TTL_S = 3600.0
+#: Longest a task's title waits on GitHub before its item's own words name it instead.
+TITLE_DEADLINE_S = 3.0
+_titles_cache: WorkspaceScopedCache[tuple[str, str], tuple[float, str]] = WorkspaceScopedCache(
+    lambda: LRUCache(maxsize=1024)
+)
+
+
+async def pull_request_title(url: str, fetch: Fetch) -> str | None:
+    """The title GitHub has for the PR at *url*, or ``None`` when it can't be read."""
+    parts = pull_request_parts(url)
+    if parts is None:
+        return None
+    owner, repo, number = parts
+    try:
+        pr = await fetch(f"repos/{owner}/{repo}/pulls/{number}")
+    except ProviderReadError:
+        return None
+    title = pr.get("title") if isinstance(pr, dict) else None
+    title = " ".join(title.split()) if isinstance(title, str) else ""
+    return title or None
+
+
+async def pull_request_titles(
+    urls: Sequence[str],
+    *,
+    scope: str,
+    token: str | None = None,
+    fetch: Fetch | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    now: Callable[[], float] = time.monotonic,
+    deadline_s: float = TITLE_DEADLINE_S,
+) -> dict[str, str]:
+    """The titles of the GitHub PRs at *urls* that could be read by *deadline_s*.
+
+    Reads go as *token*'s account, then without credentials, like statuses. Only titles
+    read are cached, under *scope*, for :data:`TITLE_CACHE_TTL_S`.
+    """
+    titles: dict[str, str] = {}
+    unread: list[str] = []
+    for url in dict.fromkeys(urls):
+        cached = _titles_cache.get((scope, url))
+        if cached is not None and cached[0] > now():
+            titles[url] = cached[1]
+        elif is_github_pull_request(url):
+            unread.append(url)
+    if not unread:
+        return titles
+    if fetch is None:
+        async with provider_reads.client(API_BASE, transport=transport) as client:
+            read = await pull_request_titles(
+                unread,
+                scope=scope,
+                fetch=_client_fetch(client, token, scope=scope, now=now),
+                now=now,
+                deadline_s=deadline_s,
+            )
+        return titles | read
+
+    async def read_one(url: str) -> None:
+        title = await pull_request_title(url, fetch)
+        if title is not None:
+            titles[url] = title
+            _titles_cache[(scope, url)] = (now() + TITLE_CACHE_TTL_S, title)
+
+    deadline = asyncio.timeout(deadline_s)
+    try:
+        async with deadline, asyncio.TaskGroup() as reads:
+            for url in unread:
+                reads.create_task(read_one(url))
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+    return titles
+
+
+def read_pull_request_titles(
+    app_state: Any,
+    urls: Sequence[str],
+    user_id: str | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    deadline_s: float = TITLE_DEADLINE_S,
+) -> dict[str, str]:
+    """:func:`pull_request_titles` as *user_id*'s connected GitHub account, else without
+    credentials; whatever can't be read by *deadline_s*, or fails, is left out.
+
+    Each link to a pull request's page or one of its tabs is read as that pull request, and
+    keyed as given. Blocks its thread for about *deadline_s*, so it's for worker threads:
+    called on one running an event loop, it reads nothing rather than stall that loop.
+    """
+    canonical = {url: found for url in urls if (found := canonical_pull_request_url(url))}
+    if not canonical:
+        return {}
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return {}
+    started = time.monotonic()
+    try:
+        # Read here rather than on the loop's executor, which a hung read would hold open.
+        scope, token = viewer_credential_blocking(app_state, user_id)
+        remaining = deadline_s - (time.monotonic() - started)
+        if remaining <= 0:
+            return {}
+        titles = asyncio.run(
+            pull_request_titles(
+                list(dict.fromkeys(canonical.values())),
+                scope=scope,
+                token=token,
+                transport=transport,
+                deadline_s=remaining,
+            )
+        )
+    except Exception:
+        _logger.warning("couldn't read pull request titles", exc_info=True)
+        return {}
+    return {url: titles[found] for url, found in canonical.items() if found in titles}
+
+
 #: A branch read's outcome: its head commit, "deleted", or ``None`` when it couldn't be read.
 BranchHead = str | None
 BRANCH_DELETED = "deleted"
@@ -624,6 +771,7 @@ def clear_cache() -> None:
     global _public_paused_until
     _cache.clear()
     _files_cache.clear()
+    _titles_cache.clear()
     _status_locks.clear()
     _account_paused_until.clear()
     provider_reads.clear_pauses()

@@ -77,6 +77,8 @@ export interface TaskProgressCard {
   next: string | null;
   /** Questions waiting on the person. */
   questions: number;
+  /** A task chat's head: the task waits on the person now, so its status says so. */
+  waitingOnYou?: boolean;
   /** A question's card's question: waiting, answered, or no longer needed. */
   ask?: TaskProgressAsk;
   /** The agent that did a handed-off task, on its Done card. */
@@ -246,6 +248,8 @@ interface FoldableNotice {
  */
 export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   const first = new Map<string, number>();
+  // The ask keys each question card has folded in, so a settled item for any of them folds in.
+  const folded = new Map<string, Set<string>>();
   let out: T[] | null = null;
   entries.forEach((entry, index) => {
     const card = entry.kind === "task_notice" ? entry.card : undefined;
@@ -262,28 +266,57 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
       }
       return;
     }
-    const key = card.ask
-      ? `ask:${card.ticketId}:${card.ask.key}`
-      : card.state === "new"
-        ? `new:${card.ticketId}`
-        : undefined;
-    if (key === undefined) return;
+    if (card.ask) {
+      // One card per asking ticket: a question put in its place while it waits updates the
+      // card, and the answer or retirement of any question folded into it settles it there.
+      const askKey = `ask:${card.ticketId}:${card.ask.ticketId}`;
+      const at = first.get(askKey);
+      const head = at === undefined ? undefined : (out ?? entries)[at]!;
+      const askKeys = folded.get(askKey);
+      if (card.state === "waiting") {
+        if (head?.card?.state === "waiting" && askKeys) {
+          if (head.card.ask?.key !== card.ask.key) {
+            (out ??= entries.slice())[at!] = { ...head, card: { ...head.card, ask: card.ask } };
+          }
+          askKeys.add(card.ask.key);
+          if (!entry.folded) (out ??= entries.slice())[index] = { ...entry, folded: true };
+        } else {
+          // The task's previous question is settled, so this one starts a fresh card.
+          first.set(askKey, index);
+          folded.set(askKey, new Set([card.ask.key]));
+        }
+        return;
+      }
+      if (head === undefined || askKeys === undefined) {
+        first.set(askKey, index);
+        folded.set(askKey, new Set([card.ask.key]));
+        return;
+      }
+      // Another question's answer isn't this card's; it stays where it is.
+      if (!askKeys.has(card.ask.key)) return;
+      const headCard = head.card!;
+      if (headCard.state !== card.state || headCard.ask !== card.ask) {
+        (out ??= entries.slice())[at!] = {
+          ...head,
+          card: { ...headCard, state: card.state, ask: card.ask },
+        };
+      }
+      if (!entry.folded) (out ??= entries.slice())[index] = { ...entry, folded: true };
+      return;
+    }
+    if (card.state !== "new") return;
+    const key = `new:${card.ticketId}`;
     const at = first.get(key);
     if (at === undefined) {
       first.set(key, index);
       return;
     }
     const head = (out ?? entries)[at]!;
-    if (head.card && card.state !== "waiting") {
-      const same =
-        head.card === card ||
-        (card.state !== "new" && head.card.state === card.state && head.card.ask === card.ask);
+    if (head.card) {
+      const same = head.card === card;
       if (!same) {
-        const latest =
-          card.state === "new"
-            ? // It stays where, and says when, the task's first card was posted.
-              { ...card, postedAt: head.card.postedAt }
-            : { ...head.card, state: card.state, ask: card.ask };
+        // It stays where, and says when, the task's first card was posted.
+        const latest = { ...card, postedAt: head.card.postedAt };
         (out ??= entries.slice())[at] = { ...head, card: latest };
       }
     }

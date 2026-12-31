@@ -27,6 +27,7 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from omnigent._wrapper_labels import UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
@@ -35,6 +36,7 @@ from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
+from omnigent.factory.ticket_store import Ticket
 from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
 from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
@@ -60,7 +62,7 @@ from omnigent.planes.project_records import (
     factory_enabled,
     validate_mandate,
 )
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
@@ -1138,8 +1140,9 @@ def create_omni_agents_router(
 
     def require_task(
         request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
-    ) -> None:
-        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
+    ) -> Ticket:
+        """The task *ticket_id*, unless it isn't on the agent's board or the caller may not
+        read it."""
         factory = getattr(request.app.state, "factory", None)
         if factory is None:
             raise OmnigentError(
@@ -1151,6 +1154,7 @@ def create_omni_agents_router(
             and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
         ):
             raise _not_found()
+        return ticket
 
     @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
     async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
@@ -1199,6 +1203,93 @@ def create_omni_agents_router(
             }
 
         return await asyncio.to_thread(claim)
+
+    @router.post("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def open_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The caller's chat about the task, started as their thread with the agent is on a
+        first open: its agent, model, host, folder and terminal. One request, so a first open
+        doesn't wait on the thread's read, the chat's create and its claim in turn.
+
+        ``conversation_id`` is ``null`` while the caller has no thread to start it from.
+        ``launch`` names the thread's host and folder for the chat's runner, which the
+        caller starts: a new chat has none yet, and an earlier one may have lost its launch.
+        """
+        from omnigent.runner.subagent_routing import AUTO_HARNESS_LABEL_KEY
+        from omnigent.server.project_session_cleanup import project_fence_options
+
+        # The thread's labels a task chat keeps, so it shows and routes as the thread does.
+        label_keys = (UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY, AUTO_HARNESS_LABEL_KEY)
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def open_chat() -> dict[str, Any]:
+            # Read access brings back a chat the caller already has; starting one needs edit.
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_READ)
+            ticket = require_task(request, user_id, agent, ticket_id)
+            reply: dict[str, Any] = {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
+                "created": False,
+                "launch": None,
+            }
+            thread_id = threads.current(user_id, agent)
+            thread = (
+                conversation_store.get_conversation(thread_id, label_keys=label_keys)
+                if thread_id is not None
+                else None
+            )
+            if thread is None:
+                return reply
+            placed = bool(thread.host_id and thread.workspace)
+            if placed:
+                reply["launch"] = {"host_id": thread.host_id, "workspace": thread.workspace}
+            if reply["conversation_id"] is not None:
+                return reply
+            require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            # Placed by its runner's launch, as the app places a new chat; a thread with
+            # only one of the two gives the chat that one.
+            created = conversation_store.create_conversation(
+                title=ticket.title,
+                agent_id=thread.agent_id,
+                host_id=None if placed else thread.host_id,
+                workspace=None if placed else thread.workspace,
+                terminal_launch_args=thread.terminal_launch_args or None,
+                project_id=thread.project_id or agent.project.id,
+                inference_snapshot=thread.inference_snapshot,
+                labels={key: value for key in label_keys if (value := thread.labels.get(key))}
+                or None,
+                reasoning_effort=thread.reasoning_effort,
+                model_override=thread.model_override,
+                cost_control_mode_override=thread.cost_control_mode_override,
+                subagent_routing_override=thread.subagent_routing_override,
+                harness_override=thread.harness_override,
+                **project_fence_options(factory, user_id),
+            )
+            # Owned before it's claimed, as the app's create does, so the claim sees it.
+            try:
+                if permission_store is not None and user_id is not None:
+                    permission_store.ensure_user(user_id)
+                    permission_store.grant(user_id, created.id, LEVEL_OWNER)
+                winner, claimed = threads.claim_task_chat(user_id, agent, ticket_id, created.id)
+            except Exception:
+                conversation_store.archive_conversation_if_project(
+                    created.id, expected_project_id=agent.project.id
+                )
+                raise
+            try:
+                remember_timezone(conversation_store, winner, request.headers.get(TIMEZONE_HEADER))
+            except Exception:
+                _logger.exception("Could not keep the time zone on task chat %s", winner)
+            reply["conversation_id"] = winner
+            reply["created"] = claimed
+            if not claimed:
+                # The open that won the claim starts the chat's runner.
+                reply["launch"] = None
+            return reply
+
+        return await asyncio.to_thread(open_chat)
 
     @router.post("/omni-agents/{agent_id}/tasks")
     async def file_task(
@@ -1555,8 +1646,9 @@ def create_omni_agents_router(
     async def session_standing_approvals(request: Request, session_id: str) -> dict[str, Any]:
         """The rules a task worker starts with, read by its runner at launch.
 
-        Its task's person's rules on its agent, and its project's shipping rules when the
-        owner turned them on; none for any other session.
+        Its task's person's rules on its agent, its project's shipping rules when the
+        owner turned them on, and read-only rules when a standing job filed its task;
+        none for any other session.
         """
         from omnigent.omni_agents import standing_approvals
         from omnigent.server.permissions import check_session_access
@@ -1565,6 +1657,8 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> tuple[list[Any], list[dict[str, Any]]]:
+            from omnigent.factory.worker_reads import read_rules
+
             conversation = conversation_store.get_conversation(session_id)
             if conversation is None or (
                 permission_store is not None
@@ -1592,7 +1686,10 @@ def create_omni_agents_router(
                 conversation_store.set_labels(
                     conversation.id, {SHIPPING_ISSUED_LABEL_KEY: "1" if shipping else "0"}
                 )
-            return standing_approvals.rules_for_session(factory, conversation), shipping
+            return (
+                standing_approvals.rules_for_session(factory, conversation),
+                shipping + read_rules(factory, conversation),
+            )
 
         saved, shipping = await asyncio.to_thread(read)
         listed = approvals_list(saved)

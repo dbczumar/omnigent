@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+from omnigent.factory.asks import ASK_EVENT, ASK_REWORDED_PAYLOAD_KEY, needs_human
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
@@ -388,6 +389,8 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
             key = marker.get("cycle") if isinstance(marker.get("cycle"), str) else key
         elif kind == "moved" and isinstance(marker.get("from_host"), str):
             moved_from.append(marker["from_host"])
+        elif kind == PROMPT_PAST_KIND:
+            genuine_since = True
         elif kind == "prompt" and prompt_session is None and not genuine_since:
             prompt_session = marker.get("session_id")
     if key is None:
@@ -828,6 +831,9 @@ class FailureWatch:
         self._hot: dict[tuple[int, str], float] = {}
         # Why a project last left the quick pass early, read back on its next hand-off flag.
         self._hot_dropped: dict[tuple[int, str], str] = {}
+        # Projects where a session has just stopped on a permission prompt, which the next
+        # pass looks at before its rotation: that can take many minutes to reach them.
+        self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
 
@@ -840,6 +846,16 @@ class FailureWatch:
             self._hot.pop(evicted)
             self._note_dropped(evicted, "evicted")
         self._hot[key] = self._clock() + HAND_OFF_STALL_SECONDS + _CHECK_SECONDS
+
+    def note_prompt(self, workspace: int, project_id: str) -> None:
+        """Look at *project_id* on the next pass: one of its sessions waits on a prompt."""
+        key = (workspace, project_id)
+        self._prompted.pop(key, None)
+        if len(self._prompted) >= _HOT_PROJECTS_MAX:
+            evicted = next(iter(self._prompted))
+            self._prompted.pop(evicted)
+            self._note_dropped(evicted, "prompt evicted")
+        self._prompted[key] = None
 
     def _note_dropped(self, key: tuple[int, str], reason: str) -> None:
         self._hot_dropped.pop(key, None)
@@ -937,6 +953,9 @@ class FailureWatch:
         if not self._factory.background_enabled():
             return
         tickets = self._factory.tickets
+        prompted = list(self._prompted)
+        self._prompted.clear()
+        checked = await self._check_projects(prompted)
         for _ in range(_PROJECTS_PER_PASS // 4):
             keys = await asyncio.to_thread(tickets.scan_project_keys, self._project_after)
             batch = keys[:4]
@@ -952,6 +971,8 @@ class FailureWatch:
                 self._project_after = (workspace, project_id)
                 if owned is not None and project_id not in owned:
                     continue
+                if (workspace, project_id) in checked:
+                    continue
                 try:
                     with background_scope(workspace):
                         await self._project(workspace, project_id)
@@ -960,6 +981,30 @@ class FailureWatch:
             if len(keys) <= 4:
                 self._project_after = None
                 return
+
+    async def _check_projects(self, keys: list[tuple[int, str]]) -> set[tuple[int, str]]:
+        """Look once at each of *keys* this replica owns, outside the rotation; return those."""
+        checked: set[tuple[int, str]] = set()
+        if not keys:
+            return checked
+        owned = (
+            set(await self._owned_projects([project_id for _, project_id in keys]))
+            if self._owned_projects is not None
+            else None
+        )
+        for workspace, project_id in keys:
+            if not self._factory.background_enabled():
+                return checked
+            if owned is not None and project_id not in owned:
+                self._note_dropped((workspace, project_id), "prompt not owned here")
+                continue
+            checked.add((workspace, project_id))
+            try:
+                with background_scope(workspace):
+                    await self._project(workspace, project_id)
+            except Exception:
+                _logger.warning("Failure watch skipped a prompted project", exc_info=True)
+        return checked
 
     async def _project(self, workspace: int, project_id: str) -> None:
         project = await asyncio.to_thread(self._factory.project, project_id, refresh_gate=False)
@@ -2488,6 +2533,12 @@ class FailureWatch:
                 )
             return
         if found.health == "ok":
+            if worker is not None:
+                prompt = _unpassed_prompt(events, worker.id)
+                if prompt is not None or has_label(ticket, PROMPT_ASK_LABEL):
+                    await self._prompt_past(
+                        workspace, project, ticket, cycle, worker.id, prompt, actor
+                    )
             if _retrying(ticket):
                 # Up isn't enough after a retry: only a turn shows the failure is past.
                 # Since its restart, or since the retry when it wasn't down to restart.
@@ -2538,15 +2589,17 @@ class FailureWatch:
         if found.health == "prompt":
             assert worker is not None
             if cycle.prompt_session != worker.id:
-                await self._record(
+                action = _prompt_action(worker.id)
+                paused = await self._record_event(
                     ticket,
                     cycle,
                     f"prompt:{worker.id}:{last_progress}",
-                    "Paused: the worker is waiting on a permission prompt. "
-                    "Answer it in the worker's session to let it continue.",
+                    _prompt_line(action),
                     actor,
                     session_id=worker.id,
                 )
+                if paused is not None:
+                    await self._ask_for_prompt(project, ticket, worker.id, paused, action, actor)
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
@@ -3779,6 +3832,192 @@ class FailureWatch:
                     marker={"kind": "still_down_told", "cycle": hit.cycle},
                 )
 
+    async def _ask_for_prompt(
+        self,
+        project: Project,
+        ticket: Ticket,
+        worker_id: str,
+        paused: TicketEvent,
+        action: str,
+        actor: EventActor,
+    ) -> None:
+        """Ask a person to answer the worker's permission prompt, marked as the watch's own.
+
+        The marker names the worker and the paused line, so taking it back later leaves any
+        other question alone. A question already open stands, and none is added.
+        """
+        question = f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if needs_human(locked.labels) is not None:
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    *(label for label in locked.labels if label.get("key") != PROMPT_ASK_LABEL),
+                    {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
+                    {"key": PROMPT_ASK_LABEL, "value": f"{worker_id}:{paused.position}"},
+                ],
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _prompt_past(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        cycle: Cycle,
+        worker_id: str,
+        prompt: TicketEvent | None,
+        actor: EventActor,
+    ) -> None:
+        """Say a worker is past its permission prompt, and take back the watch's ask about it.
+
+        Only the ask the watch marked when the worker paused is taken back: the prompt was
+        the person's to answer, and it's gone. Any other question stands.
+        """
+        text = "The worker is no longer waiting on its permission prompt."
+        marker = {"kind": PROMPT_PAST_KIND, "cycle": cycle.key, "session_id": worker_id}
+        withdrawn = f"{text} The question about it is withdrawn."
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock: a question raised since replaced the marked one, and a
+            # restarted worker doesn't take back the ask about the one before it.
+            marked = [
+                str(label.get("value") or "").rpartition(":")[0]
+                for label in locked.labels
+                if label.get("key") == PROMPT_ASK_LABEL
+            ]
+            if worker_id not in marked:
+                return TicketChange()
+            kept = [label for label in locked.labels if not _prompt_ask_label(label)]
+            if len(kept) == len(locked.labels) - 1:
+                # Only the marker was left: someone else's question stands.
+                return TicketChange(labels=kept)
+            return TicketChange(
+                labels=kept,
+                latest_update=withdrawn,
+                payload={"text": withdrawn, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+            if any(_marker_kind(event) == PROMPT_PAST_KIND for event in written[1]):
+                return
+        if prompt is not None:
+            if not await self._tell_asker(workspace, project, ticket, worker_id, prompt):
+                # Unsaid, so the next pass finds the prompt again and tells them then.
+                return
+            await self._record(
+                ticket,
+                cycle,
+                f"prompt_past:{worker_id}:{prompt.position}",
+                text,
+                actor,
+                marker=marker,
+            )
+
+    async def _tell_asker(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        worker_id: str,
+        prompt: TicketEvent,
+    ) -> bool:
+        """Tell the agent whose question is open that the worker is past its prompt.
+
+        Its question may have been about the prompt, which is gone; whether it was is the
+        asker's to say, so the watch neither reads the question nor takes it back.
+
+        :returns: False when the asker couldn't be told yet, so the next pass tries again.
+        """
+        current = await asyncio.to_thread(self._factory.tickets.get_ticket, project.id, ticket.id)
+        if (
+            current is None
+            or needs_human(current.labels) is None
+            or has_label(current, PROMPT_ASK_LABEL)
+        ):
+            return True
+        asks = await asyncio.to_thread(
+            self._factory.tickets.recent_events,
+            project.id,
+            ticket.id,
+            ASK_EVENT,
+            before=_NO_POSITION_LIMIT,
+            limit=_ASKS_READ,
+        )
+        # A reworded ask is the same question, rewritten by whoever holds it for its asker.
+        ask = next(
+            (event for event in asks if not event.payload.get(ASK_REWORDED_PAYLOAD_KEY)), None
+        )
+        asker = ask.actor.session_id if ask is not None else None
+        # A person's question is theirs to clear, and the worker knows it's past its prompt.
+        if ask is None or asker is None or asker == worker_id:
+            return True
+        if not _question_is_the_asks(needs_human(current.labels), ask) or not (
+            await self._ask_still_open(project, ticket, ask)
+        ):
+            return True
+        question = ask.payload.get("question")
+        if not isinstance(question, str) or not question:
+            question = needs_human(current.labels) or ""
+        stable_id = hashlib.sha256(
+            f"failure-watch-prompt-past-v1:{ticket.id}:{prompt.position}:{ask.position}".encode()
+        ).hexdigest()[:32]
+        text = (
+            f"{watch_notice_header('Prompt answered')}\n"
+            f"The worker on {_reference(current)} is no longer waiting on its permission "
+            "prompt. The question you raised there is still open:\n\n"
+            f"{fenced_data('OPEN_QUESTION', 'Question', question)}\n\n"
+            "If it was about that prompt, take it back with `omnigent_factory__ticket_update`. "
+            "If it wasn't, leave it."
+        )
+        try:
+            accepted = await self._delivery.deliver(
+                asker,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=stable_id,
+                    text=text,
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning("Failure watch could not tell an asker", exc_info=True)
+            return False
+        # Refused, as for a closed session, is final; only a retry the plane asks for waits.
+        return accepted is not None
+
+    async def _ask_still_open(self, project: Project, ticket: Ticket, ask: TicketEvent) -> bool:
+        """Whether the open question is still the one *ask* raised: no write since raised
+        another, such as a Stuck flag's, which has no ask of its own."""
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events,
+            project.id,
+            ticket.id,
+            newest_first=True,
+            limit=_EVENTS_READ,
+        )
+        for event in events.items:
+            if event.position <= ask.position:
+                return True
+            # Lines that don't record it, such as the watch's own, raise nothing.
+            if event.needs_human_raised:
+                return False
+        # Older than the events read: unknown, so nobody is told.
+        return False
+
     async def _withdraw_urgent_ask(
         self, project: Project, ticket: Ticket, actor: EventActor
     ) -> None:
@@ -3937,6 +4176,31 @@ class FailureWatch:
         *marker* replaces the line's marker, which otherwise names its kind, cycle and session.
         An *agents_only* line is bookkeeping a person's view of the task leaves out.
         """
+        event = await self._record_event(
+            ticket,
+            cycle,
+            what,
+            text,
+            actor,
+            session_id=session_id,
+            marker=marker,
+            agents_only=agents_only,
+        )
+        return event is not None
+
+    async def _record_event(
+        self,
+        ticket: Ticket,
+        cycle: Cycle,
+        what: str,
+        text: str,
+        actor: EventActor,
+        *,
+        session_id: str | None = None,
+        marker: dict[str, Any] | None = None,
+        agents_only: bool = False,
+    ) -> TicketEvent | None:
+        """:meth:`_record`, returning the line written, or ``None``."""
         kind = what.split(":", 1)[0]
         if marker is None:
             marker = {"kind": kind, "cycle": cycle.key}
@@ -3958,7 +4222,7 @@ class FailureWatch:
         )
         if event is not None:
             self._factory.ticket_activity_hinted(ticket.project_id, (ticket.id,))
-        return event is not None
+        return event
 
 
 def _tries(count: int) -> str:
@@ -4021,6 +4285,80 @@ def _retry_replied(events: Sequence[TicketEvent], flag: TicketEvent) -> bool:
         if _RETRY_REPLY.search(text) and not _NOT_A_RETRY.search(text):
             return True
     return False
+
+
+#: The marker of the line saying a worker is past the permission prompt it was paused on.
+PROMPT_PAST_KIND = "prompt_past"
+#: Marks the ask the watch raised for a worker's permission prompt: ``<worker>:<position>``
+#: of the paused line, so taking it back leaves anyone else's question alone.
+PROMPT_ASK_LABEL = "prompt-ask"
+#: Above any ticket event's position, to read a ticket's newest events of a kind.
+_NO_POSITION_LIMIT = 2**62
+#: Latest asks read to find the one an open question was raised by, past rewordings.
+_ASKS_READ = 5
+#: How that ask's question starts.
+_PROMPT_ASK_QUESTION = "The worker is waiting on a permission prompt"
+
+
+def _prompt_action(worker_id: str) -> str:
+    """`` to <what the prompt asks>`` when this replica holds the prompt, else empty."""
+    from omnigent.factory.task_approvals import approval_action
+    from omnigent.runtime import pending_elicitations
+
+    pending = pending_elicitations.snapshot_for(worker_id)
+    return f" to {approval_action(pending[0])}" if pending else ""
+
+
+def _prompt_line(action: str) -> str:
+    """The paused line: what the prompt asks, when known, and where to answer it."""
+    return (
+        f"Paused: the worker is waiting on a permission prompt{action}. It's under Needs you, "
+        "with Approve and Decline; nobody needs to open the worker's session."
+    )
+
+
+def _prompt_ask_label(label: dict[str, Any]) -> bool:
+    """*label* is the watch's prompt ask or its marker, not a question someone else asked."""
+    key, value = label.get("key"), str(label.get("value") or "")
+    return key == PROMPT_ASK_LABEL or (
+        key == NEEDS_HUMAN_LABEL and value.startswith(_PROMPT_ASK_QUESTION)
+    )
+
+
+def _question_is_the_asks(label: str | None, ask: TicketEvent) -> bool:
+    """Whether the ``needs-human`` label is *ask*'s question, not one set later without an ask.
+
+    A bare label carries its question in the ask; a label with text is the ask's when the
+    one is the other, whole or cut short.
+    """
+    text = (label or "").strip()
+    if not text:
+        return True
+    asked = ask.payload.get("question")
+    asked = asked.strip() if isinstance(asked, str) else ""
+    return bool(asked) and (asked.startswith(text) or text.startswith(asked))
+
+
+def _marker_kind(event: TicketEvent) -> str | None:
+    marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+    return marker.get("kind") if isinstance(marker, dict) else None
+
+
+def _unpassed_prompt(events: Sequence[TicketEvent], worker_id: str) -> TicketEvent | None:
+    """The first paused line for *worker_id* since its last past-the-prompt line, if any.
+
+    The first, since the pause began there: the line is written again after other activity.
+    """
+    first = None
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if not isinstance(marker, dict) or marker.get("session_id") != worker_id:
+            continue
+        if marker.get("kind") == PROMPT_PAST_KIND:
+            break
+        if marker.get("kind") == "prompt":
+            first = event
+    return first
 
 
 def _waits_on_someone(ticket: Ticket) -> bool:

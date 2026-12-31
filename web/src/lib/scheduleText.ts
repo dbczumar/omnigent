@@ -270,6 +270,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
   unsupported_target: { stage: "Settings", reason: "This target can't run automatically." },
   no_online_host: { stage: "Host", reason: "None of your hosts was online." },
   host_offline: { stage: "Host", reason: "The host was offline." },
+  harness_unavailable: {
+    stage: "Host",
+    reason: "The agent's harness isn't ready on the host, e.g. Claude Code isn't signed in.",
+  },
   host_not_found: { stage: "Host", reason: "The host no longer exists." },
   host_not_owned: { stage: "Host", reason: "The host isn't yours." },
   host_authority_revoked: { stage: "Host", reason: "The host was registered by another account." },

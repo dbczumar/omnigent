@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from omnigent.factory.instructions import mandate_block
+from omnigent.factory.instructions import MACHINE_NOTES_RULE, mandate_block
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
@@ -40,6 +40,7 @@ from tests._helpers.omni_guidance import (
     assert_skill_copies,
     flat,
     skill_text,
+    tool_description,
 )
 
 
@@ -89,6 +90,22 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
     )
 
 
+def test_a_fix_handed_off_says_whether_it_was_reproduced() -> None:
+    # A forwarder that didn't reproduce a fix must say so, not pass on the
+    # reporter's numbers as checked.
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "a fix you hand off carries what you reproduced: what you ran and saw",
+        "Not reproduced here; the reporter saw <what they saw>.",
+        "name the check the workers should run",
+        "add one line to your reply (or to the asking session) that it isn't confirmed yet",
+        "Never present a fix from code reading alone as confirmed",
+        "or give a reporter's measurement as your own.",
+        # The reply rule's "nothing more" must name this line, or the two contradict.
+        "Nothing more, except the unconfirmed line for a fix you didn't reproduce (below)",
+    )
+
+
 def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
     # A task is for work that needs tracking; a few minutes of local work needs none.
     assert "a small change you can check here" in flat(OMNI_GUIDANCE)
@@ -133,6 +150,20 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
     assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
+
+
+def test_a_backlog_run_finds_its_rules_in_the_board_skill_it_loads() -> None:
+    """A run that keeps a board moving loads the board skill, not the one for taking on a
+    job, so the rules for acting on stale and unshipped tasks must be there."""
+    assert_lives_in(
+        "skill:omni-board",
+        "Keeping a backlog moving",
+        "starts with `ticket_summary`",
+        "Name each question once in one line",
+        "items to act on, not to count",
+        "reopen it to its open stage with a comment saying why",
+    )
+    assert "Keeping a backlog moving" not in skill_text("omni-standing-jobs")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
@@ -397,8 +428,23 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
         "`omni_agent_create`",
         "passing its id as `project_id`",
         "A reminder, digest or summary for the person stays an automation",
+        # Recurring work is the exception to a small automation, so it can't be a small job.
+        "that isn't recurring work with its own process, below, is a small job",
+        # It's made before its open questions are asked, so the watch route can't ask first.
+        "even when which repos or sources are still open",
+        "plus each open question for its first run to ask once on its board; "
+        "never ask them before the agent is made",
     )
-    assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
+    automations = skill_text("omni-automations")
+    assert automations.index("Recurring work that needs a process of its own") < automations.index(
+        "Watching an outside service"
+    )
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "its automation is aimed at the new agent",
+        "Make it right away, even when details such as which repos or sources are still open",
+        "never ask them in this chat first",
+    )
 
 
 def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
@@ -503,9 +549,11 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
-        "what you do and how, one rule per line",
+        "what you do and how. A limit",
         "only when the person stated it, in their words",
     )
+    # One rule per line split a job from its limits, which then read as standing rules.
+    assert "one rule per line" not in tool_description(INTRODUCE_TOOL_NAME)
 
 
 def test_a_new_agent_names_itself_right_after_its_opening_line() -> None:
@@ -525,3 +573,34 @@ def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> Non
     assert "you may ask a Manager, without waiting, whether to make it standing work" in text
     # A real limit stays binding however it is worded.
     assert 'is a limit, whether written with "never", "don\'t" or "only"' in text
+
+
+def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
+    # A "keep everything local" given for one check was saved as its own standing rule,
+    # so a later, different ask was held up behind a "just this once?" question.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "Write the job as one line with the limits they gave for it on the same line",
+        "so they cover only this job and never a later one",
+        "A rule they give for all your work gets its own line.",
+    )
+    for tool in ("omni_agent_introduce", "omni_agent_create"):
+        assert_lives_in(
+            f"tool:{tool}", "Write each job as one line with the limits given for that job"
+        )
+    assert (
+        "A limit on one job's line binds only that job; a request for other work isn't "
+        "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
+    )
+
+
+def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
+    # The host's own instruction files reach an agent too, and its replies relayed their
+    # checkout and stop/start caveats, which a person using the app can't act on.
+    assert (
+        "the machine's own notes on what its checkouts keep or what survives a stop are for "
+        "whoever runs the machine, and people using the app can't act on them: unless someone "
+        "asks, don't pass them on or offer to move work because of them."
+    ) in mandate_block("Rules.", agent=True)
+    assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
+    assert MACHINE_NOTES_RULE not in mandate_block("Rules.")

@@ -11,7 +11,7 @@ stored before this encoding, is shown as stored.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +20,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.identity_store import (
     IDENTITY_MAX_COUNT,
     LEAD_IDENTITY_UUID,
+    ProjectIdentity,
     SqlAlchemyProjectIdentityStore,
     effective_router,
     retired_identities,
@@ -69,13 +70,29 @@ class Roles:
 def project_roles(identities: SqlAlchemyProjectIdentityStore, project: Project) -> Roles:
     """*project*'s roles, from one bounded read; retirements come from its settings."""
     page = identities.list_identities(project.id, limit=IDENTITY_MAX_COUNT + 1)
+    return _roles(project, page.items)
+
+
+def project_roles_many(
+    identities: SqlAlchemyProjectIdentityStore, projects: Sequence[Project]
+) -> dict[str, Roles]:
+    """Each of *projects*' roles, as :func:`project_roles` gives them, from one read for all."""
+    if not projects:
+        return {}
+    found = identities.list_identities_for_projects(
+        [project.id for project in projects], limit=IDENTITY_MAX_COUNT + 1
+    )
+    return {project.id: _roles(project, found.get(project.id, [])) for project in projects}
+
+
+def _roles(project: Project, items: Sequence[ProjectIdentity]) -> Roles:
     settings = factory_settings(project.config)
     retired = retired_identities(settings)
-    ids = [identity.id for identity in page.items]
+    ids = [identity.id for identity in items]
     return Roles(
-        {identity.id: identity.name for identity in page.items},
+        {identity.id: identity.name for identity in items},
         frozenset(retired),
-        {identity.id: identity.active_session_id for identity in page.items},
+        {identity.id: identity.active_session_id for identity in items},
         effective_router(settings, ids),
     )
 

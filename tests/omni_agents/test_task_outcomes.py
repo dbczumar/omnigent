@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from omnigent.factory.stages import CANCELLED
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.factory.tickets import names_a_session
@@ -44,6 +45,7 @@ def _factory(db_uri: str) -> SimpleNamespace:
     return SimpleNamespace(
         tickets=SqlAlchemyProjectTicketStore(db_uri),
         conversation_store=SqlAlchemyConversationStore(db_uri),
+        project_store=SqlAlchemyProjectStore(db_uri),
         ticket_activity_hinted=lambda *_args: None,
     )
 
@@ -568,6 +570,152 @@ def test_a_cancelled_repeat_of_the_chats_task_reads_as_a_duplicate(
     assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "cancelled"
 
 
+def _handed(tickets: Any, project_id: str, chat_id: str, title: str, agent: str) -> Any:
+    task = _recorded_task(tickets, project_id, chat_id, title=title)
+    _label_ticket(tickets, project_id, task.id, HANDED_OFF_LABEL, agent)
+    return task
+
+
+@pytest.mark.parametrize("named", ["agent", "reference"])
+def test_a_task_the_chat_re_routed_reads_as_moved_not_failed(db_uri: str, named: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    moved_to = _handed(tickets, project.id, chat_id, "Write the note for B", "Helper B")
+    reason = "Moved to Helper B." if named == "agent" else f"Moved to T-{moved_to.number}."
+    # The chat says why in its closing comment, as its ticket update does.
+    _comment(tickets, project.id, first.id, reason, by=chat_id)
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    assert _texts(db_uri, chat_id) == [
+        f"T-{first.number} moved to Helper B (T-{moved_to.number})."
+    ]
+    assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "rerouted"
+
+
+def _agent_board(db_uri: str, name: str) -> Any:
+    return SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name=name,
+        user_id=_OWNER,
+        config={"omni_agent": {"v": 1, "instructions": "Help."}, "agent_id": uuid.uuid4().hex},
+    )
+
+
+@pytest.mark.parametrize(
+    ("said", "moved"),
+    [
+        ("Cancelled: the release note was moved to Docs Helper at the owner's request.", True),
+        ("Docs Helper will write it instead.", True),
+        # Naming an agent alone may say why the task ended, not where it went.
+        ("Not needed: Docs Helper already covered it.", False),
+        ("Moved off the plan.", False),
+        ("Moved to Docs Helper or Ops Helper, whichever is free.", False),
+        ("Moved back to Helper A.", False),
+        ("Moved to Helper A.", False),
+        ("Ops Helper says the API is gone; I'll answer from the docs instead.", False),
+        ("Moving on: Ops Helper confirmed it isn't reproducible.", False),
+        # Only the newest of the chat's comments says where the task went.
+        ("Handing off to Docs Helper.\nCancelled: not needed any more.", False),
+        ("Not needed yet.\nReassigned to Docs Helper.", True),
+    ],
+)
+def test_a_task_closed_before_its_new_hand_off_reads_as_moved_by_its_words(
+    db_uri: str, said: str, moved: bool
+) -> None:
+    project = _omni_project(db_uri)
+    # "Helper" sits inside the others' names but is never named on its own.
+    for name in ("Docs Helper", "Ops Helper", "Helper A", "Helper"):
+        _agent_board(db_uri, name)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    # Closed first, as the chat often does; the new hand-off is recorded after.
+    for words in said.split("\n"):
+        _comment(tickets, project.id, first.id, words, by=chat_id)
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    line = _texts(db_uri, chat_id)[-1]
+    if moved:
+        assert line == f"T-{first.number} moved to Docs Helper."
+        assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "rerouted"
+    else:
+        assert line.startswith(f"T-{first.number} couldn't be finished")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "unnamed",
+        "same agent",
+        "another chat",
+        "cancelled",
+        "before it",
+        "in a word",
+        "said by its worker",
+        "said before a reopen",
+    ],
+)
+def test_a_cancel_that_names_no_replacement_keeps_the_usual_line(db_uri: str, other: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    agent = "Ops"
+    if other == "before it":
+        _handed(tickets, project.id, chat_id, "Older work", agent)
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    if other != "before it":
+        later = _handed(
+            tickets,
+            project.id,
+            _chat(db_uri, project.id) if other == "another chat" else chat_id,
+            "Other work",
+            "Helper A" if other == "same agent" else agent,
+        )
+        if other == "cancelled":
+            _move(tickets, project.id, later.id, "canceled")
+    reason = {
+        "unnamed": "Not needed any more.",
+        "same agent": "Moved to Helper A.",
+        "in a word": "The vendor stops supporting it.",
+        "said by its worker": "Blocked until Ops lands its part.",
+    }.get(other, "Moved to Ops.")
+    # The chat says why in its closing comment, as its ticket update does.
+    _comment(
+        tickets,
+        project.id,
+        first.id,
+        reason,
+        by=uuid.uuid4().hex if other == "said by its worker" else chat_id,
+    )
+    if other == "said before a reopen":
+        _move(tickets, project.id, first.id, "canceled")
+        # Reopened as the ticket tool records it, with both stages.
+        tickets.edit_ticket(
+            project.id,
+            first.id,
+            actor=EventActor(),
+            edit=lambda _p, _locked, _latest: TicketChange(
+                stage_id="open",
+                payload={
+                    "changes": {"stage_id": "open"},
+                    "stage": {"id": "open", "is_complete": False},
+                    "previous_stage": {"id": "canceled", "is_complete": True},
+                },
+            ),
+        )
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    assert _texts(db_uri, chat_id)[-1].startswith(f"T-{first.number} couldn't be finished")
+
+
 @pytest.mark.parametrize(
     "other", ["another chat", "another title", "another asker", "cancelled", "long before"]
 )
@@ -626,13 +774,15 @@ def test_a_repeat_is_found_on_a_busy_board_past_its_newest_tickets(
     ]
 
 
-def _comment(tickets: Any, project_id: str, ticket_id: str, text: str, **extra: Any) -> None:
+def _comment(
+    tickets: Any, project_id: str, ticket_id: str, text: str, by: str | None = None, **extra: Any
+) -> None:
     tickets.append_event(
         project_id,
         ticket_id,
         kind="comment",
         payload={"text": text, "audience": "agents", **extra},
-        actor=EventActor(),
+        actor=EventActor(session_id=by),
     )
 
 

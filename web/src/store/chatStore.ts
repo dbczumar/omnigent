@@ -131,7 +131,7 @@ import {
 } from "@/lib/rateLimitedRetry";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
-import type { LaunchNote } from "./launchNotes";
+import { forgetLaunchNote, type LaunchNote } from "./launchNotes";
 import {
   createInitialConversationState,
   hasUnsentWorkToCarry,
@@ -755,14 +755,12 @@ export interface PendingUserMessage {
   author?: string;
   /**
    * Whether this send's POST has settled (the server accepted it).
-   * From that point the server can account for the message — a native
-   * send is replayed by the snapshot's `pending_inputs` until its
-   * round-trip commits it; a non-native send is already persisted — so
-   * `switchTo` must NOT stash a posted bubble across navigation. A
-   * stale client copy would resurrect a bubble the server has since
-   * resolved (committed + consumed-event missed while away), which
-   * nothing can ever clear: the stuck-forever pending message. Unset
-   * on snapshot-replayed entries (they're already server-owned).
+   * A cold rebind (`switchTo`) carries a posted plain send's bubble until
+   * its echo consumes it, since the server may not have stored it yet
+   * (native sessions store it when the agent reads it). The rebind's
+   * snapshot dedupes it by `pendingId`, then by content, so a message the
+   * server already holds isn't shown twice. Slash commands are not carried.
+   * Unset on snapshot-replayed entries (they're already server-owned).
    */
   posted?: boolean;
   /** The send's POST has gone unanswered for {@link SEND_STILL_SENDING_AFTER_MS}. */
@@ -786,6 +784,11 @@ export interface PendingUserMessage {
   sentMidTurn?: boolean;
   /** Set on a send whose upload failed before posting; see `failedUploads`. */
   uploadFailure?: UploadFailure;
+  /**
+   * A slash command or skill bubble. The server stores it as a slash-command
+   * receipt rather than a user message, so a rebind can't dedupe it by content.
+   */
+  slashCommand?: boolean;
 }
 
 /**
@@ -1545,6 +1548,8 @@ export interface ChatActions {
   releaseHostHeldMessages: (conversationId: string) => void;
   /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
   failHostHeldMessages: (conversationId: string, reason: string) => void;
+  /** Move *from*'s host-held sends to *to*, released there, for a chat replaced by another. */
+  moveHostHeldMessages: (from: string, to: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -2826,6 +2831,10 @@ export async function sendInitialPromptsNoPageTook(conversationId: string): Prom
   while (unclaimed()) {
     const prompt = consumePendingInitialPrompt(conversationId);
     if (prompt === null) break;
+    // A send writes its bubble and status through the live entry, and the page that held
+    // the prompt has gone. Without an entry those writes are dropped, so the message would
+    // go out with no bubble when the user comes back.
+    conversationRegistry.acquire(conversationId);
     const pinned = { pinnedConversationId: conversationId };
     sends.push(
       prompt.skill
@@ -2833,6 +2842,9 @@ export async function sendInitialPromptsNoPageTook(conversationId: string): Prom
         : send(prompt.text, agentId, prompt.files ?? [], pinned),
     );
   }
+  // As on the page: the sent message now belongs to the pending bubble, and a failed send's
+  // rolled-back draft must not get the note back over it.
+  if (sends.length > 0) forgetLaunchNote(conversationId);
   await Promise.all(sends);
 }
 
@@ -3064,6 +3076,20 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
       ],
     }));
+  },
+
+  moveHostHeldMessages: (from, to) => {
+    if (from === to) return;
+    setActive((s) => {
+      if (!waitsForHost(s.queuedMessages, from)) return {};
+      return {
+        queuedMessages: s.queuedMessages.map((m) =>
+          m.conversationId === from && m.waitingForHost
+            ? { ...m, conversationId: to, waitingForHost: false }
+            : m,
+        ),
+      };
+    });
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {
@@ -4526,6 +4552,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         {
           tempId,
           content: [{ type: "input_text" as const, text: commandText }],
+          slashCommand: true,
           createdAtS: Math.floor(Date.now() / 1000),
           ...(selfAuthor !== null ? { author: selfAuthor } : {}),
         },
@@ -4841,7 +4868,20 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // bubbles are the one thing worth keeping — the server can't replay what
       // it was never told about.
       const deadEntry = conversationRegistry.peek(conversationId)?.getState();
-      if (deadEntry !== undefined) unsentOnRebind = unsentWorkOf(deadEntry);
+      // A posted bubble stays until its echo consumes it, and the server can't be
+      // relied on to replay it yet (a native session stores it only when the agent
+      // reads it), so it is carried too. Consumed bubbles are already gone.
+      if (deadEntry !== undefined) {
+        unsentOnRebind = {
+          pendingUserMessages: deadEntry.pendingUserMessages.filter((p) => {
+            if (p.posted !== true) return true;
+            if (p.slashCommand === true) return false;
+            // A command receipt that already settled this send has no bubble to keep.
+            return p.pendingId === undefined || !deadEntry.settledCommandIds.includes(p.pendingId);
+          }),
+          failedUploads: deadEntry.failedUploads,
+        };
+      }
       conversationRegistry.release(conversationId);
     }
     const entry = conversationRegistry.acquire(conversationId);
@@ -7533,11 +7573,17 @@ async function bindStream(
         candidatePending = state.pendingUserMessages;
       } else {
         const serverPending = (session.pendingInputs ?? []).map(toPending);
+        // A carried bubble the server holds under its own pending id is that message,
+        // even when the stored content differs (re-stored attachments, reformatted text).
+        const serverIds = new Set(serverPending.map((p) => p.tempId));
+        const unknownById = state.pendingUserMessages.filter(
+          (p) => p.pendingId === undefined || !serverIds.has(p.pendingId),
+        );
         // One-to-one consumption so two identical queued sends still match
         // pairwise. Content (not text) equality so image-only messages
         // correlate too.
         const unmatchedServer = serverPending.map((p) => contentKeyOf(p.content));
-        const unknownToServer = state.pendingUserMessages.filter((p) => {
+        const unknownToServer = unknownById.filter((p) => {
           const i = unmatchedServer.indexOf(contentKeyOf(p.content));
           if (i === -1) return true;
           unmatchedServer.splice(i, 1);

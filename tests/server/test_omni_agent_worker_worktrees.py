@@ -4,7 +4,9 @@ Two tickets assigned to one role on one board start two sessions, each in a work
 its own on a branch made for its ticket, never the shared checkout. The host here runs
 real git on a real repository, so the worktrees and branches are checked on disk. A
 folder that isn't a git repository can't have worktrees, so a worker there works in a
-worktree of the repo its task or agent names, cloned once per host, or asks for one.
+worktree of the repo its task or agent names, cloned once per host. With none named, it
+starts in the agent's own folder with no question, and attaches a repo mid-task when it
+needs one.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from omnigent.host.frames import (
 )
 from omnigent.host.git_clone import clone_repository
 from omnigent.host.git_worktree import WorktreeError, create_worktree, list_worktrees
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.managed_hosts import parse_repo_workspace
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -269,6 +272,11 @@ async def _workers_for(
     retries: int = 0,
     between: Callable[[Path], None] | None = None,
     reply_from: str | None = None,
+    reply_as_agent: bool = False,
+    reply_as_worker: bool = False,
+    setup: Callable[[Path], None] | None = None,
+    meanwhile: Callable[[Any, str, list[dict[str, Any]]], None] | None = None,
+    retries_after: int = 0,
 ) -> dict[str, Any]:
     """Tickets assigned to one role on an agent's board whose folder isn't a git repo.
 
@@ -278,12 +286,18 @@ async def _workers_for(
     route the app's Reply uses; *retries* starts each again before that. With *between*,
     the first ticket's worker starts before the rest are filed, and *between* gets the
     remote repo in the meantime. With *reply_from*, that person replies instead, as a
-    comment that answers no question.
+    comment that answers no question. With *reply_as_agent*, the board's Lead clears each
+    ask with *reply* as its note. With *reply_as_worker*, a ticket worker's session replies
+    instead, leaving the ask open. *setup* gets the agent's folder before any worker
+    starts. *meanwhile* gets the factory, board and tickets once the first starts are
+    done, before any reply. *retries_after* starts each again after the reply.
     """
     remote = _repo(tmp_path / "remote")
     (tmp_path / "home").mkdir()
     folder = tmp_path / "agent-folder"
     folder.mkdir()
+    if setup is not None:
+        setup(folder)
     app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
     if board_repository is not None:
         projects = SqlAlchemyProjectStore(db_uri)
@@ -330,7 +344,45 @@ async def _workers_for(
                 )
                 for ticket in filed
             }
-            if reply is not None and reply_from is not None:
+            if meanwhile is not None:
+                meanwhile(factory, project_id, filed)
+                await _settled(workers)
+                for ticket in filed:
+                    await workers.reconcile(project_id, ticket["id"])
+            if reply is not None and (reply_as_agent or reply_as_worker):
+                from omnigent.factory.access import agent_caller
+                from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+                from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+                from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+                from omnigent.stores.conversation_store.sqlalchemy_store import (
+                    SqlAlchemyConversationStore,
+                )
+                from tests.server.test_omni_agent_scope import _session
+
+                for ticket in filed:
+                    replier = _session(db_uri, project_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+                    SqlAlchemyConversationStore(db_uri).set_labels(
+                        replier,
+                        {
+                            PROJECT_IDENTITY_LABEL_KEY: role_id,
+                            TICKET_WORKER_LABEL_KEY: ticket["id"],
+                        }
+                        if reply_as_worker
+                        else {PROJECT_IDENTITY_LABEL_KEY: LEAD_IDENTITY_UUID},
+                    )
+                    caller = agent_caller(
+                        factory, factory.project(project_id), replier, None, credential_owner=ALICE
+                    )
+                    tickets.update_ticket(
+                        factory,
+                        caller,
+                        ticket["id"],
+                        # A worker can't close its ticket's ask; the Lead clears it.
+                        remove_labels=[] if reply_as_worker else ["needs-human"],
+                        comment=reply,
+                    )
+                await _settled(workers)
+            elif reply is not None and reply_from is not None:
                 # A person who isn't asked: their comment answers no question.
                 for ticket in filed:
                     factory.tickets.append_event(
@@ -351,6 +403,9 @@ async def _workers_for(
                     )
                     assert response.status_code in (200, 201), response.text
                 await _settled(workers)
+            for _ in range(retries_after):
+                for ticket in filed:
+                    await workers.reconcile(project_id, ticket["id"])
         finally:
             await workers.stop()
     project = factory.project(project_id)
@@ -457,24 +512,72 @@ async def test_a_worker_works_in_a_worktree_of_the_agents_default_repo(
     _check_worktrees_of_one_clone(run)
 
 
-async def test_a_worker_with_no_repo_named_asks_for_one_and_starts_once_told(
+#: A repository label the host won't clone, so the task asks before its worker starts.
+_UNUSABLE_LABEL = ({"key": "repository", "value": "team/app"},)
+
+
+def _check_started_in_agent_folder_without_asking(run: dict[str, Any]) -> None:
+    """Each worker started in the agent's own folder, with no question and no Stuck flag,
+    told how to make or find a repo, and its task says nothing of a missing worktree."""
+    factory = run["factory"]
+    for ticket, session in zip(run["filed"], run["sessions"], strict=True):
+        assert session is not None, ticket
+        assert Path(session.workspace).resolve() == run["folder"].resolve()
+        labels, events = run["asked"][ticket["id"]]
+        assert _repo_asks(events) == []
+        assert not any(label["key"] in ("needs-human", "stuck") for label in labels), labels
+        events = factory.tickets.list_events(run["project_id"], ticket["id"]).items
+        assert not any("no git worktree" in event.payload.get("text", "") for event in events)
+        kickoff = run["kickoffs"][session.id]
+        assert "No repo was named" in kickoff and "worker_repo" in kickoff
+        assert "You have no git worktree" not in kickoff
+    assert not run["clones"].exists()
+
+
+async def test_a_read_only_task_with_no_repo_named_starts_with_no_ask(
     client_for: Any,  # noqa: F811
     db_uri: str,
     tmp_path: Path,
 ) -> None:
     run = await _workers_for(
-        client_for("factory"), db_uri, tmp_path, reply=f"Use {_APP_URL} please."
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Find why p95 latency rose last week",),
+        description="Query the KPI tables and report what changed. No code changes.",
+        retries=2,
     )
 
-    factory = run["factory"]
-    for ticket in run["filed"]:
-        _check_asked_once(run, ticket)
-        _labels, events = run["asked"][ticket["id"]]
-        assert not any("no git worktree" in event.payload.get("text", "") for event in events)
-        # The reply answered the ask.
-        current = factory.tickets.get_ticket(run["project_id"], ticket["id"])
-        assert not any(label["key"] == "needs-human" for label in current.labels)
-    _check_worktrees_of_one_clone(run)
+    _check_started_in_agent_folder_without_asking(run)
+    # Started again, as the failure watch retries, it's the same worker, still unasked.
+    assert all(
+        _repo_asks(run["factory"].tickets.list_events(run["project_id"], t["id"]).items) == []
+        for t in run["filed"]
+    )
+
+
+async def test_a_task_to_create_a_new_local_repo_starts_with_no_ask_and_can_commit(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Set up a new local git repo with a small CLI and its tests",),
+    )
+
+    _check_started_in_agent_folder_without_asking(run)
+    [session] = run["sessions"]
+    # The worker makes its repo where it started, and commits there.
+    made = Path(session.workspace) / "greet-cli"
+    made.mkdir()
+    _git(made, "init", "-q", "-b", "main")
+    (made / "cli.py").write_text("print('hi')\n")
+    _git(made, "add", "cli.py")
+    _git(made, "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "Add the CLI")
+    assert _git(made, "log", "-1", "--format=%s") == "Add the CLI"
 
 
 async def test_a_reply_with_the_repos_github_page_starts_the_worker(
@@ -487,32 +590,356 @@ async def test_a_reply_with_the_repos_github_page_starts_the_worker(
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
         reply=f"It's {_APP_PAGE}",
     )
 
-    _check_asked_once(run, run["filed"][0])
     _check_worktrees_of_one_clone(run)
 
 
-async def test_a_worker_with_no_repo_named_waits_without_asking_twice(
+async def test_the_leads_answer_naming_a_repo_with_no_scheme_starts_the_worker(
     client_for: Any,  # noqa: F811
     db_uri: str,
     tmp_path: Path,
 ) -> None:
     run = await _workers_for(
-        client_for("factory"), db_uri, tmp_path, titles=("Fix the login form",), retries=3
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        reply_as_agent=True,
+        reply=f"Work in {_APP_PAGE.removeprefix('https://')}.",
+    )
+
+    _check_worktrees_of_one_clone(run)
+
+
+@pytest.mark.parametrize("where", ["label", "description"])
+async def test_a_task_naming_its_repo_with_no_scheme_starts_with_no_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    where: str,
+) -> None:
+    bare = _APP_PAGE.removeprefix("https://")
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": bare},) if where == "label" else (),
+        description=f"Repo: {bare} on branch main." if where == "description" else "",
+    )
+
+    _check_worktrees_of_one_clone(run)
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert _repo_asks(events) == []
+
+
+async def test_a_task_waiting_on_its_repo_question_doesnt_ask_twice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        retries=3,
     )
 
     factory = run["factory"]
     [ticket] = run["filed"]
     assert run["sessions"] == [None]
     # Started again and again, as the failure watch retries, it still asked only once.
-    _check_asked_once(run, ticket)
-    assert len(_repo_asks(factory.tickets.list_events(run["project_id"], ticket["id"]).items)) == 1
+    events = factory.tickets.list_events(run["project_id"], ticket["id"]).items
+    [ask] = _repo_asks(events)
+    assert ask.payload["reason"] == "question" and ask.payload["responders"] == [ALICE]
     # The task shows it as its open question, waiting on Alice.
     view = tickets.get_ticket(factory, _caller_for(run), ticket["id"])
-    assert view["ask"]["question"] == NO_REPOSITORY_ASK
+    assert view["ask"]["question"].startswith(NO_REPOSITORY_ASK)
     assert ALICE in view["ask"]["responders"]
+
+
+async def test_an_agent_clearing_the_ask_with_a_folder_in_the_agents_starts_the_worker_there(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Set up the CLI repo", "Add the CLI's tests"),
+        labels=_UNUSABLE_LABEL,
+        reply_as_agent=True,
+        reply=f"Work in {tmp_path / 'agent-folder' / 'greet-cli'}, a new repo.",
+    )
+
+    made = (run["folder"] / "greet-cli").resolve()
+    assert made.is_dir()
+    factory = run["factory"]
+    for ticket, session in zip(run["filed"], run["sessions"], strict=True):
+        assert session is not None, ticket
+        assert Path(session.workspace).resolve() == made
+        # It works in the folder it was told, not the agent's own.
+        assert "No repo was named" not in run["kickoffs"][session.id]
+        labels = factory.tickets.get_ticket(run["project_id"], ticket["id"]).labels
+        assert not any(label["key"] in ("needs-human", "stuck") for label in labels), labels
+    assert not run["clones"].exists()
+
+
+async def test_an_agent_clearing_the_ask_with_no_repo_starts_the_worker_in_the_agents_folder(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Set up the CLI repo",),
+        labels=_UNUSABLE_LABEL,
+        reply_as_agent=True,
+        reply="No repo yet: make a new one in the agent's folder.",
+    )
+
+    [session] = run["sessions"]
+    assert session is not None
+    assert Path(session.workspace).resolve() == run["folder"].resolve()
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["outside", "dotdot", "symlink"],
+)
+async def test_an_answer_naming_a_folder_outside_the_agents_follows_up_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    where: str,
+) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    named = {
+        "outside": str(outside),
+        "dotdot": "./work/../../elsewhere",
+        "symlink": str(tmp_path / "agent-folder" / "escape"),
+    }[where]
+
+    def link_out(folder: Path) -> None:
+        (folder / "escape").symlink_to(outside)
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Set up the CLI repo",),
+        labels=_UNUSABLE_LABEL,
+        reply_as_agent=True,
+        reply=f"Use {named}",
+        setup=link_out,
+        retries=0,
+    )
+
+    assert run["sessions"] == [None]
+    events = run["factory"].tickets.list_events(run["project_id"], run["filed"][0]["id"]).items
+    asks = _repo_asks(events)
+    # The first ask, then one follow-up that says why the folder won't do.
+    assert len(asks) == 2, [a.payload["question"] for a in asks]
+    assert "won't do" in asks[-1].payload["question"]
+    assert list(outside.iterdir()) == []
+
+
+async def test_a_reply_from_a_ticket_worker_doesnt_answer_the_repo_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        reply_as_worker=True,
+        reply=f"Use {_APP_URL}",
+    )
+
+    # Only a person or the board's Lead answers the task's ask; it still waits.
+    assert run["sessions"] == [None]
+    labels = run["factory"].tickets.get_ticket(run["project_id"], run["filed"][0]["id"]).labels
+    assert any(label["key"] == "needs-human" for label in labels), labels
+    assert not run["clones"].exists()
+
+
+async def test_another_tickets_worker_taking_the_ask_down_doesnt_start_the_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.factory.access import agent_caller
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+    from tests.server.test_omni_agent_scope import _session
+
+    def clear_as_a_worker(factory: Any, project_id: str, filed: list[dict[str, Any]]) -> None:
+        [ticket] = filed
+        role_id = next(label["value"] for label in ticket["labels"] if label["key"] == "assignee")
+        worker = _session(db_uri, project_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            worker,
+            {PROJECT_IDENTITY_LABEL_KEY: role_id, TICKET_WORKER_LABEL_KEY: uuid.uuid4().hex},
+        )
+        caller = agent_caller(
+            factory, factory.project(project_id), worker, None, credential_owner=ALICE
+        )
+        tickets.update_ticket(factory, caller, ticket["id"], remove_labels=["needs-human"])
+        labels = factory.tickets.get_ticket(project_id, ticket["id"]).labels
+        assert not any(label["key"] == "needs-human" for label in labels), labels
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        meanwhile=clear_as_a_worker,
+        retries_after=2,
+    )
+
+    # Only a person's or the Lead's clear answers the ask, so no worker starts in the
+    # agent's own folder.
+    assert run["sessions"] == [None]
+    assert run["kickoffs"] == {}
+
+
+@pytest.mark.parametrize("named_by", ["label", "default"])
+async def test_a_repo_named_after_the_ask_starts_the_worker_and_closes_the_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    named_by: str,
+) -> None:
+    from omnigent.factory.access import FactoryCaller
+    from omnigent.server.auth import LEVEL_MANAGE
+
+    def name_it(factory: Any, project_id: str, filed: list[dict[str, Any]]) -> None:
+        if named_by == "label":
+            for ticket in filed:
+                tickets.update_ticket(
+                    factory,
+                    FactoryCaller(ALICE, factory.project(project_id), LEVEL_MANAGE),
+                    ticket["id"],
+                    add_labels=[{"key": "repository", "value": _APP_URL}],
+                )
+            return
+        projects = SqlAlchemyProjectStore(db_uri)
+        board = projects.get(project_id, user_id=ALICE)
+        assert board is not None
+        projects.update(
+            project_id, config={**board.config, "repository": {"url": _APP_URL}}, user_id=ALICE
+        )
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        meanwhile=name_it,
+    )
+
+    _check_worktrees_of_one_clone(run)
+    labels = run["factory"].tickets.get_ticket(run["project_id"], run["filed"][0]["id"]).labels
+    assert not any(label["key"] == "needs-human" for label in labels), labels
+
+
+async def test_a_folder_that_wont_do_from_someone_not_asked_follows_up_once_and_isnt_retried(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import worker_repos
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    tried: list[str] = []
+    resolve = worker_repos.resolve_local_folder
+
+    async def counted(**kwargs: Any) -> str:
+        tried.append(kwargs["path"])
+        return await resolve(**kwargs)
+
+    monkeypatch.setattr(worker_repos, "resolve_local_folder", counted)
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Set up the CLI repo",),
+        labels=_UNUSABLE_LABEL,
+        # Bob isn't asked, so his reply leaves the ask open.
+        reply=f"Use {outside}",
+        reply_from="bob@example.com",
+        retries_after=3,
+    )
+
+    assert run["sessions"] == [None]
+    # Checked on the host once, however often the start is tried again.
+    assert tried == [str(outside)]
+    ticket = run["filed"][0]
+    asks = _repo_asks(run["factory"].tickets.list_events(run["project_id"], ticket["id"]).items)
+    # The first ask, then one follow-up that says why the folder won't do.
+    assert len(asks) == 2, [a.payload["question"] for a in asks]
+    assert "won't do" in asks[-1].payload["question"]
+    labels = run["factory"].tickets.get_ticket(run["project_id"], ticket["id"]).labels
+    [waiting] = [label for label in labels if label["key"] == "needs-human"]
+    assert "won't do" in waiting["value"]
+
+
+async def test_a_task_naming_a_repo_that_wont_clone_isnt_cloned_again_on_every_write(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import worker_repos
+
+    tried: list[str] = []
+    clone = worker_repos.cached_clone
+
+    async def counted(**kwargs: Any) -> tuple[str, bool]:
+        tried.append(kwargs["repo"].url)
+        return await clone(**kwargs)
+
+    def write_more(factory: Any, project_id: str, filed: list[dict[str, Any]]) -> None:
+        # Edits that answer nothing, each of which reconciles the ticket.
+        for title in ("Fix the login form now", "Fix the login form today", "Fix login"):
+            factory.tickets.update_ticket(
+                project_id, filed[0]["id"], actor=EventActor(user_id=ALICE), title=title
+            )
+
+    monkeypatch.setattr(worker_repos, "cached_clone", counted)
+    # No remote for it on the host, so its clone fails.
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": _OTHER_URL},),
+        retries=3,
+        meanwhile=write_more,
+    )
+
+    assert run["sessions"] == [None]
+    assert tried == [_OTHER_URL]
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert len(_repo_asks(events)) == 1
 
 
 async def test_a_new_worker_starts_from_the_repos_latest_commit(
@@ -622,7 +1049,7 @@ async def test_a_reply_starts_the_worker_over_a_repository_label_that_wont_do(
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
-        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        labels=({"key": "repository", "value": "team/app"},),
         reply=f"Use {_APP_URL}",
         retries=1,
     )
@@ -647,7 +1074,7 @@ async def test_an_agents_default_repo_stands_in_for_a_repository_label_that_wont
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
-        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        labels=({"key": "repository", "value": "team/app"},),
         board_repository={"url": _APP_URL},
     )
 
@@ -666,6 +1093,7 @@ async def test_a_link_from_someone_not_asked_starts_the_worker_and_closes_the_qu
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
         reply=f"Try {_APP_URL}",
         reply_from="bob@example.com",
     )
@@ -814,3 +1242,305 @@ async def test_a_worker_with_its_own_branch_on_a_dead_host_still_moves_and_says_
     ]
     assert len(notes) == 1, texts
     assert f"Why: its folder {plain} on host new-host" in notes[0]
+
+
+def _as_runner(db_uri: str, session_id: str) -> dict[str, str]:
+    """Headers of *session_id*'s own runner calling the server's tools."""
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.conversation_store.sqlalchemy_store import (
+        SqlAlchemyConversationStore,
+    )
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    token = f"runner-{uuid.uuid4().hex}"
+    # The worker's launch already bound a runner; the test stands in as that runner.
+    SqlAlchemyConversationStore(db_uri).replace_runner_id(session_id, token_bound_runner_id(token))
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, session_id, LEVEL_OWNER)
+    return {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: session_id,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+
+
+async def test_a_worker_needing_code_finds_the_repo_from_past_work_and_attaches_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from tests.server.test_factory_tools import _call, _with_tools
+
+    client = client_for("factory")
+    _with_tools(client, db_uri)
+    remote = _repo(tmp_path / "remote")
+    (tmp_path / "home").mkdir()
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    async with _git_host(app, db_uri, home=tmp_path / "home", remotes={_APP_URL: remote}) as host:
+        SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+            project_id,
+            role_id,
+            actor_user_id=ALICE,
+            session_overrides={"host_id": host, "workspace": str(folder)},
+        )
+        workers = TicketWorkers(app, factory)
+        workers.start()
+        try:
+            assigned = [{"key": "assignee", "value": role_id}]
+            earlier = tickets.create_ticket(
+                factory,
+                _caller(app, project_id),
+                title="Fix the login form",
+                labels=[*assigned, {"key": "repository", "value": _APP_URL}],
+            )
+            await _settled(workers)
+            later = tickets.create_ticket(
+                factory, _caller(app, project_id), title="Fix the signup form", labels=assigned
+            )
+            await _settled(workers)
+            project = factory.project(project_id)
+            worker = open_ticket_worker(factory, project, later["id"], role_id)
+            assert worker is not None
+            assert Path(worker.workspace).resolve() == folder.resolve()
+            runner = _as_runner(db_uri, worker.id)
+
+            failed, listed = await _call(client, runner, "worker_repo")
+            assert not failed, listed
+            [candidate] = listed["candidates"]
+            assert candidate["repository"] == _APP_URL
+            assert candidate["from"] == f"T-{earlier['number']}"
+            assert candidate["cloned_on_host"] is True
+            # Picked from past work: nothing was asked.
+            events = factory.tickets.list_events(project_id, later["id"]).items
+            assert _repo_asks(events) == []
+
+            failed, attached = await _call(client, runner, "worker_repo", repository=_APP_URL)
+            assert not failed, attached
+            await _settled(workers)
+        finally:
+            await workers.stop()
+    worktree = Path(attached["path"])
+    assert attached["branch"].startswith(f"omni/t-{later['number']}-")
+    assert _git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == attached["branch"]
+    (worktree / "fix.txt").write_text("fixed\n")
+    _git(worktree, "add", "fix.txt")
+    _git(worktree, "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "Fix")
+    # The task now names the repo, so later work finds it too.
+    labels = factory.tickets.get_ticket(project_id, later["id"]).labels
+    assert {"key": "repository", "value": _APP_URL} in labels
+    assert not any(label["key"] == "needs-human" for label in labels)
+    # The worker's session records where it now works, so a restart works there too.
+    recorded = factory.conversation_store.get_conversation(worker.id)
+    assert recorded.git_branch == attached["branch"]
+    assert recorded.workspace == attached["path"]
+
+
+async def test_worker_repo_is_refused_to_a_session_that_isnt_the_tickets_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from tests.server.test_factory_tools import _call, _with_tools
+    from tests.server.test_omni_agent_scope import _session
+
+    client = client_for("factory")
+    _with_tools(client, db_uri)
+    _app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    other = _session(db_uri, project_id, ALICE, role=True)
+
+    failed, said = await _call(client, other, "worker_repo", repository=_APP_URL)
+
+    assert failed and "own worker" in said
+
+
+@contextlib.asynccontextmanager
+async def _running_worker(
+    client: Any,
+    db_uri: str,
+    tmp_path: Path,
+    *,
+    labels: tuple[dict[str, str], ...] = (),
+    setup: Callable[[Path], None] | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """One task's worker running on an agent's board, and headers to call its tools as it.
+
+    The host clones :data:`_APP_URL` and :data:`_OTHER_URL` from real local repos.
+    """
+    from tests.server.test_factory_tools import _with_tools
+
+    _with_tools(client, db_uri)
+    remotes = {_APP_URL: _repo(tmp_path / "remote"), _OTHER_URL: _repo(tmp_path / "other")}
+    (tmp_path / "home").mkdir()
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    if setup is not None:
+        setup(folder)
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    async with _git_host(app, db_uri, home=tmp_path / "home", remotes=remotes) as host:
+        SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+            project_id,
+            role_id,
+            actor_user_id=ALICE,
+            session_overrides={"host_id": host, "workspace": str(folder)},
+        )
+        workers = TicketWorkers(app, factory)
+        workers.start()
+        try:
+            filed = [
+                tickets.create_ticket(
+                    factory,
+                    _caller(app, project_id),
+                    title=title,
+                    labels=[{"key": "assignee", "value": role_id}, *labels],
+                )
+                for title in ("Fix the login form", "Fix the signup form")
+            ]
+            await _settled(workers)
+            project = factory.project(project_id)
+            worker = open_ticket_worker(factory, project, filed[0]["id"], role_id)
+            assert worker is not None
+            yield {
+                "client": client,
+                "factory": factory,
+                "project_id": project_id,
+                "role_id": role_id,
+                "workers": workers,
+                "ticket": filed[0],
+                "other_ticket": filed[1],
+                "worker": worker,
+                "runner": _as_runner(db_uri, worker.id),
+                "folder": folder,
+                "remotes": remotes,
+                "clones": tmp_path / "home" / "omni-agents" / ".repos",
+            }
+        finally:
+            await workers.stop()
+
+
+#: Another repo the host can clone, for a task that names one.
+_OTHER_URL = "https://git.example.com/team/other.git"
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["http://git.example.com/team/app.git", "file:///tmp/team/app.git", "ssh://git@x/team/app"],
+)
+async def test_worker_repo_refuses_a_link_it_wont_clone_rather_than_make_a_folder_of_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    named: str,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    async with _running_worker(client_for("factory"), db_uri, tmp_path) as run:
+        failed, said = await _call(run["client"], run["runner"], "worker_repo", repository=named)
+
+    assert failed, said
+    assert "won't use that repo" in said and "https://host/owner/repo" in said
+    # Nothing was made in the agent's folder for it.
+    assert list(run["folder"].iterdir()) == []
+
+
+async def test_worker_repo_on_a_folder_thats_a_git_repo_works_in_a_worktree_of_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    def make_lib(folder: Path) -> None:
+        _repo(folder / "mylib")
+
+    async with _running_worker(client_for("factory"), db_uri, tmp_path, setup=make_lib) as run:
+        failed, attached = await _call(
+            run["client"], run["runner"], "worker_repo", repository="./mylib"
+        )
+        assert not failed, attached
+        recorded = run["factory"].conversation_store.get_conversation(run["worker"].id)
+
+    lib = run["folder"] / "mylib"
+    worktree = Path(attached["path"])
+    assert worktree.resolve() != lib.resolve()
+    assert attached["branch"].startswith(f"omni/t-{run['ticket']['number']}-")
+    assert _git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == attached["branch"]
+    assert attached["branch"] in {wt.branch for wt in list_worktrees(repo_path=str(lib))}
+    # The repo itself stays on its own branch, untouched.
+    assert _git(lib, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert recorded.git_branch == attached["branch"]
+
+
+async def test_worker_repo_wont_replace_the_repo_its_task_names(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    named = ({"key": "repository", "value": _OTHER_URL},)
+    async with _running_worker(client_for("factory"), db_uri, tmp_path, labels=named) as run:
+        failed, said = await _call(
+            run["client"], run["runner"], "worker_repo", repository=_APP_URL
+        )
+        labels = run["factory"].tickets.get_ticket(run["project_id"], run["ticket"]["id"]).labels
+
+    assert failed and f"already names {_OTHER_URL}" in said, said
+    assert {"key": "repository", "value": _OTHER_URL} in labels
+    assert {"key": "repository", "value": _APP_URL} not in labels
+
+
+async def test_worker_repo_from_a_clone_that_cant_be_fetched_says_so_on_the_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    async with _running_worker(client_for("factory"), db_uri, tmp_path) as run:
+        failed, first = await _call(
+            run["client"], run["runner"], "worker_repo", repository=_APP_URL
+        )
+        assert not failed, first
+        remote = run["remotes"][_APP_URL]
+        remote.rename(remote.with_name("gone"))
+        failed, second = await _call(
+            run["client"], run["runner"], "worker_repo", repository=_APP_URL
+        )
+        events = run["factory"].tickets.list_events(run["project_id"], run["ticket"]["id"]).items
+
+    assert not failed, second
+    note = stale_clone_note(parse_repo_workspace(_APP_URL))
+    assert second["note"] == note
+    assert [
+        e.payload["text"]
+        for e in events
+        if e.kind == "comment" and "may be stale" in e.payload.get("text", "")
+    ] == [note]  # noqa: E501
+
+
+async def test_worker_repo_is_refused_to_a_worker_labeled_for_another_ticket(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+    from tests.server.test_factory_tools import _call
+
+    async with _running_worker(client_for("factory"), db_uri, tmp_path) as run:
+        # The first ticket's worker, relabeled as the second's, isn't the second's worker.
+        run["factory"].conversation_store.set_labels(
+            run["worker"].id, {TICKET_WORKER_LABEL_KEY: run["other_ticket"]["id"]}
+        )
+        failed, said = await _call(
+            run["client"], run["runner"], "worker_repo", repository=_APP_URL
+        )
+        labels = (
+            run["factory"].tickets.get_ticket(run["project_id"], run["other_ticket"]["id"]).labels
+        )
+
+    assert failed and "own worker" in said, said
+    assert not any(label["key"] == "repository" for label in labels)
+    assert not run["clones"].exists()

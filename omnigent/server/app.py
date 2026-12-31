@@ -3927,6 +3927,12 @@ def create_app(
             # backstop. Persistent scheduling separately recovers expired startups.
             from omnigent.omni_agents.automations import start_outcome_sweep
 
+            # An item's task is named by its pull request's title, read as the agent's owner.
+            omni_agent_automations.install_pull_request_title_reader(
+                lambda links, owner: github_pr_status.read_pull_request_titles(
+                    app_inst.state, links, owner
+                )
+            )
             # An agent run's outcome a restart stopped from being recorded.
             outcome_sweep = start_outcome_sweep(
                 task_store=scheduled_task_store,
@@ -4199,6 +4205,7 @@ def create_app(
             await pull_request_refresher.aclose()
             await stop_factory_retention()
             omni_agent_automations.install_match_run_requester(None)
+            omni_agent_automations.install_pull_request_title_reader(None)
             if outcome_sweep is not None:
                 outcome_sweep.cancel()
             await runner_session_initializer.shutdown()

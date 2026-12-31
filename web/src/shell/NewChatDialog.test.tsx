@@ -17120,10 +17120,11 @@ describe("NewChatLandingScreen new agent", () => {
   function callsTo(url: string): unknown[][] {
     return authenticatedFetchMock.mock.calls.filter(([called]) => called === url);
   }
+  const WARM_CREATE_BODY = { worker_harness: "claude-native", chat_agent_id: "a1", warm: true };
   /** Typing starts the agent early; leaving without a send must take back all it started. */
   async function expectNothingLeftBehind(): Promise<void> {
     for (const [, init] of agentCreateCalls()) {
-      expect(JSON.parse(String((init as RequestInit).body))).toEqual({ warm: true });
+      expect(JSON.parse(String((init as RequestInit).body))).toEqual(WARM_CREATE_BODY);
     }
     await waitFor(() =>
       expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toHaveLength(
@@ -17208,13 +17209,30 @@ describe("NewChatLandingScreen new agent", () => {
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     // Started while the person typed, then kept by the send.
     expect(agentCreateCalls()).toHaveLength(1);
-    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify({ warm: true }) });
+    // The warm start saves the harness and agent picked, so the agent keeps them.
+    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify(WARM_CREATE_BODY) });
     expect(callsTo("/v1/sessions")).toHaveLength(1);
     expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
     expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toHaveLength(1);
     expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toEqual([]);
     expect(setPendingInitialPromptMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
+  });
+
+  it("saves the Codex pick on the agent, which starts cold", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    selectAgent("a2");
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    // Only Claude Code starts warm, so this is the one create, from the send.
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toMatchObject({
+      worker_harness: "codex-native",
+      chat_agent_id: "a2",
+    });
   });
 
   it("stages the chat's first frame before it opens: the sent message, its agent, and an empty Tasks board", async () => {
