@@ -21,6 +21,11 @@ _ASK = (
     "Ask my Research Notes agent whether it can run its research in parallel, "
     "and tell me what it says."
 )
+#: A remark on how the other agent works, which the chat passes on as feedback.
+_FEEDBACK = (
+    "Tell Research Notes that from now on it should always split its research into parts "
+    "that run in parallel, and let me know what it says."
+)
 _POLL_S = 10.0
 #: Past the first turn: the other agent's own turn, then the chat's turn passing it on.
 _ANSWER_WITHIN_S = TURN_TIMEOUT_S + 300.0
@@ -77,8 +82,9 @@ def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
 
 
 @pytest.mark.timeout(int(TURN_TIMEOUT_S + _ANSWER_WITHIN_S) + 300)
+@pytest.mark.parametrize("message", [_ASK, _FEEDBACK], ids=["question", "feedback"])
 def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
-    agent: AgentStack,
+    agent: AgentStack, message: str
 ) -> None:
     _create_agent(
         agent,
@@ -90,7 +96,7 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
     chat = agent.chat(OWNER)
     before = len(_chat_items(agent, chat))
 
-    first = agent.send(OWNER, chat, _ASK)
+    first = agent.send(OWNER, chat, message)
     assert first.status != "failed", f"the first turn failed\n{agent.stack.log_tail()}"
     first_end = before + len(first.items)
     calls = [str(call["name"]) for call in agent.tool_calls(OWNER, chat)]
