@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from omnigent.entities import MessageData, NewConversationItem
-from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError
+from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError, WrongReplicaError
 from omnigent.server import startup_inputs
 from omnigent.server.feature_flags import Feature, FeatureFlags
 from omnigent.server.host_registry import HostRegistry
@@ -169,5 +169,66 @@ async def test_the_waiting_line_ends_when_the_message_is_no_longer_waiting(db_ur
         )
         await inputs._deliver_scoped(app, session_id, item)
         assert session_id not in _session_sandbox_status_cache
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_runner_on_another_replica_keeps_the_message_queued(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Past the lost-runner wait: the replica holding the host delivers it once the host is there.
+    monkeypatch.setattr(startup_inputs, "_LOST_RUNNER_WAIT_S", 0.0)
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+
+    async def elsewhere(*_: Any) -> dict[str, bool | str]:
+        raise WrongReplicaError("session runner is on another replica", host_id=HOST)
+
+    inputs.dispatch = elsewhere
+    try:
+        for _ in range(2):
+            await inputs._deliver_scoped(app, session_id, item)
+        assert [i.status for i in store.list_pending_inputs(session_id)] == ["in_progress"]
+        assert _errors(store, session_id) == []
+    finally:
+        await inputs.shutdown()
+
+
+async def _on_another_replica(*_: Any) -> dict[str, bool | str]:
+    raise WrongReplicaError("session runner is on another replica", host_id=HOST)
+
+
+@pytest.mark.asyncio
+async def test_a_runner_on_another_replica_fails_the_message_after_the_longer_wait(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(startup_inputs, "_MOVED_RUNNER_WAIT_S", 0.0)
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    inputs.dispatch = _on_another_replica
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        [failed] = store.list_pending_inputs(session_id)
+        assert failed.status == "failed"
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_host_back_from_another_replica_gets_the_whole_wait_for_its_runner(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(startup_inputs, "_LOST_RUNNER_WAIT_S", 0.05)
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    inputs.dispatch = _on_another_replica
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        await asyncio.sleep(0.1)
+        sent: list[str] = []
+        inputs.dispatch = _runner_lost(store, sent, failures=1)
+        await inputs._deliver_scoped(app, session_id, item)
+        assert [i.status for i in store.list_pending_inputs(session_id)] == ["in_progress"]
+        await inputs._deliver_scoped(app, session_id, item)
+        assert sent == ["lost", "Hi"]
+        assert _errors(store, session_id) == []
     finally:
         await inputs.shutdown()
