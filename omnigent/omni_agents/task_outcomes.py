@@ -584,18 +584,21 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         if outcome == "cancelled" and part_of is None
         else None
     )
-    said = (
-        _name_key(_closing_words(factory, project, ticket, chat_id))
+    closing = (
+        [_name_key(words) for words in _closing_comments(factory, project, ticket, chat_id)]
         if outcome == "cancelled" and part_of is None and original is None
-        else ""
+        else []
     )
+    said = " ".join(closing)
     replacement = (
         _replacement(factory, project, ticket, said, chat_id, event.created_at) if said else None
     )
     # The chat often closes the task first and hands it on after: then its words alone say
     # where it went.
     moved_to_agent = (
-        replacement[1] if replacement is not None else _named_move(factory, project, ticket, said)
+        replacement[1]
+        if replacement is not None
+        else _named_move(factory, project, ticket, closing[0] if closing else "")
     )
     if moved_to_agent is not None:
         # A move, not a failure, in the chat that made it. The asker still hears as
@@ -667,8 +670,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
 _CLOSING_EVENTS = 10
 
 
-def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket, chat_id: str) -> str:
-    """What *chat_id* itself wrote on *ticket* since it was last reopened.
+def _closing_comments(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, chat_id: str
+) -> list[str]:
+    """What *chat_id* itself wrote on *ticket* since it was last reopened, newest first.
 
     Only the chat's own words say where it moved the task: a worker's or a person's
     comment naming another task may be about anything. The latest update is left out:
@@ -677,13 +682,13 @@ def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket, ch
     events = factory.tickets.list_events(
         project.id, ticket.id, newest_first=True, limit=_CLOSING_EVENTS
     ).items
-    return " ".join(
+    return [
         str(event.payload.get("text") or "")
         for event in _since_reopened(events)
         if event.kind == "comment"
         and event.actor.session_id == chat_id
         and not event.payload.get("system_actor")
-    )
+    ]
 
 
 def _names(text: str, words: str) -> bool:
@@ -695,36 +700,51 @@ def _names(text: str, words: str) -> bool:
 _REPLACEMENT_PAGES = 2
 
 
-#: Words in a chat's closing comment that say it gave the task to someone else.
-_MOVE_WORDS = re.compile(
-    r"\b(mov(e|ed|ing)|instead|re-?assign(ed)?|re-?rout(e|ed)|switch(ed)?"
-    r"|hand(ed|ing)? (it )?(off|over|on))\b"
-)
+def _moves_to(said: str, name: str) -> bool:
+    """Whether a closing comment *said* gives the task to *name*: moved to it, or it does
+    the work instead. Bare "instead" or "moving on" may be about anything."""
+    to = re.escape(name)
+    return (
+        re.search(
+            r"\b(mov(e|ed|ing)|re-?assign(ed|ing)?|re-?rout(e|ed|ing)|switch(ed|ing)?"
+            r"|pass(ed|ing)?|g(ave|iven|oing|oes)|hand(ed|ing)?( it| this)?( off| over| on)?)"
+            rf"( it| this)?( over| off| on)? to (the )?{to}(?!\w)",
+            said,
+        )
+        is not None
+        or re.search(rf"(?<!\w){to} (will|is going to|should|can) [^.;!?]*\binstead\b", said)
+        is not None
+    )
 
 
 def _named_move(
-    factory: FactoryRuntime, project: Project, ticket: Ticket, said: str
+    factory: FactoryRuntime, project: Project, ticket: Ticket, closing: str
 ) -> str | None:
-    """The other agent the chat's closing words *said* moved the cancelled *ticket* to.
-
-    Both a word of moving and the name of exactly one of the owner's other agents, whole:
-    naming an agent alone may say why the task ended, not where it went.
+    """The other agent the chat's own *closing* comment says it moved the cancelled
+    *ticket* to: the one agent of the owner's it names, named as where the work went.
+    Naming an agent alone may say why the task ended, not where it went.
     """
-    if not said or not _MOVE_WORDS.search(said):
-        return None
     store = factory.project_store
-    if store is None:
+    if not closing or store is None:
         return None
-    was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
     named = {
-        board.name
+        _name_key(board.name): board.name
         for board in store.list(user_id=project.user_id)
         if is_agent_board(board)
         and board.id != project.id
-        and _name_key(board.name) != was
-        and _names(said, _name_key(board.name))
+        and _names(closing, _name_key(board.name))
     }
-    return next(iter(named)) if len(named) == 1 else None
+    # "Helper" inside a named "Docs Helper" isn't named itself.
+    named = {
+        key: name
+        for key, name in named.items()
+        if not any(key != other and _names(other, key) for other in named)
+    }
+    if len(named) != 1:
+        return None
+    key, name = next(iter(named.items()))
+    was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
+    return name if key != was and _moves_to(closing, key) else None
 
 
 def _replacement(

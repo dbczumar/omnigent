@@ -615,20 +615,28 @@ def _agent_board(db_uri: str, name: str) -> Any:
         ("Moved off the plan.", False),
         ("Moved to Docs Helper or Ops Helper, whichever is free.", False),
         ("Moved back to Helper A.", False),
+        ("Moved to Helper A.", False),
+        ("Ops Helper says the API is gone; I'll answer from the docs instead.", False),
+        ("Moving on: Ops Helper confirmed it isn't reproducible.", False),
+        # Only the newest of the chat's comments says where the task went.
+        ("Handing off to Docs Helper.\nCancelled: not needed any more.", False),
+        ("Not needed yet.\nReassigned to Docs Helper.", True),
     ],
 )
 def test_a_task_closed_before_its_new_hand_off_reads_as_moved_by_its_words(
     db_uri: str, said: str, moved: bool
 ) -> None:
     project = _omni_project(db_uri)
-    for name in ("Docs Helper", "Ops Helper", "Helper A"):
+    # "Helper" sits inside the others' names but is never named on its own.
+    for name in ("Docs Helper", "Ops Helper", "Helper A", "Helper"):
         _agent_board(db_uri, name)
     factory = _factory(db_uri)
     chat_id = _chat(db_uri, project.id)
     tickets = factory.tickets
     first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
     # Closed first, as the chat often does; the new hand-off is recorded after.
-    _comment(tickets, project.id, first.id, said, by=chat_id)
+    for words in said.split("\n"):
+        _comment(tickets, project.id, first.id, words, by=chat_id)
     _move(tickets, project.id, first.id, "canceled")
     post_outcome(factory, project, _last_event(tickets, project.id, first.id))
 
