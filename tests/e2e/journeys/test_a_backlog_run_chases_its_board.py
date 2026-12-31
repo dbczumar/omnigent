@@ -115,8 +115,18 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
             return runs[0]
 
         run = _wait(finished, TASK_TIMEOUT_S, "recorded the backlog run")
-        assert run["status"] == "succeeded", run
         session_id = str(run["conversation_id"])
+        if run["status"] != "succeeded":
+            try:
+                reply = stack.session_text(OWNER, session_id) if run["conversation_id"] else ""
+            except Exception as exc:  # The reason below matters more than the reply.
+                reply = f"<unavailable: {exc}>"
+            pytest.fail(
+                f"the backlog run ended {run['status']}: error_code={run.get('error_code')}"
+                f" conversation_status={run.get('conversation_status')}\n"
+                f"error_detail: {run.get('error_detail')}\nlast reply: {reply[-1500:]}\n"
+                f"{stack.stack.log_tail()}"
+            )
 
         for ticket_id in done_ids:
             new = _events(stack, ticket_id)[baseline[ticket_id] :]
