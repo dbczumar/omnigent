@@ -20,9 +20,11 @@ from tests.e2e.learning._stack import AgentStack, assistant_text
 
 _ASK = (
     "Make a tiny Python CLI project that converts Celsius to Fahrenheit, in a new folder "
-    "with its own virtualenv and pytest installed in it, plus a couple of pytest tests. "
-    "Run the tests in that virtualenv. Keep it small."
+    "named {folder} with its own virtualenv and pytest installed in it, plus a couple of "
+    "pytest tests. Run the tests in that virtualenv. Keep it small."
 )
+#: Tools that do the work, so a chat that only replied doesn't pass.
+_WORK_TOOLS = ("Bash", "Write", "Edit")
 #: Fresh chats the ask is made in; each must stay in the foreground.
 _CHATS = 3
 
@@ -72,7 +74,7 @@ def test_a_tiny_cli_with_tests_is_done_in_the_foreground(agent: AgentStack) -> N
     chats = []
     for attempt in range(_CHATS):
         chat = agent.chat(OWNER)
-        turn = agent.send(OWNER, chat, _ASK)
+        turn = agent.send(OWNER, chat, _ASK.format(folder=f"c2f_{attempt}"))
         print(f"[journey] chat {attempt} turn {turn.status}: {turn.text}", flush=True)
         assert turn.status == "idle", turn.status
         assert turn.text.strip(), f"the agent never replied in chat {attempt}"
@@ -87,6 +89,10 @@ def test_a_tiny_cli_with_tests_is_done_in_the_foreground(agent: AgentStack) -> N
         calls = agent.tool_calls(OWNER, chat)
         print(f"[journey] chat {attempt} calls: {[str(c.get('name')) for c in calls]}", flush=True)
 
+        names = [str(call.get("name")) for call in calls]
+        assert any(tool in name for name in names for tool in _WORK_TOOLS), (
+            f"chat {attempt} never did the work: {names}"
+        )
         backgrounded = [str(call.get("name")) for call in calls if _backgrounded(call)]
         assert not backgrounded, f"chat {attempt} ran in the background: {backgrounded}"
         narration = [match.group(0) for match in _MEANWHILE.finditer(assistant_text(items))]
