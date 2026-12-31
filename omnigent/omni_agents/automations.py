@@ -277,7 +277,11 @@ def previous_run_note(
                 f"so check back to {_utc_text(cutoff)} and no further, and treat everything "
                 "you find as not yet reported.\n"
             )
-        reply = _final_reply(conversation_store, previous.conversation_id) or ""
+        reply = (
+            _final_reply(conversation_store, previous.conversation_id)
+            if previous.conversation_id
+            else None
+        ) or ""
         handled = earlier_handled_items(task_store, conversation_store, task, current_run_id)
         unhandled = (
             _unhandled_items(conversation_store, previous, runs, parse_matches(reply), handled)

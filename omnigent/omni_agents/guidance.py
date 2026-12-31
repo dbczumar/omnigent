@@ -558,7 +558,7 @@ class OmniGuidanceProvider:
         purpose = agent_purpose(agent_block(project.config))
         identity = (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
         if identity:
-            from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+            from omnigent.planes.project_records import LEAD_IDENTITY_UUID
 
             role_guidance = (
                 LEAD_OMNI_GUIDANCE if identity == LEAD_IDENTITY_UUID else ROLE_OMNI_GUIDANCE

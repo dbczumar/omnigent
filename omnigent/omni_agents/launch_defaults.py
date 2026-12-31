@@ -454,7 +454,9 @@ def _forget_agent_spent(project_id: str | None, models: Iterable[str]) -> None:
     ids = {_route_id(model) for model in models if model}
     with _budget_lock:
         spent = _agent_spent.get(project_id)
-        for model in [model for model in spent or () if _route_id(model) in ids]:
+        if not spent:
+            return
+        for model in [model for model in spent if _route_id(model) in ids]:
             del spent[model]
 
 

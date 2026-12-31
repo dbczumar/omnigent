@@ -8920,6 +8920,7 @@ function NewChatLandingContent({
     }
     draftState.pendingNewAgentSend = undefined;
     void handleCreateRef.current();
+    return undefined;
   }, [
     draftState,
     projectParam,

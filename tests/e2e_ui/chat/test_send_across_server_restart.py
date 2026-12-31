@@ -253,7 +253,7 @@ def test_a_message_sent_mid_reply_during_a_deploy_reaches_the_server_once(
     expect(page.get_by_test_id("composer-queued-strip")).to_have_count(0)
     _shot(page, viewport, "mid-reply-delivered")
     # Past another retry interval it has still gone out only once.
-    page.wait_for_timeout(5_000)
+    page.wait_for_timeout(5_000)  # custom-lint: disable=sleep-then-assert -- a quiet window
     assert len(accepted) == 1, accepted
 
 
