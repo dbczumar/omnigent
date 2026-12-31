@@ -1104,9 +1104,13 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert len(delivery.sent) == 1
 
     # Still not started a window later: one more note, which says take it over, not resend.
+    # The quick pass keeps watching it, so the note isn't left to the slower regular one.
+    await watch.check_hot_once()
+    assert (current_workspace_id(), project_id) in watch._hot
+    assert len(delivery.sent) == 1
     clock[0] = ticket.created_at + 2 * HAND_OFF_STALL_SECONDS + 1
-    await watch.check_once()
-    await watch.check_once()
+    await watch.check_hot_once()
+    await watch.check_hot_once()
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL] == [
@@ -1117,6 +1121,9 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert again.startswith("[System: Hand-off not started after 10 min]\nBuilder still ")
     assert "Don't send it again" in again and f"`take_over` {ticket.id}" in again
     assert thread.id in again and "waiting on Builder" in again
+    # Told twice, the project leaves the quick pass.
+    await watch.check_hot_once()
+    assert (current_workspace_id(), project_id) not in watch._hot
 
     # Builder starts after all: the flag comes off, the chat isn't told again, and the
     # thread is left alone.

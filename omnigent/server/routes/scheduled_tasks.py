@@ -2525,13 +2525,27 @@ def create_scheduled_tasks_router(
             # The original error still reaches the client.
             _logger.exception("could not release the unused scheduled task ID %s", task_id)
 
+    async def _note_sweep_made(task: ScheduledTask) -> None:
+        """Mark an agent's board when a sweep is made on it; never fails the create."""
+        from omnigent.omni_agents.sweep import note_sweep_made
+
+        if project_store is None:
+            return
+        owner = _project_owner(task.user_id if task.user_id is not None else RESERVED_USER_LOCAL)
+        try:
+            await asyncio.to_thread(note_sweep_made, project_store, task, owner=owner)
+        except Exception:
+            _logger.exception("could not mark agent %s as having its sweep", task.project_id)
+
     async def _save_allocated_task(
         **fields: Any,
     ) -> tuple[ScheduledTask, asyncio.CancelledError | None]:
         """Settle a save before its ID can be released, deferring cancellation to the caller."""
         saving = asyncio.create_task(asyncio.to_thread(store.create, **fields))
         try:
-            return await asyncio.shield(saving), None
+            created = await asyncio.shield(saving)
+            await _note_sweep_made(created)
+            return created, None
         except asyncio.CancelledError as cancelled:
             try:
                 await await_cleanup_task(saving)
