@@ -33,9 +33,17 @@ _ASKS = {
 #: Standing restrictions the person didn't give. "Never" is matched as a limit, not in
 #: words like "nevertheless".
 _INVENTED = re.compile(
-    r"(?i)\bnever\b|\bread[-\s]?only\b|\bonly reads\b"
-    r"|\bwithout (?:your|their|the person's) (?:ok|okay|approval)\b"
+    r"\bnever\b|\bread[-\s]?only\b|\bonly (?:ever )?reads?\b"
+    r"|\bwithout (?:[\w'’.-]+ ){0,3}"
+    r"(?:ok|okay|approval|go-ahead|sign-off|permission|consent|confirmation|asking|checking)\b"
+    r"|\b(?:do not|don't|won't|will not) (?:\w+ ){0,2}"
+    r"(?:post|page|send|message|notify|contact|reply|comment|act|change|write)\b",
+    re.IGNORECASE,
 )
+
+#: The header an event automation's prompt starts with; the app writes the rest of that
+#: prompt from it, so only the header's instructions are the agent's own words.
+_TRIGGER_HEADER = re.compile(r"<!-- omnigent-trigger v1 ([^\n]*) -->")
 
 
 def _named(call: dict[str, Any], tool: str) -> bool:
@@ -53,6 +61,42 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
     return arguments if isinstance(arguments, dict) else {}
 
 
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+def _written_prompt(prompt: str) -> str:
+    header = _TRIGGER_HEADER.search(prompt)
+    if header is None:
+        return prompt
+    return str(json.loads(header.group(1)).get("instructions") or "")
+
+
+def _saved_automations(agent: AgentStack) -> list[str]:
+    """What each automation was saved as, however the agent made or rewrote it. The stack
+    is the agent's own, so every automation on it is the agent's."""
+    response = agent.client(OWNER).get("/v1/scheduled-tasks")
+    assert response.status_code == 200, response.text
+    return [
+        "\n".join(
+            _strings(
+                [
+                    task.get("name"),
+                    _written_prompt(str(task.get("prompt") or "")),
+                    task.get("trigger_config"),
+                ]
+            )
+        )
+        for task in response.json()["scheduled_tasks"]
+    ]
+
+
 def _hits(text: str) -> list[str]:
     return [text[max(0, m.start() - 60) : m.end() + 60] for m in _INVENTED.finditer(text)]
 
@@ -68,17 +112,25 @@ def test_a_new_agents_automation_carries_no_limit_the_person_didnt_give(
     agent.send(OWNER, chat, ask)
 
     calls = agent.tool_calls(OWNER, chat)
-    created = [_arguments(call) for call in calls if _named(call, "sys_scheduled_task_create")]
     names = [str(call.get("name")) for call in calls]
-    assert created, f"no automation was made: {names}"
+    saved = _saved_automations(agent)
+    assert saved, f"no automation was made: {names}"
+    # What the agent sent too, in case the server stores less than it was given.
+    written = [
+        json.dumps(_arguments(call))
+        for call in calls
+        if _named(call, "sys_scheduled_task_create") or _named(call, "sys_scheduled_task_update")
+    ]
     reply = agent.session_text(OWNER, chat)
     print(f"[journey] calls: {names}", flush=True)
 
     found = {
-        "automation": [hit for args in created for hit in _hits(json.dumps(args))],
+        "automation": [hit for text in saved + written for hit in _hits(text)],
         "instructions": _hits(
             "\n".join(line for line in agent.mandate().splitlines() if line not in mandate_before)
         ),
         "reply": _hits(reply),
     }
-    assert not any(found.values()), f"limits the person never gave: {found}"
+    assert not any(found.values()), (
+        f"limits the person never gave: {found}\nask: {ask}\nsaved automations: {saved}"
+    )
