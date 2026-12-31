@@ -57,6 +57,8 @@ import { AgentIconPalette, useChangeAgentIcon } from "@/components/omniAgents/Ag
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { AttentionCount } from "@/projectHome/FactoryAttentionBadges";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
+import { getTicket, getTicketByNumber } from "@/lib/factoryApi";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { TASK_LINK_PARAM } from "./agentTasks/useTaskLinkFocus";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
@@ -188,6 +190,30 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         : null);
 
   const open = async (agent: OmniAgent) => {
+    // Its oldest task waiting on the viewer opens as a Tasks page row does: in the task's own
+    // chat, else their thread, else the new chat that starts one. Once per click, so closing
+    // the panel afterwards stays closed.
+    const oldestWaiting = agentNeedsYou(agent.id)[0];
+    if (oldestWaiting !== undefined && canChatWithOmniAgent(agent)) {
+      try {
+        const found = await getTicketByNumber(agent.project_id, `T-${oldestWaiting}`);
+        const ticket = await getTicket(agent.project_id, found.id);
+        if (agent.is_new) void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+        await openAgentTask(
+          { id: agent.id, name: agent.name },
+          {
+            projectId: agent.project_id,
+            ticketId: found.id,
+            number: found.number,
+            title: ticket.title,
+          },
+          navigate,
+        );
+        return;
+      } catch {
+        // The task can't be read: open the agent as usual, naming the task in the link.
+      }
+    }
     let conversationId: string | null = null;
     try {
       conversationId = (await getOmniAgentThread(agent.id)).conversation_id;
@@ -200,8 +226,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       navigate(omniAgentSettingsPath(agent.id));
       return;
     }
-    // Its chat opens on the oldest task waiting on the viewer (useTaskLinkFocus), once per
-    // click, so closing the panel afterwards stays closed.
     const waiting = conversationId ? agentNeedsYou(agent.id)[0] : undefined;
     navigate(
       waiting === undefined

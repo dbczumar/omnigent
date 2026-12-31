@@ -151,6 +151,20 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
+def test_a_backlog_run_finds_its_rules_in_the_board_skill_it_loads() -> None:
+    """A run that keeps a board moving loads the board skill, not the one for taking on a
+    job, so the rules for acting on stale and unshipped tasks must be there."""
+    assert_lives_in(
+        "skill:omni-board",
+        "Keeping a backlog moving",
+        "starts with `ticket_summary`",
+        "Name each question once in one line",
+        "items to act on, not to count",
+        "reopen it to its open stage with a comment saying why",
+    )
+    assert "Keeping a backlog moving" not in skill_text("omni-standing-jobs")
+
+
 def test_guidance_answers_and_edits_from_the_board() -> None:
     assert_lives_in(
         "skill:omni-board",
@@ -556,3 +570,30 @@ def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> Non
     assert "you may ask a Manager, without waiting, whether to make it standing work" in text
     # A real limit stays binding however it is worded.
     assert 'is a limit, whether written with "never", "don\'t" or "only"' in text
+
+
+def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
+    # A "keep everything local" given for one check was saved as its own standing rule,
+    # so a later, different ask was held up behind a "just this once?" question.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "A limit they gave for this job goes on this job's line",
+        "so it covers only this job and never a later one",
+    )
+    for tool in ("omni_agent_introduce", "omni_agent_create"):
+        assert_lives_in(f"tool:{tool}", "A limit given for one job goes on that job's line")
+    assert (
+        "A limit on one job's line binds only that job; a request for other work isn't "
+        "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
+    )
+
+
+def test_replies_never_pass_on_the_machines_storage_rules() -> None:
+    # The host's own storage rules reach an agent as instructions, and replies relayed
+    # their checkout and restart caveats, which a person of the app can't act on.
+    assert "wake-up notices or other internals, or pass on the machine's storage rules." in (
+        flat(always_loaded())
+    )
+    assert "workers or hand-offs, or the machine's storage rules." in flat(
+        PERSON_FACING_UPDATES_GUIDANCE
+    )
