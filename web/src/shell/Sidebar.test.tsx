@@ -96,6 +96,7 @@ import { Transcript, type TranscriptProps } from "@/components/chat/Transcript";
 // sections; moveToProjectSpy captures kebab-menu "Change project" calls.
 const {
   projectsMock,
+  plainProjectsMock,
   projectRowsRef,
   moveToProjectSpy,
   deleteProjectSpy,
@@ -115,8 +116,18 @@ const {
   useSessionWorktreesMock,
 } = vi.hoisted(() => ({
   projectsMock: [] as string[],
+  // Names in projectsMock that are plain folders (listed atop Sessions), not boards.
+  plainProjectsMock: new Set<string>(),
   projectRowsRef: {
-    current: undefined as { id: string; name: string; icon?: string }[] | undefined,
+    current: undefined as
+      | {
+          id: string;
+          name: string;
+          icon?: string;
+          factory_enabled?: boolean;
+          omni_agent_id?: string;
+        }[]
+      | undefined,
   },
   moveToProjectSpy: vi.fn(),
   deleteProjectSpy: vi.fn(),
@@ -206,7 +217,12 @@ vi.mock("@/hooks/useConversations", async (importOriginal) => {
     }),
     useProjects: () => ({
       data:
-        projectRowsRef.current ?? projectsMock.map((name: string) => ({ id: `p_${name}`, name })),
+        projectRowsRef.current ??
+        projectsMock.map((name: string) => ({
+          id: `p_${name}`,
+          name,
+          factory_enabled: !plainProjectsMock.has(name),
+        })),
     }),
     useProjectSessions: (project: string, enabled: boolean, _sortBy: unknown, archived = false) => {
       const override = projectSessionsMock.current[project];
@@ -464,6 +480,7 @@ beforeEach(() => {
   clearSessionDrafts();
   clearOptimisticTitles();
   projectsMock.length = 0;
+  plainProjectsMock.clear();
   projectRowsRef.current = undefined;
   moveToProjectSpy.mockReset();
   deleteProjectSpy.mockReset();
@@ -4028,6 +4045,103 @@ describe("Sidebar project sections", () => {
     const projectSection = screen.getByText("Customer X").closest("section")!;
     expect(within(projectSection).getByText("conv_filed")).toBeInTheDocument();
     expect(within(recentSection).queryByText("conv_filed")).toBeNull();
+  });
+
+  it("lists boards under Projects and plain folders at the top of Sessions", () => {
+    projectsMock.push("Board X", "Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar();
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(within(projectsSection).getByText("Board X")).toBeInTheDocument();
+    expect(within(projectsSection).queryByText("Folder Y")).toBeNull();
+
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).queryByText("Board X")).toBeNull();
+    const folder = within(sessionsSection).getByText("Folder Y");
+    const loose = within(sessionsSection).getByText("conv_unfiled");
+    expect(folder.compareDocumentPosition(loose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the Projects header and its + for a folder-only viewer when Factory is on", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar(true, "/", undefined, {
+      ...FALLBACK_SERVER_INFO,
+      factory_available: true,
+      features: { ...FALLBACK_SERVER_INFO.features, factory: true },
+    });
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(
+      within(projectsSection).getByRole("button", { name: "New project" }),
+    ).toBeInTheDocument();
+    expect(within(projectsSection).queryByText("Folder Y")).toBeNull();
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("keeps the Projects header without a + for a grantee whose own Factory is off", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar(true, "/", undefined, {
+      ...FALLBACK_SERVER_INFO,
+      factory_available: true,
+      features: { ...FALLBACK_SERVER_INFO.features, factory: false },
+    });
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(within(projectsSection).queryByRole("button", { name: "New project" })).toBeNull();
+  });
+
+  it("drops the Projects section without Factory when the viewer has no boards", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: false });
+
+    expect(screen.queryByText("Projects")).toBeNull();
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("keeps a collapsed Projects header with no owned boards, so shared boards can load", async () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    localStorage.setItem("omnigent:collapsed-sidebar-sections", JSON.stringify(["Projects"]));
+    const shared = { id: "a".repeat(32), name: "Shared planning" };
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      if (url.pathname !== "/v1/factory/shared-projects") return originalFetch(input, init);
+      return Response.json({ object: "list", data: [shared], next_cursor: null });
+    });
+    onTestFinished(() => {
+      vi.stubGlobal("fetch", originalFetch);
+    });
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+    selectSessionFilter("all");
+
+    expect(screen.queryByText("Shared planning")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(await within(projectsSection).findByText("Shared planning")).toBeInTheDocument();
+  });
+
+  it("hides an agent's backing project from Projects and Sessions", () => {
+    projectRowsRef.current = [
+      { id: "p_Board X", name: "Board X", factory_enabled: true },
+      { id: "p_Omni", name: "Omni", omni_agent_id: "p_Omni" },
+    ];
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar();
+
+    expect(screen.getByText("Board X")).toBeInTheDocument();
+    expect(screen.queryByText("Omni")).toBeNull();
   });
 
   it("fills a folder from its own fetch, independent of the global list window", async () => {
@@ -7919,6 +8033,7 @@ describe("sidebar_grouping_ui release flag", () => {
 
   it("shows the folder where the viewer's project will go until they have it", () => {
     projectsMock.push("Alpha", "Zeta");
+    for (const name of ["Alpha", "Zeta", "Omnigent Automation"]) plainProjectsMock.add(name);
     mockScopedConversations(SHARED_RUNS);
     const view = renderGroupingSidebar();
     selectSessionFilter("all");
