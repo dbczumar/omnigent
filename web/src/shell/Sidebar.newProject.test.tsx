@@ -13,7 +13,9 @@ vi.mock("@/hooks/useConversations", async () => {
   return {
     ...conversationHooksMock(),
     // The Projects section, and its New project button, show once there is a project.
-    useProjects: () => ({ data: [{ id: "p_sprint", name: "Sprint 42" }] }),
+    useProjects: () => ({
+      data: [{ id: "p_sprint", name: "Sprint 42", factory_enabled: true }],
+    }),
   };
 });
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));

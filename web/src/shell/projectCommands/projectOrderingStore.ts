@@ -9,6 +9,8 @@ import type { ProjectMoveDestination, ProjectOrderingFacts } from "./ordering";
 export interface ProjectOrdering {
   /** Project names in their current order. */
   names: readonly string[];
+  /** The names a project moves among, in order; every name when unset. */
+  peerNames?: (name: string) => readonly string[];
   facts: ProjectOrderingFacts;
   move: (name: string, destination: ProjectMoveDestination) => void;
 }

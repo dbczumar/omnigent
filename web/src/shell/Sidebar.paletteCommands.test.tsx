@@ -50,8 +50,8 @@ beforeEach(() => {
   vi.mocked(useConversations).mockImplementation(() => conversationPage([LOOSE]));
   vi.mocked(useProjects).mockReturnValue({
     data: [
-      { id: "project-a", name: "Alpha" },
-      { id: "project-b", name: "Beta" },
+      { id: "project-a", name: "Alpha", factory_enabled: true },
+      { id: "project-b", name: "Beta", factory_enabled: true },
     ],
   } as unknown as ReturnType<typeof useProjects>);
 });

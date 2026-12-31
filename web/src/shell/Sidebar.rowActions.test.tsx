@@ -142,6 +142,7 @@ vi.mock("@/hooks/useConversations", async () => {
         id: `p_${name}`,
         name,
         icon: mocks.projectIcons[name],
+        factory_enabled: true,
       })),
     }),
     useProjectSessions: () => ({

@@ -96,6 +96,7 @@ import { Transcript, type TranscriptProps } from "@/components/chat/Transcript";
 // sections; moveToProjectSpy captures kebab-menu "Change project" calls.
 const {
   projectsMock,
+  plainProjectsMock,
   projectRowsRef,
   moveToProjectSpy,
   deleteProjectSpy,
@@ -115,8 +116,18 @@ const {
   useSessionWorktreesMock,
 } = vi.hoisted(() => ({
   projectsMock: [] as string[],
+  // Names in projectsMock that are plain folders (listed atop Sessions), not boards.
+  plainProjectsMock: new Set<string>(),
   projectRowsRef: {
-    current: undefined as { id: string; name: string; icon?: string }[] | undefined,
+    current: undefined as
+      | {
+          id: string;
+          name: string;
+          icon?: string;
+          factory_enabled?: boolean;
+          omni_agent_id?: string;
+        }[]
+      | undefined,
   },
   moveToProjectSpy: vi.fn(),
   deleteProjectSpy: vi.fn(),
@@ -206,7 +217,12 @@ vi.mock("@/hooks/useConversations", async (importOriginal) => {
     }),
     useProjects: () => ({
       data:
-        projectRowsRef.current ?? projectsMock.map((name: string) => ({ id: `p_${name}`, name })),
+        projectRowsRef.current ??
+        projectsMock.map((name: string) => ({
+          id: `p_${name}`,
+          name,
+          factory_enabled: !plainProjectsMock.has(name),
+        })),
     }),
     useProjectSessions: (project: string, enabled: boolean, _sortBy: unknown, archived = false) => {
       const override = projectSessionsMock.current[project];
@@ -464,6 +480,7 @@ beforeEach(() => {
   clearSessionDrafts();
   clearOptimisticTitles();
   projectsMock.length = 0;
+  plainProjectsMock.clear();
   projectRowsRef.current = undefined;
   moveToProjectSpy.mockReset();
   deleteProjectSpy.mockReset();
@@ -4028,6 +4045,46 @@ describe("Sidebar project sections", () => {
     const projectSection = screen.getByText("Customer X").closest("section")!;
     expect(within(projectSection).getByText("conv_filed")).toBeInTheDocument();
     expect(within(recentSection).queryByText("conv_filed")).toBeNull();
+  });
+
+  it("lists boards under Projects and plain folders at the top of Sessions", () => {
+    projectsMock.push("Board X", "Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar();
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(within(projectsSection).getByText("Board X")).toBeInTheDocument();
+    expect(within(projectsSection).queryByText("Folder Y")).toBeNull();
+
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).queryByText("Board X")).toBeNull();
+    const folder = within(sessionsSection).getByText("Folder Y");
+    const loose = within(sessionsSection).getByText("conv_unfiled");
+    expect(folder.compareDocumentPosition(loose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("drops the Projects section when the viewer has only plain folders", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar();
+
+    expect(screen.queryByText("Projects")).toBeNull();
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("hides an agent's backing project from Projects and Sessions", () => {
+    projectRowsRef.current = [
+      { id: "p_Board X", name: "Board X", factory_enabled: true },
+      { id: "p_Omni", name: "Omni", omni_agent_id: "p_Omni" },
+    ];
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar();
+
+    expect(screen.getByText("Board X")).toBeInTheDocument();
+    expect(screen.queryByText("Omni")).toBeNull();
   });
 
   it("fills a folder from its own fetch, independent of the global list window", async () => {
@@ -7919,6 +7976,7 @@ describe("sidebar_grouping_ui release flag", () => {
 
   it("shows the folder where the viewer's project will go until they have it", () => {
     projectsMock.push("Alpha", "Zeta");
+    for (const name of ["Alpha", "Zeta", "Omnigent Automation"]) plainProjectsMock.add(name);
     mockScopedConversations(SHARED_RUNS);
     const view = renderGroupingSidebar();
     selectSessionFilter("all");

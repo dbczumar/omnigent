@@ -441,6 +441,9 @@ def create_projects_router(
             "user_id": user_id,
             "name": body.name,
             "config": body.config,
+            # A settings or icon save leaves the agent block out; dropping it would
+            # turn an agent's project into a plain folder.
+            "keep_agent_block": True,
         }
         if expected_runtime_config is not None:
             update_kwargs["expected_runtime_config"] = expected_runtime_config
