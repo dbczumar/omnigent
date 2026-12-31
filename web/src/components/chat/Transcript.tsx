@@ -185,6 +185,38 @@ function isPlainTextAssistantBubble(bubble: Bubble): boolean {
   );
 }
 
+function assistantBubbleText(bubble: Extract<Bubble, { kind: "assistant" }>): string {
+  return bubble.items.map((item) => (item.kind === "text" ? item.text : "")).join("\n");
+}
+
+// Questions agents end a turn with by rote; one of these asks the person nothing specific.
+const STOCK_CLOSING_QUESTIONS: readonly RegExp[] = [
+  /\banything else\b/i,
+  /\blet me know if\b/i,
+  /\b(can|could|may) i help\b/i,
+  /\bhow can i help\b/i,
+];
+
+/** Whether *text* asks the person something specific, not just a stock closing question. */
+function asksSpecificQuestion(text: string): boolean {
+  const questions = text.match(/[^.!?\n]*\?/g) ?? [];
+  return questions.some(
+    (question) =>
+      question.replace(/[\s?\u200b-\u200d\u2060\ufeff]/g, "") !== "" &&
+      !STOCK_CLOSING_QUESTIONS.some((closer) => closer.test(question)),
+  );
+}
+
+/** Whether *bubble* is a message the person typed, not a wake, notice or another session's. */
+function isPersonMessageBubble(bubble: Bubble): boolean {
+  return (
+    bubble.kind === "user" &&
+    !bubble.origin &&
+    userMessageOrigin(bubble.content) === null &&
+    parseSystemMessage(extractUserText(bubble.content)) === null
+  );
+}
+
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */
 function bubbleHasMarker(bubble: Bubble, markerId: string): boolean {
   const matches = (data: Record<string, unknown>) => {
@@ -329,14 +361,29 @@ export function visibleTranscriptBubbles(
  * Stable ids of the agent's plain replies to a change of plan, which only repeat its card.
  *
  * They stay stored and in the stop lookup's bubbles; only the rendered rows drop them. The
- * turn a change of plan starts ends at the next user-side row, such as another wake.
+ * turn a change of plan starts ends at the next user-side row, such as another wake. Text
+ * that asks the person something specific still shows, and so does the whole turn when the
+ * person is still owed an answer to a message they sent: hiding a real answer is worse than
+ * showing a repeat of the card.
  */
 export function changeOfPlanReplyIds(bubbles: readonly Bubble[]): Set<string> {
   const ids = new Set<string>();
   let inChangeOfPlanTurn = false;
+  let personAwaitsAnswer = false;
   for (const bubble of bubbles) {
-    if (bubble.kind === "user") inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble);
-    else if (inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble)) ids.add(bubble.stableId);
+    if (bubble.kind === "user") {
+      if (isPersonMessageBubble(bubble)) personAwaitsAnswer = true;
+      inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble) && !personAwaitsAnswer;
+      continue;
+    }
+    if (bubble.kind !== "assistant") continue;
+    const text = assistantBubbleText(bubble);
+    const hidden =
+      inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble) && !asksSpecificQuestion(text);
+    if (hidden) ids.add(bubble.stableId);
+    else if (text.replace(/[\s\u200b-\u200d\u2060\ufeff]/g, "") !== "") {
+      personAwaitsAnswer = false;
+    }
   }
   return ids;
 }

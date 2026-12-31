@@ -1032,3 +1032,60 @@ it("keeps an agent's plain answer to a change of plan out of view, but not its t
   // A turn that asks the person something, or does any work, shows whole.
   expect(changeOfPlanReplyIds([wake, asks]).size).toBe(0);
 });
+
+test("still shows an answer the person is owed when a change of plan wakes the agent", () => {
+  const notice = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    origin: "failure_watch",
+    content: [{ type: "input_text", text }],
+  });
+  const person = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    content: [{ type: "input_text", text }],
+  });
+  const said = (id: string, text: string): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items: [{ kind: "text", itemId: id, text, final: true }],
+  });
+  const wake = notice("change-of-plan", "[System: Change of plan]\nThe chat now shows the card.");
+  const asked = person("u-asked", "When does the release go out?");
+  const answer = said("r-answer", "The release goes out Friday.");
+
+  // The person asked after the last reply they saw, so the wake turn's text answers them.
+  expect(changeOfPlanReplyIds([asked, wake, answer]).size).toBe(0);
+  // Once a reply they can see has answered them, a later wake's filler hides again.
+  const earlier = said("r-earlier", "Friday, most likely.");
+  const filler = said("r-filler", "Release Crew has it now.");
+  expect([...changeOfPlanReplyIds([asked, earlier, wake, filler])]).toEqual(["r-filler"]);
+});
+
+test("shows a change of plan reply that asks the person something specific", () => {
+  const wake: Bubble = {
+    kind: "user",
+    itemId: "change-of-plan",
+    origin: "failure_watch",
+    content: [
+      { type: "input_text", text: "[System: Change of plan]\nThe chat now shows the card." },
+    ],
+  };
+  const said = (id: string, text: string): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items: [{ kind: "text", itemId: id, text, final: true }],
+  });
+  const question = said("r-question", "Release Crew has it. Should I cancel the old draft?");
+  const closer = said("r-closer", "Release Crew has it. Anything else I can help with?");
+  const letMeKnow = said("r-know", "Let me know if you need more?");
+
+  expect(changeOfPlanReplyIds([wake, question]).size).toBe(0);
+  expect([...changeOfPlanReplyIds([wake, closer, letMeKnow])]).toEqual(["r-closer", "r-know"]);
+});
