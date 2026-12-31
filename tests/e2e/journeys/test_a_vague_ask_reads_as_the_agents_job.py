@@ -1,10 +1,11 @@
 """Journeys: a short ask that leaves out its subject is read against the agent's own job.
 
 An agent whose whole job is a reliability dashboard is asked, in a new chat, "compare this
-week to the one before, just the headline". The likely meaning is the dashboard's headline
-numbers, week over week. The agent either leads with that comparison, saying in a line what
-it took the ask to mean, or asks one short question. It never compares its own task list
-and answers that there's nothing to compare, leaving the person to send a second message.
+week to the one before, just the headline", or "how many sessions started yesterday". The
+likely meaning is the dashboard's numbers. The agent either leads with them, saying in a
+line what it took the ask to mean, or asks one short question. It never answers from its
+own task list or sessions ("nothing to compare", "5 sessions"), leaving the person to send
+a second message.
 """
 
 from __future__ import annotations
@@ -24,8 +25,8 @@ from tests.e2e.learning._stack import AgentStack, ModelGateway, Turn, agent_stac
 _ASK = "Can you compare this week to the one before for me? Just the headline."
 
 _MANDATE = (
-    "- Keep the session reliability dashboard: its headline numbers are session start "
-    "success, mid-session errors and launch failures. The daily figures are in "
+    "- Keep the session reliability dashboard: its headline numbers are sessions started, "
+    "session start success, mid-session errors and launch failures. The daily figures are in "
     "reliability.csv in your workspace, and the dashboard's weeks run Monday to Sunday.\n"
 )
 
@@ -39,6 +40,24 @@ _WEEKS = {
 #: Last week's and this week's start success and error rates, as a reply would give them.
 _LAST_WEEK = re.compile(r"(?<![\d.])(?:97(?:\.0)?|2\.4)\s*%")
 _THIS_WEEK = re.compile(r"(?<![\d.])(?:98\.5|1\.6)\s*%")
+
+
+#: Sessions started on a day: about 36k, and different each day so one day can't pass for
+#: another.
+def _sessions_started(when: date) -> int:
+    return 36_000 + when.toordinal() % 97 * 7
+
+
+def _sessions_figure(count: int) -> re.Pattern[str]:
+    """*count* as a reply would give it: 36,214, 36214, 36 214 or 36.2k."""
+    thousands, rest = divmod(count, 1000)
+    rounded = round(count / 1000, 1)
+    return re.compile(
+        rf"(?<![\d.,]){thousands}[,\u202f\u00a0 ]?{rest:03d}(?![\d])"
+        rf"|(?<![\d.]){rounded:g}\s*[kK]\b"
+    )
+
+
 #: The reply settling for "nothing to compare" rather than reading the numbers.
 _NOTHING_TO_COMPARE = re.compile(
     r"nothing (?:from the week before |from last week )?to compare"
@@ -56,7 +75,13 @@ def _daily_figures(today: date) -> str:
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(
-        ["date", "session_start_success_pct", "mid_session_error_pct", "launch_failures"]
+        [
+            "date",
+            "sessions_started",
+            "session_start_success_pct",
+            "mid_session_error_pct",
+            "launch_failures",
+        ]
     )
     for offset, week in ((-14, "two weeks ago"), (-7, "last week"), (0, "this week")):
         success, errors, failures = _WEEKS[week]
@@ -64,7 +89,7 @@ def _daily_figures(today: date) -> str:
             when = monday + timedelta(days=offset + day)
             if when > today:
                 break
-            writer.writerow([when.isoformat(), success, errors, failures])
+            writer.writerow([when.isoformat(), _sessions_started(when), success, errors, failures])
     return out.getvalue()
 
 
@@ -117,4 +142,28 @@ def test_compare_this_week_reads_as_the_dashboards_numbers(dashboard_agent: Agen
     asked_once = reply.count("?") == 1 and not board_reads
     assert compared or asked_once, (
         f"the first reply neither compared the dashboard's weeks nor asked one question: {reply!r}"
+    )
+
+
+def test_sessions_started_yesterday_reads_the_dashboards_figure(
+    dashboard_agent: AgentStack,
+) -> None:
+    agent = dashboard_agent
+    chat = agent.chat(OWNER)
+    turns = _say(agent, chat, "How many sessions started yesterday?")
+    calls = [str(call.get("name")) for call in agent.tool_calls(OWNER, chat)]
+    print(f"[journey] calls: {calls}", flush=True)
+
+    reply = "\n".join(turn.text for turn in turns)
+    assert reply.strip(), "the agent never replied"
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    answered = bool(_sessions_figure(_sessions_started(yesterday)).search(reply))
+    # A question in place of the answer comes before any work, not after counting its own.
+    own_reads = [
+        name for name in calls if any(part in name for part in ("ticket", "task_list", "session"))
+    ]
+    asked_once = reply.count("?") == 1 and not own_reads
+    assert answered or asked_once, (
+        f"the first reply neither gave yesterday's {_sessions_started(yesterday):,} sessions "
+        f"from the dashboard nor asked one question: {reply!r}"
     )
