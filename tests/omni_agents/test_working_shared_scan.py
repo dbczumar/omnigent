@@ -118,3 +118,43 @@ def test_a_burst_of_changes_rescans_a_board_once_per_grace(
     now[0] += working.FORGET_GRACE_SECONDS
     working._board_read(object(), _agent("p1"), "alice")
     assert len(seen) == 2
+
+
+def test_a_poll_that_joined_a_scan_overlapping_a_filing_scans_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scans = 0
+    entered = threading.Event()
+    release = threading.Event()
+
+    def list_tasks(_factory: object, _user: str | None, **kwargs: Any) -> dict[str, Any]:
+        nonlocal scans
+        scans += 1
+        if scans == 1:
+            entered.set()
+            assert release.wait(5)
+            return {"data": []}
+        row = {
+            "id": "t1",
+            "project_id": kwargs["project_id"],
+            "spinning": True,
+            "mine": True,
+            "number": 1,
+            "created_at": 1,
+            "state": "in_progress",
+        }
+        return {"data": [row]}
+
+    monkeypatch.setattr(working, "list_tasks", list_tasks)
+    agent = _agent("p1")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(working._board_read, object(), agent, "alice")
+        assert entered.wait(5)
+        joined = pool.submit(working._board_read, object(), agent, "alice")
+        time.sleep(0.2)
+        working.forget_board_busy("p1", filed=True)
+        release.set()
+        assert not first.result(5).busy
+        assert joined.result(5).busy
+
+    assert scans == 2

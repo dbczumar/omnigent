@@ -72,6 +72,7 @@ class _Scan:
     def __init__(self) -> None:
         self.done = threading.Event()
         self.read: _BoardRead | None = None
+        self.started = time.monotonic()
 
 
 #: The scan under way for each (board, caller); a read that misses the cache while one
@@ -284,7 +285,10 @@ def _board_read(
         # Another poll is scanning this board: take its answer rather than scanning too,
         # however long the scan runs, since a slow scan is when a second one costs most.
         if running.done.wait(max(0.0, deadline - time.monotonic())):
-            if running.read is not None:
+            with _busy_lock:
+                filed = _filed_at.get(key[0])
+            # A task filed while that scan ran must spin now, so its answer won't do.
+            if running.read is not None and (filed is None or filed < running.started):
                 return running.read
             continue
         return _scan_board(factory, agent, user_id, key, shared, phases)
