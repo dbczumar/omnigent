@@ -421,7 +421,10 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back as is, adding no task number. Never say the task exists before this "
-        "returns its number. On the person's first task, if someone else manages the agent, "
+        "returns its number. The task and your reply hold only the steps the person asked "
+        "for: a check or final-call step they didn't ask for (\"you'll check each grade and "
+        'make the final call") is a question you may ask, never stated as the plan. '
+        "On the person's first task, if someone else manages the agent, "
         "`notice` is the privacy note the chat already shows them; don't repeat it. With "
         "`handed_to`, the task is "
         "labeled for that agent and "

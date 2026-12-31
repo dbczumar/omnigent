@@ -105,3 +105,16 @@ def test_a_hand_off_states_no_review_step_the_person_never_asked_for() -> None:
     )
     assert '"I\'ll draft it for you to approve first"' in text
     assert '"I\'ll do a few so you can check them"' in text
+
+
+def test_recording_a_task_states_no_check_step_the_person_never_asked_for() -> None:
+    # With the hand-off skill loaded, a first reply still said "You'll check my draft grades
+    # and make the final call before anything goes to students" right after recording it.
+    from omnigent.omni_agents.tools import _SCHEMA
+
+    description = " ".join(str(_SCHEMA["description"]).split())
+    assert (
+        "The task and your reply hold only the steps the person asked for: a check or "
+        "final-call step they didn't ask for" in description
+    )
+    assert "is a question you may ask, never stated as the plan." in description
