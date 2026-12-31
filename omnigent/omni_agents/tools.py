@@ -732,6 +732,22 @@ USE_NEEDS_LEAD_OR_BACK_OFFICE = (
 )
 BOARD_ROLES_STAY = "That role runs this board, so it stays a role"
 UNKNOWN_AGENT = "Agent not found"
+#: Why picking an agent this one has no link to is refused. A copy of another agent's
+#: instructions names that agent's real team, and must not file or ask on their boards.
+USE_NOT_LINKED = (
+    "{name} has no link to this agent: neither this agent nor the agent that made it made "
+    "{name}, {name} doesn't take work from it, and no person named it for this work. Don't "
+    "file or ask on its board. Ask the person in your own chat whether to use it."
+)
+
+
+def _names_agent(text: str, agent: OmniAgent) -> bool:
+    """Whether *text* names *agent* by its whole name or its id."""
+    name = agent.project.name.strip()
+    pattern = rf"(?<!\w){re.escape(name)}(?!\w)" if name else None
+    return agent.id in text or (
+        pattern is not None and re.search(pattern, text, re.IGNORECASE) is not None
+    )
 
 
 class BudgetRequest(BaseModel):
@@ -2913,7 +2929,7 @@ class OmniTaskTools:
                 return _error(USE_NEEDS_LEAD_OR_BACK_OFFICE)
             if caller.level < LEVEL_MANAGE:
                 return _error("Picking a specialist needs Manager access to this agent")
-            receipt = await to_thread_joined(self._use_blocking, caller, spec)
+            receipt = await to_thread_joined(self._use_blocking, caller, spec, conversation)
         except OmnigentError as exc:
             return _error(exc.message)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
@@ -2929,8 +2945,14 @@ class OmniTaskTools:
             return True
         return back_office_task(factory, board, conversation) is not None
 
-    def _use_blocking(self, caller: FactoryCaller, spec: AgentUse) -> dict[str, Any]:
-        """Let the caller's board file on the owner's agent *spec.agent_id*, as creation does."""
+    def _use_blocking(
+        self, caller: FactoryCaller, spec: AgentUse, conversation: Conversation | None = None
+    ) -> dict[str, Any]:
+        """Let the caller's board file on the owner's agent *spec.agent_id*, as creation does.
+
+        Only an agent linked to the caller qualifies (see :meth:`_linked`), so an agent made
+        from another's instructions can't reach the team those instructions name.
+        """
         from omnigent.omni_agents.activation import ensure_agent_active
 
         factory = self._factory
@@ -2949,6 +2971,10 @@ class OmniTaskTools:
                 f"Picking {agent.project.name} needs Manager access to it",
                 code=ErrorCode.FORBIDDEN,
             )
+        if not self._linked(creator, agent, conversation):
+            raise OmnigentError(
+                USE_NOT_LINKED.format(name=agent.project.name), code=ErrorCode.FORBIDDEN
+            )
         active = ensure_agent_active(factory, agent.id, owner)
         readers = list(factory_settings(active.config).get("board_readers") or [])
         if creator.id not in readers:
@@ -2963,6 +2989,50 @@ class OmniTaskTools:
             "kind": spec.kind or specialty_kind(active.name),
             "can_file": True,
         }
+
+    def _linked(
+        self, creator: Project, agent: OmniAgent, conversation: Conversation | None
+    ) -> bool:
+        """Whether *creator* may pick *agent*: it or its own maker made *agent*, *agent*
+        already takes its work, or a person named *agent* in the message that started
+        this turn."""
+        from omnigent.factory.board_team import team_entries
+        from omnigent.server.omni_agents import OmniAgent as _Agent
+
+        made_by = agent.created_by
+        if made_by == creator.id:
+            return True
+        own = _Agent.from_project(creator)
+        if made_by is not None and own is not None and own.created_by == made_by:
+            return True
+        settings = factory_settings(agent.project.config)
+        if creator.id in (settings.get("board_readers") or []):
+            return True
+        if any(entry.get("agent_id") == creator.id for entry in team_entries(settings)):
+            return True
+        said = self._person_words(conversation) if conversation is not None else None
+        return said is not None and _names_agent(said, agent)
+
+    def _person_words(self, conversation: Conversation) -> str | None:
+        """The message a person typed to start *conversation*'s live turn, if one did.
+
+        A task's recorded quote doesn't count: the agent may set that itself.
+        """
+        from omnigent.omni_agents.inline_jobs import _latest_person_message
+        from omnigent.turn_source import TURN_PERSON_STARTED_LABEL_KEY, person_started
+
+        store = self._factory.conversation_store
+        if store is None:
+            return None
+        try:
+            mark = store.get_labels(conversation.id, (TURN_PERSON_STARTED_LABEL_KEY,)).get(
+                TURN_PERSON_STARTED_LABEL_KEY
+            )
+            said = _latest_person_message(store, conversation.id) if person_started(mark) else None
+        except Exception:
+            _logger.warning("Couldn't read the person's message for this turn", exc_info=True)
+            return None
+        return said[0] if said is not None else None
 
     async def _list_agents(
         self,
