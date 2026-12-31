@@ -2061,6 +2061,20 @@ class FailureWatch:
             or await asyncio.to_thread(worker_set_aside, self._factory, project, ticket.id, role)
         )
         on_state = "stranded" if stranded else "on" if on else "off"
+        # A live worker that never wrote and isn't at work lost its first turn, and nothing
+        # else gives it another, so it hasn't picked the ticket up either. A dead one is the
+        # usual checks' to restart.
+        now = self._clock()
+        idle = (
+            on
+            and not stranded
+            and worker is not None
+            and now - worker.created_at >= _CHECK_SECONDS
+            and assess_worker(worker, now=now, last_progress=now, stall_seconds=math.inf).health
+            == "ok"
+            and _agent_state(worker, int(now)) not in ("running", "waiting")
+            and await asyncio.to_thread(worker_started, self._conversations, worker.id) is False
+        )
         stuck = label_value(ticket, STUCK_LABEL)
         ours = stuck is not None and is_role_unstarted_reason(stuck)
         name = roles.names.get(role) or "Its role"
@@ -2089,7 +2103,7 @@ class FailureWatch:
             # Unplaced, or flagged by a person or another check: that flag says why.
             self._unstarted_retried_at.pop(key, None)
             return on_state
-        if on and not stranded:
+        if on and not stranded and not idle:
             self._unstarted_retried_at.pop(key, None)
             if ours:
                 await self._lift_unpicked(workspace, project, ticket)
@@ -2131,12 +2145,19 @@ class FailureWatch:
                 ),
                 seed="omni-role-not-picked-up",
             )
-            if flagged:
-                # The flag's write starts the worker too, so it's this window's try.
+            if flagged and not idle:
+                # The flag's write starts the worker too, so it's this window's try; it keeps
+                # an idle one as it is.
                 self._unstarted_retried_at[key] = self._clock()
         # The write's own start gets a pass first, then a try every stall window. A worker
         # that can't run is the usual checks' to restart.
         last = self._unstarted_retried_at.get(key)
+        if idle and worker is not None:
+            # Starting it again keeps the worker it has, so the worker is given its turn.
+            if last is None or self._clock() - last >= HAND_OFF_STALL_SECONDS:
+                self._unstarted_retried_at[key] = self._clock()
+                await self._kick_idle_worker(workspace, project, ticket, worker)
+            return on_state
         if (
             not stranded
             and under_way is None
@@ -2147,6 +2168,46 @@ class FailureWatch:
         ):
             self._unstarted_retried_at[key] = self._clock()
         return on_state
+
+    async def _kick_idle_worker(
+        self, workspace: int, project: Project, ticket: Ticket, worker: Conversation
+    ) -> None:
+        """Give a worker that never began its ticket a turn to begin it, and say so on it."""
+        reference = _reference(ticket)
+        title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
+        window = int(self._clock() // HAND_OFF_STALL_SECONDS)
+        try:
+            await self._delivery.deliver(
+                worker.id,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=hashlib.sha256(
+                        f"failure-watch-idle-worker-v1:{project.id}:{ticket.id}:{worker.id}:"
+                        f"{window}".encode()
+                    ).hexdigest()[:32],
+                    text=(
+                        f"{watch_notice_header('Task not started')}\n"
+                        f"You were started on {reference} but haven't begun it. Read its "
+                        f"activity log and do it now.\n\n"
+                        f"{fenced_data('IDLE_WORKER', 'Ticket title', title)}"
+                    ),
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning("Failure watch could not give an idle worker its turn", exc_info=True)
+            return
+        await self._record(
+            ticket,
+            Cycle("unstarted"),
+            f"idle-worker:{worker.id}:{window}",
+            "Its worker hadn't begun, so it was given its turn again.",
+            EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+            marker={"kind": "idle_worker_kicked", "session_id": worker.id},
+        )
 
     async def _lift_unpicked(
         self,
