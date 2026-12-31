@@ -267,7 +267,7 @@ it("keeps the project row a collapse toggle when the board is turned off in Sett
 });
 
 it("opens New project without toggling the Projects header", () => {
-  renderSidebar();
+  renderSidebarAt({ route: "/", features: { factory: true } });
   const projects = headerButton("Projects");
   const expanded = projects.getAttribute("aria-expanded");
   fireEvent.click(projects);

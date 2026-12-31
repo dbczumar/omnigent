@@ -72,7 +72,11 @@ it.each([
   ["stays on the current page for a project without Factory", "Create a project", "/c/conv_a"],
 ])("%s once it's created", (_case, button, page) => {
   vi.mocked(useConversations).mockImplementation(() => conversationPage([]));
-  renderSidebar({ route: "/c/conv_a", features: { project_kanban: true }, children: <Location /> });
+  renderSidebar({
+    route: "/c/conv_a",
+    features: { project_kanban: true, factory: true },
+    children: <Location />,
+  });
   fireEvent.click(screen.getByRole("button", { name: button }));
   expect(screen.getByTestId("location").textContent).toBe(page);
 });
@@ -80,7 +84,11 @@ it.each([
 it("only expands a created project when project pages are turned off", () => {
   vi.mocked(useConversations).mockImplementation(() => conversationPage([]));
   localStorage.setItem(PROJECT_KANBAN_BOARD_STORAGE_KEY, "false");
-  renderSidebar({ route: "/c/conv_a", features: { project_kanban: true }, children: <Location /> });
+  renderSidebar({
+    route: "/c/conv_a",
+    features: { project_kanban: true, factory: true },
+    children: <Location />,
+  });
   fireEvent.click(screen.getByRole("button", { name: "Create a Factory project" }));
   expect(screen.getByTestId("location").textContent).toBe("/c/conv_a");
 });

@@ -4068,7 +4068,11 @@ describe("Sidebar project sections", () => {
     projectsMock.push("Folder Y");
     plainProjectsMock.add("Folder Y");
     mockConversations([conv("conv_unfiled", "Claude Code")]);
-    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+    renderSidebar(true, "/", undefined, {
+      ...FALLBACK_SERVER_INFO,
+      factory_available: true,
+      features: { ...FALLBACK_SERVER_INFO.features, factory: true },
+    });
 
     const projectsSection = screen.getByText("Projects").closest("section")!;
     expect(
@@ -4077,6 +4081,20 @@ describe("Sidebar project sections", () => {
     expect(within(projectsSection).queryByText("Folder Y")).toBeNull();
     const sessionsSection = screen.getByText("Sessions").closest("section")!;
     expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("keeps the Projects header without a + for a grantee whose own Factory is off", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar(true, "/", undefined, {
+      ...FALLBACK_SERVER_INFO,
+      factory_available: true,
+      features: { ...FALLBACK_SERVER_INFO.features, factory: false },
+    });
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(within(projectsSection).queryByRole("button", { name: "New project" })).toBeNull();
   });
 
   it("drops the Projects section without Factory when the viewer has no boards", () => {

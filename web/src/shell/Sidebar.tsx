@@ -6293,16 +6293,21 @@ function ProjectHeaderActions({
   onEnterSelectionMode: () => void;
 }) {
   const sortReason = sortChoices.find((choice) => !choice.availability.available)?.availability;
+  // A grantee can see shared boards without Factory of their own; there the button
+  // could only make a plain folder, which belongs in Sessions.
+  const canCreateBoard = isFeatureEnabled(useServerInfo(), "factory");
   return (
     <div className="flex items-center gap-0.5">
-      <NewProjectButton
-        onCreated={onProjectCreated}
-        hostId={hostId}
-        hosts={hosts}
-        hostsLoading={hostsLoading}
-        inPalette
-        boardOnly
-      />
+      {canCreateBoard && (
+        <NewProjectButton
+          onCreated={onProjectCreated}
+          hostId={hostId}
+          hosts={hosts}
+          hostsLoading={hostsLoading}
+          inPalette
+          boardOnly
+        />
+      )}
       {menuShown && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

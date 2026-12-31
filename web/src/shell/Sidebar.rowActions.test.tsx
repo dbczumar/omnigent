@@ -24,7 +24,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
-import type { ServerInfo } from "@/lib/capabilities";
+import { FALLBACK_SERVER_INFO, type ServerInfo } from "@/lib/capabilities";
 import { factoryKeys } from "@/lib/factoryApi";
 import * as identity from "@/lib/identity";
 import { ApiError } from "@/lib/apiError";
@@ -289,6 +289,12 @@ function CurrentPath() {
 // rest of the suite renders at `/` where no row is active. `info` pins the
 // server sharing policy via CapabilitiesProvider (default "loading" → on).
 // `config` overrides the app's sidebar config, as an embedding client does.
+// The Projects "+" makes boards, so it shows only with Factory on.
+const FACTORY_INFO: ServerInfo = {
+  ...FALLBACK_SERVER_INFO,
+  features: { ...FALLBACK_SERVER_INFO.features, factory: true },
+};
+
 function renderSidebar(
   activeId?: string,
   info?: ServerInfo,
@@ -452,7 +458,7 @@ describe("quick pin/unpin hover button", () => {
 
   it("tints the new-project icon selector with the active theme accent", () => {
     mocks.projects = ["Sprint 42"];
-    renderSidebar();
+    renderSidebar(undefined, FACTORY_INFO);
     fireEvent.click(screen.getByTestId("new-project"));
 
     const iconSelector = screen.getByTestId("new-project-icon");
@@ -466,7 +472,7 @@ describe("quick pin/unpin hover button", () => {
     // evaluate media queries, so assert the responsive classes: base `flex`
     // (shown at every breakpoint) with the fade + hover/focus reveals from `md`.
     mocks.projects = ["Sprint 42"];
-    renderSidebar();
+    renderSidebar(undefined, FACTORY_INFO);
 
     const wrapper = screen.getByTestId("new-project").closest(".transition-opacity");
     expect(wrapper).not.toBeNull();
