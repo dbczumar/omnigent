@@ -403,11 +403,8 @@ def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
     unknown = [str(key) for key in template if key not in _TRIGGER_TEMPLATE_KEYS]
     if unknown:
         problems.append(f"unknown fields {', '.join(unknown)}")
-    missing = [
-        key
-        for key in ("source", "event", "scope", "instructions")
-        if template.get(key) is None or template.get(key) == ""
-    ]
+    required = _required_template_keys(template)
+    missing = [key for key in required if template.get(key) is None or template.get(key) == ""]
     if missing:
         problems.append(f"missing {', '.join(missing)}")
     source = template.get("source")
@@ -427,9 +424,28 @@ def trigger_template_shape_error(template: dict[Any, Any]) -> str | None:
     if not problems:
         return None
     return (
-        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; source, event, "
-        f"scope and instructions are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
+        f"{'; '.join(problems)}. It takes {', '.join(_TRIGGER_TEMPLATE_KEYS)}; "
+        f"{_required_words(required)} are required. Example: {TRIGGER_TEMPLATE_EXAMPLE}"
     )
+
+
+def _required_template_keys(template: dict[Any, Any]) -> tuple[str, ...]:
+    """The keys a template must give: a scope unless its event takes none."""
+    if _event_hides_scope(template.get("source"), template.get("event")):
+        return ("source", "event", "instructions")
+    return ("source", "event", "scope", "instructions")
+
+
+def _required_words(keys: tuple[str, ...]) -> str:
+    return f"{', '.join(keys[:-1])} and {keys[-1]}"
+
+
+def _event_hides_scope(source: object, event_id: object) -> bool:
+    template = TRIGGER_TEMPLATES.get(source) if isinstance(source, str) else None
+    if template is None:
+        return False
+    event = next((e for e in template["events"] if e["id"] == event_id), None)
+    return event is not None and bool(event.get("scope_hidden"))
 
 
 def trigger_template_error(config: dict[str, Any]) -> str | None:
@@ -541,7 +557,8 @@ def trigger_template_config(
     return {
         "source": template.get("source"),
         "event": template.get("event"),
-        "scope": template.get("scope"),
+        # A hidden-scope event takes none, so an absent scope is the empty one it checks.
+        "scope": "" if template.get("scope") is None else template.get("scope"),
         **(
             {"scopeOperator": template["scope_operator"]} if template.get("scope_operator") else {}
         ),
