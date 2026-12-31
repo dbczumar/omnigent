@@ -18,11 +18,29 @@ vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // The detail reads a ticket's full record from other endpoints and has its own tests; here it
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
-  TaskDetail: ({ ticketId, onBack }: { ticketId: string; onBack: () => void }) => (
+  TaskDetail: ({
+    projectId,
+    ticketId,
+    onBack,
+    backLabel,
+    onOpenTask,
+  }: {
+    projectId: string;
+    ticketId: string;
+    onBack: () => void;
+    backLabel?: string;
+    onOpenTask?: (task: { projectId: string; ticketId: string; title: string }) => void;
+  }) => (
     <div data-testid="task-detail">
       Detail of {ticketId}
       <button type="button" onClick={onBack}>
-        Tasks
+        {backLabel ?? "Tasks"}
+      </button>
+      <button
+        type="button"
+        onClick={() => onOpenTask?.({ projectId, ticketId: "t-related", title: "Related task" })}
+      >
+        Open related
       </button>
     </div>
   ),
@@ -952,6 +970,19 @@ describe("AgentTasksPanel", () => {
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("goes back from a task opened from another task to that task, then to the list", async () => {
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    const workTitle = getFocusedTask("conv_1")!.title;
+    await userEvent.click(await screen.findByRole("button", { name: "Open related" }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-related");
+    await userEvent.click(screen.getByRole("button", { name: workTitle }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("global-task-t-work")).toBeVisible();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
   });
 
   it("opens a waiting question's task the same way", async () => {

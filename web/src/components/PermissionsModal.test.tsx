@@ -2083,7 +2083,7 @@ describe("PermissionsModal", () => {
           { wrapper: createWrapper(factory ? factoryProjectClient() : undefined) },
         );
         // A Factory session's people come from its project, but its file link, notice and QR stay.
-        expect(screen.queryByRole("link", { name: "Project Share" }) !== null).toBe(factory);
+        expect(screen.queryByRole("link", { name: "Share project" }) !== null).toBe(factory);
         expect(screen.getByRole("note")).toHaveTextContent(
           "Shares the entire session and all its files",
         );
@@ -2394,10 +2394,10 @@ describe("PermissionsModal", () => {
       ).toEqual(["People with access", "General access", "Files in this session's folder"]);
     });
 
-    it("stays in a Factory project's session, whose people come from Project Share", async () => {
+    it("stays in a Factory project's session, whose people come from Share project", async () => {
       renderFilesSwitch([viewerGrant], false, true);
 
-      expect(await screen.findByRole("link", { name: "Project Share" })).toHaveAttribute(
+      expect(await screen.findByRole("link", { name: "Share project" })).toHaveAttribute(
         "href",
         "/projects/Work?projectId=project&share=open",
       );

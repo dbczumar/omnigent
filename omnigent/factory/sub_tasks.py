@@ -49,6 +49,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
 
@@ -661,7 +662,10 @@ def add_sub_task(
         caller,
         title=title,
         description=f"A sub-task of {reference}, “{task.title}”, added from the task.",
-        labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
+        labels=[
+            *([{"key": TARGET_DATE_LABEL, "value": date}] if date else ()),
+            *inherited_source_labels(task.labels),
+        ],
         related_ids=[task.id],
     )
     tickets.place_child(factory, caller, task.id, created["id"], position=position)
