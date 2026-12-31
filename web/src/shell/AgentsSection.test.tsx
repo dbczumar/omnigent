@@ -190,10 +190,49 @@ it("gives an agent row's actions phone-size tap targets side by side", async () 
   const menu = await screen.findByTestId("sidebar-agent-deploys-menu");
   const caret = screen.getByTestId("sidebar-agent-deploys-caret");
   for (const button of [menu, caret]) expect(button).toHaveClass("mobile-touch-target");
-  // Each is 44px wide on a phone: the caret sits at the edge and the menu one target in.
-  expect(caret).toHaveClass("max-md:right-0");
-  expect(menu).toHaveClass("max-md:right-11");
+  // Each is 44px wide on a phone: the menu sits at the edge and the caret one target in.
+  expect(menu).toHaveClass("max-md:right-0");
+  expect(caret).toHaveClass("max-md:right-11");
   expect(screen.getByTestId("sidebar-agent-deploys")).toHaveClass("max-md:pr-[5.5rem]");
+});
+
+it("lines up a parent row's actions menu with an ordinary row's on a phone", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    deploys,
+    agent("builder", { created_by: deploys.id, parent_id: deploys.id }),
+    agent("billing"),
+  ]);
+  renderSection();
+
+  const parentMenu = await screen.findByTestId("sidebar-agent-deploys-menu");
+  const ordinaryMenu = screen.getByTestId("sidebar-agent-billing-menu");
+  for (const menu of [parentMenu, ordinaryMenu]) expect(menu).toHaveClass("max-md:right-0");
+  expect(parentMenu).not.toHaveClass("max-md:right-11");
+  // Wide screens keep the caret at the edge and the menu beside it.
+  expect(parentMenu).toHaveClass("right-7");
+  expect(ordinaryMenu).toHaveClass("right-1");
+  expect(screen.getByTestId("sidebar-agent-deploys-caret")).toHaveClass("right-1");
+});
+
+it("gives Omni's caret the menu's slot, so its name keeps an ordinary row's room", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+    agent("billing"),
+  ]);
+  renderSection();
+
+  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
+  expect(caret).toHaveClass("mobile-touch-target", "right-1", "max-md:right-0");
+  expect(caret).not.toHaveClass("max-md:right-11");
+  const omniRow = screen.getByTestId("sidebar-agent-omni");
+  for (const cls of ["pr-8", "max-md:pr-12"]) {
+    expect(omniRow).toHaveClass(cls);
+    expect(screen.getByTestId("sidebar-agent-billing")).toHaveClass(cls);
+  }
+  expect(omniRow).not.toHaveClass("max-md:pr-[5.5rem]");
 });
 
 it("offers the agent row actions and Promote moves the agent to the top level", async () => {
