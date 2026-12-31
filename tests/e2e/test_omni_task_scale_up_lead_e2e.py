@@ -385,6 +385,16 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         )
         assert failed and refused == "Project not found", refused
 
+        # A copy's own label can't aim the move at another of the board's tickets.
+        failed, relabeled = await _call(
+            rpc,
+            lead_chat,
+            "ticket_update",
+            ticket_id=moved[1]["id"],
+            add_labels=[{"key": "moved-from", "value": other[1]["id"]}],
+        )
+        assert not failed, relabeled
+
         # A later ask about the task goes to the same Lead.
         failed, again = await _call(
             rpc,
@@ -404,6 +414,9 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             listed = _ok(client.get(f"/v1/projects/{project_id}/tickets", params={"limit": 50}))
             titles = [row["title"] for row in listed["data"]]
             assert sorted(titles) == sorted([*_SUB_TASKS, _STEP]), titles
+            for untouched in (other[1]["id"], task["id"]):
+                stage = _ok(client.get(f"/v1/projects/{board}/tickets/{untouched}"))["stage_id"]
+                assert stage != "canceled", untouched
 
     with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
         followed, turn = _lead_turn(client, env.db_uri, project_id, "CI images over too")

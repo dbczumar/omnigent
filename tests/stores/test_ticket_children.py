@@ -271,6 +271,13 @@ def test_a_replacement_takes_the_childs_place_even_in_a_full_list(
     written = store.replace_child(parent, children[3], copy, actor=ACTOR)
 
     assert written is not None
+    added, gone = written
+    # Both halves are reported, so live views drop the original too.
+    assert [event.payload["changes"]["children"]["action"] for event in added.parent_events] == [
+        "removed",
+        "added",
+    ]
+    assert gone.child is not None and gone.child_events
     assert _children(store, parent) == [*children[:3], copy, *children[4:]]
     assert _parent(store, copy) == parent
     assert _parent(store, children[3]) is None
