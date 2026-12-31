@@ -344,3 +344,21 @@ def test_a_chats_words_and_asker_stay_off_the_board_its_work_is_filed_on(
         board.factory, board.person(agent), title="Read notes", parent_ticket_id=task["id"]
     )
     assert task_source(sub["labels"]) == task_source(source.labels())
+
+
+def test_a_persons_request_doesnt_read_as_you_on_another_board(board: _Board) -> None:
+    agent = _agent_board(board)
+    task = tickets.create_ticket(
+        board.factory,
+        board.person(agent),
+        title="Plan the offsite",
+        labels=person_source("alice@example.com", when=7).labels(),
+    )
+    shared = task_source(_intake_source(board.factory, agent, task["id"]))
+    assert shared is not None
+    assert (shared["kind"], shared["name"], shared["who"], shared["when"]) == (
+        "person",
+        "A person",
+        None,
+        7,
+    )

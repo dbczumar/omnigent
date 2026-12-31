@@ -58,6 +58,9 @@ SOURCE_KIND_NAMES: dict[str, str] = {
     SCHEDULE_KIND: "Schedule",
 }
 
+#: A person's source as it reads on a board other than the one they filed it on.
+SHARED_PERSON_NAME = "A person"
+
 # The longest each text field starts at in the meta label, before the whole is fitted.
 _FIELD_MAX_CHARS = {"name": 60, "where": 80, "who": 80, "automation_name": 80}
 _ELLIPSIS = "…"
@@ -233,6 +236,7 @@ def shared_source_labels(
     """The source labels a ticket filed on another board copies from its parent's.
 
     Who asked and what they said stay on their own board, as does a chat's or person's link.
+    A person's "You" would name whoever reads the other board, so it becomes neutral there.
     """
     source = task_source(parent_labels)
     if source is None:
@@ -241,7 +245,7 @@ def shared_source_labels(
     private_link = source["kind"] in ("chat", "person")
     return TaskSource(
         kind=source["kind"],
-        name=source["name"],
+        name=SHARED_PERSON_NAME if source["kind"] == PERSON_KIND else source["name"],
         where=source["where"],
         when=source["when"],
         url=None if private_link else source["url"],
