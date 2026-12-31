@@ -2474,6 +2474,26 @@ const PENDING_NEW_AGENT_SEND_MS = 120_000;
 /** How long a new agent's first message may wait for its composer before the person hears. */
 const PENDING_NEW_AGENT_STUCK_MS = 15_000;
 const PENDING_NEW_AGENT_STUCK_TEXT = "Your first message didn't go out. Retry to send it.";
+const CREATE_FAILURE_FALLBACK_TEXT = "Your message is still here. Retry to send it.";
+// A whole message that is only a status phrase, a transport error or a bare status code
+// names no reason a person can act on; one with more words after it may.
+const TECHNICAL_FAILURE_RE =
+  /^(?:(?:http\s*)?\d{3}\s*)?(?:bad request|internal server error|server error|not found|forbidden|unauthorized|unprocessable (?:entity|content)|conflict|service unavailable|bad gateway|gateway timeout|too many requests|request failed|failed to fetch|load failed|network ?error|http \d{3})?[\s.!:]*$/i;
+// The create's own fallback when the server gave no reason, which only names the status.
+const STATUS_ONLY_CREATE_FAILURE_RE = /^couldn't create the session \(http \d{3}\)\.?$/i;
+
+/** A failed create's text as a person reads it: the server's reason, or that Retry resends. */
+export function plainCreateFailureText(message: string): string {
+  const text = message.trim();
+  if (
+    TECHNICAL_FAILURE_RE.test(text) ||
+    STATUS_ONLY_CREATE_FAILURE_RE.test(text) ||
+    /^[{[<]/.test(text)
+  ) {
+    return CREATE_FAILURE_FALLBACK_TEXT;
+  }
+  return text;
+}
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
@@ -3732,8 +3752,9 @@ function NewChatLandingContent({
   );
   const setCreateFailure = useCallback(
     (failure: string | null) => {
-      draftState.createFailure = failure ?? undefined;
-      setCreateFailureState(failure);
+      const shown = failure === null ? null : plainCreateFailureText(failure);
+      draftState.createFailure = shown ?? undefined;
+      setCreateFailureState(shown);
     },
     [draftState],
   );
@@ -8636,7 +8657,7 @@ function NewChatLandingContent({
           // Retry) shows there either way, and a toast too in case they moved on.
           tearDownLocalConversation();
           setCreateFailure(created.error);
-          if (localConv !== null) showToast(created.error);
+          if (localConv !== null) showToast(plainCreateFailureText(created.error));
           return;
         }
         data = { id: created.id };
@@ -8844,7 +8865,7 @@ function NewChatLandingContent({
       // Kept for the landing the person lands back on, with Retry; a toast too when the
       // landing screen is gone (navigate-first), in case they've moved on.
       setCreateFailure(msg);
-      if (localConv !== null) showToast(msg);
+      if (localConv !== null) showToast(plainCreateFailureText(msg));
     } finally {
       if (!creationNoted) noteSessionCreationFailed(creationAttempt);
       if (createAttemptRef.current === createAttempt) {

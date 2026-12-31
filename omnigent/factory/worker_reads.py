@@ -23,6 +23,7 @@ import shlex
 from typing import TYPE_CHECKING, Any
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, ticket_category
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -33,8 +34,9 @@ _logger = logging.getLogger(__name__)
 #: A stopgap: once a standing job's workers run in Auto with one batched question for what
 #: they'd otherwise ask, delete this, :func:`answers_own_ticket_prompt` and its use in the
 #: permission hook route.
-#: Each tool's arguments that stay bookkeeping. A stage move, a label, title, priority or
-#: related-ticket change, a final update or another session's link still asks.
+#: Each tool's arguments that stay bookkeeping. A stage move, a label other than the task's
+#: category, a title, priority or related-ticket change, a final update or another session's
+#: link still asks.
 OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
     f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}": frozenset(fields)
     for name, fields in (
@@ -51,6 +53,7 @@ OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
                 "outputs",
                 "final",
                 "expected_last_position",
+                "add_labels",
             ),
         ),
         ("ticket_link_session", ("ticket_id", "session_id", "involvement")),
@@ -172,6 +175,13 @@ def answers_read_prompt(
         return False
 
 
+def _names_a_category(label: Any) -> bool:
+    if not isinstance(label, dict) or label.get("key") != CATEGORY_LABEL:
+        return False
+    value = label.get("value")
+    return isinstance(value, str) and 0 < len(value.strip()) <= CATEGORY_MAX_CHARS
+
+
 def answers_own_ticket_prompt(
     factory: FactoryRuntime,
     conversation: Conversation,
@@ -195,6 +205,10 @@ def answers_own_ticket_prompt(
         return False
     if tool_input.get("session_id") not in (None, conversation.id):
         return False
+    # The server asks every task for a category, even after its final move.
+    labels = tool_input.get("add_labels", [])
+    if not isinstance(labels, list) or not all(_names_a_category(label) for label in labels):
+        return False
     named = tool_input.get("ticket_id")
     own = worker_ticket_id(conversation.labels)
     if not isinstance(named, str) or not named or own is None or conversation.project_id is None:
@@ -204,7 +218,10 @@ def answers_own_ticket_prompt(
             return False
         # Read as the tool reads it, so whatever form names the ticket, it's this one.
         ticket = factory.tickets.get_ticket(conversation.project_id, named)
-        return ticket is not None and ticket.id == own
+        if ticket is None or ticket.id != own:
+            return False
+        # Naming the category is the worker's; changing one a person set is not.
+        return not labels or ticket_category(ticket.labels) is None
     except Exception:
         _logger.warning(
             "Couldn't tell whether %s may write its ticket unasked", conversation.id, exc_info=True

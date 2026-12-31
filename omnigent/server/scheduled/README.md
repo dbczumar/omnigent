@@ -513,17 +513,28 @@ host being offline stops it:
   retried if its prompt was never sent. A host that connected while the candidates were
   checked has a live row, so the run fails.
 
-The executor logs one INFO line, the card shows a neutral "Host offline" label from the
-latest run's `error_code` (`last_run_error_code` on the task), and the Inbox lists no
-failure. The task keeps its schedule, so the first slot after the host reconnects runs
-as usual, and skipped slots are not queued up to run later.
+The executor logs one INFO line, and the card shows a neutral "Host offline" label from
+the latest run's `error_code` (`last_run_error_code` on the task). The task keeps its
+schedule.
 
-Retries still apply, as they do to a failed run: each skipped try records the next one
-while the task has retries left. Retries are due at once and stop before the next
-occurrence, so a retry can run a missed slot late if the host reconnects shortly after
-it; this is the only way a skipped slot runs. A retry skipped for an offline host is not
-passed over like other retries that never started: it is the latest run, so the task
-list and the Inbox read it without extra lookups.
+The skipped slot waits for its host. Each skipped try records the next one, whatever
+`max_retries` allows, like a [deferred start](#retries): due after a jittered, growing
+wait of at most `HOST_OFFLINE_RETRY_MAX_DELAY_S` (2 minutes), so a host back from a
+reinstall or a deploy runs the slot within a couple of minutes. These tries don't use up
+the task's retries. They stop `DEFERRED_START_DEADLINE_S` after the slot and before the
+next one; once the next slot is due, a waiting try is recorded `skipped`
+(`retry_superseded`) and that slot runs in its place, so the two never both run. A
+pinned host or a continued session's host is the only one the run can use, since its
+workspace or session lives there, so the run waits for that host rather than moving. An
+unpinned task already takes any online host of its owner, so it is skipped only when
+none is online.
+
+While a try waits, the task's latest run is that pending try and the Inbox lists
+nothing. A slot whose tries ended without running, because its host stayed offline,
+leaves an offline skip as the task's latest run, and the Inbox lists it as a failure
+until a later run is recorded. A retry skipped for an offline host is not passed over
+like other retries that never started: it is the latest run, so the task list and the
+Inbox read it without extra lookups.
 
 A one-time task, a Run now request and an event run have no later slot for that run,
 so theirs still record `failed`. So does a worktree request that loses its host or

@@ -207,6 +207,10 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
             ),
             ("ticket_link_session", {"ticket_id": ticket_id, "session_id": worker.id}),
             ("ticket_link_session", {"ticket_id": ticket_id}),
+            (
+                "ticket_update",
+                {"ticket_id": ticket_id, "add_labels": [{"key": "category", "value": "Code"}]},
+            ),
         )
         for name, tool_input in own:
             # A prompt held for a person would hang here.
@@ -227,6 +231,30 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
             ("ticket_comment", {"text": "No ticket named."}),
             ("ticket_update", {"ticket_id": ticket_id, "remove_labels": ["needs-human"]}),
             ("ticket_update", {"ticket_id": ticket_id, "add_labels": [{"key": "approved"}]}),
+            (
+                "ticket_update",
+                {
+                    "ticket_id": ticket_id,
+                    "add_labels": [{"key": "category", "value": "Code"}, {"key": "approved"}],
+                },
+            ),
+            (
+                "ticket_update",
+                {
+                    "ticket_id": ticket_id,
+                    "stage_id": "done",
+                    "add_labels": [{"key": "category", "value": "Code"}],
+                },
+            ),
+            ("ticket_update", {"ticket_id": ticket_id, "add_labels": "category"}),
+            (
+                "ticket_update",
+                {"ticket_id": ticket_id, "add_labels": [{"key": "category", "value": " "}]},
+            ),
+            (
+                "ticket_update",
+                {"ticket_id": ticket_id, "add_labels": [{"key": "category", "value": "x" * 41}]},
+            ),
             ("ticket_update", {"ticket_id": ticket_id, "title": "Something else"}),
             ("ticket_update", {"ticket_id": ticket_id, "stage_id": "done"}),
             ("ticket_update", {"ticket_id": ticket_id, "comment": "Done.", "final": True}),
@@ -239,6 +267,22 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
         for name, tool_input in waits:
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(_tool_prompt(client, worker.id, name, tool_input), 1.0)
+
+        # A category a person already chose isn't the worker's to change unasked.
+        named = await client.patch(
+            f"/v1/projects/{agent_id}/tickets/{ticket_id}",
+            json={"add_labels": [{"key": "category", "value": "Payments"}]},
+            headers=HEADERS,
+        )
+        assert named.status_code == 200, named.text
+        recategorize = {
+            "ticket_id": ticket_id,
+            "add_labels": [{"key": "category", "value": "Code"}],
+        }
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                _tool_prompt(client, worker.id, "ticket_update", recategorize), 1.0
+            )
     finally:
         for undo in unregister:
             undo()

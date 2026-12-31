@@ -319,6 +319,18 @@ def test_a_deferred_start_waits_half_to_all_of_its_capped_step(attempt: int, ste
     assert step / 2 <= deferred_start_delay_s(attempt) <= step
 
 
+@pytest.mark.parametrize(("attempt", "step"), [(1, 30), (2, 60), (3, 120), (4, 120), (9, 120)])
+def test_a_try_waiting_for_an_offline_host_keeps_its_jitter_within_the_cap(
+    attempt: int, step: int
+) -> None:
+    """Later tries stay spread out, so hosts back together don't all start at once."""
+    from omnigent.server.scheduled.schedule import host_offline_retry_delay_s
+
+    delays = [host_offline_retry_delay_s(attempt) for _ in range(200)]
+    assert all(step / 2 <= delay <= step for delay in delays)
+    assert max(delays) - min(delays) > step / 4
+
+
 @pytest.mark.parametrize("session_id", [None, "a" * 32])
 def test_manual_requests_keep_their_authorized_session_through_retries(session_id) -> None:
     from omnigent.server.scheduled.schedule import (

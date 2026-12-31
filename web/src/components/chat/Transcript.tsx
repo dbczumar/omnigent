@@ -167,6 +167,66 @@ function isCoveredHandOffNoticeBubble(bubble: Bubble): boolean {
   );
 }
 
+function isChangeOfPlanNoticeBubble(bubble: Bubble): boolean {
+  if (bubble.kind !== "user" || bubble.origin !== FAILURE_WATCH_ORIGIN) return false;
+  if (!bubble.content.every(isTextBlock)) return false;
+  const parsed = parseSystemMessage(extractUserText(bubble.content), { origin: bubble.origin });
+  return parsed?.kind === "watch_notice" && parsed.label === "Change of plan";
+}
+
+/**
+ * Whether *bubble* is only the agent's words, with no tool call, question or Needs you
+ * item: what an agent says back to a change of plan, which only repeats the card.
+ */
+function isPlainTextAssistantBubble(bubble: Bubble): boolean {
+  return (
+    bubble.kind === "assistant" &&
+    bubble.items.every((item) => item.kind === "text" || item.kind === "reasoning")
+  );
+}
+
+function assistantBubbleText(bubble: Extract<Bubble, { kind: "assistant" }>): string {
+  return bubble.items.map((item) => (item.kind === "text" ? item.text : "")).join("\n");
+}
+
+// Questions agents end a turn with by rote, matched from a short question's start; one of
+// these asks the person nothing specific.
+const STOCK_CLOSING_QUESTIONS: readonly RegExp[] = [
+  /^((and|so|also),? )?(is there |was there )?anything else\b/i,
+  /^((and|so|also),? )?(please )?let me know if\b/i,
+  /^((and|so|also),? )?(how )?(can|could|may) i help\b/i,
+];
+const STOCK_CLOSING_QUESTION_MAX_WORDS = 10;
+
+function isStockClosingQuestion(question: string): boolean {
+  return (
+    question.split(/\s+/).length <= STOCK_CLOSING_QUESTION_MAX_WORDS &&
+    STOCK_CLOSING_QUESTIONS.some((closer) => closer.test(question))
+  );
+}
+
+/** Whether *text* asks the person something specific, not just a stock closing question. */
+function asksSpecificQuestion(text: string): boolean {
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((sentence) => sentence.replace(/[\u200b-\u200d\u2060\ufeff]/g, "").trim())
+    .some(
+      (sentence) => sentence.endsWith("?") && sentence !== "?" && !isStockClosingQuestion(sentence),
+    );
+}
+
+/** Whether *bubble* is a message the person typed, not a wake, notice or another session's. */
+function isPersonMessageBubble(bubble: Bubble): boolean {
+  return (
+    bubble.kind === "user" &&
+    !bubble.origin &&
+    // A `!` command gets its output, never a reply.
+    bubble.shellCommand === undefined &&
+    userMessageOrigin(bubble.content) === null &&
+    parseSystemMessage(extractUserText(bubble.content)) === null
+  );
+}
+
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */
 function bubbleHasMarker(bubble: Bubble, markerId: string): boolean {
   const matches = (data: Record<string, unknown>) => {
@@ -305,6 +365,37 @@ export function visibleTranscriptBubbles(
     }
   }
   return visible ?? bubbles;
+}
+
+/**
+ * Stable ids of the agent's plain replies to a change of plan, which only repeat its card.
+ *
+ * They stay stored and in the stop lookup's bubbles; only the rendered rows drop them. The
+ * turn a change of plan starts ends at the next user-side row, such as another wake. Text
+ * that asks the person something specific still shows, and so does the whole turn when the
+ * person is still owed an answer to a message they sent: hiding a real answer is worse than
+ * showing a repeat of the card.
+ */
+export function changeOfPlanReplyIds(bubbles: readonly Bubble[]): Set<string> {
+  const ids = new Set<string>();
+  let inChangeOfPlanTurn = false;
+  let personAwaitsAnswer = false;
+  for (const bubble of bubbles) {
+    if (bubble.kind === "user") {
+      if (isPersonMessageBubble(bubble)) personAwaitsAnswer = true;
+      inChangeOfPlanTurn = isChangeOfPlanNoticeBubble(bubble) && !personAwaitsAnswer;
+      continue;
+    }
+    if (bubble.kind !== "assistant") continue;
+    const text = assistantBubbleText(bubble);
+    const hidden =
+      inChangeOfPlanTurn && isPlainTextAssistantBubble(bubble) && !asksSpecificQuestion(text);
+    if (hidden) ids.add(bubble.stableId);
+    else if (text.replace(/[\s\u200b-\u200d\u2060\ufeff]/g, "") !== "") {
+      personAwaitsAnswer = false;
+    }
+  }
+  return ids;
 }
 
 /**
@@ -492,10 +583,14 @@ function TranscriptImpl({
       ),
     [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
   );
-  const streamBubbles = useMemo(
-    () => stopSourceBubbles.filter((bubble) => !isFinishedBackgroundWakeBubble(bubble)),
-    [stopSourceBubbles],
-  );
+  const streamBubbles = useMemo(() => {
+    const repeatsCard = changeOfPlanReplyIds(bubbles);
+    return stopSourceBubbles.filter(
+      (bubble) =>
+        !isFinishedBackgroundWakeBubble(bubble) &&
+        !(bubble.kind === "assistant" && repeatsCard.has(bubble.stableId)),
+    );
+  }, [bubbles, stopSourceBubbles]);
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
     for (const block of blocks) {

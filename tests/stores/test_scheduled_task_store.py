@@ -3198,23 +3198,56 @@ def test_the_next_occurrence_supersedes_a_pending_retry(
     )
 
 
-@pytest.mark.parametrize("retryable", [True, False])
-def test_a_startup_skipped_for_an_offline_host_is_retried_and_stays_the_latest_run(
-    store: SqlAlchemyScheduledTaskStore, retryable: bool
+def test_a_startup_skipped_for_an_offline_host_waits_for_it_whatever_max_retries(
+    store: SqlAlchemyScheduledTaskStore,
 ) -> None:
     task = store.update(_due_task(store).id, max_retries=1)
-    _failed_claim(store, task, status="skipped", retryable=retryable)
+    _failed_claim(store, task, status="skipped")
 
-    retries = _pending_retries(store, task.id)
-    assert [retry.trigger_key for retry in retries] == (
-        [f"retry:1:schedule:{task.next_run_at}"] if retryable else []
-    )
-    # Turning retries off drops the waiting one; the skip it followed is the latest run.
+    [retry] = _pending_retries(store, task.id)
+    assert retry.trigger_key == f"retry:1:schedule:{task.next_run_at}"
+    # Due after a short wait for the host, not at once.
+    assert task.next_run_at + 30 + 15 < retry.scheduled_at <= task.next_run_at + 30 + 31
+    # It isn't one of the task's retries, so turning retries off keeps it.
     store.update(task.id, max_retries=0)
+    assert [run.id for run in _pending_retries(store, task.id)] == [retry.id]
+    # Still trying, so the Inbox has nothing to say yet, but the card says why.
+    assert store.list_inbox_failures(owner_user_id=None)[0] == []
     assert store.list_latest_runs_for_tasks([task.id]) == {
         task.id: LatestRunSummary(status="skipped", error_code="host_offline")
     }
-    assert store.list_inbox_failures(owner_user_id=None)[0] == []
+
+
+def test_a_run_now_claim_drops_a_try_waiting_for_an_offline_host(
+    store: SqlAlchemyScheduledTaskStore,
+) -> None:
+    """Run now sends the prompt, so the waiting try must not send it again."""
+    task = _due_task(store)
+    _failed_claim(store, task, status="skipped")
+    [retry] = _pending_retries(store, task.id)
+    now = task.next_run_at + 40
+    request = store.request_manual_run(
+        store.get(task.id), now=now, trigger_key=f"manual:{now}", host_id=task.host_id
+    )
+    assert store.claim_pending_run(request, now=now, lease_seconds=600) is not None
+
+    dropped = store.get_run(retry.id)
+    assert (dropped.status, dropped.error_code) == ("skipped", "retry_superseded")
+    assert store.claim_pending_run(retry, now=retry.scheduled_at, lease_seconds=600) is None
+
+
+def test_a_startup_skipped_for_an_offline_host_with_no_try_left_is_in_the_inbox(
+    store: SqlAlchemyScheduledTaskStore,
+) -> None:
+    task = store.update(_due_task(store).id, max_retries=1)
+    skipped = _failed_claim(store, task, status="skipped", retryable=False)
+
+    assert _pending_retries(store, task.id) == []
+    assert store.list_latest_runs_for_tasks([task.id]) == {
+        task.id: LatestRunSummary(status="skipped", error_code="host_offline")
+    }
+    [failure] = store.list_inbox_failures(owner_user_id=None)[0]
+    assert (failure.run_id, failure.error_code) == (skipped.id, "host_offline")
 
 
 def test_an_offline_skipped_retry_stays_the_latest_run_once_a_later_retry_is_paused(
@@ -3242,7 +3275,9 @@ def test_an_offline_skipped_retry_stays_the_latest_run_once_a_later_retry_is_pau
     assert store.list_latest_runs_for_tasks([task.id]) == {
         task.id: LatestRunSummary(status="skipped", error_code="host_offline")
     }
-    assert store.list_inbox_failures(owner_user_id=None)[0] == []
+    # Nothing tries the slot again, so the Inbox says it never ran.
+    [failure] = store.list_inbox_failures(owner_user_id=None)[0]
+    assert failure.error_code == "host_offline"
 
 
 @pytest.mark.parametrize(
@@ -3283,7 +3318,8 @@ def test_an_offline_skip_is_found_only_within_the_retry_lookback(
         now=lambda: offline_retry.scheduled_at + 5,
         status="skipped",
         error_code="host_offline",
-        retryable=True,
+        # No try waits after it, so the rows below are the task's newest.
+        retryable=False,
     )
     with store._engine.begin() as connection:
         connection.execute(
@@ -3306,7 +3342,7 @@ def test_an_offline_skip_is_found_only_within_the_retry_lookback(
 
 
 def _offline_retried_task(store: SqlAlchemyScheduledTaskStore, seed: str):
-    """A task whose run and its one retry were both skipped while its host was offline."""
+    """A task whose run and its last try were both skipped while its host was offline."""
     task = store.update(_due_task(store, seed).id, max_retries=1)
     _failed_claim(store, task, status="skipped")
     [retry] = _pending_retries(store, task.id)
@@ -3316,7 +3352,7 @@ def _offline_retried_task(store: SqlAlchemyScheduledTaskStore, seed: str):
         now=lambda: retry.scheduled_at + 5,
         status="skipped",
         error_code="host_offline",
-        retryable=True,
+        retryable=False,
     )
     assert _pending_retries(store, task.id) == []
     return task
@@ -3335,7 +3371,7 @@ def test_latest_run_reads_stay_flat_while_hosts_stay_offline(
             task.id: LatestRunSummary(status="skipped", error_code="host_offline")
             for task in tasks
         }
-        assert failures == []
+        assert sorted(failure.task_id for failure in failures) == sorted(t.id for t in tasks)
         return len([sql for sql in statements if "scheduled_task_runs" in sql])
 
     tasks = [_offline_retried_task(store, "offline_0")]
@@ -5810,6 +5846,44 @@ def test_a_cause_only_a_person_can_clear_pauses_after_five_failures_and_an_hour(
     )
     paused = store.get(task.id)
     assert (paused.state, paused.next_run_at) == ("paused", None)
+
+
+def test_tries_waiting_for_an_offline_host_between_failures_still_let_the_task_pause(
+    store, exact_times
+) -> None:
+    """Many offline tries between failed starts don't hide the failures from the count."""
+    import sqlalchemy as sa
+
+    from omnigent.db.db_models import SqlScheduledTaskRun
+    from omnigent.db.enum_codecs import (
+        encode_scheduled_task_run_status,
+        encode_scheduled_task_run_trigger_kind,
+    )
+
+    task = _recurring(store)
+    error_code = sorted(PAUSING_STARTUP_ERROR_CODES)[0]
+    runs = []
+    for failure in range(7):
+        run = _start(store, task.id, error_code=error_code, error="it is gone.")
+        runs.append(run)
+        with store._engine.begin() as connection:
+            connection.execute(
+                sa.insert(SqlScheduledTaskRun),
+                [
+                    {
+                        "workspace_id": current_workspace_id(),
+                        "id": _uid(f"offline_try_{failure}_{index}"),
+                        "scheduled_task_id": task.id,
+                        "status": encode_scheduled_task_run_status("skipped"),
+                        "trigger_kind": encode_scheduled_task_run_trigger_kind("retry"),
+                        "error_code": "host_offline",
+                        "scheduled_at": run.scheduled_at + 1 + index,
+                    }
+                    for index in range(60)
+                ],
+            )
+    assert [run.paused_task for run in runs] == [False] * 6 + [True]
+    assert store.get(task.id).state == "paused"
 
 
 def test_a_first_failure_recorded_a_day_late_does_not_bring_the_pause_forward(

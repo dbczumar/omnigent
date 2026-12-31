@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.role_agents import mint_lead_agent
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.auditor import ensure_auditor
 from omnigent.omni_agents.back_office import ensure_back_office
 from omnigent.planes.project_records import factory_enabled, factory_settings
 
@@ -120,6 +121,7 @@ def ensure_agent_active(
         break
     # Also on every later visit, so an agent made before the back office gets one.
     ensure_back_office(factory, project)
+    ensure_auditor(factory, project)
     factory.refresh_project_gate(project.id, project)
     return project
 

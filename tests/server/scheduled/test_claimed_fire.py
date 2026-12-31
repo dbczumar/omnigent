@@ -4778,7 +4778,8 @@ async def test_a_continued_automation_whose_runner_is_unreachable_says_why(
 
     await ClaimedRunExecutor(deps).fire(claimed.task, claimed.lease)
 
-    [run] = _runs(store, claimed.task)
+    # A skip's next try waits for the host; only the try that ran is checked here.
+    [run] = [run for run in _runs(store, claimed.task) if run.status != "scheduled"]
     assert (run.status, run.error_code, run.error, run.conversation_id) == (*outcome, _CONV_ID)
 
 
@@ -4815,16 +4816,19 @@ async def test_a_repeating_automation_skips_its_run_quietly_while_its_host_is_of
 
     await ClaimedRunExecutor(_offline_host_deps(store)).fire(claimed.task, claimed.lease)
 
-    [run] = _runs(store, claimed.task)
+    run, retry = sorted(_runs(store, claimed.task), key=lambda run: run.scheduled_at)
     assert (run.status, run.error_code, run.conversation_id) == ("skipped", error_code, None)
     assert _startup_outcomes(caplog) == [("skipped", error_code)]
-    # Not a failure: no warning, no Inbox item, and the card shows why it was skipped.
+    # Not a failure: no warning and no Inbox item while its next try waits for the host.
     assert not [
         record
         for record in caplog.records
         if record.name == fire_mod._logger.name and record.levelno >= logging.WARNING
     ]
+    assert retry.status == "scheduled"
+    assert run.scheduled_at < retry.scheduled_at <= run.scheduled_at + 31
     assert store.list_inbox_failures(owner_user_id=None)[0] == []
+    # The card still shows why it was skipped while that try waits.
     assert store.list_latest_runs_for_tasks([claimed.task.id]) == {
         claimed.task.id: LatestRunSummary(status="skipped", error_code=error_code)
     }
@@ -4929,7 +4933,7 @@ async def test_an_unpinned_run_judges_its_owners_hosts_by_the_configured_window(
 
     await ClaimedRunExecutor(deps).fire(claimed.task, claimed.lease)
 
-    [run] = _runs(store, claimed.task)
+    [run] = [run for run in _runs(store, claimed.task) if run.status != "scheduled"]
     assert (run.status, run.error_code) == (outcome, "no_online_host")
 
 
@@ -4982,38 +4986,38 @@ async def test_run_now_still_fails_while_its_host_is_offline(store) -> None:
     assert (run.status, run.error_code) == ("failed", "host_offline")
 
 
-async def test_an_offline_host_run_is_retried_and_stays_skipped_when_retries_run_out(
+async def test_an_offline_host_run_waits_for_its_host_until_its_tries_run_out(
     store,
 ) -> None:
-    """A retry still covers a short drop; if the host stays offline, the slot is skipped."""
+    """Tries waiting for the host don't use up retries; when they end, the Inbox says so."""
     claimed = _claim(store, max_retries=1)
+    due = claimed.task.next_run_at
     executor = ClaimedRunExecutor(_offline_host_deps(store))
 
+    async def fire_waiting_try(at: int) -> None:
+        [waiting] = [run for run in _runs(store, claimed.task) if run.status == "scheduled"]
+        claim = store.claim_pending_run(waiting, now=at, lease_seconds=_LEASE_SECONDS)
+        assert claim is not None
+        lease = StartupLease(store, claim[1], now=FakeClock(at).now, lease_seconds=_LEASE_SECONDS)
+        await executor.fire(claim[0], lease)
+
     await executor.fire(claimed.task, claimed.lease)
+    [retry] = [run for run in _runs(store, claimed.task) if run.status == "scheduled"]
+    assert retry.trigger_key == f"retry:1:schedule:{due}"
+    await fire_waiting_try(retry.scheduled_at)
 
-    runs = {run.trigger_key: run for run in _runs(store, claimed.task)}
-    first = runs.pop(scheduled_trigger_key(claimed.task.next_run_at))
-    assert (first.status, first.error_code) == ("skipped", "host_offline")
-    [retry] = runs.values()
-    assert (retry.trigger_key, retry.status) == (
-        f"retry:1:schedule:{claimed.task.next_run_at}",
-        "scheduled",
-    )
-
-    claim = store.claim_pending_run(retry, now=retry.scheduled_at, lease_seconds=_LEASE_SECONDS)
-    assert claim is not None
-    lease = StartupLease(
-        store, claim[1], now=FakeClock(retry.scheduled_at).now, lease_seconds=_LEASE_SECONDS
-    )
-    await executor.fire(claim[0], lease)
-
-    runs = {run.trigger_key: run for run in _runs(store, claimed.task)}
-    # The last allowed retry is skipped too, and schedules no more.
-    assert [(run.status, run.error_code) for run in runs.values()] == [
-        ("skipped", "host_offline"),
-        ("skipped", "host_offline"),
-    ]
+    # Past max_retries, the slot still waits for its host.
+    [retry] = [run for run in _runs(store, claimed.task) if run.status == "scheduled"]
+    assert retry.trigger_key == f"retry:2:schedule:{due}"
     assert store.list_inbox_failures(owner_user_id=None)[0] == []
+
+    # Too late for another try: the slot is dropped, and the owner is told.
+    await fire_waiting_try(due + DEFERRED_START_DEADLINE_S - 5)
+    assert [(run.status, run.error_code) for run in _runs(store, claimed.task)] == [
+        ("skipped", "host_offline")
+    ] * 3
+    [failure] = store.list_inbox_failures(owner_user_id=None)[0]
+    assert (failure.task_id, failure.error_code) == (claimed.task.id, "host_offline")
     assert store.list_latest_runs_for_tasks([claimed.task.id]) == {
         claimed.task.id: LatestRunSummary(status="skipped", error_code="host_offline")
     }
@@ -5046,7 +5050,7 @@ async def test_an_offline_host_retry_runs_once_the_host_is_back(store) -> None:
 
 
 async def test_a_skipped_automation_runs_at_its_next_slot_once_its_host_is_back(store) -> None:
-    """No catch-up for the skipped slot: the next one runs normally."""
+    """The next slot runs normally, in place of the skipped slot's waiting try."""
     claimed = _claim(store)
     deps = _offline_host_deps(store)
     await ClaimedRunExecutor(deps).fire(claimed.task, claimed.lease)
@@ -5073,6 +5077,7 @@ async def test_a_skipped_automation_runs_at_its_next_slot_once_its_host_is_back(
     assert fired == ["do the thing"]
     assert [(run.status, run.error_code) for run in _runs(store, claimed.task)] == [
         ("running", None),
+        ("skipped", "retry_superseded"),
         ("skipped", "host_offline"),
     ]
     assert store.list_latest_runs_for_tasks([claimed.task.id]) == {

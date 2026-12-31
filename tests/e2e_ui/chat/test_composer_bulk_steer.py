@@ -71,8 +71,8 @@ def test_bulk_steer_retries_the_whole_queue(
     chord = "Control+Shift+Enter" if alternate_send else "Control+Enter"
     composer.fill(messages[2])
     composer.press(chord)
-    expect(strip.get_by_text("Send failed", exact=True)).to_have_count(3)
-    expect(strip.get_by_role("button", name="Retry queued message", exact=True)).to_have_count(3)
+    expect(strip.get_by_text("Not sent.")).to_have_count(3)
+    expect(strip.get_by_role("button", name="Retry sending this message", exact=True)).to_have_count(3)
     expect(composer).to_have_value("")
     for text in messages:
         expect(strip.get_by_text(text, exact=True)).to_be_visible()

@@ -28,6 +28,7 @@ import { ARROW_UP_KEY, KeyboardShortcutTooltip } from "@/components/KeyboardShor
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { NOT_SENT_STATUS_CLASS, SendRetryLink } from "@/components/chat/SendRetryLink";
 import { isRateLimitHeld, isRateLimitRefused, type QueuedMessage } from "@/store/chatStore";
 import { attachmentFilename } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,13 @@ const ACTION_BUTTON_CLASS =
   "shrink-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground max-md:size-11";
 
 const ACTION_ICON_CLASS = "size-3.5 max-md:size-4";
+
+/**
+ * A 44px tap area on phones around the small Retry link. It grows up from the link, the
+ * row's last line, so it stays inside the row instead of overflowing the scrolling list.
+ */
+const RETRY_TAP_AREA_CLASS =
+  "max-md:relative max-md:after:absolute max-md:after:-bottom-1 max-md:after:left-1/2 max-md:after:h-11 max-md:after:w-11 max-md:after:-translate-x-1/2";
 
 /**
  * Keep the dragged row vertical and inside the scrolling list, which would
@@ -240,7 +248,16 @@ function QueuedRow({
         {/* Inside the text column: a phone stacks the status under the message
             instead of squeezing the message beside it. */}
         {message.requiresRetry && (
-          <span className="shrink-0 text-xs text-destructive">Send failed</span>
+          <span className={cn("flex shrink-0 items-center gap-1", NOT_SENT_STATUS_CLASS)}>
+            Not sent.
+            {onSteer && (
+              <SendRetryLink
+                onRetry={() => onSteer(message.queueId)}
+                disabled={steerBlocked}
+                className={RETRY_TAP_AREA_CLASS}
+              />
+            )}
+          </span>
         )}
         {message.waitingForHost && !message.requiresRetry && (
           <span className="shrink-0 text-xs text-muted-foreground">
@@ -270,16 +287,14 @@ function QueuedRow({
             <PencilIcon className={ACTION_ICON_CLASS} aria-hidden="true" />
           </Button>
         </KeyboardShortcutTooltip>
-        {onSteer ? (
+        {onSteer && !message.requiresRetry ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={
-                  message.requiresRetry ? "Retry queued message" : "Send queued message now"
-                }
+                aria-label="Send queued message now"
                 className={ACTION_BUTTON_CLASS}
                 disabled={steerBlocked}
                 onClick={() => onSteer(message.queueId)}
@@ -287,9 +302,7 @@ function QueuedRow({
                 <ArrowUpIcon className="size-4 max-md:size-4" aria-hidden="true" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="top">
-              {message.requiresRetry ? "Retry" : "Send now"}
-            </TooltipContent>
+            <TooltipContent side="top">Send now</TooltipContent>
           </Tooltip>
         ) : null}
         {onInterruptAndSend ? (

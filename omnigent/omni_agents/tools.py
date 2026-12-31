@@ -65,6 +65,7 @@ from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
+from omnigent.omni_agents.auditor import ensure_auditor
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.categories import (
     CATEGORY_CHIP_CHARS,
@@ -155,6 +156,7 @@ from omnigent.omni_agents.scope import (
     ticket_in_scope,
 )
 from omnigent.planes.project_records import (
+    AUDITOR_IDENTITY_UUID,
     BACK_OFFICE_IDENTITY_UUID,
     LEAD_IDENTITY_UUID,
     api_identity_id,
@@ -425,7 +427,10 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back as is, adding no task number. Never say the task exists before this "
-        "returns its number. An open-ended ask, to find what's wrong somewhere and fix it "
+        "returns its number. The task and your reply hold only the steps the person asked "
+        "for: a check or final-call step they didn't ask for (\"you'll check each grade and "
+        'make the final call") is a question you may ask, never stated as the plan. '
+        "An open-ended ask, to find what's wrong somewhere and fix it "
         "with no list yet, even when that is your whole job, is recorded as its first "
         'concrete look, never as the ask or your own job restated: "Initial investigation: '
         'which checkout errors fire and why", with '
@@ -506,9 +511,11 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting standing rules, drawn only from what the person asked or clearly "
-            'implied: what you do and how. A limit, such as a "never" '
-            'or a "without my OK", only when the person stated it, in their words: the '
-            "app's own approval rules apply without being written here. Write each job as "
+            'implied: what you do and how. A limit, such as a "never", a "without my OK" '
+            "or a step where they review or make the final call, only when the person "
+            "stated it, in their words: the app's own approval rules apply without being "
+            "written here, and a step you'd only suggest is never saved here: you may offer it "
+            "in your reply as a question, never state it as how you'll work. Write each job as "
             'one line with the limits given for that job on the same line ("- Each weekday '
             "at 9, summarize new incidents; don't page anyone after 10pm\"), not on a line "
             "of their own, so they cover only that job. A rule given for all your work gets "
@@ -607,8 +614,11 @@ class AgentCreate(BaseModel):
         max_length=16_000,
         description=(
             "Its starting mandate: what it does and how, from what the person asked. A "
-            "limit only when the person stated it, in their words: the app's own approval "
-            "rules apply without being written here. Write each job as one line with the "
+            "limit, or a step where they review or make the final call, only when the "
+            "person stated it, in their words: the app's own approval rules apply without "
+            "being written here, and a step you'd only suggest is never saved here: you may "
+            "offer it in your reply as a question, never state it as how you'll work. "
+            "Write each job as one line with the "
             'limits given for that job on the same line ("- Each weekday at 9, summarize new '
             "incidents; don't page anyone after 10pm\"), not on a line of their own, so they "
             "cover only that job. A rule given for all its work gets its own line. With "
@@ -1541,6 +1551,7 @@ class OmniTaskTools:
             return _error(
                 f"Nothing changed: {found[0]} has started it, or its thread can't be read"
             )
+        await to_thread_joined(ensure_auditor, self._factory, project)
         if not await to_thread_joined(ensure_back_office, self._factory, project):
             return _error("Nothing changed: this agent's own workers can't be set up right now")
         start_stage = await to_thread_joined(_start_stage_id, project)
@@ -1639,6 +1650,8 @@ class OmniTaskTools:
         back_office = handed is None and await to_thread_joined(
             ensure_back_office, self._factory, project
         )
+        if handed is None:
+            await to_thread_joined(ensure_auditor, self._factory, project)
         stages.mark("back_office")
         if back_office:
             labels.append(
@@ -2923,7 +2936,7 @@ class OmniTaskTools:
     def _convertible_role(self, creator: Project, role_id: str) -> ProjectIdentity:
         """The role *role_id* on *creator*'s board that may become an agent."""
         key = identity_key(role_id)
-        if key in (LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID):
+        if key in (LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID, AUDITOR_IDENTITY_UUID):
             raise OmnigentError(BOARD_ROLES_STAY, code=ErrorCode.INVALID_INPUT)
         role = self._factory.identities.get_identity(creator.id, key) if key else None
         if role is None:
