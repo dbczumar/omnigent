@@ -111,3 +111,4 @@ def test_a_follow_up_acknowledgement_names_the_agent_that_has_it() -> None:
     follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
     first = follow_up.partition("then read it")[0]
     assert "naming the agent you handed it to" in first
+    assert "without saying yet where the change goes" in first

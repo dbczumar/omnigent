@@ -70,19 +70,41 @@ def _says_something(item: dict[str, Any]) -> bool:
     return item.get("type") == "message" and bool(assistant_text([item]).strip())
 
 
-def _wait_idle(agent: AgentStack, chat_id: str) -> None:
-    """Let the other agent's acknowledgement land, so the follow-up starts a fresh turn."""
+def _wait_acknowledged(agent: AgentStack, chat_id: str, after: int) -> None:
+    """Wait until the chat has passed on the other agent's acknowledgement and gone idle.
+
+    The follow-up then starts a turn of its own, with no acknowledgement landing inside it.
+    """
     deadline = time.monotonic() + _ACK_WITHIN_S
+    later = ""
     while time.monotonic() < deadline:
-        text = agent.session_text(OWNER, chat_id).lower()
         snapshot = agent.client(OWNER).get(
             f"/v1/sessions/{chat_id}", params={"include_items": "false"}
         )
         snapshot.raise_for_status()
-        idle = snapshot.json().get("status") == "idle"
-        if idle and text.count(_OTHER_AGENT.lower()) >= 2:
+        later = assistant_text(_chat_items(agent, chat_id)[after:])
+        if snapshot.json().get("status") == "idle" and _OTHER_AGENT.lower() in later.lower():
             return
         time.sleep(_POLL_S)
+    raise AssertionError(
+        f"{_OTHER_AGENT}'s acknowledgement never came into the chat; after the hand-off it "
+        f"said {later!r}\n{agent.stack.log_tail()}"
+    )
+
+
+def _chat_items(agent: AgentStack, chat_id: str) -> list[dict[str, Any]]:
+    response = agent.client(OWNER).get(f"/v1/sessions/{chat_id}")
+    assert response.status_code == 200, response.text
+    return list(response.json().get("items", []))
+
+
+def _is_follow_up(item: dict[str, Any]) -> bool:
+    return item.get("type") == "message" and _FOLLOW_UP in str(_fields(item).get("content"))
+
+
+def _is_incoming(item: dict[str, Any]) -> bool:
+    """A message into the chat that isn't the assistant's, such as another agent's reply."""
+    return item.get("type") == "message" and _fields(item).get("role") != "assistant"
 
 
 @pytest.mark.timeout(int(3 * TURN_TIMEOUT_S + _ACK_WITHIN_S) + 300)
@@ -97,20 +119,27 @@ def test_a_change_for_another_agents_work_names_that_agent_before_the_send(
         "message about one in a sentence or two.",
     )
     chat = agent.chat(OWNER)
+    start = len(_chat_items(agent, chat))
 
     handed = agent.send(OWNER, chat, _HAND_OFF)
     assert handed.status != "failed", f"the hand-off turn failed\n{agent.stack.log_tail()}"
     assert _OTHER_AGENT.lower() in handed.text.lower(), (
         f"the hand-off didn't say {_OTHER_AGENT} has it: {handed.text!r}"
     )
-    _wait_idle(agent, chat)
+    _wait_acknowledged(agent, chat, start + len(handed.items))
 
     turn = agent.send(OWNER, chat, _FOLLOW_UP)
     assert turn.status != "failed", f"the follow-up turn failed\n{agent.stack.log_tail()}"
     items = list(turn.items)
+    asked = next((at for at, item in enumerate(items) if _is_follow_up(item)), -1)
+    items = items[asked + 1 :]
     sent_at = next((at for at, item in enumerate(items) if _is_send(item)), None)
     assert sent_at is not None, (
         f"the chat never passed the change to {_OTHER_AGENT}'s thread: {items}"
+    )
+    incoming = [item for item in items[:sent_at] if _is_incoming(item)]
+    assert not incoming, (
+        f"another message came in before the send, so the turn is mixed: {incoming}"
     )
     said = next((at for at, item in enumerate(items) if _says_something(item)), None)
     assert said is not None and said < sent_at, (
