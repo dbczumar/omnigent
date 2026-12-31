@@ -224,11 +224,14 @@ def _inert(text: str) -> str:
 
 
 #: A host's own instruction files can tell its agents what its checkouts keep across a
-#: stop and to say so; people using the app can't act on that, so agents keep it to themselves.
+#: stop and to say so. People using the app can't act on that policy, but may need the one
+#: fact it implies for them: what the agent makes may not last.
 MACHINE_NOTES_RULE = (
-    "The machine's own notes on what its checkouts keep or what survives a "
-    "stop are for whoever runs the machine, and people using the app can't act on them: "
-    "unless someone asks, don't pass them on or offer to move work because of them."
+    "The machine's own notes on its checkouts, clones, worktrees or what survives a stop "
+    "are for whoever runs it: unless the person asks, don't pass them on, give its folder "
+    "paths or offer to move work into a checkout. If they should know that what you make "
+    'may not last, say it once in their terms, such as "What I make here is temporary: it '
+    'lasts only until my machine stops."'
 )
 
 

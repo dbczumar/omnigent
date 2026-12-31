@@ -594,13 +594,14 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     )
 
 
-def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
-    # The host's own instruction files reach an agent too, and its replies relayed their
-    # checkout and stop/start caveats, which a person using the app can't act on.
+def test_an_agent_gives_people_one_plain_fact_not_the_machines_storage_notes() -> None:
+    # The host's own instruction files reach an agent too, and its replies recited their
+    # checkout policy and machine paths; the person needs only that the files may not last.
+    rules = flat(mandate_block("Rules.", agent=True))
     assert (
-        "the machine's own notes on what its checkouts keep or what survives a stop are for "
-        "whoever runs the machine, and people using the app can't act on them: unless someone "
-        "asks, don't pass them on or offer to move work because of them."
-    ) in mandate_block("Rules.", agent=True)
-    assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
+        "unless the person asks, don't pass them on, give its folder paths or offer to move "
+        "work into a checkout." in rules
+    )
+    assert "If they should know that what you make may not last, say it once" in rules
+    assert "Separately, the machine's own notes" in rules
     assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
