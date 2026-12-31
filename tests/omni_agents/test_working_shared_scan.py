@@ -102,12 +102,14 @@ def test_a_burst_of_changes_rescans_a_board_once_per_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen = _counting(monkeypatch)
-    monkeypatch.setattr(working, "FORGET_GRACE_SECONDS", 0.3)
+    now = [1000.0]
+    monkeypatch.setattr(working, "time", SimpleNamespace(monotonic=lambda: now[0]))
     working._board_read(object(), _agent("p1"), "alice")
     for _ in range(5):
+        now[0] += 0.1
         working.forget_board_busy("p1")
         working._board_read(object(), _agent("p1"), "alice")
     assert len(seen) == 1
-    time.sleep(0.35)
+    now[0] += working.FORGET_GRACE_SECONDS
     working._board_read(object(), _agent("p1"), "alice")
     assert len(seen) == 2
