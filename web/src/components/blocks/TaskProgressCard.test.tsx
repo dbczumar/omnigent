@@ -103,6 +103,22 @@ describe("taskProgressStatus", () => {
 });
 
 describe("TaskProgressCard", () => {
+  it("says a task chat's head waits on the person, with its count and plan", () => {
+    renderCard({ ...NEW, waitingOnYou: true });
+    const status = screen.getByTestId("task-progress-status");
+    expect(status.textContent).toBe("· Waiting on you · 0 of 2 done");
+    expect(status.className).toContain("text-brand-accent");
+    expect(screen.getAllByLabelText("Planned")).toHaveLength(2);
+  });
+
+  it("ends a long title with an ellipsis inside the task's link, not by clipping the link", () => {
+    renderCard(NEW);
+    const title = screen.getByText(NEW.title);
+    expect(title.closest("button")).toBeTruthy();
+    expect(title.className).toContain("line-clamp-2");
+    expect(title.parentElement?.parentElement?.className).not.toContain("truncate");
+  });
+
   it("shows a new task's planned parts and what's next", () => {
     renderCard(NEW);
     const card = screen.getByTestId("task-progress-card");

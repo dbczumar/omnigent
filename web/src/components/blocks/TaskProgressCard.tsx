@@ -34,6 +34,10 @@ const CARD_QUERY_CLIENT = new QueryClient();
 // Phone controls meet the 44px touch floor; the desktop keeps the compact size.
 const CARD_BUTTON_CLASS = "max-md:h-11 max-md:px-4";
 
+// A long title ends at a word with "…": one line on a desktop, two on a phone. Clamping the text
+// itself, not its wrapper, keeps the "…" when the title is a button.
+const CARD_TITLE_CLASS = "line-clamp-2 break-words md:line-clamp-1";
+
 /** The question alone, as the Tasks row shows it: no address, lead-up or "Waiting: …". */
 export function cardQuestion(question: string, viewerId: string | null): string {
   return questionSentence(splitAskContext(questionForViewer(question, viewerId)).question);
@@ -46,6 +50,7 @@ export function taskProgressStatus(card: TaskProgressCardFields): string {
   if (card.state === "answered") return "Answered";
   if (card.state === "retired") return "No longer needed";
   const count = card.total > 0 ? `${card.done} of ${card.total} done` : "";
+  if (card.waitingOnYou) return count ? `Waiting on you · ${count}` : "Waiting on you";
   if (card.state === "new") return count ? `New · ${count}` : "New";
   return count;
 }
@@ -93,6 +98,7 @@ export function TaskProgressCard({
   const rows = card.state === "new" ? card.planned : card.finished;
   const ask = card.ask;
   const waiting = card.state === "waiting" && ask !== undefined;
+  const accent = waiting || (card.waitingOnYou === true && card.state !== "done");
   const open = () => {
     if (!chat) return;
     void openAgentChatTask(
@@ -122,22 +128,23 @@ export function TaskProgressCard({
         ) : (
           <ListTodoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         )}
-        <span className="min-w-0 truncate">
+        <span className="min-w-0">
           {chat ? (
             <AgentTaskLink
               conversationId={chat.conversationId}
               projectId={chat.projectId}
               ticket={{ ticketId: card.ticketId }}
+              className="max-w-full text-left"
             >
-              {card.title}
+              <span className={CARD_TITLE_CLASS}>{card.title}</span>
             </AgentTaskLink>
           ) : (
-            <span className="font-medium">{card.title}</span>
+            <span className={cn("font-medium", CARD_TITLE_CLASS)}>{card.title}</span>
           )}
         </span>
         {status && (
           <span
-            className={cn("shrink-0", waiting ? "text-brand-accent" : "text-muted-foreground")}
+            className={cn("shrink-0", accent ? "text-brand-accent" : "text-muted-foreground")}
             data-testid="task-progress-status"
           >
             · {status}
