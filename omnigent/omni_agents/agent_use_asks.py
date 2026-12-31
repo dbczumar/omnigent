@@ -133,8 +133,14 @@ def _newest_first(
             return
 
 
+#: The prefix the ticket panel's one-click choice has posted an option under.
+_CHOICE_PREFIX = "decision:"
+
+
 def _verdict(reply: str | None) -> Answer | None:
     text = (reply or "").strip().rstrip(".").casefold()
+    if text.startswith(_CHOICE_PREFIX):
+        text = text.removeprefix(_CHOICE_PREFIX).strip()
     if text == ALLOW.casefold():
         return "allow"
     if text == DONT_ALLOW.casefold():

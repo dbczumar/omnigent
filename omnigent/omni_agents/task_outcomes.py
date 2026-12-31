@@ -696,6 +696,13 @@ def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) 
 
 
 def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
+    rewrite: TicketEvent | None = None
+    if event.kind == "comment" and isinstance(event.payload.get(REPLACES_KEY), str):
+        # The agent's own final update took the place of the copy: the chat's Done follows it.
+        close = _close_before(factory, project, event)
+        if close is None:
+            return
+        rewrite, event = event, close
     if event.kind != "updated" or not is_agent_board(project):
         return
     changes = event.payload.get("changes")
@@ -710,6 +717,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             # The chat's ticket closed with its receiver: the receiver's own line says how.
             return
         outcome: Outcome = "cancelled" if stage.outcome == CANCELLED else "done"
+        if rewrite is not None and outcome != "done":
+            return
         if outcome == "cancelled" and _cancelled_with_its_task(factory, project, ticket):
             # Its task's own line counts it.
             return
@@ -731,7 +740,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             # ended.
             return
         reason = _final_update(factory, project, ticket, outcome)
-        key = event.id
+        key = event.id if rewrite is None else rewrite.id
     elif _label(ticket, STUCK_LABEL) is not None:
         # Read from the ticket, not the edit: the failure watch's flag records no label change.
         _post_stuck(factory, project, ticket)
@@ -773,6 +782,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     # it. A part's Done and any other line stay in the chat the task is in.
     targets = chat_ids if outcome == "done" and part_of is None else chat_ids[:1]
     item_id = outcome_item_id(ticket.id, key)
+    if rewrite is not None and moved_to_agent is not None:
+        return
     if moved_to_agent is not None:
         # A move, not a failure, in the chat that made it. The asker still hears as
         # before: the replacement may answer another asker, or none.
@@ -831,6 +842,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
                     outcome=outcome,
                     detail=detail,
                     card=card,
+                    rewrites=rewrite is not None,
                 )
             except Exception:
                 _logger.warning("Could not write a task's line to a chat", exc_info=True)
@@ -996,6 +1008,65 @@ def _has_final_update(factory: FactoryRuntime, project: Project, ticket: Ticket)
             ):
                 return False
     return False
+
+
+def _close_before(
+    factory: FactoryRuntime, project: Project, event: TicketEvent
+) -> TicketEvent | None:
+    """The move into an end stage that *event*, written since, followed."""
+    earlier = factory.tickets.list_events(
+        project.id, event.ticket_id, newest_first=True, before_position=event.position, limit=50
+    ).items
+    for moved in earlier:
+        if moved.kind == "updated" and isinstance(moved.payload.get("stage"), dict):
+            return moved if moved.payload["stage"].get("is_complete") is True else None
+    return None
+
+
+#: The payload key of an agent's final update that takes the place of the server's copy.
+REPLACES_KEY = "replaces"
+
+
+def final_copy_to_replace(factory: FactoryRuntime, project_id: str, ticket_id: str) -> str | None:
+    """The id of the server's copy of the task's result that an agent's final update now
+    takes the place of, or ``None``.
+
+    Only this completion's copy counts, and only while it's the newest final update: one
+    written after it, by an agent or a person, stands as it is.
+    """
+    events = factory.tickets.list_events(project_id, ticket_id, newest_first=True, limit=50).items
+    for event in events:
+        payload = event.payload
+        if event.kind == "comment" and payload.get("final") is True:
+            return event.id if payload.get("system_actor") == FINAL_UPDATE_ACTOR_NAME else None
+        if event.kind == "updated" and isinstance(payload.get("stage"), dict):
+            # The copy is written after the close, so this completion has none.
+            return None
+    return None
+
+
+def replaced_copies(
+    factory: FactoryRuntime, project_id: str, events: Sequence[TicketEvent]
+) -> set[str]:
+    """Which of *events* are the server's copies of a result that a later final replaced.
+
+    A person sees one final update: the agent's, in the copy's place.
+    """
+    copies = [
+        event
+        for event in events
+        if event.kind == "comment"
+        and event.payload.get("final") is True
+        and event.payload.get("system_actor") == FINAL_UPDATE_ACTOR_NAME
+    ]
+    replaced: set[str] = set()
+    for copy in copies:
+        later = factory.tickets.list_events(
+            project_id, copy.ticket_id, since_position=copy.position, limit=50
+        ).items
+        if any(event.payload.get(REPLACES_KEY) == copy.id for event in later):
+            replaced.add(copy.id)
+    return replaced
 
 
 def _write_final_update(
@@ -1396,8 +1467,13 @@ def _write_line(
     outcome: Outcome,
     detail: str = "",
     card: dict[str, Any] | None = None,
+    rewrites: bool = False,
 ) -> bool:
-    """Write the line once; whether this call wrote it."""
+    """Write the line once; whether this call wrote it.
+
+    :param rewrites: The line is the task's Done again, in the words of the final update
+        that replaced the copy: the chat shows it in the earlier Done's place.
+    """
     from omnigent.runtime import session_stream
 
     store = factory.conversation_store
@@ -1420,6 +1496,8 @@ def _write_line(
     if card is not None:
         # The time the card's header shows, as a progress card's is stamped when written.
         item_data["resource"]["card"] = {**card, "posted_at": int(time.time())}
+    if rewrites:
+        item_data["resource"]["rewrites"] = True
     persisted = store.append(
         chat_id,
         [

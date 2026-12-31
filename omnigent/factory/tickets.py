@@ -1945,6 +1945,13 @@ def comment_on_ticket(
     default = _agent_default(factory, caller, audience, final=final, answering=answering)
     text = _text(text, "comment", COMMENT_MAX_CHARS)
     posted = _comment(caller, text, audience or default, final)
+    if final and caller.source_session_id is not None:
+        from omnigent.omni_agents.task_outcomes import REPLACES_KEY, final_copy_to_replace
+
+        # An agent's own words take the place of the server's copy of its task's result.
+        found = _found(factory, caller, ticket_id)
+        if (copy_id := final_copy_to_replace(factory, caller.project.id, found.id)) is not None:
+            posted[REPLACES_KEY] = copy_id
 
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
@@ -2949,8 +2956,13 @@ def list_events(
             limit=_page(limit),
             newest_first=newest_first,
         )
+    from omnigent.omni_agents.task_outcomes import replaced_copies
+
+    # A copy of the result that the agent's own final update replaced isn't shown at all.
+    hidden = replaced_copies(factory, caller.project.id, page.items)
+    shown = [event for event in page.items if event.id not in hidden]
     return {
-        "data": _event_views(factory, caller, ticket, page.items),
+        "data": _event_views(factory, caller, ticket, shown),
         "next_cursor": page.next_cursor,
     }
 
