@@ -572,6 +572,22 @@ def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> Non
     assert 'is a limit, whether written with "never", "don\'t" or "only"' in text
 
 
+def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
+    # A "keep everything local" given for one check was saved as its own standing rule,
+    # so a later, different ask was held up behind a "just this once?" question.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "A limit they gave for this job goes on this job's line",
+        "so it covers only this job and never a later one",
+    )
+    for tool in ("omni_agent_introduce", "omni_agent_create"):
+        assert_lives_in(f"tool:{tool}", "A limit given for one job goes on that job's line")
+    assert (
+        "A limit on one job's line binds only that job; a request for other work isn't "
+        "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
+    )
+
+
 def test_replies_never_pass_on_the_machines_storage_rules() -> None:
     # The host's own storage rules reach an agent as instructions, and replies relayed
     # their checkout and restart caveats, which a person of the app can't act on.

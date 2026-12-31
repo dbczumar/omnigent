@@ -16,7 +16,7 @@ import {
   showTaskDetail,
   useTaskDetailHostedByPanel,
 } from "@/store/taskFocus";
-import { AgentTasksPanel } from "./AgentTasksPanel";
+import { AgentTasksPanel, useAgentTasksWaitingCount } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
 vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
@@ -1389,6 +1389,32 @@ describe("AgentTasksPanel over a chat about one task", () => {
     await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
     expect(closeToChat).not.toHaveBeenCalled();
   });
+});
+
+it("counts what's waiting without reading the board's stages, which only a row menu needs", async () => {
+  fetchMock.mockImplementation(async (path) => {
+    const url = String(path);
+    if (url.startsWith("/v1/factory/tasks?")) {
+      return new Response(JSON.stringify({ data: board, projects: [], truncated: false }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  });
+  function Count() {
+    return <span data-testid="count">{useAgentTasksWaitingCount("p-agent")}</span>;
+  }
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter>
+        <Count />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("count").textContent).toBe("2"));
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/factory"))).toBe(false);
 });
 
 describe("AgentTasksPanel on an agent's new chat", () => {

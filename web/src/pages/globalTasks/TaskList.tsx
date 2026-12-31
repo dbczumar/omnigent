@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
-import { TaskRowMenu } from "@/pages/globalTasks/TaskRowMenu";
+import { TaskRowMenu, usePrefetchTaskRowMoves } from "@/pages/globalTasks/TaskRowMenu";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
@@ -143,6 +143,13 @@ export function TaskList({
     open: ownDoneOpen,
     onOpenChange: setOwnDoneOpen,
   };
+  // Only the rows on show read their boards' stages: not a hook that just counts tasks, nor a
+  // folded Done.
+  usePrefetchTaskRowMoves([
+    ...groups.needsYou,
+    ...groups.active.flatMap((group) => group.tasks),
+    ...(doneOpen ? groups.done : []),
+  ]);
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
@@ -715,7 +722,12 @@ export function TaskRow({
               </span>
             )}
           </span>
-          <TaskRowMenu task={task} viewerId={viewerId} />
+          <TaskRowMenu
+            task={task}
+            viewerId={viewerId}
+            // The end of a narrow row's second line, however much of it the time takes.
+            className="@max-[640px]:ml-auto"
+          />
         </span>
       </div>
       {question != null && (
