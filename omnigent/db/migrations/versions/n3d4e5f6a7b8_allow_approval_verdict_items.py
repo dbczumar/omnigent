@@ -52,7 +52,8 @@ def _item_checks() -> set[str] | None:
     if context.is_offline_mode():
         return None
     inspector = sa.inspect(op.get_bind())
-    return {check["name"] for check in inspector.get_check_constraints("conversation_items")}
+    checks = inspector.get_check_constraints("conversation_items")
+    return {check["name"] for check in checks if check["name"] is not None}
 
 
 def upgrade() -> None:
