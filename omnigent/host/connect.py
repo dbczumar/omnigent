@@ -2542,7 +2542,19 @@ class HostProcess:
                     harness=frame.harness,
                 ),
             )
-            return await self._handle_launch_impl(frame)
+            started = time.monotonic()
+            result = await self._handle_launch_impl(frame)
+            _logger.info(
+                "Runner launch handled",
+                extra=debug_event(
+                    "runner_launch_handled",
+                    stage="runner_launch",
+                    host_request_id=frame.request_id,
+                    status=result.status,
+                    duration_ms=round((time.monotonic() - started) * 1000),
+                ),
+            )
+            return result
 
     async def _handle_launch_impl(
         self,
@@ -2586,10 +2598,22 @@ class HostProcess:
             )
 
             assert frame.harness is not None
+            probe_started = time.monotonic()
             missing = await asyncio.to_thread(
                 missing_harness_cli, frame.harness, READINESS_CLI_PROBE_TIMEOUT_S
             )
             harness_ready = missing is None
+            _logger.info(
+                "Harness CLI checked",
+                extra=debug_event(
+                    "runner_harness_cli_checked",
+                    stage="runner_launch",
+                    host_request_id=frame.request_id,
+                    harness=frame.harness,
+                    ready=harness_ready,
+                    duration_ms=round((time.monotonic() - probe_started) * 1000),
+                ),
+            )
         else:
             harness_ready = frame.harness is None or await asyncio.to_thread(
                 harness_is_configured, frame.harness
@@ -7847,7 +7871,19 @@ class HostProcess:
             launch_fault: BaseException | None = None
             launch_result: HostLaunchRunnerResultFrame | None = None
             try:
+                queued_at = time.monotonic()
                 async with self._runner_lifecycle_lock:
+                    # Launches and stops share this lock, so a busy host's first chats queue here.
+                    _logger.info(
+                        "Runner launch took the lifecycle lock",
+                        extra=debug_event(
+                            "runner_launch_lock_acquired",
+                            session_id=frame.session_id,
+                            stage="runner_launch",
+                            host_request_id=frame.request_id,
+                            wait_ms=round((time.monotonic() - queued_at) * 1000),
+                        ),
+                    )
                     launch_result = await self._handle_launch(frame)
             except Exception as exc:  # noqa: BLE001 — a pre-spawn fault still owes a result
                 launch_fault = exc
