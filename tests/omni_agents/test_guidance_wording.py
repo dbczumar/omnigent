@@ -646,6 +646,8 @@ def test_a_short_ask_with_no_source_reads_against_the_agents_own_job() -> None:
         "and recent work they name before anything else.",
         "saying in one line what you took the ask to mean. Ask one short question instead, "
         "before any lookup, only when your job leaves two likely readings.",
+        "or the first place you look comes back empty, look through your own files and your "
+        "other sources before you say there is nothing: an empty tracker is not an answer.",
         "Your own tasks, chats and runs answer it only when the ask or your job names them;",
         'never reply "nothing to compare" or with a count of your own work when your job\'s '
         "source has the figure.",
