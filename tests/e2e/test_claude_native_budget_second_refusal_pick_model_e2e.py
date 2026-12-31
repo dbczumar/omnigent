@@ -370,3 +370,134 @@ def test_second_budget_refusal_keeps_the_model_and_a_picked_model_sends(
         finally:
             with contextlib.suppress(httpx.HTTPError):
                 client.delete(f"/v1/sessions/{session_id}")
+
+
+@pytest.mark.timeout(420)
+def test_a_refusal_after_the_chat_answered_on_its_fallback_moves_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long-lived chat falls back again once it has answered since its last fallback.
+
+    The chat's model was set by an earlier fallback, not by its person. Once it answered
+    there, a later refusal is a new budget stop, not a second refusal in a row, so the
+    chat moves on and its next send answers.
+    """
+    control = tmp_path / "refused-models.json"
+    control.write_text(json.dumps({"refuse": [_SONNET]}))
+    turn_log = tmp_path / "turns.jsonl"
+    tui = tmp_path / "claude-standin.py"
+    tui.write_text(
+        _STANDIN_TUI
+        % {
+            "retry_error": _RETRY_ERROR,
+            "control": str(control),
+            "turn_log": str(turn_log),
+            "reply": _REPLY,
+        }
+    )
+    probe = tmp_path / "claude-picker-probe.py"
+    probe.write_text(_PROBE_SCRIPT % {"models": json.dumps(_PICKER_MODELS)})
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    (stub_bin / "claude").write_text(_claude_with_picker(tui, probe))
+    (stub_bin / "claude").chmod(0o755)
+    with (
+        tempfile.TemporaryDirectory(prefix="omni-bud-", dir="/tmp") as native_tmp,
+        contextlib.ExitStack() as resources,
+    ):
+        # Unix socket paths must stay under the kernel limit, so this sits directly under /tmp.
+        monkeypatch.setenv("TMPDIR", native_tmp)
+        stack = resources.enter_context(server_runner(tmp_path / "stack", poll_interval=0.1))
+        client = resources.enter_context(
+            httpx.Client(base_url=stack.base_url, timeout=30, trust_env=False)
+        )
+        _start_picker_host(stack, stub_bin, tmp_path)
+        session_id = create_native_session(
+            client,
+            stack.base_url,
+            harness="claude",
+            metadata={"host_id": stack.host_id, "workspace": str(stack.workspace)},
+        )["session_id"]
+        try:
+            wait_for_terminal_ready(
+                client, conversation_id=session_id, harness="claude", timeout=90
+            )
+            client.patch(
+                f"/v1/sessions/{session_id}", json={"model_override": _SONNET}
+            ).raise_for_status()
+            _wait_for_model(client, session_id, _SONNET)
+
+            # The first refusal moves the chat to opus, and the chat answers there.
+            _send_and_await_failure(stack.base_url, client, session_id, "say hi")
+            _wait_for_model(client, session_id, _OPUS)
+            _wait_until_idle(client, session_id)
+            control.write_text(json.dumps({"refuse": []}))
+            send_user_text(client, session_id=session_id, text="say hi on opus")
+            poll_until(lambda: _reply_landed(client, session_id), timeout_s=120)
+
+            # Much later opus runs out too. The chat moves on instead of asking forever.
+            control.write_text(json.dumps({"refuse": [_OPUS]}))
+            refused = _send_and_await_failure(stack.base_url, client, session_id, "check again")
+            error = refused.get("error") or {}
+            message = str(error.get("message") or "")
+            assert error.get("code") == "budget_exhausted", refused
+            assert message.startswith("opus's budget is used up, so this chat switched to"), (
+                message
+            )
+            moved_to = _snapshot(client, session_id).get("model_override")
+            assert moved_to not in (None, _OPUS), moved_to
+            _wait_until_idle(client, session_id)
+
+            send_user_text(client, session_id=session_id, text="check again on the new model")
+            poll_until(
+                lambda: (
+                    [json.loads(line)["outcome"] for line in turn_log.read_text().splitlines()][
+                        -1:
+                    ]
+                    == ["answered"]
+                ),
+                timeout_s=120,
+            )
+            turns = [json.loads(line) for line in turn_log.read_text().splitlines()]
+            assert [(turn["prompt"], turn["outcome"]) for turn in turns] == [
+                ("say hi", "refused"),
+                ("say hi on opus", "answered"),
+                ("check again", "refused"),
+                ("check again on the new model", "answered"),
+            ], turns
+            assert _OPUS not in turns[-1]["model"], turns
+        finally:
+            with contextlib.suppress(httpx.HTTPError):
+                client.delete(f"/v1/sessions/{session_id}")
+
+
+def _start_picker_host(stack: Any, stub_bin: Path, tmp_path: Path) -> None:
+    """Start the stack's host with the stand-in on its PATH and the picker's models configured."""
+    providers = {
+        "pinned-claude": {
+            "kind": "key",
+            "default": ["anthropic"],
+            "anthropic": {
+                "base_url": "http://127.0.0.1:9/v1",
+                "api_key": "mock-key",
+                "models": {
+                    "default": _PICKER_MODELS[0]["resolvedModel"],
+                    _SONNET: _PICKER_MODELS[0]["resolvedModel"],
+                    _OPUS: _PICKER_MODELS[1]["resolvedModel"],
+                    _HAIKU: _PICKER_MODELS[2]["resolvedModel"],
+                },
+            },
+        }
+    }
+    config_home = stack.runner_home / ".omnigent"
+    config_home.mkdir(parents=True, exist_ok=True)
+    # JSON is valid YAML, so the host reads this config without a YAML dependency here.
+    (config_home / "config.yaml").write_text(json.dumps({"providers": providers}))
+    stack.start_host(
+        env={
+            "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        },
+        cwd=stack.workspace,
+    )

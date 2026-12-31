@@ -347,6 +347,22 @@ def is_budget_exhausted(host_id: str | None, harness: str | None, model: str | N
     return bool(model) and model.lower() in budget_exhausted_models(host_id, harness)
 
 
+def budget_refused_at(
+    host_id: str | None, harness: str | None, project_id: str | None, model: str | None
+) -> float | None:
+    """Unix time *model* was last refused for budget on the host or in the agent, if recently."""
+    if not model:
+        return None
+    key = model.lower()
+    seen = agent_spent_since(project_id).get(key)
+    if key in budget_exhausted_models(host_id, harness):
+        with _budget_lock:
+            on_host = _budget_exhausted.get((host_id or "", harness or "", key))
+        if on_host is not None and (seen is None or on_host > seen):
+            seen = on_host
+    return None if seen is None else time.time() - (time.monotonic() - seen)
+
+
 #: How long a model that never answered a run is passed over on its host. Much
 #: shorter than the budget skip, so one bad minute doesn't drop a model for good.
 UNRESPONSIVE_SKIP_S = 30 * 60
@@ -397,6 +413,49 @@ def answered_model(project_id: str | None) -> str | None:
         _answered_models.pop(project_id or "", None)
         return None
     return model
+
+
+# Agent project id -> {lowercased model: monotonic time a session there was refused on it}.
+# A refusal that doesn't name its model isn't passed over host-wide, as it may be about a
+# budget the model doesn't bill to; the agent's own sessions bill as the refused one did,
+# so its new sessions and runs pass the model over until one answers on it.
+_agent_spent: dict[str, dict[str, float]] = {}
+
+
+def note_agent_budget_refusal(project_id: str | None, model: str | None) -> None:
+    """Remember that a session of agent project *project_id* was refused on *model* for budget."""
+    if project_id and model:
+        with _budget_lock:
+            _agent_spent.setdefault(project_id, {})[model.lower()] = time.monotonic()
+
+
+def agent_spent_models(project_id: str | None) -> frozenset[str]:
+    """The models an agent's sessions were recently refused on for budget, lowercased."""
+    return frozenset(agent_spent_since(project_id))
+
+
+def agent_spent_since(project_id: str | None) -> dict[str, float]:
+    """Each model an agent's sessions were recently refused on, with when (monotonic)."""
+    if not project_id:
+        return {}
+    cutoff = time.monotonic() - BUDGET_EXHAUSTED_SKIP_S
+    with _budget_lock:
+        spent = _agent_spent.get(project_id)
+        if not spent:
+            return {}
+        for model in [model for model, seen in spent.items() if seen < cutoff]:
+            del spent[model]
+        return dict(spent)
+
+
+def _forget_agent_spent(project_id: str | None, models: Iterable[str]) -> None:
+    if not project_id:
+        return
+    ids = {_route_id(model) for model in models if model}
+    with _budget_lock:
+        spent = _agent_spent.get(project_id)
+        for model in [model for model in spent or () if _route_id(model) in ids]:
+            del spent[model]
 
 
 def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> str | None:
@@ -869,12 +928,17 @@ def note_budget_refusal(
     blamed, certain = attribute_budget_refusal(refusal, failed, rows)
     if certain:
         note_budget_exhausted(conv.host_id, harness, blamed)
+    pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
+    if not certain and pending and pending == failed:
+        # The pane still runs the model it moved off; the target hasn't been tried yet.
+        note_agent_budget_refusal(conv.project_id, conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY))
+    elif not certain or blamed == failed:
+        note_agent_budget_refusal(conv.project_id, failed)
     try:
         if conversation_store is not None and certain and blamed:
             conversation_store.set_labels(conv.id, {BUDGET_SPENT_MODEL_LABEL_KEY: blamed})
         elif conversation_store is not None and BUDGET_SPENT_MODEL_LABEL_KEY in conv.labels:
             conversation_store.delete_label(conv.id, BUDGET_SPENT_MODEL_LABEL_KEY)
-        pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
         if (
             conversation_store is not None
             and not certain
@@ -1166,7 +1230,12 @@ async def _move(
 ) -> str | None:
     import asyncio
 
-    target = await default_model(harness, model_options, host_id=conv.host_id, avoid=(failed,))
+    target = await default_model(
+        harness,
+        model_options,
+        host_id=conv.host_id,
+        avoid=(failed, *agent_spent_models(conv.project_id)),
+    )
     if target is None or target.lower() == failed.lower():
         return None
 
@@ -1261,6 +1330,8 @@ _CREDITED_REPLIES_MAX = 4096
 def reset_answered_models() -> None:
     """Forget every recorded answer, as when a server starts."""
     _answered_models.clear()
+    with _budget_lock:
+        _agent_spent.clear()
     _credited_replies.clear()
 
 
@@ -1273,6 +1344,7 @@ def _model_key(model: str) -> str:
 
 def _is_error_reply(text: str) -> bool:
     from omnigent.runner.launch_failure import (
+        is_budget_exhausted_reply,
         is_model_endpoint_disabled_error,
         plain_budget_api_error,
     )
@@ -1281,6 +1353,8 @@ def _is_error_reply(text: str) -> bool:
         _CLI_ERROR_REPLY.match(text)
         or is_model_endpoint_disabled_error(text)
         or plain_budget_api_error(text) is not None
+        # The bridge shows a budget refusal as this plain line in place of the reply.
+        or is_budget_exhausted_reply(text)
     )
 
 
@@ -1316,8 +1390,10 @@ def note_answered_turn(conversation_store: ConversationStore, conversation_id: s
         if conv is None or model is None:
             return
         agent_session = bool(conv.project_id) and _is_agent_session(conv)
-        # Any session's answer clears its host's budget mark; only agents track the rest.
-        if not agent_session and not _has_budget_marks(conv.host_id):
+        fell_back = BUDGET_FALLBACK_LABEL_KEY in conv.labels
+        # Any session's answer clears its host's budget mark and its fallback record;
+        # only agents track the rest.
+        if not agent_session and not fell_back and not _has_budget_marks(conv.host_id):
             return
         reply = _latest_reply(conversation_store, conversation_id)
         if reply is None or _credited_replies.get(conversation_id) == reply.id:
@@ -1340,7 +1416,13 @@ def note_answered_turn(conversation_store: ConversationStore, conversation_id: s
             conversation_store.set_labels(
                 conversation_id, {BUDGET_ANSWERED_LABEL_KEY: f"{int(time.time())} {answered[-1]}"}
             )
+        if fell_back:
+            # It answered since its fallback, so a later refusal is a new budget stop that
+            # may fall back again, not a second refusal in a row that leaves it to the person.
+            for key in (BUDGET_FALLBACK_LABEL_KEY, BUDGET_FALLBACK_TARGET_LABEL_KEY):
+                conversation_store.delete_label(conversation_id, key)
         if agent_session:
+            _forget_agent_spent(conv.project_id, answered)
             note_model_answered(conv.project_id, model)
     except Exception:
         _logger.debug("couldn't record %s's answering model", conversation_id, exc_info=True)
