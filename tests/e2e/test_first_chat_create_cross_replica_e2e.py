@@ -2,11 +2,12 @@
 
 Two server replicas share one database behind an ingress that routes by slice key, as a
 host-sharded deployment does (see ``test_session_message_cross_replica_e2e``). The host
-routes by its id, so its tunnel is on replica B. A new chat's create reaches replica A,
-which doesn't hold the tunnel. The web client resends a create keyed to the host only
-while each refusal certifies it wrote nothing (``web/src/lib/identity.ts``), so this pins:
-- the refusal names the host's key and is marked replay-safe;
-- it writes no session;
+routes by its id, so its tunnel is on replica B. While that routing moves, a new chat's
+create and its keyless re-address both reach replica A, which doesn't hold the tunnel.
+The web client then resends the create keyed to the host only while each refusal
+certifies it wrote nothing (``web/src/lib/identity.ts``), so this pins:
+- each refusal is the one the client expects, marked replay-safe;
+- neither writes a session;
 - the keyed resend makes the chat, whose first message is stored and answered.
 Both replicas, the host, its runner and the ``openai-agents`` harness are real processes;
 only the model is scripted.
@@ -145,9 +146,15 @@ def test_a_new_chat_create_that_hits_another_replica_is_made_once_on_resend(
         create = {"agent_id": agent_id, "host_id": host_id, "workspace": str(workspace)}
         before = _session_ids(client)
 
-        # Not keyed to the host, so replica A gets it and refuses.
-        missed = client.post("/v1/sessions", json=create)
-        written_by_refusal = _session_ids(client) - before
+        # The web client's sequence while the host's routing moves (as when its tunnel
+        # reconnects): the host's key briefly routes to A, which lacks the tunnel, so
+        # the keyed create and its keyless re-address are both refused. Once the key
+        # routes to B again, the keyed resend lands.
+        ingress.owners[host_id] = "a"
+        keyed_miss = client.post("/v1/sessions", json=create, headers=keyed)
+        keyless_miss = client.post("/v1/sessions", json=create)
+        written_by_refusals = _session_ids(client) - before
+        ingress.owners[host_id] = "b"
         resent = client.post("/v1/sessions", json=create, headers=keyed)
         assert resent.status_code in (200, 201), resent.text
         session = resent.json()["id"]
@@ -172,13 +179,17 @@ def test_a_new_chat_create_that_hits_another_replica_is_made_once_on_resend(
             if hop["method"] == "POST" and hop["path"] == "/v1/sessions"
         ]
 
-    error = missed.json().get("error", {}) if missed.status_code == 400 else {}
-    assert (missed.status_code, error.get("code"), error.get("slice_key")) == (
-        400,
-        "wrong_replica",
-        host_id,
-    ), f"The keyless create was not refused naming the host: {missed.text}"
-    assert error.get("replay_safe") is True, f"The refusal isn't marked replay-safe: {missed.text}"
-    assert not written_by_refusal, f"The refused create wrote sessions: {written_by_refusal}"
-    assert [hop.get("replica") for hop in creates[-2:]] == ["a", "b"], json.dumps(creates)
+    refusals = [
+        response.json().get("error", {}) if response.status_code == 400 else {}
+        for response in (keyed_miss, keyless_miss)
+    ]
+    assert [(e.get("code"), e.get("slice_key")) for e in refusals] == [
+        ("wrong_replica", None),
+        ("wrong_replica", host_id),
+    ], f"The creates weren't refused as the client expects: {keyed_miss.text} {keyless_miss.text}"
+    assert all(e.get("replay_safe") is True for e in refusals), (
+        f"A refusal isn't marked replay-safe: {keyed_miss.text} {keyless_miss.text}"
+    )
+    assert not written_by_refusals, f"The refused creates wrote sessions: {written_by_refusals}"
+    assert [hop.get("replica") for hop in creates[-3:]] == ["a", "a", "b"], json.dumps(creates)
     assert transcript.count(first) == 1, "The first message was not stored exactly once"

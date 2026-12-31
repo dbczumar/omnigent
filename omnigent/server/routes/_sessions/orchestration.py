@@ -17814,8 +17814,8 @@ async def _create_session_from_existing_agent(
                 request=request,
             )
         except WrongReplicaError as exc:
-            # Nothing is written yet, so the client may resend the create while the
-            # host's tunnel settles on a replica.
+            # Nothing is kept from this create when it fails here, so the client may
+            # resend it while the host's tunnel settles on a replica.
             exc.replay_safe = True
             raise
         canonical_workspace = await _agent_chat_away_from_host_home(
