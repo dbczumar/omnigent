@@ -35,10 +35,12 @@ _PROMPT = (
     "3. Note any item stuck or waiting on a person in one line each."
 )
 _DONE_TITLES = ("Polish the empty state", "Fix tooltip wrap")
-_HELD_TITLE = "Attribution wording"
+_HELD_TITLE = "Footer copy"
+_HELD_QUESTION = "Which attribution line should the footer use?"
 _HELD_KEYWORD = "attribution"
 # A stage change is an "updated" event; a close with a comment is a "comment" event.
 _CHASE_KINDS = {"comment", "updated"}
+_UNFINISHED = {"pending", "scheduled", "starting", "running", "queued"}
 
 
 def _wait(check: Callable[[], Any], timeout: float, what: str) -> Any:
@@ -77,8 +79,9 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
         for ticket_id in done_ids:
             _update(stack, ticket_id, {"stage_id": DONE})
         held_id = stack.file_ticket(OWNER, _HELD_TITLE)
-        stack.comment(OWNER, held_id, "Which attribution line should the footer use?")
-        _update(stack, held_id, {"add_labels": [{"key": NEEDS_HUMAN_LABEL, "value": ""}]})
+        _update(
+            stack, held_id, {"add_labels": [{"key": NEEDS_HUMAN_LABEL, "value": _HELD_QUESTION}]}
+        )
         baseline = {ticket_id: len(_events(stack, ticket_id)) for ticket_id in done_ids}
 
         client = stack.client(OWNER)
@@ -103,9 +106,12 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
             response = client.get(f"/v1/scheduled-tasks/{automation_id}/runs")
             assert response.status_code == 200, response.text
             runs = response.json()["runs"]
-            return runs[0] if runs and runs[0].get("agent_outcome") else None
+            if not runs or runs[0]["status"] in _UNFINISHED:
+                return None
+            return runs[0]
 
         run = _wait(finished, TASK_TIMEOUT_S, "recorded the backlog run")
+        assert run["status"] == "succeeded", run
         session_id = str(run["conversation_id"])
 
         for ticket_id in done_ids:
