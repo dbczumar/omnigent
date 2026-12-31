@@ -27,7 +27,13 @@ import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 const CARD_QUERY_CLIENT = new QueryClient();
 
 // Phone controls meet the 44px touch floor; the desktop keeps the compact size.
-const CARD_BUTTON_CLASS = "max-md:h-11 max-md:px-4";
+const CARD_TAP_HEIGHT_CLASS = "max-md:h-11";
+const CARD_BUTTON_CLASS = `${CARD_TAP_HEIGHT_CLASS} max-md:px-4`;
+// A text link's own box is the 44px target, so a tap near its edge never reaches a neighbor.
+const CARD_LINK_CLASS = `${CARD_TAP_HEIGHT_CLASS} max-md:min-w-11`;
+// The title's phone target can reach a row under it; positioned links and buttons there (ticket
+// links, pins, file pills) stay on top of it. Already-absolute controls keep their place.
+const ROW_LINKS_ABOVE_TITLE_CLASS = "[&_:is(a,button):not(.absolute)]:relative";
 
 // A long title ends at a word with "…": one line on a desktop, two on a phone. Clamping the text
 // itself, not its wrapper, keeps the "…" when the title is a button.
@@ -148,7 +154,8 @@ export function TaskProgressCard({
               conversationId={chat.conversationId}
               projectId={chat.projectId}
               ticket={{ ticketId: card.ticketId }}
-              className="max-w-full text-left"
+              // Its 44px target overlays the rows around it, so the header keeps its layout.
+              className="relative mobile-hit-area max-w-full text-left"
             >
               <span className={CARD_TITLE_CLASS}>{card.title}</span>
             </AgentTaskLink>
@@ -176,7 +183,10 @@ export function TaskProgressCard({
         )}
       </div>
       {doneTake ? (
-        <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-change">
+        <div
+          className={cn("min-w-0 pl-5 wrap-anywhere", ROW_LINKS_ABOVE_TITLE_CLASS)}
+          data-testid="task-progress-change"
+        >
           <TaskNoticeResult
             text={card.title}
             detail={doneLine(doneTake)}
@@ -233,7 +243,7 @@ export function TaskProgressCard({
           )}
           {ask.question && (
             <div
-              className="min-w-0 wrap-anywhere text-foreground"
+              className={cn("min-w-0 wrap-anywhere text-foreground", ROW_LINKS_ABOVE_TITLE_CLASS)}
               data-testid="task-progress-question"
             >
               <FilePathAwareMessageResponse mode="static">
@@ -262,7 +272,10 @@ export function TaskProgressCard({
         </>
       )}
       {card.take.trim() && card.state !== "done" && (
-        <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-take">
+        <div
+          className={cn("min-w-0 pl-5 wrap-anywhere", ROW_LINKS_ABOVE_TITLE_CLASS)}
+          data-testid="task-progress-take"
+        >
           <TaskNoticeResult
             text={card.title}
             detail={card.take}
@@ -278,7 +291,7 @@ export function TaskProgressCard({
           <Button
             variant="link"
             size="sm"
-            className="mobile-hit-area h-auto p-0 text-link"
+            className={cn("h-auto p-0 text-link", CARD_LINK_CLASS)}
             aria-expanded={showDetail}
             aria-controls={showDetail ? detailId : undefined}
             data-testid="task-progress-detail-toggle"
@@ -330,7 +343,7 @@ export function TaskProgressCard({
             <Button
               variant="link"
               size="sm"
-              className="h-auto p-0"
+              className={cn("h-auto p-0", CARD_LINK_CLASS)}
               onClick={() => openTasksTab(chat.conversationId)}
             >
               {card.questions === 1
