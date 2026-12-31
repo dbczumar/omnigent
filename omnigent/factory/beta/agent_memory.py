@@ -321,9 +321,8 @@ def _audit_check(
     :raises OmnigentError: When the auditor can't make the change at all.
     """
     from omnigent.omni_agents import audit_gate
-    from omnigent.omni_agents.auditor import audit_caller
 
-    caller = audit_caller(call.runtime, call.conversation.id, call.project.id)
+    caller = audit_gate.audit_caller_of(call.runtime, call.project.id, call.conversation)
     if caller is None:
         return None
     write = options if isinstance(options, MemoryWrite) else None

@@ -3383,9 +3383,10 @@ class OmniTaskTools:
             if await to_thread_joined(_names_a_skill):
                 return _error(SKILL_IN_MANDATE_REFUSAL)
         from omnigent.omni_agents import audit_gate
-        from omnigent.omni_agents.auditor import audit_caller
 
-        auditing = await to_thread_joined(audit_caller, self._factory, conversation.id, project_id)
+        auditing = await to_thread_joined(
+            audit_gate.audit_caller_of, self._factory, project_id, conversation
+        )
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:

@@ -13,7 +13,11 @@ import pytest
 from omnigent.factory.beta.agent_memory import person_source
 from omnigent.factory.beta.memory import ProjectMemory
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents import audit_gate
+from omnigent.planes.project_records import AUDITOR_IDENTITY_UUID
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     client_for,  # noqa: F401
@@ -130,6 +134,37 @@ async def test_the_auditors_write_is_checked_again_on_the_entry_it_saves_over(
         monkeypatch.undo()
         entry = memory.read("/project/gotchas/ci")
         assert entry is not None and entry["text"] == "The large pool halves CI time."
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_session_working_as_the_auditor_counts_when_it_isnt_the_active_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        factory = client._transport.app.state.factory
+        _auditor(db_uri, project_id)
+        # A ticket's open worker carries its role's label but isn't the role's active
+        # session; what it may change still follows its role.
+        worker = _session(db_uri, project_id, ALICE)
+        session_id = worker[ORCHESTRATION_SOURCE_HEADER]
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            session_id, {PROJECT_IDENTITY_LABEL_KEY: AUDITOR_IDENTITY_UUID}
+        )
+        conversation = SqlAlchemyConversationStore(db_uri).get_conversation(session_id)
+        assert factory.session_identity(session_id, project_id) is None
+        caller = audit_gate.audit_caller_of(factory, project_id, conversation)
+        assert caller is not None and caller.kind == "auditor"
+        # Anyone else's session is left to the agent's normal rules.
+        alice = SqlAlchemyConversationStore(db_uri).get_conversation(
+            _session(db_uri, project_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+        )
+        assert audit_gate.audit_caller_of(factory, project_id, alice) is None
     finally:
         for stop in unregister:
             stop()

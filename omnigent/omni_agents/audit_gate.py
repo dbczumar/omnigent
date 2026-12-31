@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.beta import text_history
-from omnigent.omni_agents.auditor import AuditCaller, audit_helpers
+from omnigent.omni_agents.auditor import (
+    AuditCaller,
+    audit_caller,
+    audit_caller_for_identity,
+    audit_helpers,
+)
 from omnigent.omni_agents.auditor_guardrails import (
     AuditRefusal,
     Evidence,
@@ -25,10 +30,31 @@ from omnigent.omni_agents.auditor_guardrails import (
 from omnigent.omni_agents.mandate_edits import MandateEdit
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
 from omnigent.planes.project_records import AUDITOR_NAME, factory_settings
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
-    from omnigent.entities import Project
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
+
+
+def audit_caller_of(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation
+) -> AuditCaller | None:
+    """The auditor or audit helper *conversation* works as on *project_id*, or ``None``.
+
+    A session labeled with an audit role counts even when it isn't that role's active
+    session, as a ticket's open worker isn't: what it may change follows its role.
+    """
+    caller = audit_caller(factory, conversation.id, project_id)
+    if caller is not None:
+        return caller
+    role = (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+    if not role or conversation.project_id != project_id:
+        return None
+    project = factory.project(project_id)
+    if project is None:
+        return None
+    return audit_caller_for_identity(role, factory_settings(project.config), project_id)
 
 
 def audit_role_names(factory: FactoryRuntime, project: Project) -> set[str]:

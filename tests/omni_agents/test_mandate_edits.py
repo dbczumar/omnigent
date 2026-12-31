@@ -262,7 +262,7 @@ class _RacedFactory:
 
 async def _raced_edit(factory: _RacedFactory, **edit: str) -> tuple[bool, Any]:
     tools = OmniTaskTools(factory, board_tools=object())  # type: ignore[arg-type]
-    conversation = SimpleNamespace(id="s1", project_id="p1")
+    conversation = SimpleNamespace(id="s1", project_id="p1", labels={})
     result = await tools.call(conversation, MANDATE_TOOL_NAME, edit, None)  # type: ignore[arg-type]
     output = result["result"]["output"]
     return result["isError"], json.loads(output) if not result["isError"] else output

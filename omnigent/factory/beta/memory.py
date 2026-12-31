@@ -572,6 +572,7 @@ class ProjectMemory:
         refusal: list[OmnigentError | BetaStoreError] = []
 
         def change(current: dict[str, Any]) -> dict[str, Any] | None:
+            refusal.clear()  # A retried transaction checks the entry it finds then.
             try:
                 check(_payload_entry(key, current))
             except (OmnigentError, BetaStoreError) as error:  # Raised below, outside the lock.
@@ -582,7 +583,8 @@ class ProjectMemory:
         saved = self.store.update_doc(
             self.project_id, "memory", key, change, create=payload, return_payload=True
         )
-        if refusal:
+        # A retry that found no entry wrote this payload without checking again.
+        if refusal and saved != payload:
             raise refusal[-1]
         return saved is not None
 
