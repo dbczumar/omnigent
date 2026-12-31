@@ -649,8 +649,12 @@ def test_named_work_asked_as_where_to_start_is_recorded_and_reminded() -> None:
     # sent a plan ending "which should I start on?", with no task and no reminder.
     assert_lives_in(f"tool:{TASK_TOOL_NAME}", 'even when the message ends "where do I start?"')
     assert_lives_in(
-        f"tool:{TASK_TOOL_NAME}", "set one for yourself with `sys_scheduled_task_create`"
+        f"tool:{TASK_TOOL_NAME}",
+        "set one for yourself in the same turn with `sys_scheduled_task_create`, once on its date",
     )
+    assert_lives_in(f"tool:{TASK_TOOL_NAME}", "How-to advice on a goal of their own")
     assert_lives_in(
-        "skill:omni-quick-answers", "work they say they need even when they ask where to start"
+        "skill:omni-quick-answers",
+        "pieces of work they say they need that you can make or set up, even when they ask where "
+        "to start",
     )

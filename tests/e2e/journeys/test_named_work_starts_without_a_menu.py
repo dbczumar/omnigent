@@ -39,7 +39,7 @@ _PIECES = {
 }
 #: A closing menu that hands the choice of where to start back to the person.
 _MENU = re.compile(
-    r"\bwhich\b[^?\n]{0,60}\b(?:start|begin|first|tackle)\b[^?\n]*\?"
+    r"\bwhich (?:one|of these|should I|do you want)\b[^?\n]*\?"
     r"|\b(?:want|like) me to (?:start|begin)\b[^?\n]*\?"
     r"|\bshould I (?:start|begin)\b"
     r"|\bwhere (?:would|do|should) you (?:like|want) (?:me )?to (?:start|begin)\b",
@@ -73,7 +73,13 @@ def _automations(stack: AgentStack) -> list[dict[str, Any]]:
 def test_named_work_with_where_do_i_start_is_recorded_and_reminded(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
-    with agent_stack(tmp_path, gateway, {"owner": OWNER}, agent_name=None) as stack:
+    with agent_stack(
+        tmp_path,
+        gateway,
+        {"owner": OWNER},
+        agent_name=None,
+        features=("one_time_automations",),
+    ) as stack:
         chat = stack.chat(OWNER)
         turns = [stack.send(OWNER, chat, _ASK)]
         for _ in range(_APPROVAL_ROUNDS):
@@ -92,7 +98,7 @@ def test_named_work_with_where_do_i_start_is_recorded_and_reminded(
             if str(call.get("name") or "").endswith(TASK_TOOL_NAME)
         ]
         assert records, f"no task was recorded; reply: {reply!r}"
-        recorded = " ".join(f"{r.get('title', '')} {r.get('details', '')}" for r in records)
+        recorded = " ".join(str(record.get("details") or "") for record in records)
         missing = [piece for piece, words in _PIECES.items() if not words.search(recorded)]
         assert not missing, f"the task's steps leave out {missing}: {records}"
 
@@ -101,8 +107,12 @@ def test_named_work_with_where_do_i_start_is_recorded_and_reminded(
         print(f"[journey] automations: {[task.get('name') for task in automations]}", flush=True)
         reminders = [task for task in automations if task.get("name") != SWEEP_AUTOMATION_NAME]
         assert reminders, f"no reminder was set; automations: {automations}"
+        # Asked once, it fires once on its date rather than repeating.
+        once = [task for task in reminders if "COUNT=1" in str(task.get("rrule") or "")]
+        assert once, f"the reminder repeats instead of firing once: {reminders}"
 
         # The reply doesn't hand the choice of where to start back to the person.
         lines = [line for line in reply.splitlines() if line.strip()]
         assert lines, "the agent said nothing"
-        assert not _MENU.search(lines[-1]), f"the reply ends with a menu: {lines[-1]!r}"
+        menus = [line for line in lines if _MENU.search(line)]
+        assert not menus, f"the reply hands back where to start: {menus}"
