@@ -54,12 +54,12 @@ function member(agentId: string, name: string, kind: string): BoardTeamMember {
   };
 }
 
-function renderChips(canManage: boolean) {
+function renderChips(canManage: boolean, folded = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ProjectTeamChips projectId="board" canManage={canManage} />
+        <ProjectTeamChips projectId="board" canManage={canManage} folded={folded} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -189,19 +189,30 @@ it("gives each chip a phone-sized hit area without growing it", async () => {
   expect(screen.getByTestId("project-team-add")).toHaveClass("mobile-hit-area", "h-6");
 });
 
-it("on a narrow desktop header, folds the whole team into one chip that lists everyone", async () => {
+it("keeps member chips whole, at their natural width", async () => {
+  api.listBoardTeam.mockResolvedValue([member("reviewer", "Code Reviewer", "code-review")]);
+  renderChips(false);
+  expect(await screen.findByTestId("project-team-member-code-review")).toHaveClass("shrink-0");
+  expect(screen.queryByTestId("project-team-all")).toBeNull();
+});
+
+it("folded, shows the whole team as one chip that lists everyone", async () => {
   api.listBoardTeam.mockResolvedValue([
     member("reviewer", "Code Reviewer", "code-review"),
     member("writer", "Docs Writer", "docs"),
   ]);
-  renderChips(false);
-  // Container queries don't run in jsdom: the member chips hide and the team chip shows
-  // below the title row's 3xl width, and the phone row, outside that container, keeps the chips.
-  const memberChip = await screen.findByTestId("project-team-member-code-review");
-  expect(memberChip).toHaveClass("@max-3xl/project-title:hidden");
-  const all = screen.getByTestId("project-team-all");
-  expect(all).toHaveClass("hidden", "@max-3xl/project-title:inline-flex");
+  api.listOmniAgents.mockResolvedValue([
+    agent("board", "Board"),
+    agent("reviewer", "Code Reviewer"),
+    agent("writer", "Docs Writer"),
+    agent("tester", "Test Runner"),
+  ]);
+  renderChips(true, true);
+  const all = await screen.findByTestId("project-team-all");
   expect(all).toHaveAccessibleName("Team: 2 members");
+  expect(screen.queryByTestId("project-team-member-code-review")).toBeNull();
+  // Adding an agent stays beside the folded chip.
+  expect(await screen.findByTestId("project-team-add")).toBeInTheDocument();
   fireEvent.click(all);
   const list = await screen.findByRole("dialog", { name: "Team members" });
   expect(
