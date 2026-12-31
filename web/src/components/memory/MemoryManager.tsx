@@ -80,6 +80,15 @@ export interface MemoryManagerProps {
   focusViewed?: boolean;
   sortByPath?: boolean;
   keepDeleteDialogOnError?: boolean;
+  /** How rows read; the raw path stays on controls, in a tooltip and in the detail view. */
+  presentation?: {
+    /** A folder row's label, or null for its own name. */
+    folderLabel?: (path: string) => ReactNode | null;
+    /** An entry row's label, or null for its name. */
+    entryLabel?: (entry: MemoryEntry) => ReactNode | null;
+    /** Show the start of a memory's text beneath it when it has no description. */
+    excerpts?: boolean;
+  };
   slots?: {
     before?: ReactNode;
     after?: ReactNode;
@@ -195,6 +204,7 @@ interface MemoryTree {
   expanded: ReadonlySet<string>;
   toggle: (path: string) => void;
   attributes: MemoryManagerProps["attributes"];
+  folderLabel?: (path: string) => ReactNode | null;
   renderEntry: (entry: MemoryEntry, name: string) => ReactNode;
 }
 
@@ -253,12 +263,14 @@ function MemoryTreeFolder({
     staleTime: Infinity,
   });
   const loaded = listing.data?.pages.flatMap((page) => page.entries) ?? [];
+  const label = tree.folderLabel?.(path) ?? null;
   return (
     <li {...tree.attributes?.row}>
       <button
         type="button"
         {...tree.attributes?.folder}
         aria-expanded={open}
+        title={label === null ? undefined : path}
         className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => tree.toggle(path)}
       >
@@ -267,7 +279,7 @@ function MemoryTreeFolder({
           className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90")}
         />
         <FolderIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{name}</span>
+        <span className="truncate">{label ?? name}</span>
       </button>
       {open && (
         <div className="ml-3 border-l border-border pl-2">
@@ -314,6 +326,33 @@ function MemoryTreeFolder({
   );
 }
 
+/** Excerpt length: enough for one truncated line at desktop width. */
+const EXCERPT_CHARS = 160;
+
+/** The start of a memory's text, read as its detail view reads it, so the two share a fetch. */
+function MemoryExcerpt({
+  queryKey,
+  path,
+  read,
+}: {
+  queryKey: QueryKey;
+  path: string;
+  read: MemoryOperations["read"];
+}) {
+  const entry = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => read(path, signal),
+    staleTime: 60_000,
+  });
+  const content = entry.data?.content;
+  const text = (typeof content === "string" ? content : "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, EXCERPT_CHARS);
+  if (!text) return null;
+  return <p className="truncate pl-7 text-xs text-muted-foreground">{text}</p>;
+}
+
 /** Tells one mount's folder listings from another's, so each mount reads its folders afresh. */
 let memoryManagerMounts = 0;
 
@@ -329,6 +368,7 @@ export function MemoryManager({
   focusViewed = false,
   sortByPath = false,
   keepDeleteDialogOnError = false,
+  presentation,
   slots,
   attributes,
 }: MemoryManagerProps) {
@@ -522,48 +562,61 @@ export function MemoryManager({
         return next;
       }),
     attributes,
-    renderEntry: (entry, name) => (
-      <li data-memory-row {...attributes?.row} className="flex items-start gap-2">
-        {canEdit && (
-          <Checkbox
-            {...attributes?.select}
-            aria-label={`Select ${entry.path}`}
-            className="mt-1.5"
-            checked={isSelected(entry)}
-            disabled={busy}
-            onCheckedChange={(checked) =>
-              setSelected((previous) => {
-                const next = new Map(previous);
-                if (checked === true) next.set(entry.path, entry.entry_id ?? null);
-                else next.delete(entry.path);
-                return next;
-              })
-            }
-          />
-        )}
-        <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            {...attributes?.view}
-            aria-pressed={viewed === entry.path}
-            className={cn(
-              "flex w-full min-w-0 items-start gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
-              viewed === entry.path && "bg-muted font-medium",
-            )}
-            onClick={() => {
-              if (viewed === entry.path) setViewed(null);
-              else viewPath(entry.path);
-            }}
-          >
-            <FileTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 break-all">{name}</span>
-          </button>
-          {entry.description && (
-            <p className="truncate pl-7 text-xs text-muted-foreground">{entry.description}</p>
+    folderLabel: presentation?.folderLabel,
+    renderEntry: (entry, name) => {
+      const label = presentation?.entryLabel?.(entry) ?? null;
+      return (
+        <li data-memory-row {...attributes?.row} className="flex items-start gap-2">
+          {canEdit && (
+            <Checkbox
+              {...attributes?.select}
+              aria-label={`Select ${entry.path}`}
+              className="mt-1.5"
+              checked={isSelected(entry)}
+              disabled={busy}
+              onCheckedChange={(checked) =>
+                setSelected((previous) => {
+                  const next = new Map(previous);
+                  if (checked === true) next.set(entry.path, entry.entry_id ?? null);
+                  else next.delete(entry.path);
+                  return next;
+                })
+              }
+            />
           )}
-        </div>
-      </li>
-    ),
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              {...attributes?.view}
+              aria-pressed={viewed === entry.path}
+              title={label === null ? undefined : entry.path}
+              className={cn(
+                "flex w-full min-w-0 items-start gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
+                viewed === entry.path && "bg-muted font-medium",
+              )}
+              onClick={() => {
+                if (viewed === entry.path) setViewed(null);
+                else viewPath(entry.path);
+              }}
+            >
+              <FileTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              {label ?? <span className="min-w-0 break-all">{name}</span>}
+            </button>
+            {entry.description ? (
+              <p className="truncate pl-7 text-xs text-muted-foreground">{entry.description}</p>
+            ) : (
+              presentation?.excerpts && (
+                <MemoryExcerpt
+                  queryKey={[...baseKey, "entry", entry.path]}
+                  path={entry.path}
+                  read={operations.read}
+                />
+              )
+            )}
+          </div>
+        </li>
+      );
+    },
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col">

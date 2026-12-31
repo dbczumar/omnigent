@@ -43,7 +43,11 @@ it("fetches only while memory is available and hides the page on a flag change",
   vi.mocked(authenticatedFetch).mockImplementation(async (input) =>
     String(input) === "/v1/settings/managed-memory"
       ? Response.json({ enabled: true })
-      : Response.json({ entries: [{ path: "saved", description: null }], next_page_token: null }),
+      : Response.json({
+          // A description, so no excerpt read adds to the calls counted below.
+          entries: [{ path: "saved", description: "Saved note" }],
+          next_page_token: null,
+        }),
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const content = (memory: boolean | undefined | "loading") => (
@@ -175,7 +179,7 @@ it("filters by path prefix, resets pagination, and keeps selections", async () =
   vi.mocked(authenticatedFetch).mockImplementation(async (input) => {
     const url = new URL(String(input), "https://example.test");
     if (url.pathname === "/v1/settings/managed-memory") return Response.json({ enabled: true });
-    requests.push(url);
+    if (url.pathname === "/v1/memory/entries") requests.push(url);
     const prefix = url.searchParams.get("prefix");
     const nextPage = url.searchParams.has("page_token");
     return Response.json({
@@ -656,4 +660,130 @@ it("disables an unreadable preference without blocking memory management", async
   fireEvent.click(screen.getByRole("button", { name: "Retry loading memory setting" }));
   const toggle = await screen.findByRole("switch", { name: "Use managed memory" });
   expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+/** Serves memories, their text and the agent lookups for the row-label tests. */
+function serveAgentMemories(
+  entries: { path: string; description: string | null }[],
+  agents: Record<string, Response | (() => Response | Promise<Response>)> = {},
+) {
+  vi.mocked(authenticatedFetch).mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/v1/settings/managed-memory") return Response.json({ enabled: true });
+    if (url === "/v1/memory/search" && init?.method === "POST") {
+      return Response.json({ hits: entries.map((entry) => ({ entry, score: 1 })) });
+    }
+    if (url.startsWith("/v1/memory/entry?")) {
+      const path = new URLSearchParams(url.split("?")[1]).get("path")!;
+      return Response.json({
+        path,
+        description: null,
+        content: `  Notes kept at\n\n${path.split("/").at(-1)} for later.  `,
+      });
+    }
+    if (url.startsWith("/v1/memory/entries")) {
+      return Response.json({ entries, next_page_token: null });
+    }
+    if (url === "/v1/omni-agents") {
+      return Response.json({ data: [{ id: "agent-live", name: "Research helper" }] });
+    }
+    if (url === "/v1/omni-agents/deleted") {
+      return Response.json({ data: [{ id: "agent-archived", name: "Old planner" }] });
+    }
+    const id = decodeURIComponent(url.replace("/v1/omni-agents/", ""));
+    const agent = agents[id];
+    if (agent) return typeof agent === "function" ? agent() : agent;
+    return Response.json(
+      { error: { code: "not_found", message: "Agent not found" } },
+      { status: 404 },
+    );
+  });
+}
+
+async function searchMemories() {
+  fireEvent.change(await screen.findByRole("textbox", { name: "Search memories" }), {
+    target: { value: "notes" },
+  });
+}
+
+it("labels an agent's memory with the agent's name and keeps the path for its controls", async () => {
+  serveAgentMemories([
+    { path: "/agents/agent-live/reading-notes", description: "Books to finish" },
+    { path: "/agents/agent-archived/plan", description: "Q3 plan" },
+    { path: "/saved", description: "Saved note" },
+  ]);
+  mount(true, undefined, true);
+  await searchMemories();
+  const row = await screen.findByRole("button", { name: "Research helper › reading-notes" });
+  expect(row).toHaveAttribute("title", "/agents/agent-live/reading-notes");
+  expect(row).not.toHaveTextContent("agent-live");
+  expect(screen.getByText("Books to finish")).toBeVisible();
+  expect(
+    await screen.findByRole("button", { name: "Old planner (archived) › plan" }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "/saved" })).not.toHaveAttribute("title");
+  expect(
+    screen.getByRole("checkbox", { name: "Select /agents/agent-live/reading-notes" }),
+  ).toBeVisible();
+
+  fireEvent.click(row);
+  expect(
+    await screen.findByRole("heading", { name: "/agents/agent-live/reading-notes" }),
+  ).toBeVisible();
+});
+
+it("says Deleted agent only when the agent is gone, not while it loads or fails", async () => {
+  let finishSlow!: (response: Response) => void;
+  serveAgentMemories(
+    [
+      { path: "/agents/agent-gone/old-plan", description: "Old plan" },
+      { path: "/agents/agent-slow/draft", description: "Draft" },
+      { path: "/agents/agent-broken/todo", description: "Todo" },
+    ],
+    {
+      "agent-slow": () =>
+        new Promise<Response>((resolve) => {
+          finishSlow = resolve;
+        }),
+      "agent-broken": () => new Response(null, { status: 500 }),
+    },
+  );
+  mount(true, undefined, true);
+  await searchMemories();
+  expect(await screen.findByRole("button", { name: "Deleted agent › old-plan" })).toBeVisible();
+  expect(await screen.findByRole("button", { name: "Loading agent… › draft" })).toBeVisible();
+  // A failed lookup retries twice, a second and then two apart, before it shows as unavailable.
+  expect(
+    await screen.findByRole("button", { name: "Agent name unavailable › todo" }, { timeout: 8000 }),
+  ).toBeVisible();
+  expect(screen.getAllByText("Deleted agent")).toHaveLength(1);
+
+  await waitFor(() => expect(finishSlow).toBeDefined());
+  await act(async () => finishSlow(Response.json({ id: "agent-slow", name: "Shared writer" })));
+  expect(await screen.findByRole("button", { name: "Shared writer › draft" })).toBeVisible();
+});
+
+it("shows the start of a memory's text when it has no description", async () => {
+  serveAgentMemories([
+    { path: "/agents/agent-live/reading-notes", description: null },
+    { path: "/saved", description: "Saved note" },
+  ]);
+  mount(true, undefined, true);
+  await searchMemories();
+  expect(await screen.findByText("Notes kept at reading-notes for later.")).toBeVisible();
+  expect(screen.getByText("Saved note")).toBeVisible();
+  const reads = vi
+    .mocked(authenticatedFetch)
+    .mock.calls.filter(([input]) => String(input).startsWith("/v1/memory/entry?"));
+  expect(reads).toHaveLength(1);
+});
+
+it("names an agent's folder by the agent when browsing", async () => {
+  serveAgentMemories([
+    { path: "/agents/agent-live/reading-notes", description: "Books to finish" },
+  ]);
+  mount(true);
+  fireEvent.click(await screen.findByRole("button", { name: "agents" }));
+  const folder = await screen.findByRole("button", { name: "Research helper" });
+  expect(folder).toHaveAttribute("title", "/agents/agent-live");
 });
