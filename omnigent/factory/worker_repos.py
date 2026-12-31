@@ -83,26 +83,68 @@ def waits_for_repository(labels: Iterable[Mapping[str, Any]]) -> bool:
     return (label_values(labels).get(NEEDS_HUMAN_LABEL) or "").startswith(NO_REPOSITORY_ASK)
 
 
+def _with_scheme(word: str) -> str:
+    """*word* as an ``https://`` link when it's a bare ``host/owner/repo[.git]``, as people
+    write repos, e.g. ``github.com/team/app``; else *word* as it is.
+
+    The host must be a dotted host name and the path exactly owner and repo, so a pull
+    request link or a plain ``owner/repo`` isn't one.
+    """
+    url, sep, branch = word.partition("#")
+    host, slash, path = url.removesuffix("/").partition("/")
+    parts = path.split("/")
+    if (
+        "://" in url
+        or not slash
+        or "." not in host
+        or not _SAFE_HTTPS_HOST.match(host)
+        or len(parts) != 2
+        or not all(parts)
+    ):
+        return word
+    return f"https://{url}{sep}{branch}"
+
+
 def _clone_url_candidates(text: str) -> list[str]:
-    """The words of *text* shaped like a repo link: ``git@host:path``, a ``.git`` URL, or
-    ``https://host/owner/repo``. A link deeper into a repo, such as a pull request, isn't."""
+    """The words of *text* shaped like a repo link: ``git@host:path``, a ``.git`` URL,
+    ``https://host/owner/repo``, or that with no scheme, normalized to ``https://``. A link
+    deeper into a repo, such as a pull request, isn't. ``on branch X`` or ``branch: X``
+    right after a link with no ``#branch`` names its branch.
+    """
     found = []
-    for word in text.split():
-        word = word.strip(_TRAILING).lstrip("(<[`'\"")
+    words = text.split()
+    for index, raw in enumerate(words):
+        word = _with_scheme(raw.strip(_TRAILING).lstrip("(<[`'\""))
         url = word.partition("#")[0]
         if url.startswith("git@") or (
             url.startswith("https://")
             and (url.removesuffix("/").endswith(".git") or _HTTPS_REPO_PATH.match(url))
         ):
-            found.append(word)
+            found.append(word + _branch_after(words[index + 1 : index + 4], word))
     return found
+
+
+def _branch_after(following: Sequence[str], link: str) -> str:
+    """``#X`` when *following*, the words after *link*, start ``on branch X`` or
+    ``branch: X``, and *link* names no branch; else nothing."""
+    if "#" in link:
+        return ""
+    lowered = [word.lower() for word in following]
+    if lowered[:2] == ["on", "branch"] and len(following) > 2:
+        name = following[2]
+    elif lowered[:1] in (["branch"], ["branch:"]) and len(following) > 1:
+        name = following[1]
+    else:
+        return ""
+    name = name.strip(_TRAILING).lstrip("(<[`'\"")
+    return f"#{name}" if name and _SAFE_PATH.match(name) and not name.startswith("-") else ""
 
 
 def _parse(spec: str) -> tuple[RepoWorkspace | None, str | None]:
     """*spec* (``url[#branch]``) as a repo the host may clone, else why it can't be."""
     from omnigent.server.managed_hosts import parse_repo_workspace
 
-    url, sep, branch = spec.partition("#")
+    url, sep, branch = _with_scheme(spec).partition("#")
     url = url.removesuffix("/")
     if (reason := unsafe_url_reason(url)) is not None:
         return None, reason
@@ -210,12 +252,29 @@ def repository_ask_answered(
     comments: Sequence[TicketEvent],
     asked_at: int | None,
     orchestrators: Collection[str] = (),
+    updates: Sequence[TicketEvent] = (),
 ) -> bool:
     """Whether the repo ask at *asked_at* was answered: by a reply after it, or by being
-    cleared, as a Lead clears an ask with a note. Never, when it wasn't asked."""
-    return asked_at is not None and (
-        replied_since(comments, asked_at, orchestrators) or not waits_for_repository(labels)
-    )
+    cleared, as a Lead clears an ask with a note. Never, when it wasn't asked.
+
+    *updates* are the task's ``updated`` events, newest first. A clear counts only when
+    the edit that cleared it is a person's or an orchestrator's, as a reply is, so a
+    worker taking the label down doesn't start another worker in the agent's folder.
+    """
+    if asked_at is None:
+        return False
+    if replied_since(comments, asked_at, orchestrators):
+        return True
+    if waits_for_repository(labels):
+        return False
+    for event in updates:
+        if event.position <= asked_at:
+            continue
+        changed = (event.payload.get("changes") or {}).get("labels")
+        if isinstance(changed, list) and not waits_for_repository(changed):
+            # The newest edit that left the ask down is the one that cleared it.
+            return _answers(event, orchestrators)
+    return False
 
 
 def _local_path_candidates(text: str) -> list[str]:
@@ -669,7 +728,11 @@ async def cloned_on_host(host_registry: Any, host_conn: Any, spec: str) -> bool 
 
 def _repo_shaped(spec: str) -> bool:
     """Whether *spec* reads as a repo link of any transport, never a local folder."""
-    return "://" in spec or spec.startswith(("git@", "http:", "https:", "file:"))
+    return (
+        "://" in spec
+        or spec.startswith(("git@", "http:", "https:", "file:"))
+        or _with_scheme(spec) != spec
+    )
 
 
 async def _is_git_repo(host_registry: Any, host_conn: Any, folder: str) -> bool:

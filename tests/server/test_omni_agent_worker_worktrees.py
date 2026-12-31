@@ -513,7 +513,7 @@ async def test_a_worker_works_in_a_worktree_of_the_agents_default_repo(
 
 
 #: A repository label the host won't clone, so the task asks before its worker starts.
-_UNUSABLE_LABEL = ({"key": "repository", "value": "git.example.com/team/app"},)
+_UNUSABLE_LABEL = ({"key": "repository", "value": "team/app"},)
 
 
 def _check_started_in_agent_folder_without_asking(run: dict[str, Any]) -> None:
@@ -595,6 +595,46 @@ async def test_a_reply_with_the_repos_github_page_starts_the_worker(
     )
 
     _check_worktrees_of_one_clone(run)
+
+
+async def test_the_leads_answer_naming_a_repo_with_no_scheme_starts_the_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        reply_as_agent=True,
+        reply=f"Work in {_APP_PAGE.removeprefix('https://')}.",
+    )
+
+    _check_worktrees_of_one_clone(run)
+
+
+@pytest.mark.parametrize("where", ["label", "description"])
+async def test_a_task_naming_its_repo_with_no_scheme_starts_with_no_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    where: str,
+) -> None:
+    bare = _APP_PAGE.removeprefix("https://")
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": bare},) if where == "label" else (),
+        description=f"Repo: {bare} on branch main." if where == "description" else "",
+    )
+
+    _check_worktrees_of_one_clone(run)
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert _repo_asks(events) == []
 
 
 async def test_a_task_waiting_on_its_repo_question_doesnt_ask_twice(
@@ -736,6 +776,48 @@ async def test_a_reply_from_a_ticket_worker_doesnt_answer_the_repo_ask(
     assert not run["clones"].exists()
 
 
+async def test_another_tickets_worker_taking_the_ask_down_doesnt_start_the_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.factory.access import agent_caller
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+    from tests.server.test_omni_agent_scope import _session
+
+    def clear_as_a_worker(factory: Any, project_id: str, filed: list[dict[str, Any]]) -> None:
+        [ticket] = filed
+        role_id = next(label["value"] for label in ticket["labels"] if label["key"] == "assignee")
+        worker = _session(db_uri, project_id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            worker,
+            {PROJECT_IDENTITY_LABEL_KEY: role_id, TICKET_WORKER_LABEL_KEY: uuid.uuid4().hex},
+        )
+        caller = agent_caller(
+            factory, factory.project(project_id), worker, None, credential_owner=ALICE
+        )
+        tickets.update_ticket(factory, caller, ticket["id"], remove_labels=["needs-human"])
+        labels = factory.tickets.get_ticket(project_id, ticket["id"]).labels
+        assert not any(label["key"] == "needs-human" for label in labels), labels
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=_UNUSABLE_LABEL,
+        meanwhile=clear_as_a_worker,
+        retries_after=2,
+    )
+
+    # Only a person's or the Lead's clear answers the ask, so no worker starts in the
+    # agent's own folder.
+    assert run["sessions"] == [None]
+    assert run["kickoffs"] == {}
+
+
 @pytest.mark.parametrize("named_by", ["label", "default"])
 async def test_a_repo_named_after_the_ask_starts_the_worker_and_closes_the_ask(
     client_for: Any,  # noqa: F811
@@ -818,6 +900,46 @@ async def test_a_folder_that_wont_do_from_someone_not_asked_follows_up_once_and_
     labels = run["factory"].tickets.get_ticket(run["project_id"], ticket["id"]).labels
     [waiting] = [label for label in labels if label["key"] == "needs-human"]
     assert "won't do" in waiting["value"]
+
+
+async def test_a_task_naming_a_repo_that_wont_clone_isnt_cloned_again_on_every_write(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import worker_repos
+
+    tried: list[str] = []
+    clone = worker_repos.cached_clone
+
+    async def counted(**kwargs: Any) -> tuple[str, bool]:
+        tried.append(kwargs["repo"].url)
+        return await clone(**kwargs)
+
+    def write_more(factory: Any, project_id: str, filed: list[dict[str, Any]]) -> None:
+        # Edits that answer nothing, each of which reconciles the ticket.
+        for title in ("Fix the login form now", "Fix the login form today", "Fix login"):
+            factory.tickets.update_ticket(
+                project_id, filed[0]["id"], actor=EventActor(user_id=ALICE), title=title
+            )
+
+    monkeypatch.setattr(worker_repos, "cached_clone", counted)
+    # No remote for it on the host, so its clone fails.
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": _OTHER_URL},),
+        retries=3,
+        meanwhile=write_more,
+    )
+
+    assert run["sessions"] == [None]
+    assert tried == [_OTHER_URL]
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert len(_repo_asks(events)) == 1
 
 
 async def test_a_new_worker_starts_from_the_repos_latest_commit(
@@ -927,7 +1049,7 @@ async def test_a_reply_starts_the_worker_over_a_repository_label_that_wont_do(
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
-        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        labels=({"key": "repository", "value": "team/app"},),
         reply=f"Use {_APP_URL}",
         retries=1,
     )
@@ -952,7 +1074,7 @@ async def test_an_agents_default_repo_stands_in_for_a_repository_label_that_wont
         db_uri,
         tmp_path,
         titles=("Fix the login form",),
-        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        labels=({"key": "repository", "value": "team/app"},),
         board_repository={"url": _APP_URL},
     )
 

@@ -106,6 +106,13 @@ _MOVED = "Worked this ticket; moved to another host when its host failed"
 WORKER_INVOLVEMENTS = frozenset({_WORKING, _ENDED, _REPLACED, _MOVED})
 
 
+def _repository_spec(repository: Any) -> str | None:
+    """*repository*, a repo a start uses or ``None``, as one comparable string."""
+    if repository is None:
+        return None
+    return f"{repository.url}#{repository.branch or ''}"
+
+
 def ticket_workers_on(config: dict[str, Any] | None) -> bool:
     """Whether a project's roles work one session per ticket: an Omni Agent's board."""
     from omnigent.omni_agents import agent_block
@@ -1009,9 +1016,12 @@ class TicketWorkers:
         #: runs in worker threads too, hence the lock.
         self._placements: list[tuple[float, str]] = []
         self._placements_lock = threading.Lock()
-        #: Each ticket's answer to its repo ask that didn't start its worker, as where the
-        #: ask and the answer sit, so it isn't tried again on every pass.
-        self._failed_answers: dict[tuple[str, str], tuple[int | None, int | None]] = {}
+        #: Each ticket's start that failed for want of a repo: the answer it tried, as
+        #: where the ask and the answer sit, and the repo it tried, so neither is tried
+        #: again on every pass until a new answer or another repo comes.
+        self._failed_starts: dict[
+            tuple[str, str], tuple[tuple[int | None, int | None] | None, str | None]
+        ] = {}
 
     def start(self) -> None:
         """Listen for ticket writes; call on the server's loop."""
@@ -1735,10 +1745,12 @@ class TicketWorkers:
         repository, folder, ask, comments, asked_at = None, None, False, [], None
         answered, answer = False, None
         if not review and not office and _runs_on_owned_hosts(project):
-            comments, asked_at, orchestrators = await asyncio.to_thread(
+            comments, updates, asked_at, orchestrators = await asyncio.to_thread(
                 self._repo_activity, project, ticket
             )
-            answered = repository_ask_answered(ticket.labels, comments, asked_at, orchestrators)
+            answered = repository_ask_answered(
+                ticket.labels, comments, asked_at, orchestrators, updates
+            )
             repository, unusable = task_repository(ticket, comments, asked_at, orchestrators)
             if repository is None and answered:
                 folder = replied_folder(comments, asked_at, orchestrators)
@@ -1763,7 +1775,13 @@ class TicketWorkers:
                 if ask and answered
                 else None
             )
-            if answer is not None and self._failed_answers.get((project.id, ticket.id)) == answer:
+            failed = self._failed_starts.get((project.id, ticket.id))
+            if (
+                failed is not None
+                and failed[1] == _repository_spec(repository)
+                and (answer is None or answer == failed[0])
+            ):
+                # Tried and failed with this repo, and no new answer since.
                 return None
             if ask and unusable is not None:
                 await asyncio.to_thread(
@@ -1800,10 +1818,13 @@ class TicketWorkers:
                 # A host that isn't connected is no reason to ask for another repo; the
                 # start is tried again once it's back.
                 return None
+            self._failed_starts[(project.id, ticket.id)] = (
+                answer,
+                _repository_spec(repository),
+            )
             if answer is not None:
                 # One follow-up per answer that won't do, saying why; it's asked anew, so
                 # the answer isn't tried again.
-                self._failed_answers[(project.id, ticket.id)] = answer
                 await asyncio.to_thread(
                     ask_for_repository,
                     self._factory,
@@ -1817,7 +1838,7 @@ class TicketWorkers:
                     ask_for_repository, self._factory, project, ticket, exc.cause
                 )
             return None
-        self._failed_answers.pop((project.id, ticket.id), None)
+        self._failed_starts.pop((project.id, ticket.id), None)
         session_id = started["session_id"]
         # No repo or folder named: the agent's own folder is where this one works.
         own_folder = ask and repository is None and folder is None
@@ -1877,9 +1898,9 @@ class TicketWorkers:
 
     def _repo_activity(
         self, project: Project, ticket: Ticket
-    ) -> tuple[list[TicketEvent], int | None, frozenset[str]]:
-        """*ticket*'s latest comments, newest first, where it last asked for a repo, and
-        the sessions among the comments' authors whose replies answer it.
+    ) -> tuple[list[TicketEvent], list[TicketEvent], int | None, frozenset[str]]:
+        """*ticket*'s latest comments and edits, each newest first, where it last asked for
+        a repo, and the sessions among their authors whose replies and clears answer it.
 
         None of any when they can't be read.
         """
@@ -1887,16 +1908,20 @@ class TicketWorkers:
             comments = self._factory.tickets.list_events_of_kind(
                 project.id, ticket.id, "comment", limit=100
             ).items
+            updates = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "updated", limit=50
+            ).items
             asks = self._factory.tickets.list_events_of_kind(
                 project.id, ticket.id, "ask", limit=20
             ).items
         except Exception:
             _logger.warning("Couldn't read T-%s's activity", ticket.number, exc_info=True)
-            return [], None, frozenset()
+            return [], [], None, frozenset()
         return (
             comments,
+            updates,
             repository_asked_at(asks),
-            answering_sessions(self._factory, project, comments),
+            answering_sessions(self._factory, project, [*comments, *updates]),
         )
 
     def _board_categories(self, project: Project) -> list[str]:
