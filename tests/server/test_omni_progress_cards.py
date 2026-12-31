@@ -87,6 +87,11 @@ def _cards(db_uri: str, chat: str) -> list[dict[str, Any]]:
     return cards
 
 
+def _cards_for(db_uri: str, chat: str, ticket_id: str) -> list[dict[str, Any]]:
+    """The cards in *chat* about the task *ticket_id*, oldest first."""
+    return [card for card in _cards(db_uri, chat) if card["card"]["ticket_id"] == ticket_id]
+
+
 async def _sub_task(
     client: httpx.AsyncClient, office: dict[str, str], board: str, task: str, title: str
 ) -> str:
@@ -142,16 +147,21 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
             "I'll post an update here as parts of it finish."
         )
         task = receipt["id"]
-        # Nothing is planned yet: the New card waits for the plan, so it's posted once.
-        assert receipt["card_posted"] is False
-        assert _cards(db_uri, chat_id) == []
+        # Nothing is planned yet, and the New card is posted at once: the title alone.
+        assert receipt["card_posted"] is True
+        [recorded] = _cards(db_uri, chat_id)
+        assert recorded["card"]["state"] == "new"
+        assert (recorded["card"]["done"], recorded["card"]["total"]) == (0, 0)
+        assert (recorded["card"]["planned"], recorded["card"]["next"]) == ([], None)
+        assert recorded["text"] == f"T-{receipt['number']}: New."
 
         ramp = await _sub_task(client, office, board, task, "Merge the ramp to 0%")
         check = await _sub_task(
             client, office, board, task, "Check new exports skip the old queue"
         )
         await TaskBriefs(factory, _Delivery()).sync_cards(board, task)  # type: ignore[arg-type]
-        [new] = _cards(db_uri, chat_id)
+        # The plan that landed since is on the next New card.
+        [_, new] = _cards(db_uri, chat_id)
         assert new["event_type"] == PROGRESS_CARD_EVENT_TYPE
         assert new["card"]["state"] == "new"
         assert (new["card"]["done"], new["card"]["total"]) == (0, 2)
@@ -195,10 +205,10 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert progress["take"] == ""
         assert progress["questions"] == 0
         assert progress["planned"] == []
-        assert len(_cards(db_uri, chat_id)) == 2
+        assert len(_cards(db_uri, chat_id)) == 3
         # Heard again, it isn't posted twice.
         await briefs.heard(board, ramp)
-        assert len(_cards(db_uri, chat_id)) == 2
+        assert len(_cards(db_uri, chat_id)) == 3
         assert delivery.sent == []
 
         # Between completions nothing more posts.
@@ -282,13 +292,13 @@ async def test_a_task_closed_without_its_notifier_still_gets_its_done_card_once(
         )
         briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
         await briefs.sync_cards(board, task)
-        [new] = _cards(db_uri, chat_id)
+        [_, new] = _cards(db_uri, chat_id)
         assert new["card"]["state"] == "new"
 
         # The task closes, and no one posts its line: the notifier skipped that event.
         await _finish(client, office, check, _CHECKED)
         assert await briefs.reconcile(board, task) == "closed"
-        assert [item["card"]["state"] for item in _cards(db_uri, chat_id)] == ["new"]
+        assert [item["card"]["state"] for item in _cards(db_uri, chat_id)] == ["new", "new"]
 
         # The card sync reads the board: the task's Done card is written, once.
         await briefs.sync_cards(board, task)
@@ -368,9 +378,9 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         await _sub_task(client, office, board, task, "Tag the release")
         briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
         await briefs.heard(board, notes)
-        # The plan filed after the task was recorded is on its one New card.
+        # The plan filed after the task was recorded is on the New card after the first.
         cards = _cards(db_uri, chat_id)
-        assert [card["card"]["state"] for card in cards] == ["new"]
+        assert [card["card"]["state"] for card in cards] == ["new", "new"]
         planned = cards[-1]["card"]
         assert (planned["done"], planned["total"]) == (0, 2)
         assert planned["planned"] == ["Write the notes", "Tag the release"]
@@ -406,7 +416,7 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         await briefs.heard(board, notes)
         project = factory.project(board, refresh_gate=False)
         assert sync_task_cards(factory, project, factory.tickets.get_ticket(board, task)) == 0
-        assert len(_cards(db_uri, chat_id)) == 2
+        assert len(_cards(db_uri, chat_id)) == 3
 
         # The person answers on the asking ticket, as the card's Reply and the Tasks row do.
         answered = await client.post(
@@ -419,14 +429,19 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         assert all(label["key"] != "needs-human" for label in labels), labels
         await briefs.heard(board, notes)
         cards = _cards(db_uri, chat_id)
-        assert [entry["card"]["state"] for entry in cards] == ["new", "waiting", "answered"]
+        assert [entry["card"]["state"] for entry in cards] == [
+            "new",
+            "new",
+            "waiting",
+            "answered",
+        ]
         done = cards[-1]["card"]
         assert done["ask"]["key"] == ask["key"]
         assert done["ask"]["answer"] == "Use 2.4"
         assert done["ask"]["answered_by_you"] is True
         assert cards[-1]["text"].startswith(f"T-{receipt['number']}: Answered.")
         await briefs.heard(board, notes)
-        assert len(_cards(db_uri, chat_id)) == 3
+        assert len(_cards(db_uri, chat_id)) == 4
     finally:
         for remove in unregister:
             remove()
@@ -778,21 +793,22 @@ async def test_a_plan_that_goes_back_to_an_earlier_one_still_updates_the_new_car
         assert placed.status_code == 200, placed.text
         await briefs.sync_cards(board, task)
         news = [entry["card"] for entry in _cards(db_uri, chat_id)]
-        assert [card["total"] for card in news] == [2, 1, 2]
+        assert [card["total"] for card in news] == [0, 2, 1, 2]
         assert news[-1]["planned"] == ["Write the notes", "Tag the release"]
         await briefs.sync_cards(board, task)
-        assert len(_cards(db_uri, chat_id)) == 3
+        assert len(_cards(db_uri, chat_id)) == 4
     finally:
         for remove in unregister:
             remove()
 
 
-async def test_a_task_with_no_plan_yet_waits_for_it_to_post_its_new_card(
+async def test_a_task_with_no_plan_gets_its_new_card_at_once_and_its_plan_in_the_next(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that the New card is posted once, with its plan: work starting with nothing
-    planned posts nothing, and the first sub-task posts it."""
+    """Guards that a task recorded with nothing planned gets its New card as it's recorded,
+    that work starting posts nothing more, and that the first sub-task gets a New card of
+    its own after it, leaving the first as posted."""
     client = client_for("factory")
     unregister = _register(client)
     try:
@@ -800,8 +816,10 @@ async def test_a_task_with_no_plan_yet_waits_for_it_to_post_its_new_card(
         chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
         factory = client._transport.app.state.factory
         briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        recorded = _cards(db_uri, chat_id)
+        assert [card["card"]["total"] for card in recorded] == [0]
         await briefs.sync_cards(board, receipt["id"])
-        assert _cards(db_uri, chat_id) == []
+        assert _cards(db_uri, chat_id) == recorded
         project = factory.project(board, refresh_gate=False)
         stages = project_stages(factory_settings(project.config))
         working = next(
@@ -814,13 +832,40 @@ async def test_a_task_with_no_plan_yet_waits_for_it_to_post_its_new_card(
         )
         assert not failed, moved
         await briefs.sync_cards(board, receipt["id"])
-        assert _cards(db_uri, chat_id) == []
+        assert _cards(db_uri, chat_id) == recorded
         await _sub_task(client, office, board, receipt["id"], "Draft the three lines")
         await briefs.sync_cards(board, receipt["id"])
         await briefs.sync_cards(board, receipt["id"])
-        [new] = _cards(db_uri, chat_id)
+        [first, new] = _cards(db_uri, chat_id)
+        assert first == recorded[0]
         assert new["card"]["state"] == "new"
         assert new["card"]["planned"] == ["Draft the three lines"]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_task_closed_before_its_plan_was_carded_gets_no_late_new_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task recorded with no plan, then given a part and closed before the
+    chat showed it, gets no New card for that part after it's done."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write the update")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        await _sub_task(client, office, board, receipt["id"], "Draft the three lines")
+        # Closed on the board directly, so the sync reaches it before any Done line does.
+        factory.tickets.update_ticket(
+            board, receipt["id"], actor=EventActor(user_id=ALICE), stage_id="done"
+        )
+        project = factory.project(board, refresh_gate=False)
+        sync_task_cards(factory, project, factory.tickets.get_ticket(board, receipt["id"]))
+        states = [card["card"]["state"] for card in _cards(db_uri, chat_id)]
+        assert states.count("new") == 1, states
     finally:
         for remove in unregister:
             remove()
@@ -857,12 +902,12 @@ async def test_a_task_the_agents_chat_filed_itself_shows_its_question_there(
         assert not failed, asked
         briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
         await briefs.heard(board, filed["id"])
-        [waiting] = _cards(db_uri, chat_id)
+        [waiting] = _cards_for(db_uri, chat_id, filed["id"])
         assert waiting["card"]["state"] == "waiting"
         assert waiting["card"]["ask"]["ticket_id"] == filed["id"]
-        # No New card yet: the task has no plan.
+        # No New card for it: it wasn't recorded, and it has no plan.
         await briefs.heard(board, filed["id"])
-        assert len(_cards(db_uri, chat_id)) == 1
+        assert len(_cards_for(db_uri, chat_id, filed["id"])) == 1
         # A ticket another session filed isn't this chat's to show.
         failed, other = await _call(client, office, "ticket_create", title="Rotate the keys")
         assert not failed, other
@@ -874,7 +919,7 @@ async def test_a_task_the_agents_chat_filed_itself_shows_its_question_there(
             add_labels=[{"key": "needs-human", "value": "Which keys?"}],
         )
         await briefs.heard(board, other["id"])
-        assert len(_cards(db_uri, chat_id)) == 1
+        assert len(_cards_for(db_uri, chat_id, other["id"])) == 0
     finally:
         for remove in unregister:
             remove()
@@ -906,7 +951,7 @@ async def test_a_task_the_agents_chat_filed_itself_gets_new_waiting_and_done_car
         await _sub_task(client, office, board, task, "Check the draft")
         briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
         await briefs.sync_cards(board, task)
-        [new] = _cards(db_uri, chat_id)
+        [new] = _cards_for(db_uri, chat_id, task)
         assert new["card"]["state"] == "new"
         assert (new["card"]["done"], new["card"]["total"]) == (0, 2)
 
@@ -939,7 +984,7 @@ async def test_a_task_the_agents_chat_filed_itself_gets_new_waiting_and_done_car
             and (event.payload.get("changes") or {}).get("stage_id") == "done"
         )
         post_outcome(factory, factory.project(board, refresh_gate=False), closed)
-        assert [entry["card"]["state"] for entry in _cards(db_uri, chat_id)] == [
+        assert [entry["card"]["state"] for entry in _cards_for(db_uri, chat_id, task)] == [
             "new",
             "waiting",
             "answered",
@@ -969,8 +1014,9 @@ async def test_a_task_recorded_with_a_finished_part_gets_no_new_card(
         part = await _sub_task(client, office, board, receipt["id"], "Tag the release")
         await _finish(client, office, part, _FINAL)
         project = factory.project(board, refresh_gate=False)
+        recorded = _cards(db_uri, chat_id)
         assert post_new_card(factory, project, chat_id, receipt["id"]) is None
-        assert _cards(db_uri, chat_id) == []
+        assert _cards(db_uri, chat_id) == recorded
     finally:
         for remove in unregister:
             remove()

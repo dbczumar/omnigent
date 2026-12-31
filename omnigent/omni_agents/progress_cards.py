@@ -201,9 +201,12 @@ def build_card(
         upcoming = _clip(next_step, NEXT_MAX_CHARS)
     elif derived is not None and derived.next_up is not None:
         upcoming = sub_task_title(derived.next_up)
+    elif state == "new" and counted:
+        # Nothing open is next yet: the task itself is what starts first.
+        upcoming = ticket.title
     else:
-        # Nothing planned yet: the task itself is what starts first.
-        upcoming = ticket.title if state == "new" else None
+        # A task with no plan has only its title, which the card already shows.
+        upcoming = None
     return {
         "ticket_id": ticket.id,
         "number": ticket.number,
@@ -354,8 +357,9 @@ def post_new_card(
         if ticket is None:
             return None
         card = build_card(factory, project, ticket, "new")
-        # Posted once, with its plan and before any part finishes: the same rule as the sync.
-        if not (card["total"] > 0 and card["done"] == 0):
+        # Posted once, before any part finishes. A task with no plan still gets its card;
+        # parts planned later show in the cards that follow.
+        if card["done"] != 0:
             return None
         return card if post_card(factory, project, chat_id, card) else None
     except Exception:  # noqa: BLE001 -- The task is recorded either way.
@@ -585,7 +589,8 @@ def sync_task_cards(
     how many items it wrote.
 
     - The New card is posted once its plan lands, and follows the plan until a part
-      finishes. A task worked with no plan has its question and Done cards.
+      finishes. A task recorded with no plan gets its New card then, and the plan
+      that lands later gets a New card of its own after it.
     - Each new question gets a Waiting card, and each one asked no more is marked answered,
       or no longer needed when nothing answered it. A task the agent's chat filed itself
       gets the same cards in that chat as a recorded one.
@@ -600,13 +605,14 @@ def sync_task_cards(
         return 0
     waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    open_task = stage is None or not stage.is_complete
     # A question already carded is the task's first card; a New one after it would be late.
     if newest is None and not progressed and not waiting and not settled:
         card = build_card(factory, project, task, "new")
-        stage = project_stages(factory_settings(project.config)).get(task.stage_id)
-        if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
+        if card["total"] > 0 and card["done"] == 0 and open_task:
             written += post_card(factory, project, chat_id, card)
-    elif newest is not None and not progressed:
+    elif newest is not None and not progressed and open_task:
         follows, shown = newest
         card = build_card(factory, project, task, "new")
         if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):
