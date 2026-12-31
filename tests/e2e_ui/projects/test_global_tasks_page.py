@@ -255,9 +255,18 @@ def _open_task_and_send(
     expect(page.get_by_test_id("composer-task-tray")).to_have_text(
         re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
     )
-    expect(page.get_by_role("dialog", name=title).get_by_test_id("task-detail")).to_be_visible(
-        timeout=60_000
+    # The workspace's Tasks panel beside the chat shows the detail itself; without one, as on
+    # a phone, a dialog does.
+    detail = (
+        page.get_by_role("dialog", name=title)
+        .get_by_test_id("task-detail")
+        .or_(
+            page.get_by_role("complementary", name="Workspace").get_by_role(
+                "region", name=title, exact=True
+            )
+        )
     )
+    expect(detail).to_be_visible(timeout=60_000)
     return str(agent["id"]), str(task["id"]), title
 
 
