@@ -14123,10 +14123,11 @@ def _normalize_relay_tool_specs(
         if name in managed_memory_tools and name in MEMORY_READ_TOOL_NAMES:
             spec["annotations"] = {"readOnlyHint": True}
         meta = tool.get("_meta")
-        if isinstance(meta, dict) and meta:
-            spec["_meta"] = meta
+        meta = dict(meta) if isinstance(meta, dict) else {}
         if name in _PRELOADED_RELAY_TOOLS:
-            spec["_meta"] = {**(spec.get("_meta") or {}), ALWAYS_LOAD_META_KEY: True}
+            meta[ALWAYS_LOAD_META_KEY] = True
+        if meta:
+            spec["_meta"] = meta
         normalized.append(spec)
     return normalized
 
