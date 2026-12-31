@@ -1320,7 +1320,7 @@ async def test_a_worker_needing_code_finds_the_repo_from_past_work_and_attaches_
             # Past work, not this task's: attached only if it matches, and a task that
             # says to ask still gets asked.
             assert "only if it matches this task" in listed["next"]
-            assert "If the task says to ask" in listed["next"]
+            assert listed["next"].startswith("If the task says to ask")
             # Picked from past work: nothing was asked.
             events = factory.tickets.list_events(project_id, later["id"]).items
             assert _repo_asks(events) == []

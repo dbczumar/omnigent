@@ -1035,10 +1035,13 @@ async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
                 cloned = await worker_repos.cloned_on_host(registry, conn, candidate["repository"])
                 if cloned is not None:
                     candidate["cloned_on_host"] = cloned
-        # Candidates are past work, not this task's, so one is attached only if it matches.
+        # A task that says to ask is asked first, even when a candidate it names is
+        # listed; candidates are past work, so one is attached only if it matches.
         hint = (
-            "These are from past work. Attach one only if it matches this task (its name or "
-            "purpose, or the task names it), and say which you picked. Otherwise: "
+            "If the task says to ask, call again with ask=true and searched, and wait for "
+            "the answer. Otherwise, these are from past work: attach one only if it matches "
+            "this task (its name or purpose, or the task names it), and say which you "
+            "picked. If none does: "
             if found
             else "None listed. "
         )
