@@ -30,7 +30,9 @@ vi.mock("@/hooks/useConversations", async () => {
       data: { conversations: pinnedRef.current, filterHonored: true },
       isSuccess: true,
     }),
-    useProjects: () => ({ data: [{ id: "p_repro", name: "Repro 2506" }] }),
+    useProjects: () => ({
+      data: [{ id: "p_repro", name: "Repro 2506", factory_enabled: true }],
+    }),
     useProjectSessions: vi.fn(),
   };
 });

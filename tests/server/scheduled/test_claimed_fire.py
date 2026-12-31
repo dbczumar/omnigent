@@ -4392,7 +4392,7 @@ async def test_a_saved_timer_follows_live_project_access(
             # One read each of the project, its Lead and Bob's project share.
             policy_reads = [
                 "omnigent.project_store.select_projects_for_access",
-                "omnigent.factory.identity_store.check_project_identity_exists",
+                "omnigent.factory.project_settings.select_projects_with_lead",
                 "omnigent.factory.share_provider.select_project_session_levels",
             ]
             extra = [(name, sql) for name, sql in allowed_statements if name in policy_reads]

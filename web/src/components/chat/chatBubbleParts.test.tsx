@@ -9,6 +9,7 @@ import {
   type ElicitationBlock,
   isPendingBlockingElicitation,
   orderedTranscriptItemIds,
+  type ToolExecution,
 } from "@/lib/blocks";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
@@ -34,6 +35,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { stoppedResponseIds, visibleTranscriptBubbles } from "./Transcript";
 import { BRIDGE_WAKE_TRANSCRIPT_ITEMS } from "./finishedBackgroundWake.fixture";
+import { LATE_REPLY_GRACE_MS } from "./TurnQuietNotice";
 import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
@@ -2802,6 +2804,110 @@ describe("AssistantBubble in an Omni Agent thread", () => {
   });
 });
 
+describe("AssistantBubble when a native turn ends before its last items land", () => {
+  const writeCall: ToolExecution = {
+    name: "Write",
+    arguments: {},
+    argsSummary: "",
+    callId: "c_write",
+    agentName: "claude",
+    executedBy: "server",
+    output: null,
+  };
+  const working: Extract<Bubble, { kind: "assistant" }> = {
+    kind: "assistant",
+    responseId: "resp_native",
+    stableId: "fc_write",
+    lifecycle: "completed",
+    error: null,
+    items: [
+      {
+        kind: "tool",
+        itemId: "fc_write",
+        execution: writeCall,
+        output: null,
+        state: "no-output",
+        startedAt: null,
+        duration: undefined,
+      },
+    ],
+  };
+  const answered: Extract<Bubble, { kind: "assistant" }> = {
+    ...working,
+    items: [
+      {
+        kind: "tool",
+        itemId: "fc_write",
+        execution: { ...writeCall, output: "File created" },
+        output: "File created",
+        state: "output-available",
+        startedAt: null,
+        duration: undefined,
+      },
+      { kind: "text", itemId: "m_reply", text: "I wrote the note.", final: true },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => {
+      throw new Error("offline");
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const renderBubble = (bubble: Extract<Bubble, { kind: "assistant" }>) => (
+    <BubbleView bubble={bubble} isLastAssistant />
+  );
+
+  it("never calls a turn stopped when its result and reply land after the end", () => {
+    useChatStore.setState({ sessionStatus: "running" });
+    const view = render(renderBubble(working));
+    // The harness reports the end while the forwarder still holds the result and reply.
+    act(() => useChatStore.setState({ sessionStatus: "idle" }));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    view.rerender(renderBubble(answered));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS * 3));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    expect(screen.getByText("I wrote the note.")).toBeDefined();
+  });
+
+  it("restarts the wait for each late item, then says the turn stopped", () => {
+    useChatStore.setState({ sessionStatus: "running" });
+    const first: Extract<Bubble, { kind: "assistant" }> = {
+      ...working,
+      items: [{ kind: "text", itemId: "m_0", text: "On it.", final: true }],
+    };
+    const view = render(renderBubble(first));
+    act(() => useChatStore.setState({ sessionStatus: "idle" }));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    // A late tool call with no result yet: the grace runs again from its arrival.
+    view.rerender(renderBubble({ ...working, items: [...first.items, ...working.items] }));
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS - 1_000));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+
+  it("holds the notice for a turn whose first item lands after the end", () => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    render(renderBubble({ ...working, createdAtS: Date.now() / 1000 - 5 }));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+
+  it("says at once that a turn loaded already ended was stopped", () => {
+    useChatStore.setState({ sessionStatus: "idle" });
+    render(renderBubble(working));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+});
+
 it("shows a comment on an agent's task as one line in the agent's chat", async () => {
   const boardId = "a".repeat(32);
   const ticketId = "b".repeat(32);
@@ -2942,6 +3048,13 @@ describe("system-injected user items", () => {
       items: [{ kind: "text", itemId: "a_quick_text", text: "Lima is the capital.", final: true }],
     },
     { kind: "user", itemId: "user_wake", content: [{ type: "input_text", text: peerWake }] },
+    // What the Claude bridge writes when output resumes after a stopped turn, e.g. the
+    // "I've added it to your tasks" line after a recorded task.
+    {
+      kind: "user",
+      itemId: "user_scheduled_wake",
+      content: [{ type: "input_text", text: "[System: scheduled prompt fired]" }],
+    },
     {
       kind: "subagent_activity",
       itemId: "sa_return",
@@ -2992,15 +3105,17 @@ describe("system-injected user items", () => {
     const hostLines = plain.container.querySelectorAll('[data-system-kind="host_note"]');
     expect(hostLines).toHaveLength(1);
     expect(hostLines[0]!.textContent).toBe("Interrupted by an update");
-    expect(plain.container.querySelector('[data-system-kind="generic"]')?.textContent).toBe(
-      "System: Message from another session",
-    );
+    expect(
+      [...plain.container.querySelectorAll('[data-system-kind="generic"]')].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual(["System: Message from another session", "System: scheduled prompt fired"]);
     expect(
       plain.container.querySelector('[data-testid="subagent-activity"]')?.textContent,
     ).toContain("Completed");
     plain.unmount();
 
-    // In an agent chat the peer wake and a late sub-agent return add nothing; the answer stays.
+    // In an agent chat the wakes and a late sub-agent return add nothing; the answer stays.
     const agent = renderChat(true);
     expect(agent.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
     expect(agent.container.querySelectorAll('[data-system-kind="host_note"]')).toHaveLength(1);
@@ -3050,6 +3165,21 @@ describe("system-injected user items", () => {
     expect(visibleTranscriptBubbles(all, false, false)).toEqual(visible);
   });
 
+  it("drops a folded card's item from the transcript's rows", () => {
+    const card: Bubble = {
+      kind: "task_notice",
+      itemId: "tn_folded",
+      text: "Ship the export: New, 0 of 2 done.",
+      folded: true,
+    };
+    const shown: Bubble = {
+      kind: "task_notice",
+      itemId: "tn_shown",
+      text: "Tag the release is done.",
+    };
+    expect(visibleTranscriptBubbles([card, shown])).toEqual([shown]);
+  });
+
   it("hides a finished background wake from the bridge's own transcript output", () => {
     // The items mirror the claude-native bridge's output shape for this transcript.
     const items = BRIDGE_WAKE_TRANSCRIPT_ITEMS;
@@ -3091,8 +3221,8 @@ describe("system-injected user items", () => {
 
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {
     for (const status of ["failed", "stopped"]) {
-      const returned = bubbles[3]!;
-      if (returned.kind !== "subagent_activity") throw new Error("fixture changed");
+      const returned = bubbles.find((bubble) => bubble.kind === "subagent_activity");
+      if (returned?.kind !== "subagent_activity") throw new Error("fixture changed");
       const unfinished: Bubble = {
         ...returned,
         data: { ...returned.data, resource: { title: "Look up pricing", status } },

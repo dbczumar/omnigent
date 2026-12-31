@@ -932,6 +932,36 @@ def test_redacted_ask_boundaries(service: Any, db_uri: str, source: str) -> None
     assert "token=x" not in repr(factory.tickets.get_ticket(owner.project.id, filed["id"]))
 
 
+def test_a_long_ask_keeps_its_question_past_the_old_cut(service: Any, db_uri: str) -> None:
+    """An agent's ask is stored whole, so a question after long context keeps its "?"."""
+    factory, owner = service
+    session = uuid.uuid4().hex
+    SqlAlchemyConversationStore(db_uri).create_conversation(
+        conversation_id=session, project_id=owner.project.id
+    )
+    agent = replace(owner, source_session_id=session)
+    question = "Should I stash the unpushed work and rebase onto a fresh worktree?"
+    text = (
+        "Context: "
+        + "the two local checkouts each have unpushed commits on old branches. " * 7
+        + question
+        + " Waiting: the rebase. Meanwhile: I'll read the tests."
+    )
+    assert 600 < len(text) <= tickets.COMMENT_MAX_CHARS
+    assert text.index(question) + len(question) > 500
+    ticket = tickets.create_ticket(factory, owner, title="Long ask")["id"]
+    filed = tickets.update_ticket(
+        factory,
+        agent,
+        ticket,
+        add_labels=[{"key": "needs-human", "value": "Question"}],
+        comment=text,
+    )
+    assert filed["ask"]["question"] == text
+    reread = tickets.get_ticket(factory, owner, ticket)
+    assert reread["ask"]["question"] == text
+
+
 def test_creation_retries_the_whole_transaction(
     store: Any, project: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,8 +10,8 @@ import { getSessionState } from "@/hooks/useSessionState";
 import { liveSessionsInCache, subscribeToSessionLists } from "@/lib/liveSessions";
 import { OMNI_AGENTS_WORKING_QUERY_KEY, getOmniAgentsWorking } from "@/lib/omniAgentsApi";
 
-/** How often the server's answer refreshes; a hidden tab doesn't poll. */
-export const OMNI_AGENTS_WORKING_REFETCH_MS = 3_000;
+/** How often the server's answer refreshes, its board cache's lifetime; a hidden tab doesn't poll. */
+export const OMNI_AGENTS_WORKING_REFETCH_MS = 10_000;
 
 export interface OmniAgentsWorkingView {
   /** Whether the agent with this id has a turn running. */

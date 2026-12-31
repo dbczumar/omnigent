@@ -16884,7 +16884,7 @@ describe("NewChatLandingScreen agent landing", () => {
     expect(body).not.toHaveProperty("automatic_approval");
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(
-      "Set this up as an automation, then run it once now.",
+      "Every 15 minutes, look through my connected sources",
     );
   });
 

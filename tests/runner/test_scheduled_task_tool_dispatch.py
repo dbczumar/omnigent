@@ -462,6 +462,42 @@ async def test_mcp_services_reach_a_server_that_supports_them() -> None:
     assert body["mcp_services"] == ["github"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved", "target", "noted"),
+    [
+        ([], "connected_host", True),
+        (["github"], "connected_host", False),
+        ([], "managed_sandbox", False),
+    ],
+)
+@pytest.mark.parametrize("tool_name", ["sys_scheduled_task_create", "sys_scheduled_task_update"])
+async def test_a_host_task_says_its_hosts_own_mcp_servers_need_no_saving(
+    tool_name: str, saved: list[str], target: str, noted: bool
+) -> None:
+    """An agent reading back an empty list must not tell the person the run lacks them."""
+    client = _RecordingClient(
+        _Resp(body={"id": _TASK_ID, "mcp_services": saved, "execution_target": target}),
+        info=_Resp(body={"scheduled_task_mcp_services": True}),
+    )
+    fields = {**_REVIEW_FIELDS, "mcp_services": ["github"]}
+    if tool_name == "sys_scheduled_task_create":
+        fields |= {"name": "n", "rrule": "FREQ=DAILY", "agent_id": "ag_1"}
+    else:
+        fields["scheduled_task_id"] = _TASK_ID
+
+    result = json.loads(
+        await _execute_scheduled_task_tool(tool_name, json.dumps(fields), server_client=client)
+    )
+
+    assert result["mcp_services"] == saved
+    if noted:
+        assert "github" in result["mcp_services_note"]
+        assert "starts with every MCP server the host itself has" in result["mcp_services_note"]
+    else:
+        assert "mcp_services_note" not in result
+
+
 _WORKFLOW_CREATE = {
     "name": "n",
     "rrule": "FREQ=DAILY",

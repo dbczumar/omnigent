@@ -633,3 +633,46 @@ async def test_only_a_new_unnamed_agent_starts_warm(
         "/v1/omni-agents", json={"name": "Release desk", "warm": True}, headers=AS_ALICE
     )
     assert named.status_code in (400, 422), named.text
+
+
+async def _listed_automations(http: httpx.AsyncClient) -> set[str]:
+    listed = _ok(await http.get("/v1/scheduled-tasks", headers=AS_ALICE))
+    return {task["id"] for task in listed["scheduled_tasks"]}
+
+
+async def test_a_deleted_agents_automations_leave_the_list_and_never_run(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    other = await _agent(client, "Docs desk")
+    task_ids = {await _automation(client, db_uri, agent["id"]) for _ in range(2)}
+    kept = await _automation(client, db_uri, other["id"])
+    assert task_ids | {kept} <= await _listed_automations(client)
+
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+
+    listed = await _listed_automations(client)
+    assert not task_ids & listed
+    assert kept in listed
+    page = _ok(
+        await client.get(
+            "/v1/scheduled-tasks/shared", params={"project_id": agent["id"]}, headers=AS_ALICE
+        )
+    )
+    assert not task_ids & {task["id"] for task in page["scheduled_tasks"]}
+    store = SqlAlchemyScheduledTaskStore(db_uri)
+    for task_id in task_ids:
+        task = store.get(task_id)
+        assert task is not None and task.state == "paused"
+        ran = await client.post(f"/v1/scheduled-tasks/{task_id}/run", headers=AS_ALICE)
+        assert ran.status_code == 409, ran.text
+        assert store.list_runs(task_id)[0] == []
+    assert all(task.id not in task_ids for task in store.list_active_all_workspaces())
+
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+    assert task_ids <= await _listed_automations(client)
+
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_ALICE))
+    assert not task_ids & await _listed_automations(client)
+    assert all(store.get(task_id) is None for task_id in task_ids)

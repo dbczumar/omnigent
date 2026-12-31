@@ -1,12 +1,12 @@
 // A turn that ended with no output from the agent, not even a failure, leaves the
 // person's message as the last thing on the page. This shows the stop notice there,
 // since the assistant-bubble notices never render without a bubble.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useOmniAgentName } from "@/hooks/useIsOmniAgentThread";
 import type { Bubble } from "@/lib/renderItems";
 import { continueFailedTurn } from "@/lib/sessionsApi";
 import type { SessionStatus } from "@/lib/types";
-import { LATE_REPLY_GRACE_MS } from "./TurnQuietNotice";
+import { useLateReplyGraceOver } from "./TurnQuietNotice";
 import { TurnStoppedNotice } from "./TurnStoppedNotice";
 
 type UserBubble = Extract<Bubble, { kind: "user" }>;
@@ -53,25 +53,6 @@ export function showsUnansweredTurnNotice(state: UnansweredTurnState): boolean {
   );
 }
 
-/** True once the grace after `endedAt` has run out; `endedAt` null means it never applies. */
-function useGraceOver(endedAt: number | null): boolean {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (endedAt === null) return undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // A timer can fire a little before the wall clock reaches its mark, so check again then.
-    const check = () => {
-      const current = Date.now();
-      setNow(current);
-      const remaining = endedAt + LATE_REPLY_GRACE_MS - current;
-      if (remaining > 0) timer = setTimeout(check, remaining);
-    };
-    check();
-    return () => clearTimeout(timer);
-  }, [endedAt]);
-  return endedAt === null || now - endedAt >= LATE_REPLY_GRACE_MS;
-}
-
 export function UnansweredTurnNotice({
   conversationId,
   readOnly,
@@ -114,7 +95,7 @@ export function UnansweredTurnNotice({
       awaitingEnd: ended ? false : appeared || seen.awaitingEnd,
     });
   }
-  const graceOver = useGraceOver(seen.endedAt);
+  const graceOver = useLateReplyGraceOver(seen.endedAt);
   const shown =
     conversationId !== null &&
     showsUnansweredTurnNotice({

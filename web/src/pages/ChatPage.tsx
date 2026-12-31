@@ -3,6 +3,8 @@ import { clearLocalReviewContexts, usePendingLocalReviewContexts } from "@/lib/l
 import { buildOutgoingMessage, carriesMessageContext } from "@/lib/outgoingComposerMessage";
 import { TaskComposerTray, useTaskFocusLink } from "@/shell/agentTasks/TaskComposerTray";
 import { useFocusedTask } from "@/store/taskFocus";
+import { useQueryClient } from "@tanstack/react-query";
+import { onTaskChatLaunched, useTaskChatLaunching } from "@/store/taskChatLaunches";
 import { useWarmSwitchConversationId } from "@/lib/warmSessionSwitch";
 import { ApprovalAnswerableContext } from "@/components/blocks/ApprovalCard";
 import { SelectionPopup } from "@/components/chat/SelectionPopup";
@@ -917,11 +919,20 @@ export function ChatPage() {
     isOwner: isOwnerLevel(activeSession?.permissionLevel ?? activeConv?.permission_level ?? null),
     importSource,
   });
+  // A task's chat is unbound only until its launch lands; its messages wait for it instead.
+  const taskChatLaunching = useTaskChatLaunching(sessionConvId);
   const routesToResumePicker = opensResumePicker({
     unboundFork: isUnboundFork,
     resumableUnbound: canResumeOnLocalHost,
-    sandboxLaunching,
+    sandboxLaunching: sandboxLaunching || taskChatLaunching,
   });
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!sessionConvId) return;
+    return onTaskChatLaunched(sessionConvId, () =>
+      queryClient.invalidateQueries({ queryKey: ["session", sessionConvId] }),
+    );
+  }, [queryClient, sessionConvId]);
 
   const isSessionShared = useSessionShared(sessionConvId ?? null, activeSession?.projectId);
 
@@ -1103,12 +1114,23 @@ export function ChatPage() {
       if (!agentId) return;
       // No server session yet (still creating) — nothing to POST to.
       if (isTempConvId(effectiveConvId)) return;
+      const route = offlineSendRoute({
+        taskChatLaunching,
+        resumePicker: !!effectiveConvId && runnerOnline === false && routesToResumePicker,
+      });
+      // A task's new chat opens before its runner is started; its messages wait for the start.
+      if (route === "hold") {
+        useChatStore
+          .getState()
+          .enqueueMessage(text, files, replyDraft, effectiveConvId, { waitingForHost: true });
+        return;
+      }
       // An unbound coding clone (fork-source label) needs a directory before
       // it can run: open the picker and stash this message to replay after
       // the bind. Pin the prompt to THIS session so it replays here, never
       // into a session the user may switch to first; carry any attachments
       // so the replay sends the same payload.
-      if (effectiveConvId && runnerOnline === false && routesToResumePicker) {
+      if (route === "resume-picker" && effectiveConvId) {
         setPendingResumePrompt({
           sessionId: effectiveConvId,
           text,
@@ -1185,6 +1207,7 @@ export function ChatPage() {
       isMainSession,
       runnerOnline,
       routesToResumePicker,
+      taskChatLaunching,
       isUnreachable,
       sendReconnectsArca,
       reconnect,
@@ -1195,9 +1218,15 @@ export function ChatPage() {
   const onSendSlashCommand = useCallback(
     (name: string, args: string, replyDraft?: StoredReplyDraft) => {
       if (!agentId) return false;
+      const route = offlineSendRoute({
+        taskChatLaunching,
+        resumePicker: !!effectiveConvId && runnerOnline === false && routesToResumePicker,
+      });
+      // Not held like a message: the command is refused until the task's runner starts.
+      if (route === "hold") return false;
       // Slash commands aren't replayed (an edge), but still route an unbound
       // coding clone to the directory picker so it isn't a dead end.
-      if (effectiveConvId && runnerOnline === false && routesToResumePicker) {
+      if (route === "resume-picker") {
         setResumeDirDialogOpen(true);
         return false;
       }
@@ -1219,6 +1248,7 @@ export function ChatPage() {
       effectiveConvId,
       runnerOnline,
       routesToResumePicker,
+      taskChatLaunching,
       isUnreachable,
       reconnect,
       navigate,
@@ -6475,6 +6505,18 @@ export function unboundSessionResumableInApp(params: {
 }): boolean {
   if (!params.unbound || !params.isOwner) return false;
   return params.importSource == null || HOST_PORTABLE_IMPORT_SOURCES.has(params.importSource);
+}
+
+/**
+ * Where a send goes before the host checks: held while this browser starts a task chat's
+ * runner, which leaves the chat unbound only until it lands, so never to the resume picker.
+ */
+export function offlineSendRoute(params: {
+  taskChatLaunching: boolean;
+  resumePicker: boolean;
+}): "hold" | "resume-picker" | "send" {
+  if (params.taskChatLaunching) return "hold";
+  return params.resumePicker ? "resume-picker" : "send";
 }
 
 /**

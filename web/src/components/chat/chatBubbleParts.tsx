@@ -61,7 +61,12 @@ import {
   isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
-import { TurnQuietNotice } from "./TurnQuietNotice";
+import {
+  TurnQuietNotice,
+  turnItemsProgress,
+  useLateReplyGraceOver,
+  useWatchedTurnEndAt,
+} from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -1155,6 +1160,11 @@ export function isSystemBubble(bubble: Bubble): boolean {
   return isSystemUserContent(bubble.content);
 }
 
+/** Whether a bubble is a card's item folded into the card it updates, so it renders nothing. */
+export function isFoldedNoticeBubble(bubble: Bubble): boolean {
+  return bubble.kind === "task_notice" && bubble.folded === true;
+}
+
 function CompactionLoadingIndicator({ createdAtS }: { createdAtS?: number }) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -1227,7 +1237,7 @@ export const BubbleView = memo(
     }
     if (bubble.kind === "task_notice") {
       // Its answer shows on the Waiting card it answered.
-      if (bubble.folded) return null;
+      if (isFoldedNoticeBubble(bubble)) return null;
       if (bubble.card) return <TaskProgressCard card={bubble.card} detail={bubble.detail} />;
       return (
         <TaskNotice
@@ -2098,6 +2108,22 @@ function AssistantBubble({
   );
   const agentName = useOmniAgentName(conversationId);
   const stoppedByPerson = useStoppedByPerson(bubble.responseId);
+  const turnSettled =
+    !showsWorking &&
+    sessionStatus !== "running" &&
+    sessionStatus !== "launching" &&
+    sessionStatus !== "waiting";
+  // A native harness reports the end before its forwarder posts the last tool result
+  // and the reply, so a turn this tab watched end isn't called stopped until they can land.
+  const watchedTurnEndAt = useWatchedTurnEndAt(
+    isLastAssistant && turnSettled,
+    turnItemsProgress(items),
+    bubble.createdAtS,
+  );
+  const lateReplyGraceOver = useLateReplyGraceOver(watchedTurnEndAt);
+  const quietNoticeEndedAt = scopedConversationId
+    ? watchedTurnEndAt
+    : Math.max(rootTurnEndedAt ?? 0, watchedTurnEndAt ?? 0) || null;
 
   if (isEmptyAssistantBubble(bubble) && !turnSettings) return null;
 
@@ -2128,9 +2154,8 @@ function AssistantBubble({
     !showsWorking &&
     !hasPendingElicitation &&
     (bubble.lifecycle === "completed" || bubble.lifecycle === "incomplete") &&
-    sessionStatus !== "running" &&
-    sessionStatus !== "launching" &&
-    sessionStatus !== "waiting" &&
+    turnSettled &&
+    lateReplyGraceOver &&
     !items.some((item) => item.kind === "error") &&
     turnEndedWithoutReply(items);
 
@@ -2228,7 +2253,7 @@ function AssistantBubble({
             <TurnQuietNotice
               items={mainItems}
               lifecycle={bubble.lifecycle}
-              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              endedAt={quietNoticeEndedAt}
               live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,

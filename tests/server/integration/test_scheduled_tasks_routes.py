@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import sys
 import threading
 import time
 import uuid
@@ -12556,6 +12557,48 @@ async def test_the_shared_list_pages_automations_shared_with_the_caller(
     for params in ({"after": "not-a-cursor"}, {"limit": 0}, {"limit": 101}):
         refused = await auth_client.get("/v1/scheduled-tasks/shared", params=params, headers=_BOB)
         assert refused.status_code == 422, params
+
+
+@_SHARING
+async def test_the_shared_list_takes_a_fixed_number_of_reads_and_worker_hops(
+    auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each hop to a worker thread waits its turn in a shared pool, so under load a
+    # page's latency is its hop count times that wait, whatever the page holds.
+    hops = 0
+    to_thread = asyncio.to_thread
+
+    async def counted(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        nonlocal hops
+        caller = sys._getframe(1).f_globals.get("__name__")
+        if caller == scheduled_tasks_routes.__name__:
+            hops += 1
+        return await to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", counted)
+
+    async def listed() -> tuple[int, int, int]:
+        nonlocal hops
+        hops = 0
+        with recorded_statements(db_uri, own_work_only=True) as statements:
+            page = await auth_client.get(
+                "/v1/scheduled-tasks/shared", params={"limit": 50}, headers=_BOB
+            )
+        assert page.status_code == 200, page.text
+        return len(page.json()["scheduled_tasks"]), hops, len(statements)
+
+    _make_user(db_uri, "bob@example.com")
+    assert (await listed())[:2] == (0, 1)
+    for i in range(2):
+        task_id = await _create_task(auth_client, name=f"few {i}")
+        assert (await _share(auth_client, task_id, "bob@example.com")).status_code == 200
+    few = await listed()
+    for i in range(6):
+        task_id = await _create_task(auth_client, name=f"many {i}")
+        assert (await _share(auth_client, task_id, "bob@example.com")).status_code == 200
+    many = await listed()
+    assert (few[0], many[0]) == (2, 8)
+    assert many[1:] == few[1:], (few, many)
 
 
 async def test_the_local_user_has_no_automations_shared_with_them(

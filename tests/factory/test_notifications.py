@@ -44,7 +44,13 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import background, notifications, ticket_store, tickets
 from omnigent.factory.access import FactoryCaller
-from omnigent.factory.asks import ASK_QUESTION_MAX_CHARS, QUESTION, Ask, normalize_question
+from omnigent.factory.asks import (
+    ASK_QUESTION_MAX_CHARS,
+    LEGACY_ASK_QUESTION_MAX_CHARS,
+    QUESTION,
+    Ask,
+    normalize_question,
+)
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.beta.store import SqlAlchemyBetaFactoryStore
 from omnigent.factory.board_scan import SYSTEM_ACTOR
@@ -1823,12 +1829,14 @@ def test_routed_ticket_turns_keep_the_text_the_chat_cards_parse(turn: str, expec
 
 
 def test_ask_questions_keep_the_cap_the_chat_cards_assume() -> None:
-    """The cards treat a 500-code-point question as capped when matching a cut snapshot to it.
+    """A question is kept whole, up to a whole comment, and only older asks were cut at 500.
 
-    That matching is in web/src/lib/ticketUpdateMessage.ts; change both together.
+    The cards treat a 500-code-point question as possibly cut when matching a cut snapshot to
+    it, in web/src/lib/ticketUpdateMessage.ts; change both together.
     """
-    assert ASK_QUESTION_MAX_CHARS == 500
-    assert normalize_question("😀" * 501) == "😀" * 500
+    assert ASK_QUESTION_MAX_CHARS == tickets.COMMENT_MAX_CHARS == 2_000
+    assert LEGACY_ASK_QUESTION_MAX_CHARS == 500
+    assert normalize_question("😀" * 2_000) == "😀" * 2_000
 
 
 @pytest.mark.asyncio

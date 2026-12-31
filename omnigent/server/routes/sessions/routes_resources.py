@@ -204,6 +204,27 @@ NON_DEFAULT_ENVIRONMENT_OWNER_ONLY_MESSAGE = (
 )
 
 
+def _move_task_chat_label(source: Any, target: Any, conversation_store: Any) -> None:
+    """Make *target* the task's own chat in place of *source*, after a native ``/clear``.
+
+    The person keeps talking to the task in the same terminal, so outcome lines and
+    later opens follow it. Only a chat on the same project that isn't already the
+    agent thread or another task's chat takes the label.
+    """
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
+
+    ticket_id = conversation_store.get_labels(source.id, (TASK_CHAT_LABEL_KEY,)).get(
+        TASK_CHAT_LABEL_KEY
+    )
+    if not ticket_id or target.project_id != source.project_id:
+        return
+    held = conversation_store.get_labels(target.id, (THREAD_LABEL_KEY, TASK_CHAT_LABEL_KEY))
+    if held.get(THREAD_LABEL_KEY) or held.get(TASK_CHAT_LABEL_KEY):
+        return
+    conversation_store.set_labels(target.id, {TASK_CHAT_LABEL_KEY: ticket_id})
+    conversation_store.set_labels(source.id, {TASK_CHAT_LABEL_KEY: ""})
+
+
 def names_executable_config(client_path: str) -> bool:
     """Whether *client_path* names an entry, as :func:`matched_executable_config_entry` decides."""
     return matched_executable_config_entry(client_path) is not None
@@ -2753,7 +2774,7 @@ def register_resources_routes(
                 code=ErrorCode.INVALID_INPUT,
             )
         await require_session_scope(request, target_session_id)
-        await _validate_session(target_session_id, request, LEVEL_OWNER)
+        target = await _validate_session(target_session_id, request, LEVEL_OWNER)
 
         user_id = _get_user_id(request, auth_provider)
         # Sub-agents inherit their parent's host; check the host the terminal runs on.
@@ -2810,6 +2831,8 @@ def register_resources_routes(
                 conv.workspace,
                 conv.git_branch,
             )
+
+        await asyncio.to_thread(_move_task_chat_label, conv, target, conversation_store)
 
         # Announce both sides back to back on the loop, as the synchronous calls
         # did, so no other request's event can land between them. Then append both
