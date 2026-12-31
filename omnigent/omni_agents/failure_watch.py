@@ -2169,9 +2169,11 @@ class FailureWatch:
     async def _route_unrouted(
         self, workspace: int, project: Project, ticket: Ticket, worker: Conversation
     ) -> None:
-        """Give a back office that left its task unrouted a turn to route it, once a window."""
-        window = int(self._clock() // HAND_OFF_STALL_SECONDS)
-        key = f"route-unrouted:{worker.id}:{window}"
+        """Give a back office that left its task unrouted one turn to route it.
+
+        One turn per worker: one that still doesn't route it goes quiet and is flagged Stuck.
+        """
+        key = f"route-unrouted:{worker.id}"
         if (ticket.id, key) in self._route_kicked:
             return
         self._route_kicked.add((ticket.id, key))
@@ -2185,14 +2187,14 @@ class FailureWatch:
                     project_id=project.id,
                     user_id=project.user_id,
                     stable_id=hashlib.sha256(
-                        f"failure-watch-route-unrouted-v1:{project.id}:{ticket.id}:{worker.id}:"
-                        f"{window}".encode()
+                        f"failure-watch-route-unrouted-v1:{project.id}:{ticket.id}:{worker.id}".encode()
                     ).hexdigest()[:32],
                     text=(
                         f"{watch_notice_header('Task not started')}\n"
                         f"No one is working on {reference} yet, and no one else will start it: "
                         "the chat that recorded it left it to you. Route it now as your "
-                        "back-office guidance says.\n\n"
+                        "back-office guidance says; if you already filed its work somewhere, "
+                        "place that under it instead of filing it again.\n\n"
                         f"{fenced_data('UNROUTED_TASK', 'Ticket title', title)}"
                     ),
                     automatic=FAILURE_WATCH_ORIGIN,

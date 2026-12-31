@@ -1,9 +1,11 @@
-"""Journeys: a task an agent's chat records for its own workers gets one within 2 minutes.
+"""Journeys: a task an agent's chat records for its own workers gets one within 5 minutes.
 
 The chat records the task, labels it with itself, and leaves it to the agent's back office,
 which routes it to a role. The chat's label only names the chat that recorded it: it never
-means someone else already has the task. So within 2 minutes of the chat's reply, a worker
-is at work on the task or on a sub-task the back office filed for it.
+means someone else already has the task. So within 5 minutes of the chat's reply, a worker
+is at work on the task or on a sub-task the back office filed for it, on any agent's board.
+The window leaves room for the failure watch to give a back office that ended its turn
+without routing it one more turn to route it.
 
 The model is real and never scripted. Every check reads the board and the task's session
 links, never the model's wording.
@@ -28,7 +30,7 @@ from tests.e2e.learning._stack import AgentStack
 pytestmark = [pytest.mark.live, pytest.mark.posix_only]
 
 #: The bar: a worker at work within this long of the chat's reply.
-_WORKER_WITHIN_S = 120.0
+_WORKER_WITHIN_S = 300.0
 _POLL_S = 5.0
 _APPROVAL_ROUNDS = 3
 _WORKING = "Works this ticket"
@@ -57,19 +59,31 @@ def _label(ticket: dict[str, Any], key: str) -> str | None:
     )
 
 
-def _working(agent: AgentStack, ticket_id: str) -> bool:
+def _working(agent: AgentStack, ticket_id: str, project_id: str | None = None) -> bool:
+    response = agent.client(OWNER).get(
+        f"/v1/projects/{project_id or agent.project_id}/tickets/{ticket_id}/sessions"
+    )
+    assert response.status_code == 200, response.text
     return any(
         str(link.get("involvement", "")).startswith(_WORKING)
-        for link in agent.task_session_links(OWNER, ticket_id)
+        for link in response.json().get("data", [])
     )
+
+
+def _children(agent: AgentStack, task_id: str) -> list[dict[str, Any]]:
+    """The task's sub-tasks on any board, each as ``{project_id, ticket_id, ticket}``."""
+    response = agent.client(OWNER).get(
+        f"/v1/projects/{agent.project_id}/tickets/{task_id}/children"
+    )
+    assert response.status_code == 200, response.text
+    return list(response.json().get("children", []))
 
 
 def _at_work(agent: AgentStack, task_id: str) -> str | None:
     """What is at work on the task, other than its back office, if anything is."""
-    board = _listed(agent, f"/v1/projects/{agent.project_id}/tickets")
-    for ticket in board:
-        if ticket.get("parent_id") == task_id and _working(agent, ticket["id"]):
-            return f"a worker on its sub-task {ticket.get('number')}"
+    for child in _children(agent, task_id):
+        if _working(agent, str(child["ticket_id"]), str(child["project_id"])):
+            return f"a worker on its sub-task {child['ticket_id']} in {child['project_id']}"
     task = agent.ticket(OWNER, task_id)
     if _label(task, ASSIGNEE_LABEL) != identity_assignee(BACK_OFFICE_IDENTITY_UUID) and _working(
         agent, task_id

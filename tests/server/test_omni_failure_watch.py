@@ -2946,13 +2946,8 @@ def _chat_lines(conversations: SqlAlchemyConversationStore, chat_id: str) -> lis
     ]
 
 
-@pytest.mark.asyncio
-async def test_own_work_its_back_office_left_unrouted_gets_a_turn_to_route_it(
-    client_for: Any,  # noqa: F811
-    db_uri: str,
-) -> None:
-    """A task to start now is filed into the in-progress lane. A back office that ended its
-    turn there without routing it gets a turn to route it: nothing else starts its work."""
+async def _unrouted_own_work(client_for: Any, db_uri: str) -> Any:  # noqa: F811
+    """An in-progress task its back office ended a turn on without routing it."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
     project_id = _agent_project(db_uri)
@@ -2985,6 +2980,26 @@ async def test_own_work_its_back_office_left_unrouted_gets_a_turn_to_route_it(
     back_office = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
     _say(conversations, back_office, "user")
     _say(conversations, back_office, "assistant")
+    return SimpleNamespace(
+        factory=factory,
+        conversations=conversations,
+        tickets=tickets,
+        project_id=project_id,
+        ticket=ticket,
+        back_office=back_office,
+    )
+
+
+@pytest.mark.asyncio
+async def test_own_work_its_back_office_left_unrouted_gets_a_turn_to_route_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A task to start now is filed into the in-progress lane. A back office that ended its
+    turn there without routing it gets a turn to route it: nothing else starts its work."""
+    work = await _unrouted_own_work(client_for, db_uri)
+    factory, conversations, tickets = work.factory, work.conversations, work.tickets
+    project_id, ticket, back_office = work.project_id, work.ticket, work.back_office
     wrote = time.time()
     clock = [wrote + 30]
     delivery = _RecordingDelivery()
@@ -3027,6 +3042,33 @@ async def test_own_work_its_back_office_left_unrouted_gets_a_turn_to_route_it(
     clock[0] = wrote + 90 + HAND_OFF_STALL_SECONDS
     await watch.check_once()
     assert len(delivery.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_own_work_its_back_office_still_leaves_unrouted_is_flagged_not_asked_again(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    work = await _unrouted_own_work(client_for, db_uri)
+    wrote = time.time()
+    clock = [wrote + 90]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(work.factory, work.conversations, delivery, clock=lambda: clock[0])
+
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [work.back_office]
+    # Asking again each window would keep a back office that never routes it from ever
+    # being flagged.
+    for later in (400, 520):
+        clock[0] = wrote + later
+        await watch.check_once()
+    assert len(delivery.sent) == 1
+
+    clock[0] = wrote + OWN_WORK_QUIET_SECONDS + 60
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent].count(work.back_office) == 1
+    stored = work.tickets.get_ticket(work.project_id, work.ticket.id)
+    assert stored is not None and STUCK_LABEL in [label["key"] for label in stored.labels]
 
 
 @pytest.mark.asyncio
