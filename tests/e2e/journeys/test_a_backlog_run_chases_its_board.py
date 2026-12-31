@@ -117,7 +117,10 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
         run = _wait(finished, TASK_TIMEOUT_S, "recorded the backlog run")
         session_id = str(run["conversation_id"])
         if run["status"] != "succeeded":
-            reply = stack.session_text(OWNER, session_id) if run["conversation_id"] else ""
+            try:
+                reply = stack.session_text(OWNER, session_id) if run["conversation_id"] else ""
+            except Exception as exc:  # The reason below matters more than the reply.
+                reply = f"<unavailable: {exc}>"
             pytest.fail(
                 f"the backlog run ended {run['status']}: error_code={run.get('error_code')}"
                 f" conversation_status={run.get('conversation_status')}\n"
