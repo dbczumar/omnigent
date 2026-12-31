@@ -366,7 +366,9 @@ def list_worktrees(*, repo_path: str, for_cleanup: bool = False) -> list[Worktre
     :raises WorktreeError: If ``repo_path`` is not a directory or not
         inside a git work tree, or if ``git worktree list`` fails.
     """
-    search_path = Path(repo_path)
+    # An agent's own folder is home-relative (``~/omni-agents/...``) until its first launch;
+    # unexpanded, the walk below would reach this process's own directory and its repo.
+    search_path = Path(repo_path).expanduser()
     # Picker paths may use symlinks; stored cleanup paths were already canonicalized.
     if for_cleanup:
         for ancestor in reversed((search_path, *search_path.parents)):
