@@ -678,6 +678,26 @@ it("on a phone, effort segments sit on top and a model is one tap from the open 
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
 });
 
+it("on a phone, re-picking the checked model closes the menu without a switch", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  const setModel = vi.spyOn(useChatStore.getState(), "setModel").mockResolvedValue(true);
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  await screen.findByTestId("composer-agent-menu");
+
+  const current = screen.getByTestId("composer-agent-model-opus");
+  expect(current).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(current);
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  expect(screen.queryByTestId("composer-agent-starting-session")).toBeNull();
+  expect(setModel).not.toHaveBeenCalled();
+});
+
 // Ten or more models make a catalog: the menu adds a search box and browses the rows.
 const CATALOG: NativeModelOption[] = Array.from({ length: 12 }, (_, index) => ({
   id: `catalog-${index}`,
@@ -1025,11 +1045,10 @@ it("keeps a 1M session on 1M when its stand-in row is picked", async () => {
   renderDesktopPicker();
   fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
 
+  // The stand-in row is the checked one, so picking it changes nothing.
   fireEvent.keyDown(await screen.findByTestId("composer-agent-model-sonnet"), { key: "Enter" });
-  await waitFor(() =>
-    expect(setModel).toHaveBeenCalledWith("sonnet[1m]", { expectConfirmation: true }),
-  );
-  expect(setModel).not.toHaveBeenCalledWith("sonnet", expect.anything());
+  await waitFor(() => expect(screen.queryByTestId("composer-agent-menu")).toBeNull());
+  expect(setModel).not.toHaveBeenCalled();
 });
 
 it("keeps 1M when routing is on and the stand-in row is picked", async () => {

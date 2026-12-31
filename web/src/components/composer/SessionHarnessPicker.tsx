@@ -392,8 +392,15 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       await store.setCostControlMode("off", ...target);
     return true;
   };
-  const selectModel = (modelId: string | null) => {
+  // Claude and Codex report the model they run, so re-picking the checked one would
+  // restart the session for nothing; it only closes the menu. Other vendors may run a
+  // model picked in their own UI, so a re-pick there still sends the switch.
+  const selectModel = (modelId: string | null, checked: boolean) => {
     cancelCycle();
+    if (checked && (modelPickerKind === "claude" || modelPickerKind === "codex")) {
+      closeMenu();
+      return;
+    }
     void apply(() => changeModel(modelId), modelPickWakesSession);
   };
   const selectEffort = (effort: string) => {
@@ -446,27 +453,30 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
                   label: "Default",
                   checked: !routingOn && pickerSelectedModel === null,
                   disabled: busy || pendingModelChange !== null || !!inferenceError,
-                  onSelect: () => selectModel(null),
+                  onSelect: () => selectModel(null, !routingOn && pickerSelectedModel === null),
                   testId: "composer-agent-model-default",
                 },
               ]
             : []),
-          ...modelOptions.map((model) => ({
-            key: model.id,
-            label: nativeModelLabel(model),
-            checked:
+          ...modelOptions.map((model) => {
+            const checked =
               !routingOn &&
               (composerFusion !== undefined && model.id === composerFusionOption?.id
                 ? isFusionModelUid(pickerSelectedModel)
-                : model.id === pickerSelectedModel),
-            disabled: busy || pendingModelChange !== null || !!inferenceError,
-            onSelect: () => selectModel(modelValueForKey(model.id)),
-            testId: `composer-agent-model-${model.id}`,
-            title: nativeModelTooltip(model),
-            className: "whitespace-normal break-words",
-            data: { "data-model-id": model.id },
-            modelOption: model,
-          })),
+                : model.id === pickerSelectedModel);
+            return {
+              key: model.id,
+              label: nativeModelLabel(model),
+              checked,
+              disabled: busy || pendingModelChange !== null || !!inferenceError,
+              onSelect: () => selectModel(modelValueForKey(model.id), checked),
+              testId: `composer-agent-model-${model.id}`,
+              title: nativeModelTooltip(model),
+              className: "whitespace-normal break-words",
+              data: { "data-model-id": model.id },
+              modelOption: model,
+            };
+          }),
           ...(pickerSelectedModel &&
           !isFusionModelUid(pickerSelectedModel) &&
           !modelOptions.some((model) => model.id === pickerSelectedModel)
