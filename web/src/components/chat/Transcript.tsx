@@ -1090,6 +1090,21 @@ function rememberTranscriptView(convId: string, snap: TranscriptViewSnapshot): v
 const BOTTOM_EPSILON_PX = 8;
 /** Space between virtualized rows, shared by the virtualizer's offsets and the list's layout. */
 const ROW_GAP_PX = 24;
+/**
+ * A Filed line under another pulls up into the row gap, so a run of them sits as close as
+ * consecutive work rows (14px between texts) instead of a message apart: 24px gap plus both
+ * lines' py-2, less 14. Rows are flex items, so the child's margin shrinks the measured row
+ * and the virtual offsets stay true.
+ */
+const STACKED_FILED_LINE_CLASS = "[&>*]:-mt-6.5";
+function rowClassName(bubbles: readonly Bubble[], index: number): string {
+  return cn(
+    "relative",
+    bubbles[index]?.kind === "filed_task" &&
+      bubbles[index - 1]?.kind === "filed_task" &&
+      STACKED_FILED_LINE_CLASS,
+  );
+}
 const RESTORE_CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 function bubbleIndexForItem(bubbles: readonly Bubble[], itemId: string): number {
   const index = bubbles.findIndex(
@@ -1842,7 +1857,7 @@ export function VirtualBubbleList({
     return (
       <div className="flex w-full flex-col" style={{ rowGap: ROW_GAP_PX }}>
         {bubbles.map((bubble, index) => (
-          <div key={rowKey(bubble)} className="relative">
+          <div key={rowKey(bubble)} className={rowClassName(bubbles, index)}>
             <BubbleView
               bubble={bubble}
               isLastAssistant={index === lastAssistantIndex}
@@ -1881,7 +1896,7 @@ export function VirtualBubbleList({
             data-index={item.index}
             data-bubble-key={rowKey(bubble)}
             ref={measureRow}
-            className="relative"
+            className={rowClassName(bubbles, item.index)}
           >
             <BubbleView
               bubble={bubble}
