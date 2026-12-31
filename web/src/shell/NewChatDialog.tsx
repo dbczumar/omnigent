@@ -3,6 +3,7 @@ import {
   updateNestedSessionDraft,
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
+import { SpaceErrorNotice } from "@/spaces/ui/SpaceErrorNotice";
 import { PendingAgentTaskTray } from "./agentTasks/TaskFocusTray";
 import { peekNextAgentThreadFocus } from "@/store/taskFocus";
 import { withTaskFocusHint } from "@/lib/taskFocusHint";
@@ -2461,10 +2462,18 @@ export interface LandingDraftState {
    * project is the agent's name, which the landing's `?project=` resolves.
    */
   pendingNewAgentSend?: { project: string; text: string; at: number };
+  /**
+   * Why the last create failed. A chat opened at once is torn down back to a fresh landing,
+   * which still has to say so and offer Retry.
+   */
+  createFailure?: string;
 }
 
 /** A pending new-agent send is honored only this soon after its agent was created. */
 const PENDING_NEW_AGENT_SEND_MS = 120_000;
+/** How long a new agent's first message may wait for its composer before the person hears. */
+const PENDING_NEW_AGENT_STUCK_MS = 15_000;
+const PENDING_NEW_AGENT_STUCK_TEXT = "Your first message didn't go out. Retry to send it.";
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
@@ -3718,6 +3727,16 @@ function NewChatLandingContent({
   const [creatingSession, setCreating] = useState(false);
   const createAttemptRef = useRef<symbol | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createFailure, setCreateFailureState] = useState<string | null>(
+    () => draftState.createFailure ?? null,
+  );
+  const setCreateFailure = useCallback(
+    (failure: string | null) => {
+      draftState.createFailure = failure ?? undefined;
+      setCreateFailureState(failure);
+    },
+    [draftState],
+  );
   // "Connect a host" instructions modal, opened from the host dropdown.
   const [connectOpen, setConnectOpen] = useState(false);
   const [offlineHostLimit, setOfflineHostLimit] = useState(0);
@@ -7988,6 +8007,7 @@ function NewChatLandingContent({
     createAttemptRef.current = attempt;
     setCreating(true);
     setCreateError(null);
+    setCreateFailure(null);
     const createLocation = window.location.href;
     const text = draftRef.current.message;
     try {
@@ -8042,7 +8062,7 @@ function NewChatLandingContent({
       // Replaced, so Back skips the placeholder name the agent is about to drop.
       navigate(`/?project=${encodeURIComponent(agent.name)}`, { replace: true });
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : String(err));
+      setCreateFailure(err instanceof Error ? err.message : String(err));
     } finally {
       if (createAttemptRef.current === attempt) createAttemptRef.current = null;
       setCreating(false);
@@ -8096,6 +8116,7 @@ function NewChatLandingContent({
     };
     setCreating(true);
     setCreateError(null);
+    setCreateFailure(null);
     let localConv: {
       tempConvId: string;
       pendingMsgTempId: string;
@@ -8609,11 +8630,11 @@ function NewChatLandingContent({
         if ("error" in created) {
           returnDraftToUser(localConv?.tempConvId);
           // On the navigate-first path the landing screen is unmounted, so tear
-          // down the phantom chat, return to landing, and surface the error as a
-          // toast (survives the remount); inline error only when still on landing.
+          // down the phantom chat and return to landing; the kept error card (with
+          // Retry) shows there either way, and a toast too in case they moved on.
           tearDownLocalConversation();
+          setCreateFailure(created.error);
           if (localConv !== null) showToast(created.error);
-          else setCreateError(created.error);
           return;
         }
         data = { id: created.id };
@@ -8818,9 +8839,10 @@ function NewChatLandingContent({
           : "Couldn't reach the server. Check your connection and try again.";
       returnDraftToUser(localConv?.tempConvId);
       tearDownLocalConversation();
-      // Toast when the landing screen is gone (navigate-first); inline otherwise.
+      // Kept for the landing the person lands back on, with Retry; a toast too when the
+      // landing screen is gone (navigate-first), in case they've moved on.
+      setCreateFailure(msg);
       if (localConv !== null) showToast(msg);
-      else setCreateError(msg);
     } finally {
       if (!creationNoted) noteSessionCreationFailed(creationAttempt);
       if (createAttemptRef.current === createAttempt) {
@@ -8847,17 +8869,29 @@ function NewChatLandingContent({
     if (pending.project !== projectParam) return;
     if (Date.now() - pending.at > PENDING_NEW_AGENT_SEND_MS) {
       draftState.pendingNewAgentSend = undefined;
+      setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
       return;
     }
-    // A draft edited since its send was queued waits for the person's own Send.
-    if (message !== pending.text) return;
-    // Until the project's agent and workspace resolve, a send would file outside the agent.
+    // A draft edited since its send was queued waits for the person's own Send, and until
+    // the project's agent and workspace resolve, a send would file outside the agent.
     const ready =
+      message === pending.text &&
       selectedProject === projectParam &&
       resolvedProjectName === projectParam &&
       resolvedAgentId != null &&
       canSubmit;
-    if (!ready) return;
+    if (!ready) {
+      // A send that can't go out says so, rather than sitting in the composer.
+      const stuck = setTimeout(
+        () => {
+          if (draftState.pendingNewAgentSend !== pending) return;
+          draftState.pendingNewAgentSend = undefined;
+          setCreateFailure(PENDING_NEW_AGENT_STUCK_TEXT);
+        },
+        Math.max(0, pending.at + PENDING_NEW_AGENT_STUCK_MS - Date.now()),
+      );
+      return () => clearTimeout(stuck);
+    }
     draftState.pendingNewAgentSend = undefined;
     void handleCreateRef.current();
   }, [
@@ -8868,6 +8902,7 @@ function NewChatLandingContent({
     resolvedAgentId,
     canSubmit,
     message,
+    setCreateFailure,
   ]);
   // A starter card sends once the composer holds its text and can start.
   const [starterToSend, setStarterToSend] = useState<string | null>(null);
@@ -10789,6 +10824,15 @@ function NewChatLandingContent({
               <p className="text-sm text-destructive" data-testid="new-chat-landing-error">
                 {createError}
               </p>
+            )}
+            {createFailure && (
+              <div data-testid="new-chat-landing-error" data-create-failed="">
+                <SpaceErrorNotice
+                  title="Couldn't start the chat"
+                  error={createFailure}
+                  onRetry={() => void handleCreateRef.current()}
+                />
+              </div>
             )}
 
             {connectError && (
