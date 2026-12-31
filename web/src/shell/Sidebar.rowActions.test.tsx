@@ -465,7 +465,10 @@ describe("quick pin/unpin hover button", () => {
     expect(projectActions).toHaveClass("mobile-touch-target", "size-6");
     const before = screen.getByTestId("current-path").textContent;
 
+    expect(projectActions.closest("a")).toBeNull();
+    // A tap is pointerdown then click: the first opens the menu, the click must not navigate.
     fireEvent.pointerDown(projectActions, { button: 0, ctrlKey: false });
+    fireEvent.click(projectActions);
 
     expect(projectActions).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
