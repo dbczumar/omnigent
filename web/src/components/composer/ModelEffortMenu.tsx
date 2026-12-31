@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import * as DropdownMenuPrimitive from "radix-ui/dropdown-menu";
 import {
   DropdownMenuSeparator,
@@ -83,11 +83,13 @@ export function nestEffortsUnderModels({
 export function ModelMenuBody({
   effortSegments,
   listTestId,
+  listRef,
   harnessRow,
   children,
 }: {
   effortSegments?: ComposerConfigSection;
   listTestId: string;
+  listRef?: Ref<HTMLDivElement>;
   harnessRow: ReactNode;
   children: ReactNode;
 }) {
@@ -96,7 +98,11 @@ export function ModelMenuBody({
       {/* A phone sets effort in one tap from the top; the model list below it scrolls. */}
       {effortSegments && <EffortSegments section={effortSegments} />}
       {/* Only the models scroll; the Harness row stays pinned below them. */}
-      <div className="flex min-h-0 shrink flex-col overflow-y-auto" data-testid={listTestId}>
+      <div
+        ref={listRef}
+        className="flex min-h-0 shrink flex-col overflow-y-auto"
+        data-testid={listTestId}
+      >
         {children}
       </div>
       <DropdownMenuSeparator className="shrink-0" />

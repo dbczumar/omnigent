@@ -1655,6 +1655,18 @@ export function AgentHarnessPicker({
   // after the drill-in state it drives) skips the initial value.
   const appliedOpenNonce = useRef(0);
   const pendingConfigAgentId = useRef<string | null>(null);
+  // The hotkey lands on the checked model, as it did when it drilled into the Edit flyout.
+  const modelListRef = useRef<HTMLDivElement>(null);
+  const [modelFocusNonce, setModelFocusNonce] = useState(0);
+  useEffect(() => {
+    if (!open || modelFocusNonce === 0) return;
+    const frame = requestAnimationFrame(() =>
+      modelListRef.current
+        ?.querySelector<HTMLElement>('[role="menuitemcheckbox"][aria-checked="true"]')
+        ?.focus(),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [open, modelFocusNonce]);
   const queryClient = useQueryClient();
   const info = useServerInfo();
   // Feature ON → single "needs setup" badge; OFF → per-reason original text.
@@ -1793,7 +1805,8 @@ export function AgentHarnessPicker({
     pendingConfigAgentId.current = null;
     setFocusConfigAgentId(null);
     // The models-first menu already opens on the model list.
-    if (effectiveAgentId && hasSelectedConfig && !modelsFirst) {
+    if (modelsFirst) setModelFocusNonce(openNonce);
+    else if (effectiveAgentId && hasSelectedConfig) {
       if (isMobile) {
         setConfigAgentId(effectiveAgentId);
         setMenuPage("config");
@@ -2490,6 +2503,7 @@ export function AgentHarnessPicker({
         <ModelMenuBody
           effortSegments={effortSegments}
           listTestId="new-chat-landing-agent-config-menu"
+          listRef={modelListRef}
           harnessRow={harnessRow}
         >
           {selectedConfigContent}

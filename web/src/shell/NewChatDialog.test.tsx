@@ -1966,12 +1966,11 @@ describe("model picker hotkey", () => {
     ).toHaveAttribute("aria-checked", "true");
     for (const effort of ["Medium", "High", "xHigh"]) {
       fireEvent.keyDown(input, { code: "KeyE", ctrlKey: true, altKey: true });
-      expect(pickerEffort("value")).toHaveTextContent(effort);
+      expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent(effort);
     }
+    // Like the chat's, the ladder has no Default stop, so it wraps.
     fireEvent.keyDown(input, { code: "KeyE", ctrlKey: true, altKey: true });
-    expect(screen.queryByTestId("new-chat-landing-agent-effort-value")).toBeNull();
-    fireEvent.keyDown(input, { code: "KeyE", ctrlKey: true, altKey: true });
-    expect(pickerEffort("value")).toHaveTextContent("Medium");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("Medium");
     // The landing chip reads like the chat composer's, "GPT-5.6 · Medium".
     expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveTextContent("GPT-5.6·Medium");
     expect(await screen.findByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
@@ -2000,8 +1999,7 @@ describe("model picker hotkey", () => {
     // jsdom's navigator is non-mac, so the hook expects Ctrl (not Cmd).
     fireEvent.keyDown(window, { code: "KeyM", ctrlKey: true, shiftKey: true });
 
-    // Lands directly on the selected harness's edit submenu (Models / Effort),
-    // not just the harness list.
+    // Lands directly on the selected harness's models, not the harness list.
     expect(await screen.findByTestId("new-chat-landing-agent-models")).toBeVisible();
     const selectedModel = within(screen.getByTestId("new-chat-landing-agent-models")).getByRole(
       "menuitemcheckbox",
@@ -2013,7 +2011,7 @@ describe("model picker hotkey", () => {
     expect(nextModel).toHaveFocus();
 
     // Focus remains where the user moved it, and the shortcut works again
-    // after returning to the already-open harness menu.
+    // while the menu is open.
     await act(
       () =>
         new Promise((resolve) => {
@@ -2021,8 +2019,6 @@ describe("model picker hotkey", () => {
         }),
     );
     expect(nextModel).toHaveFocus();
-    await user.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("menuitem", { name: "Claude Code" })).toHaveFocus();
     fireEvent.keyDown(window, { code: "KeyM", ctrlKey: true, shiftKey: true });
     await waitFor(() =>
       expect(
@@ -2255,6 +2251,27 @@ function pickSelectOption(triggerTestId: string, label: string): void {
   }
   openSelect(triggerTestId);
   fireEvent.click(screen.getByText(label));
+}
+
+/**
+ * Picking a harness closes the menu, and Radix hands focus back to the trigger a tick
+ * later, which dismisses a menu reopened in between. Let that land, then reopen.
+ */
+async function settleModelMenu(): Promise<void> {
+  await act(() => new Promise((resolve) => window.setTimeout(resolve, 0)));
+  if (screen.queryByTestId("new-chat-landing-agent-models") == null) {
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  }
+}
+
+/** Dismiss every open menu, flyouts included. */
+function closeAllMenus(): void {
+  for (let open = screen.queryAllByRole("menu"); open.length > 0; ) {
+    fireEvent.keyDown(open.at(-1)!, { key: "Escape" });
+    const next = screen.queryAllByRole("menu");
+    if (next.length >= open.length) break;
+    open = next;
+  }
 }
 
 /** Dismiss any open menu. */
@@ -5380,14 +5397,13 @@ describe("NewChatLandingScreen", () => {
     renderLanding();
     const picker = screen.getByTestId("new-chat-landing-agent-select");
     expect(picker).toHaveAccessibleName("Claude Code, Model Opus");
-    fireEvent.pointerDown(picker, { button: 0 });
+    openEntryList();
     const summary = screen.getByTestId("new-chat-landing-agent-summary-a1");
     expect(summary).toHaveTextContent("Opus");
     expect(summary).toHaveClass("text-right");
     clickAgentConfig("a1");
     expect(screen.getByTestId("new-chat-landing-agent-models")).toHaveTextContent("Opus");
-    expect(screen.getByTestId("new-chat-landing-agent-model-opus")).toHaveAttribute(
-      "title",
+    expect(screen.getByTestId("new-chat-landing-agent-model-opus").getAttribute("title")).toContain(
       "system.ai.claude-opus-4-6",
     );
   });
@@ -5481,43 +5497,34 @@ describe("NewChatLandingScreen", () => {
     fireEvent.pointerDown(picker, { button: 0 });
     const [rootMenu] = screen.getAllByRole("menu");
     expect(rootMenu).toHaveClass("w-[17.5rem]", "min-w-[17.5rem]", "composer-agent-menu");
-    expect(screen.getByTestId("new-chat-landing-agent-a1").querySelector("img")).toHaveAttribute(
-      "src",
-      productIcon?.getAttribute("src"),
-    );
-    const editConfig = screen.getByTestId("new-chat-landing-agent-config-a1");
-    expect(editConfig).toHaveTextContent(/^Edit$/);
-    expect(editConfig).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByTestId("new-chat-landing-agent-a1")).toHaveAccessibleDescription(
-      "Enter to select; Right Arrow to edit configuration.",
-    );
-    expect(editConfig).toHaveClass("composer-agent-edit", "opacity-100");
-    expect(editConfig).toHaveClass("hover:underline");
+    // Like the chat's menu, it opens on the models; the harnesses sit behind the Harness row.
+    const models = within(rootMenu!).getByTestId("new-chat-landing-agent-models");
+    expect(models).toHaveTextContent("Opus 4.8");
+    expect(models).toHaveTextContent("Sonnet 4.6");
+    expect(models.textContent).not.toContain("`");
+    const harnessRow = screen.getByTestId("new-chat-landing-harness-row");
+    expect(harnessRow).toHaveTextContent("Claude Code");
+    fireEvent.click(harnessRow);
+    const entry = screen.getByTestId("new-chat-landing-agent-a1");
+    expect(entry.querySelector("img")).toHaveAttribute("src", productIcon?.getAttribute("src"));
+    expect(screen.queryByTestId("new-chat-landing-agent-config-a1")).toBeNull();
     expect(screen.getByTestId("new-chat-landing-agent-summary-a1")).toHaveClass("text-right");
-    expect(screen.getByTestId("new-chat-landing-agent-a1")).toContainElement(editConfig);
-    clickAgentConfig("a1");
-    const menus = screen.getAllByRole("menu");
-    expect(menus).toHaveLength(2);
-    expect(menus[0]).toBe(rootMenu);
-    expect(menus[1]).toHaveClass("w-[13.75rem]", "composer-agent-config-menu");
-    expect(screen.getByTestId("new-chat-landing-agent-models")).toHaveTextContent("Opus 4.8");
-    expect(screen.getByTestId("new-chat-landing-agent-models")).toHaveTextContent("Sonnet 4.6");
-    expect(screen.getByTestId("new-chat-landing-agent-models").textContent).not.toContain("`");
+    fireEvent.keyDown(entry, { key: "ArrowLeft" });
     expect(pickerEfforts()).toHaveTextContent("High");
 
     fireEvent.click(pickerEffort("high"));
     expect(screen.getByTestId("new-chat-landing-agent-config-value")).toHaveTextContent(
       "Opus 4.8·High",
     );
-    expect(pickerEffort("value")).toHaveTextContent("High");
-    expect(pickerEffort("value")).toHaveClass(
+    expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveClass(
       "shrink-0",
       "text-ui",
       "leading-5",
       "font-normal",
       "text-muted-foreground",
     );
-    expect(pickerEffort("value")).not.toHaveClass("hidden");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-value")).not.toHaveClass("hidden");
     expect(picker).toHaveAccessibleName("Claude Code, Model Opus 4.8, Effort High");
   });
 
@@ -5534,10 +5541,15 @@ describe("NewChatLandingScreen", () => {
       expect(screen.queryByTestId("new-chat-landing-config-gear")).toBeNull();
       expect(screen.queryByText("Advanced settings")).toBeNull();
       const models = screen.getByTestId("new-chat-landing-agent-models");
+      // Nothing trails the models in their list, nor the efforts in their flyout.
+      const list = screen.getByTestId("new-chat-landing-agent-config-menu");
+      expect(list.lastElementChild === models || list.lastElementChild?.contains(models)).toBe(
+        true,
+      );
       const efforts = pickerEfforts();
       expect(models).toBeVisible();
       expect(efforts).toBeVisible();
-      expect(models.closest('[role="menu"]')?.lastElementChild).toBe(efforts);
+      expect(efforts.closest('[role="menu"]')?.lastElementChild).toBe(efforts);
     },
   );
 
@@ -5635,53 +5647,50 @@ describe("NewChatLandingScreen", () => {
 
   it.each([
     { title: "High", effort: "high" },
-    { title: "Default", effort: undefined },
+    { title: "its default", effort: undefined },
   ])("submits the selected Codex model with $title effort", async ({ effort }) => {
     await serveModelCatalogsAndSessionCreate({
       "claude-native": CLAUDE_MODEL_OPTIONS_RESULT.data,
       "codex-native": CODEX_MODEL_OPTIONS_RESULT.data,
     });
     renderLanding();
-    fireEvent.pointerDown(await screen.findByTestId("new-chat-landing-agent-select"), {
-      button: 0,
-    });
+    await screen.findByTestId("new-chat-landing-agent-select");
     clickAgentConfig("a2");
+    await settleModelMenu();
 
     await screen.findByTestId("new-chat-landing-agent-model-databricks-gpt-5-6");
-    expect(pickerEffort("default")).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+    // Like the chat's, Effort has no Default row, and this catalog names no default effort.
+    const efforts = pickerEfforts();
+    expect(within(efforts).queryByTestId("new-chat-landing-agent-effort-default")).toBeNull();
+    expect(within(efforts).queryAllByRole("menuitemcheckbox", { checked: true })).toHaveLength(0);
     expect(pickerEffort("low")).toBeTruthy();
-    expect(screen.queryByTestId("new-chat-landing-agent-effort-xhigh")).toBeNull();
-    fireEvent.click(pickerEffort("high"));
-    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
-    expect(screen.getAllByRole("menu")).toHaveLength(2);
-    expect(pickerEffort("high")).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    expect(pickerEffort("value")).toHaveTextContent("High");
-    const summary = screen.getByTestId("new-chat-landing-agent-summary-a2");
-    expect(summary).toHaveTextContent("High");
-    expect(summary).toHaveClass("whitespace-normal", "break-words");
-    expect(summary).not.toHaveClass("truncate");
-    expect(summary).not.toHaveClass("w-[5.25rem]");
-
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
-    expect(screen.queryByTestId("new-chat-landing-agent-effort-low")).toBeNull();
-    expect(pickerEffort("xhigh")).toBeTruthy();
-    expect(pickerEffort("high")).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    if (effort === undefined) {
-      fireEvent.click(pickerEffort("default"));
+    expect(within(efforts).queryByTestId("new-chat-landing-agent-effort-xhigh")).toBeNull();
+    if (effort) {
+      fireEvent.click(pickerEffort(effort));
+      expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
+      expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
+      closeAllMenus();
+      openEntryList();
+      const summary = screen.getByTestId("new-chat-landing-agent-summary-a2");
+      expect(summary).toHaveTextContent("High");
+      expect(summary).toHaveClass("whitespace-normal", "break-words");
+      expect(summary).not.toHaveClass("truncate");
+      expect(summary).not.toHaveClass("w-[5.25rem]");
     }
-    expect(
-      pickerEffort(`${effort ?? "default"}`),
-    ).toHaveAttribute("aria-checked", "true");
-    closeMenu();
+
+    closeAllMenus();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
+    closeAllMenus();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    const nextEfforts = pickerEfforts();
+    expect(within(nextEfforts).queryByTestId("new-chat-landing-agent-effort-low")).toBeNull();
+    expect(pickerEffort("xhigh")).toBeTruthy();
+    expect(within(nextEfforts).queryAllByRole("menuitemcheckbox", { checked: true })).toHaveLength(
+      effort ? 1 : 0,
+    );
+    if (effort) expect(pickerEffort(effort)).toHaveAttribute("aria-checked", "true");
+    closeAllMenus();
     const { body } = await submitAndReadBody();
     expect(body.reasoning_effort).toBe(effort);
     expect(body.model_override).toBe("databricks-gpt-5-6");
@@ -5695,16 +5704,18 @@ describe("NewChatLandingScreen", () => {
     renderLanding();
     clickAgentConfig("a2");
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
+    closeAllMenus();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
     fireEvent.click(pickerEffort("xhigh"));
-    expect(pickerEffort("value")).toHaveTextContent("xHigh");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("xHigh");
+    closeAllMenus();
+    openEntryList();
     expect(screen.getByTestId("new-chat-landing-agent-summary-a2")).toHaveTextContent("xHigh");
+    closeAllMenus();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-5"));
-    expect(pickerEffort("default")).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
     expect(screen.queryByTestId("new-chat-landing-agent-effort-value")).toBeNull();
-    closeMenu();
+    closeAllMenus();
     selectAgent("a1");
     selectAgent("a2");
     expect(screen.queryByTestId("new-chat-landing-agent-effort-value")).toBeNull();
