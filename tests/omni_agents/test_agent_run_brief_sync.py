@@ -57,13 +57,19 @@ PREVIOUS_HANDLED = (
     "Items its earlier runs finished, which are not new: skip them, closed or answered ones "
     "included, and don't list them again:\n"
 )
+PREVIOUS_UNREPORTED = (
+    "It also listed these, but none of them got a task, so they aren't reported yet; "
+    "list each again if it still needs your owner:\n"
+)
 SWEEP = (
     "This is your sweep of every source your owner connected, whatever this automation's "
-    "instructions name. First call omni_sources_check, then check each source it lists as "
-    "connected for what's new since the previous run and needs your owner: on GitHub, open "
-    "pull requests waiting on their review; on a calendar, invites still waiting on their "
-    "reply; in chat, messages that ask something of them; elsewhere, work for them. Each "
-    "such item is one item below. Name any source you couldn't read.\n"
+    "instructions name. First call omni_sources_check, then check each source for what's new "
+    "since the previous run and needs your owner: one it lists as connected through what its "
+    "`via` names, any other with your own tools if they can read it. On GitHub, open pull "
+    "requests waiting on their review; on a calendar, invites still waiting on their reply; in "
+    "chat, messages that ask something of them; elsewhere, work for them. Each such item is "
+    "one item below: list it from what the source shows, without reading further into it, as "
+    "each gets its own task and run. Name any source you couldn't read.\n"
 )
 TRIGGER_SCOPE = [
     "If this check finds one or more separate items, don't handle them here: "
@@ -148,7 +154,7 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
         + GUARDS[0].splitlines(keepends=True)
         + GUARDS[1:]
         + PREVIOUS
-        + [PREVIOUS_HANDLED, SWEEP]
+        + [PREVIOUS_HANDLED, PREVIOUS_UNREPORTED, SWEEP]
         + TRIGGER_SCOPE
         + MATCH_SCOPE
         + CLOSING
