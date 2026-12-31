@@ -21,12 +21,15 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-_REPO_WORD = re.compile(r"\brepo(sitor(y|ies))?\b", re.IGNORECASE)
+_REPO_WORD = re.compile(r"\brepo(s|sitor(y|ies))?\b", re.IGNORECASE)
+_LOCATING_WORD = re.compile(r"\b(which|where|link|path)\b", re.IGNORECASE)
 
 
 def _is_a_repo_ask(ask: object) -> bool:
-    # Whoever asks words it themselves, so match the subject rather than a fixed question.
-    return isinstance(ask, dict) and bool(_REPO_WORD.search(str(ask.get("question", ""))))
+    # Whoever asks words it themselves, so match a question about where the repo is
+    # rather than one fixed sentence.
+    question = str(ask.get("question", "")) if isinstance(ask, dict) else ""
+    return bool(_REPO_WORD.search(question) and _LOCATING_WORD.search(question))
 
 
 def _asks_for_a_repo(ticket: dict[str, object]) -> bool:
@@ -60,6 +63,7 @@ def test_a_read_only_analysis_runs_and_finishes_with_no_repo_ask(agent: AgentSta
 
     assert "742" in agent.task_text(OWNER, ticket_id)
     assert _repos_under(folder) == []
+    assert _repos_under(agent.host_home(OWNER) / "omni-agents") == []
 
 
 def test_a_job_to_build_a_new_local_repo_commits_in_it_with_no_repo_ask(
