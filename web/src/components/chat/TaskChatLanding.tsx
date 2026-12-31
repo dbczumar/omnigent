@@ -24,7 +24,7 @@ export function shownSubtaskTitle(title: string): string {
  * what's next. Dropped sub-tasks don't count, and one the viewer can't read shows no row.
  */
 export function taskChatCard(
-  ticket: Pick<Ticket, "id" | "number" | "title" | "completed_at">,
+  ticket: Pick<Ticket, "id" | "number" | "title" | "completed_at" | "ask">,
   subtasks: TaskSubtasksData | undefined,
 ): TaskProgressCardFields {
   const counted = (subtasks?.data ?? []).filter(
@@ -36,6 +36,7 @@ export function taskChatCard(
     rows.flatMap((subtask) => (subtask.title ? [shownSubtaskTitle(subtask.title)] : []));
   const state = ticket.completed_at ? "done" : done.length === 0 ? "new" : "progress";
   const upcoming = titles(open)[0] ?? (state === "new" ? ticket.title : null);
+  const questions = counted.filter((subtask) => subtask.needs_you).length;
   return {
     ticketId: ticket.id,
     number: ticket.number ?? null,
@@ -47,7 +48,8 @@ export function taskChatCard(
     planned: state === "new" ? titles(open) : [],
     take: "",
     next: state === "done" ? null : upcoming,
-    questions: counted.filter((subtask) => subtask.needs_you).length,
+    questions,
+    waitingOnYou: state !== "done" && (questions > 0 || Boolean(ticket.ask)),
     postedAt: null,
   };
 }
