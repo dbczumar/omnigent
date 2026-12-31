@@ -77,6 +77,14 @@ function useCardChat(): CardChat {
   return { chat, resultProjectId, queryClient };
 }
 
+// A list, heading, quote, table or code block must start its own line to render as one.
+const MARKDOWN_BLOCK_START_RE = /^\s{0,3}(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|```|~~~|\||<)/;
+
+/** A Done card's first line, led by its result. */
+function doneLine(take: string): string {
+  return MARKDOWN_BLOCK_START_RE.test(take) ? `Done:\n\n${take}` : `Done: ${take}`;
+}
+
 /** A Done card's first line when it has no result to lead with; never just "Finished". */
 function doneFallbackLine(total: number): string | undefined {
   if (total === 0) return undefined;
@@ -171,7 +179,7 @@ export function TaskProgressCard({
         <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-change">
           <TaskNoticeResult
             text={card.title}
-            detail={`Done: ${doneTake}`}
+            detail={doneLine(doneTake)}
             projectId={resultProjectId}
             ticketId={card.ticketId}
             queryClient={queryClient}
@@ -253,7 +261,7 @@ export function TaskProgressCard({
           )}
         </>
       )}
-      {card.take && !doneTake && (
+      {card.take.trim() && card.state !== "done" && (
         <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-take">
           <TaskNoticeResult
             text={card.title}

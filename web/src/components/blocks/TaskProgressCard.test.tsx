@@ -1,6 +1,6 @@
 // A task's progress card: New, part way and Done, and what it offers in an agent's chat.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
@@ -203,6 +203,17 @@ describe("TaskProgressCard", () => {
     expect(screen.queryByText(/Finished the task/)).toBeNull();
     // The finished step keeps its row with its check.
     expect(screen.getAllByLabelText("Finished")).toHaveLength(1);
+  });
+
+  it("keeps a Done card's list result a list under its Done line", () => {
+    renderCard({ ...DONE, take: "- a.md written\n- b.md written" });
+    const change = screen.getByTestId("task-progress-change");
+    expect(change.textContent).toContain("Done:");
+    expect(
+      within(change)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["a.md written", "b.md written"]);
   });
 
   it("never leads a Done card with only Finished when it has no result", () => {
