@@ -11,13 +11,12 @@ model is reached.
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from omnigent.factory.worker_repos import cache_folder
-from omnigent.onboarding.sandboxes.types import RepoWorkspace
 from tests.e2e.journeys.conftest import OWNER
 from tests._helpers.polling import poll_until
 from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack
@@ -59,8 +58,9 @@ def _serve_repo(agent: AgentStack, root: Path) -> Path:
 
 
 def _clone(agent: AgentStack) -> Path:
-    cache = cache_folder(RepoWorkspace(url=_APP_URL, branch=None, repo_name="app"))
-    return agent.host_home(OWNER) / cache.removeprefix("~/")
+    # Spelled out, not imported, so the case still runs on a server from before repo clones.
+    digest = hashlib.sha256(_APP_URL.encode()).hexdigest()[:10]
+    return agent.host_home(OWNER) / "omni-agents" / ".repos" / f"app-{digest}"
 
 
 def _committed_on_main(clone: Path) -> bool:
