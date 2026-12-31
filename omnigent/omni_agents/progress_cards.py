@@ -1,13 +1,14 @@
 """Progress cards: what a task the chat recorded has done so far, as one card in that chat.
 
-A new task gets a card as it's recorded. When one of its sub-tasks finishes, the chat's
-agent is woken and decides whether that's news; if it is, it posts one card with
-``omni_task_progress``. The task's last completion gets the Done card, on its outcome line.
-A question the task or one of its sub-tasks waits on the person for always gets a Waiting
-card, and a later item marks that card answered once the question is.
+A new task gets a card as it's recorded. Each sub-task that finishes gets its own card,
+written from the board with no model and no turn, so the chat says nothing else about it.
+The task's last completion gets the Done card, on its outcome line. A question the task or
+one of its sub-tasks waits on the person for always gets a Waiting card, and a later item
+marks that card answered, with the answer, once the question is.
 
 The server fills each card from the board, so the counts, the sub-tasks and what's next
-are never the agent's to get wrong; the agent only adds its short take.
+are never the agent's to get wrong. ``omni_task_progress`` still lets the agent add a short
+take to a card, and a card the server has already written is not written again.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
@@ -138,6 +140,13 @@ class FiledChats:
 
 def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> list[str] | None:
     """The sub-tasks done when the chat's last card for the task was posted, or ``None``."""
+    card = _last_progress_card(store, chat_id, ticket_id)
+    return None if card is None else [str(value) for value in card["done_ids"]]
+
+
+def _last_progress_card(
+    store: ConversationStore, chat_id: str, ticket_id: str
+) -> dict[str, Any] | None:
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     for item in page.data:
         data = item.data
@@ -152,7 +161,7 @@ def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> li
             and card.get("state") in _PROGRESS_STATES
             and isinstance(card.get("done_ids"), list)
         ):
-            return [str(value) for value in card["done_ids"]]
+            return card
     return None
 
 
@@ -177,6 +186,11 @@ def build_card(
     counted = [sub_task for sub_task in sub_tasks if sub_task.counted]
     done = [sub_task for sub_task in counted if sub_task.status == "done"]
     seen = set(shown_done or ())
+    listed = (
+        []
+        if state in ("new", "waiting")
+        else [sub_task for sub_task in done if sub_task.ref.ticket_id not in seen]
+    )
     open_ones = [sub_task for sub_task in counted if sub_task.status != "done"]
     questions = sum(sub_task.status == "waiting" for sub_task in counted)
     if task_ask(factory, project, ticket) is not None:
@@ -197,9 +211,8 @@ def build_card(
         "state": state,
         "done": len(done),
         "total": len(counted),
-        "finished": []
-        if state in ("new", "waiting")
-        else [sub_task_title(sub_task) for sub_task in done if sub_task.ref.ticket_id not in seen],
+        "finished": [sub_task_title(sub_task) for sub_task in listed],
+        "finished_ids": sorted(sub_task.ref.ticket_id for sub_task in listed),
         "planned": [sub_task_title(sub_task) for sub_task in open_ones] if state == "new" else [],
         "take": (short_take(take) if state == "done" else _clip(take, TAKE_MAX_CHARS))
         if take
@@ -227,7 +240,11 @@ def card_line(card: dict[str, Any]) -> str:
         head = {"waiting": "Waiting on you", "answered": "Answered"}.get(
             card["state"], "No longer needed"
         )
-        return f"{subject}: {head}. {ask.get('title', '')}: {ask.get('question') or ''}".strip()
+        line = f"{subject}: {head}. {ask.get('title', '')}: {ask.get('question') or ''}".strip()
+        # An answered question says what the person chose, so no reader takes it as open.
+        if card["state"] == "answered" and ask.get("answer"):
+            line += f" Answer: {ask['answer']}"
+        return line
     head = "New" if card["state"] == "new" else ""
     parts = [part for part in (head, count) if part]
     line = f"{subject}: {', '.join(parts)}." if parts else f"{subject}."
@@ -251,21 +268,41 @@ def post_card(
     :param follows: For a New card that updates the plan, the chat item it follows, so a
         plan that goes back to an earlier one still updates the card.
     """
+    return _write_card(factory, project, chat_id, card, follows=follows) == "written"
+
+
+_CardWrite = Literal["written", "duplicate", "refused", "failed"]
+
+
+def _write_card(
+    factory: FactoryRuntime,
+    project: Project,
+    chat_id: str,
+    card: dict[str, Any],
+    *,
+    follows: str = "",
+) -> _CardWrite:
+    """Write *card* into *chat_id* once: ``refused`` when the chat can never take it, and
+    ``failed`` when it could later."""
     from omnigent.runtime import session_stream
 
     store = factory.conversation_store
     if store is None:
-        return False
+        return "failed"
     chat = store.get_conversation(chat_id)
     # The label is writable from the board, so only a chat in this project takes a card.
     if chat is None or chat.project_id != project.id:
-        return False
+        return "refused"
     if card["state"] in _ASK_STATES:
         # One card per question and state, however the task's count moves between reads.
         seed = f"{card['ticket_id']}:{card['state']}:{card['ask']['key']}"
     elif card["state"] == "new":
         # The New card follows the plan until the first part finishes.
         seed = f"{card['ticket_id']}:new:{follows}:{','.join(card.get('plan_ids', []))}"
+    elif card["state"] == "progress":
+        # What it lists too: a part whose result lands after another's card still gets one.
+        listed = ",".join(card.get("finished_ids", []))
+        seed = f"{card['ticket_id']}:progress:{','.join(card['done_ids'])}:{listed}"
     else:
         seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}"
     stable_id = hashlib.sha256(f"progress:{seed}".encode()).hexdigest()[:32]
@@ -288,8 +325,10 @@ def post_card(
             )
         ],
     )
-    if not persisted or persisted[0].deduplicated:
-        return False
+    if not persisted:
+        return "failed"
+    if persisted[0].deduplicated:
+        return "duplicate"
     session_stream.publish(
         chat_id,
         {
@@ -303,7 +342,7 @@ def post_card(
             },
         },
     )
-    return True
+    return "written"
 
 
 def post_new_card(
@@ -338,55 +377,36 @@ def done_card(
         return None
 
 
-def progress_wake_id(task_id: str, finished_ids: list[str]) -> str:
-    """The id of the turn saying these parts of the task finished, so it's sent once."""
-    seed = f"progress-wake:{task_id}:{','.join(sorted(finished_ids))}"
-    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+def post_completion_card(
+    factory: FactoryRuntime, project: Project, task: Ticket, parts: Collection[str]
+) -> bool:
+    """Post the progress card for *parts*, done sub-tasks of *task* the chat hasn't been
+    told of, in the chat that recorded it, from the board alone.
 
-
-def progress_wake(
-    workspace_id: int,
-    project: Project,
-    task: Ticket,
-    finished: dict[str, str],
-    brief_text: str,
-) -> tuple[str, Any] | None:
-    """The turn that tells the chat that recorded *task* that parts of it finished.
-
-    *finished* maps each finished sub-task's id to its title.
-
-    The agent decides whether that's news; the person sees only the note's first line.
-    Returns the chat's id and the delivery, or ``None`` when no chat recorded the task.
+    No model writes it and no turn starts, so the chat says nothing else about the parts.
+    Returns whether the chat is done with them: the card is there now, or never can be.
     """
-    from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
-    from omnigent.factory.instructions import fenced_data
-    from omnigent.omni_agents.failure_watch import watch_notice_header
-    from omnigent.planes.api import TurnDeliveryRequest
-    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
-    from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
-
     chat_id = recording_chat(task)
-    if not chat_id or not finished:
-        return None
-    details = "\n".join(
-        [f"Task: {task.title}", *(f"Finished: {title}" for title in finished.values()), brief_text]
-    )
-    text = (
-        f"{watch_notice_header('Part of a task finished')}\n"
-        f"Part of T-{task.number} finished.\n\n"
-        f"{fenced_data('FINISHED_PART', 'Task and its progress', details, max_chars=2000)}\n\n"
-        f"If that's news to the person, post one card for it with `omni_task_progress`; "
-        "otherwise post nothing. Write nothing else in the chat."
-    )
-    return chat_id, TurnDeliveryRequest(
-        workspace_id=workspace_id,
-        project_id=project.id,
-        user_id=project.user_id,
-        stable_id=progress_wake_id(task.id, list(finished)),
-        text=text,
-        automatic=FAILURE_WATCH_ORIGIN,
-        label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
-    )
+    if not chat_id:
+        return True
+    store = factory.conversation_store
+    if store is None:
+        return False
+    last = _last_progress_card(store, chat_id, task.id)
+    # Ones the last card already listed, say from the agent's own progress call.
+    listing = set(parts) - set((last or {}).get("finished_ids") or ())
+    if not listing:
+        return True
+    _derived, sub_tasks = task_progress(factory, project, task)
+    done = {
+        sub_task.ref.ticket_id
+        for sub_task in sub_tasks
+        if sub_task.counted and sub_task.status == "done"
+    }
+    card = build_card(factory, project, task, "progress", shown_done=sorted(done - listing))
+    if not card["finished"]:
+        return True
+    return _write_card(factory, project, chat_id, card) != "failed"
 
 
 def _ask_view(project: Project, ticket: Ticket, ask: Ask, title: str) -> dict[str, Any]:

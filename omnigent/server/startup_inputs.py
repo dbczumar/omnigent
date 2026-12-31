@@ -261,6 +261,7 @@ async def restore_pending_inputs(
                 stable_id=item.id,
                 created_by=item.created_by,
                 origin=item.data.origin if isinstance(item.data, MessageData) else None,
+                user_authored=isinstance(item.data, MessageData) and item.data.user_authored,
                 background_titles_enabled=bool(options and options.background_titles_enabled),
                 state_at_submit="startup",
             )

@@ -51,8 +51,6 @@ import { ErrorBanner, PolicyDeniedBanner, RetryIndicator } from "./StatusBlocks"
 import { runItemKey, ToolCard, ToolGroupSummary } from "./ToolCard";
 import {
   AutomationChip,
-  CHECK_IN_TOOL_NAMES,
-  checkInAutomation,
   createdAutomation,
   SCHEDULED_TASK_CREATE_NAMES,
   SCHEDULED_TASK_UPDATE_NAMES,
@@ -851,11 +849,8 @@ const ADVISE_MODELS_NAMES = new Set(["sys_advise_models", "mcp__omnigent__sys_ad
 const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_session_send"]);
 
 function isAutomationChipItem(item: RenderItem): boolean {
-  if (item.kind !== "tool") return false;
-  if (CHECK_IN_TOOL_NAMES.has(item.execution.name)) {
-    return checkInAutomation(item.output) !== null;
-  }
   return (
+    item.kind === "tool" &&
     (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) ||
       SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name)) &&
     createdAutomation(item.output) !== null
@@ -973,13 +968,6 @@ function renderItem(
             state={item.state}
           />
         );
-      }
-      // A person's task whose check-ins are on reads as a chip with Stop, in place of its call.
-      if (CHECK_IN_TOOL_NAMES.has(item.execution.name)) {
-        const checkIn = checkInAutomation(item.output);
-        if (checkIn !== null) {
-          return <AutomationChip key={key} automation={checkIn} checkIn />;
-        }
       }
       // An automation the agent made or changed reads as a chip naming it and its schedule.
       const updated = SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name);

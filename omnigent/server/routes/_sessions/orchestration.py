@@ -5093,6 +5093,16 @@ async def _persist_external_conversation_item_unlocked(
                 item = item.model_copy(
                     update={"data": item.data.model_copy(update={"origin": drained.origin})}
                 )
+            # A text match also keeps that a person sent it. Not as user_authored: this is
+            # the running turn's own input echo, which must keep its recovery record.
+            if (
+                drained.user_authored
+                and isinstance(item.data, MessageData)
+                and match_method != "fifo_fallback"
+            ):
+                item = item.model_copy(
+                    update={"data": item.data.model_copy(update={"sent_by_person": True})}
+                )
             # A web client that sends stable_id gets store-level idempotency:
             # use it directly as the item id so the append is a no-op on retry.
             # source_id from the forwarder takes precedence when both are set.
@@ -12307,6 +12317,7 @@ def _record_native_pending_input(
     *,
     created_by: str | None,
     background_titles_enabled: bool,
+    user_authored: bool,
     startup: bool = False,
 ) -> str:
     """
@@ -12316,6 +12327,7 @@ def _record_native_pending_input(
     :param body: The user message event.
     :param created_by: Authenticated posting actor, e.g. ``"alice@example.com"``.
     :param background_titles_enabled: Whether the mirror may seed a background title.
+    :param user_authored: Whether a person sent it, which its mirror records.
     :param startup: Whether a saved startup input is being delivered.
     :returns: The pending-input id.
     """
@@ -12332,6 +12344,7 @@ def _record_native_pending_input(
         origin=raw_origin if isinstance(raw_origin, str) else None,
         # A hidden instruction is stored as meta, so its mirror must be too.
         is_meta=body.data.get("is_meta") is True,
+        user_authored=user_authored,
         state_at_submit=(
             "startup"
             if startup
@@ -12785,6 +12798,7 @@ async def _dispatch_session_event_to_runner_impl(
                 body,
                 created_by=created_by,
                 background_titles_enabled=background_titles_enabled,
+                user_authored=user_authored,
                 startup=startup_input is not None,
             )
             if queues_message

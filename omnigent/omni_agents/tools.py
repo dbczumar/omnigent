@@ -62,7 +62,7 @@ from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block, task_check_ins
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
@@ -75,7 +75,6 @@ from omnigent.omni_agents.categories import (
     categories_in_use,
     settled_category,
 )
-from omnigent.omni_agents.check_in import arm as arm_check_in
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
@@ -130,7 +129,12 @@ from omnigent.omni_agents.mandate_edits import (
     worker_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
-from omnigent.omni_agents.notice import record_first_task_notice
+from omnigent.omni_agents.notice import (
+    post_recording_notice,
+    post_recording_settled,
+    record_first_task_notice,
+    recording_line,
+)
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.progress_cards import (
     NEXT_MAX_CHARS,
@@ -172,6 +176,17 @@ if TYPE_CHECKING:
 _DESCRIPTION_MAX_CHARS = 2800
 
 _logger = logging.getLogger(__name__)
+
+
+def _receipt_id(result: dict[str, Any]) -> str | None:
+    """The task id in a record call's receipt, or ``None`` when it has none."""
+    output = result.get("result", {}).get("output")
+    try:
+        receipt = json.loads(output) if isinstance(output, str) else None
+    except ValueError:
+        return None
+    task_id = receipt.get("id") if isinstance(receipt, dict) else None
+    return task_id if isinstance(task_id, str) else None
 
 
 class _RecordStages:
@@ -411,9 +426,7 @@ _SCHEMA = {
         "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
         "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
         "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
-        "Only works in an Omni Agent's sessions. `check_in.id` is the task's check-in "
-        "schedule: change it with sys_scheduled_task_update, stop it with "
-        "sys_scheduled_task_delete."
+        "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),
 }
@@ -905,7 +918,6 @@ def hand_off_line(
     paused: bool = False,
     held: bool = False,
     waits_for_go: bool = False,
-    checks_in: str | None = None,
 ) -> str:
     """The chat's whole reply once a task is recorded, in the person's terms.
 
@@ -913,8 +925,7 @@ def hand_off_line(
     never reached that agent. *paused* says the doing agent's spend limit holds it; the
     paused line the tool writes beside the reply names the limit and how to go on. *held*
     says this agent's own limit keeps it from being sent to *via* yet. *waits_for_go* says
-    it waits for the person to say go. *checks_in* is how often the task's check-in runs, in
-    words, when its own workers get one. Board
+    it waits for the person to say go. Board
     numbers and the routing reason are never part of it: the person sees neither anywhere
     else, and a hand-off reads the same whatever was handed.
     """
@@ -925,8 +936,6 @@ def hand_off_line(
             return f"{recorded} It's paused for budget, so no work starts yet."
         if waits_for_go:
             return f"{recorded} It won't start until you say go."
-        if checks_in is not None:
-            return f"{recorded} I'll check in {checks_in} with what's new."
         # Recorded isn't started; its cards in this chat say how it goes.
         return f"{recorded} I'll post an update here as parts of it finish."
     if failure is not None:
@@ -1372,11 +1381,26 @@ class OmniTaskTools:
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
             stages.mark("hand_off_target")
-        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
-        labels.extend(source.labels())
-        stages.mark("source")
+        # Said before the slow part, since the agent's own reply waits for the whole call.
+        store = self._factory.conversation_store
+        recording_id = (
+            await to_thread_joined(
+                post_recording_notice,
+                store,
+                conversation.id,
+                recording_line(title, handed["name"] if handed else None),
+            )
+            if store is not None
+            else None
+        )
+        stages.mark("acknowledged")
         outcome = "error"
+        filed_id: str | None = None
+        # Everything after the line is inside, so whatever ends the call settles it.
         try:
+            source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+            labels.extend(source.labels())
+            stages.mark("source")
             # One chat's records are checked and filed one at a time, so two calls at once
             # can't both file a task, and a repeat sees how the first one's hand-off went.
             async with self._recording_lock(conversation.id):
@@ -1394,9 +1418,15 @@ class OmniTaskTools:
                     stages=stages,
                 )
             outcome = "failed" if result.get("isError") else "filed"
+            if outcome == "filed":
+                filed_id = _receipt_id(result)
             return result
         finally:
             stages.log(conversation.id, outcome)
+            if store is not None and recording_id is not None:
+                await to_thread_joined(
+                    post_recording_settled, store, conversation.id, recording_id, filed_id
+                )
 
     async def _take_over(
         self,
@@ -1618,15 +1648,6 @@ class OmniTaskTools:
         stages.mark("after_create")
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
-        # The person's own task, for their own workers, checks in on what's new by default.
-        check_in = None
-        if back_office and record.asked_by_session is None and not record.wait_for_go:
-            check_in = await to_thread_joined(
-                self._check_in, conversation, project, ticket, request
-            )
-            if check_in is not None and check_in["created"] and request is not None:
-                # Armed on the loop, where the scheduler's timers live.
-                arm_check_in(request.app.state, check_in["task"])
         receipt: dict[str, Any] = {
             "id": ticket.get("id"),
             "number": ticket["number"],
@@ -1636,11 +1657,8 @@ class OmniTaskTools:
                 recorded_title,
                 via=handed["name"] if handed else None,
                 waits_for_go=record.wait_for_go,
-                checks_in=check_in["interval"] if check_in is not None else None,
             ),
         }
-        if check_in is not None:
-            receipt["check_in"] = check_in["chip"]
         # The set the next task picks from, so the agent reuses a name before adding one.
         categories = sorted({*in_use, *([category] if category else [])}, key=str.casefold)
         if categories:
@@ -1718,32 +1736,6 @@ class OmniTaskTools:
             receipt["card_posted"] = card is not None
             stages.mark("card")
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
-
-    def _check_in(
-        self,
-        conversation: Conversation,
-        project: Project,
-        ticket: dict[str, Any],
-        request: Request | None,
-    ) -> dict[str, Any] | None:
-        """The task's check-in, made if it's new; ``None`` when it can't be made."""
-        state = request.app.state if request is not None else None
-        found = task_check_ins.ensure(
-            self._factory,
-            project,
-            ticket["id"],
-            conversation,
-            host_store=getattr(state, "host_store", None),
-        )
-        if found is None:
-            return None
-        task, created = found
-        return {
-            "task": task,
-            "created": created,
-            "chip": task_check_ins.chip(task),
-            "interval": task_check_ins.check_in_interval(task.rrule),
-        }
 
     def _track_delivery(
         self, conversation_id: str, ticket_id: str, delivery: asyncio.Future[str | None]

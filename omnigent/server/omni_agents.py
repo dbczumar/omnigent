@@ -1402,7 +1402,16 @@ class OmniAgentThreads:
             return existing, False
         self._conversations.set_labels(conversation_id, {TASK_CHAT_LABEL_KEY: ticket_id})
         winner = self.task_chat(user_id, agent, ticket_id)
-        return (winner or conversation_id), winner in (None, conversation_id)
+        if winner is not None and winner != conversation_id:
+            # A simultaneous first open labelled an older chat too: that one is the
+            # task's, and this one goes, so the task never has two.
+            self._archive(agent, conversation_id)
+            return winner, False
+        # A newer chat labelled first may have claimed it already; the oldest wins, so it goes.
+        for conversation in self._live(user_id, agent, TASK_CHAT_LABEL_KEY, ticket_id):
+            if conversation.id != conversation_id:
+                self._archive(agent, conversation.id)
+        return conversation_id, True
 
     def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:
         """Archive the caller's thread and their chats about tasks, for a fresh start."""

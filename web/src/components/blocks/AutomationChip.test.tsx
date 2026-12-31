@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RenderItem } from "@/lib/renderItems";
 import { FileViewerContext } from "@/shell/FileViewerContext";
 import { BlockRenderer } from "./BlockRenderer";
-import { checkInAutomation, checkInWords, createdAutomation } from "./AutomationChip";
+import { createdAutomation } from "./AutomationChip";
 import { encodeTriggerPrompt } from "@/components/scheduled/triggerTemplates";
 
 vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
@@ -326,91 +326,5 @@ describe("automation chip live state", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-const CHECK_IN_RECEIPT = JSON.stringify({
-  id: "ticket_1",
-  reply: "I'll check in every 15 minutes with what's new.",
-  check_in: {
-    id: "chk_1",
-    name: 'Check in on "Export ramp"',
-    rrule: "FREQ=MINUTELY;INTERVAL=15",
-    timezone: "UTC",
-    owner_user_id: "alice",
-    session_mode: "continue",
-  },
-});
-
-describe("check-in chip", () => {
-  it("reads a hand-off's check-in as its interval and schedule id", () => {
-    const expected = {
-      id: "chk_1",
-      name: 'Check in on "Export ramp"',
-      schedule: "every 15 min",
-      ownerUserId: "alice",
-    };
-    expect(checkInAutomation(CHECK_IN_RECEIPT)).toEqual(expected);
-    const wrapped = JSON.stringify([{ type: "text", text: CHECK_IN_RECEIPT }]);
-    expect(checkInAutomation(wrapped)).toEqual(expected);
-  });
-
-  it("is null for a hand-off that made no check-in", () => {
-    expect(checkInAutomation(JSON.stringify({ id: "ticket_1", reply: "Added." }))).toBeNull();
-    expect(checkInAutomation(null)).toBeNull();
-  });
-
-  it("words the interval as the chat says it", () => {
-    expect(checkInWords("FREQ=MINUTELY;INTERVAL=15")).toBe("every 15 min");
-    expect(checkInWords("FREQ=HOURLY;INTERVAL=1")).toBe("every hour");
-    expect(checkInWords("FREQ=HOURLY;INTERVAL=2")).toBe("every 2 hours");
-  });
-
-  it("shows Checking in with its interval, Edit and Stop, under the MCP-prefixed name too", () => {
-    render(
-      withProviders(
-        <BlockRenderer
-          items={[tool(1, "mcp__omnigent__omni_task_record", CHECK_IN_RECEIPT)]}
-          sessionStatus="idle"
-        />,
-      ),
-    );
-    const chip = screen.getByTestId("automation-chip");
-    expect(chip).toHaveTextContent("Checking in");
-    expect(chip).toHaveTextContent("every 15 min");
-    expect(chip).not.toHaveTextContent("Check in on");
-    expect(screen.getByRole("link", { name: "Edit" })).toHaveAttribute(
-      "href",
-      "/automations/chk_1",
-    );
-    expect(screen.getByRole("button", { name: "Stop checking in" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
-  });
-
-  it("Stop deletes the check-in and says it stopped", async () => {
-    vi.mocked(deleteScheduledTask).mockResolvedValue(undefined);
-    render(
-      withProviders(
-        <BlockRenderer
-          items={[tool(1, "omni_task_record", CHECK_IN_RECEIPT)]}
-          sessionStatus="idle"
-        />,
-      ),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Stop checking in" }));
-    expect(await screen.findByText("Stopped")).toBeInTheDocument();
-    expect(deleteScheduledTask).toHaveBeenCalledWith("chk_1");
-  });
-
-  it("shows no chip for a hand-off without a check-in", () => {
-    render(
-      withProviders(
-        <BlockRenderer
-          items={[tool(1, "omni_task_record", JSON.stringify({ id: "ticket_1", reply: "Added." }))]}
-          sessionStatus="idle"
-        />,
-      ),
-    );
-    expect(screen.queryByTestId("automation-chip")).toBeNull();
   });
 });
