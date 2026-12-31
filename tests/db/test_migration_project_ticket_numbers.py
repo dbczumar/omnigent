@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from omnigent.db.db_models import (
     SqlConversationItem,
     SqlConversationMetadata,
+    SqlHost,
     SqlProject,
     SqlProjectTicket,
     SqlProjectTicketCounter,
@@ -132,6 +133,7 @@ def _upgrade_to_head(engine: sa.Engine) -> None:
             SqlProject,
             SqlConversationItem,
             SqlSessionPermission,
+            SqlHost,
         ):
             table = model.__table__.to_metadata(metadata)
             for constraint in list(table.constraints):
