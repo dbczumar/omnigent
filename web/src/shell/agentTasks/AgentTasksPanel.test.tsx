@@ -808,6 +808,42 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
   });
 
+  it("lists each source in the Filter menu with its icon and count, and filters by it", async () => {
+    const from = (kind: string, name: string) => ({
+      kind,
+      name,
+      where: null,
+      who: null,
+      when: null,
+      url: null,
+      quote: null,
+      automation: null,
+    });
+    renderPanel([
+      task({ id: "t-s1", number: 21, title: "Answer the thread", source: from("slack", "Slack") }),
+      task({ id: "t-s2", number: 22, title: "Answer the other", source: from("slack", "Slack") }),
+      task({ id: "t-gh", number: 23, title: "Review the issue", source: from("github", "GitHub") }),
+      task({ id: "t-old", number: 24, title: "Filed long ago", source: null }),
+    ]);
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-source"));
+    expect(await screen.findByTestId("agent-tasks-filter-count-source-slack")).toHaveTextContent(
+      "2",
+    );
+    expect(screen.getByTestId("agent-tasks-filter-count-source-github")).toHaveTextContent("1");
+    // Only kinds present are listed: no task came from chat, and an unrecorded one is under none.
+    const choices = screen.getAllByRole("menuitemcheckbox");
+    expect(choices.map((choice) => choice.textContent)).toEqual(["Slack2", "GitHub1"]);
+    expect(choices[0].querySelector("[data-source-kind='slack'] svg")).not.toBeNull();
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: /Slack/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-gh")).toBeNull());
+    expect(screen.getByTestId("global-task-t-s1")).toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-s2")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-old")).toBeNull();
+    expect(screen.getByTestId("agent-tasks-chip-source")).toHaveTextContent(/Source is\s*Slack/);
+  });
+
   it("counts a category's Done tasks in the menu only while Done is open", async () => {
     renderPanel([
       task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),

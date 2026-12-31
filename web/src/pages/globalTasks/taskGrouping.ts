@@ -5,9 +5,11 @@ import {
   type RecoveryTaskRef,
 } from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
-import { ASSIGNEE_LABEL, labelText } from "@/projectHome/factoryTicketLabels";
+import { isKnownSourceKind, sourceKindName } from "@/pages/globalTasks/TaskSourceMark";
+import { ASSIGNEE_LABEL, labelText, TASK_SOURCE_LABELS } from "@/projectHome/factoryTicketLabels";
 
-export type FilterKey = "project" | "agent" | "state" | "requestedBy" | "category" | "label";
+export type FilterKey =
+  "project" | "agent" | "state" | "requestedBy" | "category" | "source" | "label";
 export type TaskFilters = Record<FilterKey, string[]>;
 export type GroupBy = "state" | "project" | "agent";
 
@@ -17,6 +19,7 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
   state: [],
   requestedBy: [],
   category: [],
+  source: [],
   label: [],
 };
 
@@ -24,6 +27,7 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
 export const FILTER_KEYS: FilterKey[] = [
   "category",
   "label",
+  "source",
   "project",
   "agent",
   "state",
@@ -55,10 +59,13 @@ export function hasProject(task: GlobalTask): boolean {
 /** The Group by Project heading for agent tasks, which have no project. */
 export const NO_PROJECT_GROUP_TITLE = "No project (agent tasks)";
 
-/** Labels the Label filter offers: the Agent and Category filters already cover theirs. */
+/** Labels the Label filter offers: the Agent, Category and Source filters already cover theirs. */
 function filterableLabels(task: GlobalTask) {
   return (task.labels ?? []).filter(
-    (label) => label.key !== CATEGORY_LABEL && label.key !== ASSIGNEE_LABEL,
+    (label) =>
+      label.key !== CATEGORY_LABEL &&
+      label.key !== ASSIGNEE_LABEL &&
+      !TASK_SOURCE_LABELS.has(label.key),
   );
 }
 
@@ -79,10 +86,17 @@ function filterValues(task: GlobalTask, key: FilterKey): { value: string; label:
         : { value: NO_CATEGORY, label: "No category" },
     ];
   }
+  if (key === "source") {
+    // A task filed before sources were kept has none, so it's under no kind.
+    const kind = task.source?.kind;
+    return kind && isKnownSourceKind(kind) ? [{ value: kind, label: sourceKindName(kind) }] : [];
+  }
   return [{ value: filterValue(task, key), label: filterLabel(task, key) }];
 }
 
-function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
+type SingleValueKey = Exclude<FilterKey, "category" | "source" | "label">;
+
+function filterValue(task: GlobalTask, key: SingleValueKey): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_id) || NO_PROJECT;
@@ -99,7 +113,7 @@ function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "lab
   }
 }
 
-function filterLabel(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
+function filterLabel(task: GlobalTask, key: SingleValueKey): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_name) || "No project";
@@ -143,9 +157,9 @@ export function filterOptions(
     // "No project" and "No category" come last.
     const last = (option: FilterOption) =>
       Number(option.value === NO_PROJECT || option.value === NO_CATEGORY);
-    // Categories read as the kinds of work there are most of, so the biggest leads.
+    // Categories and sources read as where most of the work is, so the biggest leads.
     const byCount = (a: FilterOption, b: FilterOption) =>
-      key === "category" ? b.count - a.count : 0;
+      key === "category" || key === "source" ? b.count - a.count : 0;
     result[key] = [...seen.values()].sort(
       (a, b) => last(a) - last(b) || byCount(a, b) || a.label.localeCompare(b.label),
     );

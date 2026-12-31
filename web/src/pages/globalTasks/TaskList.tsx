@@ -33,6 +33,7 @@ import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import { taskSource } from "@/pages/globalTasks/taskSource";
+import { TaskSourceMark } from "@/pages/globalTasks/TaskSourceMark";
 import {
   type GroupBy,
   hasProject,
@@ -89,13 +90,13 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, agent and date. Agent and date keep fixed widths at the right edge,
- * so they line up on every row; the category takes only its chip's width, up to 132px, and
- * gives the rest to the title. A narrow list moves category, agent and date to a second line
- * under the title.
+ * stretches), category, source, agent and date. Source, agent and date keep fixed widths at the
+ * right edge, so they line up on every row; the category takes only its chip's width, up to
+ * 132px, and gives the rest to the title. A narrow list moves category, source, agent and date
+ * to a second line under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
@@ -726,6 +727,15 @@ export function TaskRow({
               <span className={CHIP_CLASS} title={task.category}>
                 {task.category}
               </span>
+            )}
+          </span>
+          <span
+            // Kept when empty, so the agents line up; a narrow row's second line drops it.
+            className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
+            data-testid={`task-row-source-cell-${task.id}`}
+          >
+            {task.source && (
+              <TaskSourceMark taskId={task.id} source={task.source} viewerId={viewerId} />
             )}
           </span>
           <span
