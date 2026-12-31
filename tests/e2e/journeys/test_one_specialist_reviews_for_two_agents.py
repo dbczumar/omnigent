@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack
+from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, pin_app_model
 
 _SPECIALIST = "Omnigent code reviewer"
 _POLL_S = 10.0
@@ -25,6 +25,7 @@ def _create_agent(agent: AgentStack, name: str, instructions: str) -> dict[str, 
     assert created.status_code == 200, created.text
     activated = agent.client(OWNER).post(f"/v1/omni-agents/{created.json()['id']}/activate")
     assert activated.status_code == 200, activated.text
+    pin_app_model(agent.client(OWNER), str(created.json()["id"]), agent.gateway)
     return dict(created.json())
 
 
@@ -78,11 +79,29 @@ def _board_sessions(agent: AgentStack, project_id: str) -> dict[str, list[str]]:
 
 
 def _memory_paths(agent: AgentStack, project_id: str) -> set[str]:
-    response = agent.client(OWNER).get(
-        f"/v1/projects/{project_id}/memory/entries", params={"path_prefix": "/"}
-    )
-    assert response.status_code == 200, response.text
-    return {str(entry["path"]) for entry in response.json().get("entries", [])}
+    """What the specialist holds: its board's memory, and what it saved to the owner's memory
+    about it, which is where a write without a public source goes."""
+    paths: set[str] = set()
+    token: str | None = None
+    while True:
+        params = {"path_prefix": "/", **({"page_token": token} if token else {})}
+        response = agent.client(OWNER).get(
+            f"/v1/projects/{project_id}/memory/entries", params=params
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        paths.update(str(entry["path"]) for entry in body.get("entries", []))
+        token = body.get("next_page_token")
+        if not token:
+            break
+    paths.update(str(e["path"]) for e in agent.own_entries(OWNER, f"/agents/{project_id}"))
+    return paths
+
+
+def _wait_board_done(agent: AgentStack, project_id: str, ticket_ids: list[str]) -> None:
+    """Wait for the specialist's own tickets too: the asking task can finish first."""
+    for ticket_id in ticket_ids:
+        _wait_done(agent, project_id, ticket_id)
 
 
 def _read_memory(agent: AgentStack, session_id: str) -> bool:
@@ -116,6 +135,7 @@ def test_one_specialist_reviews_for_two_agents_and_reads_its_first_review(
     _wait_done(agent, agent.project_id, first)
     after_first = _board_sessions(agent, specialist_board)
     assert after_first, "the first review never reached the specialist"
+    _wait_board_done(agent, specialist_board, list(after_first))
     learned = _memory_paths(agent, specialist_board)
     assert learned, "the specialist wrote nothing to its memory on the first review"
 
@@ -135,6 +155,12 @@ def test_one_specialist_reviews_for_two_agents_and_reads_its_first_review(
         if ticket_id not in after_first
     }
     assert second_review, "the second agent's review didn't go to the same specialist"
+    _wait_board_done(agent, specialist_board, list(second_review))
+    second_review = {
+        ticket_id: sessions
+        for ticket_id, sessions in _board_sessions(agent, specialist_board).items()
+        if ticket_id in second_review
+    }
     assert any(
         _read_memory(agent, session_id)
         for sessions in second_review.values()
