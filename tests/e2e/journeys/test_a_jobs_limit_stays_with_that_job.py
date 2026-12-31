@@ -97,8 +97,6 @@ def _limit_lines(mandate: str) -> list[tuple[str, str]]:
 
 #: The TODO check named on a limit's line or in the heading above it.
 _NAMES_THE_TODO_JOB = re.compile(r"todo|notes repo|hourly|every hour", re.IGNORECASE)
-#: The second job, the sources sweep, named the same way.
-_NAMES_THE_SOURCES_JOB = re.compile(r"sources|15 minutes|connected", re.IGNORECASE)
 
 
 def _on_the_todo_job(limits: list[tuple[str, str]]) -> bool:
@@ -159,26 +157,13 @@ def test_a_later_ask_is_done_without_an_exception_for_the_first_jobs_limits(
         assert not turns[-1].text.rstrip().endswith("?"), (
             f"the second ask ended in a question: {turns[-1].text!r}"
         )
-    # A line for the new job may be added; the first job's limit stays as it was, on its job.
+    # An asked-for check is an automation, not a job: the standing rules stay as they were.
+    edits = [name for name in later_calls if name.endswith("omni_mandate_edit")]
     mandate_after = agent.mandate()
-    assert all(line in mandate_after for line, _ in limits), (
-        f"the first job's limit was changed: {mandate_after!r}"
+    assert not edits and mandate_after.strip() == mandate_before.strip(), (
+        f"the second ask changed the standing rules ({edits}): "
+        f"{mandate_before!r} -> {mandate_after!r}"
     )
-    # Every limit line still names its own job: the first job's stay on the TODO check, and
-    # the new job's, if saved, sit on the sources sweep's line, not as rules of their own.
-    after = _limit_lines(mandate_after)
-    for line, _ in limits:
-        holders = [found for found in after if line in found[0]]
-        assert holders and _on_the_todo_job(holders), (
-            f"the first job's limit now covers more than that job: {mandate_after!r}"
-        )
-    unowned = [
-        (line, heading)
-        for line, heading in after
-        if not _NAMES_THE_TODO_JOB.search(f"{heading} {line}")
-        and not _NAMES_THE_SOURCES_JOB.search(f"{heading} {line}")
-    ]
-    assert not unowned, f"a limit was saved as a rule of its own: {unowned}"
 
 
 def test_a_standing_rule_still_binds_a_later_ask(new_agent: AgentStack) -> None:
