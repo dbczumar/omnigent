@@ -1200,8 +1200,8 @@ TOOLS: tuple[_Tool, ...] = (
         "As the active Lead or an agent's back office, file a request on another Factory "
         "board for the turn's person. Needs Editor on both projects, and the target owner "
         "must list this project in board_readers. Only title, description, priority and "
-        "kind may be set; kind `review` makes the ticket done only with findings and a "
-        "review link. "
+        "kind may be set; kind `review` makes the ticket done only with findings, plus a "
+        "review link when it names a pull request. "
         "Returns a receipt, without opening that board or its sessions. "
         "Up to 10 requests per source and target pair in a rolling hour.",
         FileTicket,

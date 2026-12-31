@@ -45,9 +45,9 @@ def _labels(ticket: dict[str, Any]) -> dict[str, str]:
     return {str(label["key"]): str(label.get("value", "")) for label in ticket["labels"]}
 
 
-def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
-    server: Server,  # noqa: F811
-) -> None:
+def _review_worker(server: Server, description: str) -> tuple[str, str, str]:  # noqa: F811
+    """A review request filed by a builder's back office on a named reviewer, and the
+    reviewer's worker on it: its worker session, its coordinator and the ticket's id."""
     builder = _agent(server, "Builder")
     task = _json(
         _tool(server, _session_in(server, builder), "omni_task_record", title="Review PR 950")
@@ -72,8 +72,8 @@ def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
             office,
             "project_ticket_file",
             project_id=reviewer,
-            title="Review the open pull request",
-            description=f"Review {PR_URL} and post the review on it.",
+            title="Review the change",
+            description=description,
             kind="review",
         )
     )
@@ -91,20 +91,37 @@ def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
         add_labels=[{"key": "assignee", "value": f"identity:{role['id']}"}],
     )
     worker = _bound(server, _worker(server, reviewer, filed["id"], role["id"]))
+    return worker, coordinator, str(filed["id"])
+
+
+def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
+    server: Server,  # noqa: F811
+) -> None:
+    worker, coordinator, filed_id = _review_worker(
+        server, f"Review {PR_URL} and post the review on it."
+    )
+    # Rewording the ticket doesn't take a pull request's review out of needing its link.
+    _tool(
+        server,
+        worker,
+        "ticket_update",
+        ticket_id=filed_id,
+        description="Reviewing the retry and settings changes.",
+    )
 
     held = _json(
         _tool(
             server,
             worker,
             "ticket_update",
-            ticket_id=filed["id"],
+            ticket_id=filed_id,
             stage_id="done",
             comment="Reviewed the pull request; it's finished.",
             final=True,
         )
     )
     assert "review request" in held.get("held", ""), held
-    ticket = _json(_tool(server, worker, "ticket_get", ticket_id=filed["id"]))
+    ticket = _json(_tool(server, worker, "ticket_get", ticket_id=filed_id))
     assert ticket["stage_id"] == "in_progress", ticket
     assert "needs-findings" in _labels(ticket), ticket
 
@@ -113,7 +130,7 @@ def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
             server,
             worker,
             "ticket_update",
-            ticket_id=filed["id"],
+            ticket_id=filed_id,
             stage_id="done",
             comment=f"{FINDINGS} The review: {REVIEW_URL}",
             final=True,
@@ -121,6 +138,43 @@ def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
     )
     assert "held" not in done, done
     # The worker's session ends with its ticket, so its coordinator reads the result.
-    ticket = _json(_tool(server, coordinator, "ticket_get", ticket_id=filed["id"]))
+    ticket = _json(_tool(server, coordinator, "ticket_get", ticket_id=filed_id))
+    assert ticket["stage_id"] == "done", ticket
+    assert "needs-findings" not in _labels(ticket), ticket
+
+
+def test_a_review_of_a_change_with_no_pull_request_is_done_with_its_findings(
+    server: Server,  # noqa: F811
+) -> None:
+    worker, coordinator, filed_id = _review_worker(
+        server, "Review the greet(name) helper just written in src/greet.py."
+    )
+
+    held = _json(
+        _tool(
+            server,
+            worker,
+            "ticket_update",
+            ticket_id=filed_id,
+            stage_id="done",
+            comment="Reviewed it.",
+        )
+    )
+    assert "review request" in held.get("held", ""), held
+    ticket = _json(_tool(server, worker, "ticket_get", ticket_id=filed_id))
+    assert _labels(ticket).get("needs-findings") == "the review's findings", ticket
+
+    done = _json(
+        _tool(
+            server,
+            worker,
+            "ticket_update",
+            ticket_id=filed_id,
+            stage_id="done",
+            comment=FINDINGS,
+        )
+    )
+    assert "held" not in done, done
+    ticket = _json(_tool(server, coordinator, "ticket_get", ticket_id=filed_id))
     assert ticket["stage_id"] == "done", ticket
     assert "needs-findings" not in _labels(ticket), ticket
