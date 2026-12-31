@@ -960,3 +960,28 @@ it("leaves a stalled hand-off's status line to the task's stuck line", () => {
     bubble,
   ]);
 });
+
+it("stacks consecutive Filed lines as tight as work rows", () => {
+  const filed = (id: string): Bubble => ({
+    kind: "filed_task",
+    itemId: `filed_task:${id}`,
+    ticketId: id,
+    projectId: "project-1",
+    title: `Task ${id}`,
+    source: "Gmail",
+    filedAt: 1_700_000_000,
+  });
+  render(
+    <MemoryRouter>
+      {messageList([bubble, filed("a"), filed("b"), filed("c"), assistantBubble], false, true)}
+    </MemoryRouter>,
+  );
+  const rows = screen.getAllByTestId("filed-task-line").map((line) => line.parentElement!);
+  expect(rows).toHaveLength(3);
+  // The first line keeps the message gap above it; the ones under it pull up.
+  expect(rows[0]).not.toHaveClass("[&>*]:-mt-6.5");
+  expect(rows[1]).toHaveClass("[&>*]:-mt-6.5");
+  expect(rows[2]).toHaveClass("[&>*]:-mt-6.5");
+  const reply = screen.getByText("hello back").closest(".relative")!;
+  expect(reply).not.toHaveClass("[&>*]:-mt-6.5");
+});
