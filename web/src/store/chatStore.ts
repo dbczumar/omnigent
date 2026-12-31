@@ -131,7 +131,7 @@ import {
 } from "@/lib/rateLimitedRetry";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
-import type { LaunchNote } from "./launchNotes";
+import { forgetLaunchNote, type LaunchNote } from "./launchNotes";
 import {
   createInitialConversationState,
   hasUnsentWorkToCarry,
@@ -2835,6 +2835,9 @@ export async function sendInitialPromptsNoPageTook(conversationId: string): Prom
         : send(prompt.text, agentId, prompt.files ?? [], pinned),
     );
   }
+  // As on the page: the sent message now belongs to the pending bubble, and a failed send's
+  // rolled-back draft must not get the note back over it.
+  if (sends.length > 0) forgetLaunchNote(conversationId);
   await Promise.all(sends);
 }
 

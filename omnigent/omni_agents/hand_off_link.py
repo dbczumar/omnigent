@@ -736,6 +736,18 @@ def sync_hand_off(
     return receiver, _sync(factory, project, sender, receiver)
 
 
+def receives_hand_off(factory: FactoryRuntime, receiver: Ticket, sender: Ticket) -> bool:
+    """Whether *receiver* was filed for *sender*'s request, delivered to its board.
+
+    The reference alone is only a claim: the labels are writable from the board.
+    """
+    hand_off = _hand_off_of(factory, sender)
+    if hand_off is None:
+        return False
+    chat_id, _thread_id, board_id = hand_off
+    return _references(receiver, sender, chat_id, board_id)
+
+
 def link_by_reference(factory: FactoryRuntime, receiver: Ticket) -> Ticket | None:
     """Link the chat's ticket a just-filed *receiver*'s reference names, then sync it.
 
