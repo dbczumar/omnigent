@@ -95,6 +95,11 @@ def test_the_naming_tool_comes_after_the_opening_line() -> None:
     )
 
 
+def test_an_unnamed_agent_handing_off_names_itself_before_the_record() -> None:
+    # Both the naming and the record ask to come first; the hand-off yields to the naming.
+    assert f"`{TASK_TOOL_NAME}` as the first tool call after any naming" in _HAND_OFF
+
+
 def test_an_automation_setup_says_what_it_will_set_up_before_its_next_call() -> None:
     automations = flat(skill_text("omni-automations")).partition("## Automations")[2]
     assert automations.lstrip().startswith(

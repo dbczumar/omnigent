@@ -35,7 +35,7 @@ _SAY_EACH_STEP = (
 )
 
 #: The one-line rule the step lines replace. Neither may reach the model.
-_OLD_ONE_LINE = ("Where a rule asks for one line", "keep it to one friendly line")
+_OLD_ONE_LINE = ("Before work that takes more than a quick lookup", "say so in that line and stop")
 
 
 def _in(sent: str, text: str) -> bool:
@@ -67,7 +67,7 @@ def test_a_new_agent_speaks_first_then_still_names_itself(stack: _Stack) -> None
     chat = stack.chat(_ALICE, str(agent["project_id"]))
 
     sent = stack.send(_ALICE, chat, "Keep my PRs moving")
-    assert _in(sent, "You have a placeholder name. After your opening line, first call")
+    assert _in(sent, "You have a placeholder name. Right after your opening line, call")
     assert not _in(sent, "Before you reply, call")
 
     named = stack.call(

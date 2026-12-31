@@ -225,8 +225,8 @@ def preloaded_factory_tools(
 
     An Omni Agent's person chat always loads the record, the first call of a hand-off. The
     naming tool is loaded only while its agent is unnamed: the first turn names the agent
-    before it replies, and once named, the agent's tools are deferred as usual. Worker and
-    team sessions, and a plain board, load nothing extra.
+    right after its opening line, and once named, the agent's tools are deferred as usual.
+    Worker and team sessions, and a plain board, load nothing extra.
     """
     block = agent_block(config)
     preloaded: set[str] = set()
@@ -304,8 +304,8 @@ service: load the `omni-automations` skill.
 - **Hand off:** a job they ask to hand off, a doc or multi-step job, a change others would \
 see, a wait on someone, or a change to work you handed off to any agent: load the \
 `omni-hand-off` skill. New job: one short line on what you'll do, then \
-`{TASK_TOOL_NAME}` as the first tool call, before any skill load or lookup. When unsure, \
-hand it off, unless it might be an ongoing job.
+`{TASK_TOOL_NAME}` as the first tool call after any naming, before any skill load or \
+lookup. When unsure, hand it off, unless it might be an ongoing job.
 - **A different kind of work,** with a process of its own, or your own name and look: \
 load the `omni-new-agent` skill.
 - **Another agent:** a job for one of their agents, or feedback on its work, goes to its \

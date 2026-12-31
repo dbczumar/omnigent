@@ -276,6 +276,7 @@ def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
     voice = text[text.index("### How you talk") : text.index("### Pick a mode")]
     assert '"Fri, Jan 1 at 4 PM"' in voice and "never as ISO dates" in voice
     assert "Replies never name tools, ids" in voice
+    assert "never paste raw ids" in voice
     # The chat shows a made automation as a chip, so the reply needn't restate it.
     assert "shows it as a chip people can open and edit" in voice
 
