@@ -1116,6 +1116,10 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
     ),
     "host_disk_full": "The host's disk is full, so the agent can't save the conversation.",
     "harness_not_configured": "The harness isn't set up on the host, so this session can't start.",
+    "harness_check_timed_out": (
+        "The host was too busy to check the agent's settings in time, "
+        "so this session didn't start."
+    ),
     "session_agent_missing": SESSION_AGENT_MISSING_MESSAGE,
 }
 
