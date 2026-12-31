@@ -225,12 +225,19 @@ def _unreadable(source_id: str, name: str, looks_for: str) -> dict[str, Any]:
 
 
 def sources_summary(sources: list[dict[str, Any]]) -> str:
-    """One line naming the connected sources and those that aren't."""
+    """One line naming the connected sources and those that aren't.
+
+    Only the server's own connections are known here; the agent's own tools, such as an MCP
+    server on its host, may still read a source this server hasn't connected.
+    """
     connected = [source["name"] for source in sources if source["connected"]]
     missing = [source["name"] for source in sources if not source["connected"]]
     parts = []
     if connected:
         parts.append(f"Connected: {', '.join(connected)}.")
     if missing:
-        parts.append(f"Not connected: {', '.join(missing)}.")
+        parts.append(
+            f"Not connected on this server: {', '.join(missing)}; "
+            "read them with your own tools if they can."
+        )
     return " ".join(parts)

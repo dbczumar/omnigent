@@ -3120,3 +3120,94 @@ async def test_transfer_start_advertises_before_the_bridge_names_the_new_session
                 with contextlib.suppress(httpx.HTTPError):
                     await client.delete(f"/v1/sessions/{session_id}")
             shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_after_claude_relaunches_still_has_the_relay_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relaunched Claude's bridge dir starts without ``tool_relay.json``; the turn rewrites it.
+
+    The relay binding outlives a pane that died while the runner stayed up, so a turn that
+    trusted it alone left the new Claude with no Omnigent tools.
+    """
+    from omnigent.runner import app as runner_app_mod
+
+    monkeypatch.setattr(runner_app_mod, "CLAUDE_MCP_CONNECT_WAIT_S", 0.5)
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(session_id, bridge_id=bridge_id, workspace=tmp_path)
+    seen: list[list[str]] = []
+
+    def relay_tools() -> list[str]:
+        try:
+            data = json.loads((bridge_dir / "tool_relay.json").read_text())
+        except FileNotFoundError:
+            return []
+        return sorted(t.get("name", "") for t in data.get("tools", []))
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            seen.append(relay_tools())
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    events = [
+        _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+        _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+    ]
+    harness = RecordingHarness(events * 3)
+    registry = _ReapableStubResourceRegistry(tmp_path)
+    claude_pane = make_test_terminal_instance("claude", "main", tmp_path)
+    registry.terminal_registry.get = (  # type: ignore[method-assign]
+        lambda conv, name, key: claude_pane if (conv, name) == (session_id, "claude") else None
+    )
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+        resource_registry=registry,
+    )
+
+    async def send_turn(client: httpx.AsyncClient) -> None:
+        response = await client.post(
+            f"/v1/sessions/{session_id}/events",
+            json={
+                "type": "message",
+                "role": "user",
+                "agent_id": "agent",
+                "content": [{"type": "input_text", "text": "Take this hand-off"}],
+            },
+        )
+        assert response.status_code == 202, response.text
+        turn = app.state.active_turns.get(session_id)
+        if turn is not None:
+            await asyncio.wait_for(turn, timeout=10.0)
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                await send_turn(client)
+                # Claude's pane died and the turn path relaunched it: the relaunch
+                # re-prepares the bridge dir, which deletes tool_relay.json.
+                prepare_bridge_dir(session_id, bridge_id=bridge_id, workspace=tmp_path)
+                await send_turn(client)
+                assert seen[0], "first turn had no relay tools"
+                assert "sys_session_message" in seen[-1], seen[-1]
+                # A relay another session sharing the dir advertised stays that session's.
+                other = {"url": "http://127.0.0.1:9/other", "session_id": "conv_other"}
+                (bridge_dir / "tool_relay.json").write_text(json.dumps({**other, "tools": []}))
+                await send_turn(client)
+                kept = json.loads((bridge_dir / "tool_relay.json").read_text())
+                assert {k: kept.get(k) for k in other} == other
+            finally:
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)

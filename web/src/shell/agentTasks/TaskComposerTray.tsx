@@ -1,15 +1,21 @@
 // The pink tray above the composer while a chat is focused on a task. The title opens the
-// task's detail; × ends the focus. Same thread, same composer.
+// task's detail; × ends the focus, except in a chat about the task itself. Same thread, same composer.
 import { useEffect, useMemo } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import {
+  useIsOmniAgentThread,
+  useOmniAgentThreadId,
+  useTaskChatTask,
+} from "@/hooks/useIsOmniAgentThread";
 import { getTicket } from "@/lib/factoryApi";
-import { useSearchParams } from "@/lib/routing";
+import { useNavigate, useSearchParams } from "@/lib/routing";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import {
   backFromTaskDetail,
   clearTaskFocus,
+  getFocusedTask,
   hideTaskDetail,
   openTask,
   openTaskFromTask,
@@ -41,6 +47,31 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   const railHostsDetail = useTaskDetailInRail(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
   const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
+  const taskChat = useTaskChatTask(conversationId);
+  // A chat about one task is focused on it wherever it opens, such as on another device,
+  // and again once a different task it showed is closed.
+  useEffect(() => {
+    if (!conversationId || !taskChat) return;
+    if (getFocusedTask(conversationId)?.ticketId === taskChat.ticketId) return;
+    let cancelled = false;
+    getTicket(taskChat.projectId, taskChat.ticketId).then(
+      (ticket) => {
+        if (cancelled || getFocusedTask(conversationId)) return;
+        openTask(conversationId, {
+          projectId: taskChat.projectId,
+          ticketId: ticket.id,
+          number: ticket.number ?? null,
+          title: ticket.title,
+        });
+      },
+      () => {
+        // Unreadable now: the chat goes on without the tray.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, taskChat, task?.ticketId]);
   const backTarget = useTaskBackTarget(conversationId);
   if (!conversationId || !task) return null;
   const openDetail = () => {
@@ -49,7 +80,14 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   };
   return (
     <>
-      <TaskFocusTray task={task} onEnd={() => clearTaskFocus(conversationId)} onOpen={openDetail} />
+      <TaskFocusTray
+        task={task}
+        // A chat about one task stays about it.
+        onEnd={
+          taskChat?.ticketId === task.ticketId ? undefined : () => clearTaskFocus(conversationId)
+        }
+        onOpen={openDetail}
+      />
       {/* Where no agent Tasks tab can host it, the detail opens over the chat, however it was
           opened: from a list, a reply's link, or the tray. */}
       <Dialog
@@ -85,11 +123,14 @@ function parseTaskParam(value: string | null): { projectId: string; ticketId: st
 }
 
 /**
- * Focus *conversationId*'s chat on the task a `?task=` link names, then drop the parameter
+ * Open the chat about the task a `?task=` link names: the viewer's own chat about it, for a
+ * task of the agent the chat is with, else this chat focused on it. Then drop the parameter
  * so a reload or a later focus change isn't overridden by it.
  */
 export function useTaskFocusLink(conversationId: string | null): void {
   const [search, setSearch] = useSearchParams();
+  const navigate = useNavigate();
+  const agentId = useOmniAgentThreadId(conversationId);
   const raw = search.get(TASK_FOCUS_PARAM);
   const linked = useMemo(() => parseTaskParam(raw), [raw]);
   useEffect(() => {
@@ -107,15 +148,22 @@ export function useTaskFocusLink(conversationId: string | null): void {
     getTicket(linked.projectId, linked.ticketId).then(
       (ticket) => {
         if (cancelled) return;
-        if (ticket.id === linked.ticketId) {
-          openTask(conversationId, {
-            projectId: linked.projectId,
-            ticketId: ticket.id,
-            number: ticket.number ?? null,
-            title: ticket.title,
-          });
-        }
         dropParam();
+        if (ticket.id !== linked.ticketId) return;
+        const task = {
+          projectId: linked.projectId,
+          ticketId: ticket.id,
+          number: ticket.number ?? null,
+          title: ticket.title,
+        };
+        const focusHere = () => openTask(conversationId, task);
+        if (agentId !== linked.projectId) {
+          focusHere();
+          return;
+        }
+        openAgentTask({ id: agentId }, task, navigate, conversationId).catch(() => {
+          if (!cancelled) focusHere();
+        });
       },
       () => {
         if (!cancelled) dropParam();
@@ -124,5 +172,5 @@ export function useTaskFocusLink(conversationId: string | null): void {
     return () => {
       cancelled = true;
     };
-  }, [conversationId, linked, setSearch]);
+  }, [conversationId, linked, setSearch, agentId, navigate]);
 }

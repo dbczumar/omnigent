@@ -18,6 +18,7 @@ import {
 } from "@/lib/omniAgentsApi";
 import { useNavigate } from "@/lib/routing";
 import { useViewerId } from "@/hooks/useViewerId";
+import { useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
 import { openAgentTask, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
@@ -123,6 +124,7 @@ export function AgentTasksPanel({
   projectId,
   conversationId,
   shown = true,
+  onCloseToChat,
 }: {
   projectId: string;
   /**
@@ -132,10 +134,16 @@ export function AgentTasksPanel({
   conversationId: string | null;
   /** False while the panel is mounted but out of sight, as in a collapsed or phone-hidden rail. */
   shown?: boolean;
+  /**
+   * Closes the panel over the chat, as the phone's sheet. Given, back from the task the chat
+   * is about goes to the chat, not to the list.
+   */
+  onCloseToChat?: () => void;
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
   const backTarget = useTaskBackTarget(conversationId);
+  const taskChat = useTaskChatTask(conversationId);
   // The panel shows the detail itself while it is on screen, so the chat's tray dialog stands down.
   useEffect(
     () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
@@ -150,6 +158,8 @@ export function AgentTasksPanel({
     setView((current) => ({ ...current, filters: EMPTY_TASK_FILTERS }));
   }
   if (conversationId && focused && detailShown) {
+    const backToChat =
+      onCloseToChat !== undefined && !backTarget && taskChat?.ticketId === focused.ticketId;
     return (
       <div
         className="flex h-full min-h-0 flex-col overflow-hidden"
@@ -159,8 +169,11 @@ export function AgentTasksPanel({
           key={`${focused.projectId}:${focused.ticketId}`}
           projectId={focused.projectId}
           ticketId={focused.ticketId}
-          onBack={() => backFromTaskDetail(conversationId)}
-          backLabel={backTarget?.title}
+          onBack={() => {
+            backFromTaskDetail(conversationId);
+            if (backToChat) onCloseToChat();
+          }}
+          backLabel={backToChat ? "Chat" : backTarget?.title}
           onOpenTask={(task) => openTaskFromTask(conversationId, task)}
         />
       </div>

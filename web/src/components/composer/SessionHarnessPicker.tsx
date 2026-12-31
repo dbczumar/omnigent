@@ -748,7 +748,11 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       }}
       trigger={{
         appearance,
-        label: "Configure session",
+        // A phone's chip is only an icon, so its name says which session and model it configures.
+        label:
+          appearance === "header"
+            ? `Configure session: ${label && label !== harnessRowLabel ? `${harnessRowLabel}, ${label}` : harnessRowLabel}`
+            : "Configure session",
         model: label,
         effort: effortLabel ?? undefined,
         icon: (

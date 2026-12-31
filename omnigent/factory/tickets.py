@@ -167,6 +167,7 @@ from omnigent.factory.ticket_store import (
 from omnigent.factory.waits import release_waits_on_ticket
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -691,6 +692,7 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "stage_id": ticket.stage_id,
         "priority": ticket.priority,
         "labels": shown_labels(ticket.labels, roles),
+        "source": task_source(ticket.labels),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
@@ -1363,6 +1365,9 @@ def create_ticket(
         parent_id = parse_id(parent_ticket_id)
         if parent_id is None:
             raise _ticket_not_found()
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent_id)
     if follow_up_for not in (None, "source_owner", "caller"):
         raise _invalid("Choose source_owner or caller for follow-up attribution")
     if follow_up_for is not None and source_ticket_id is None:
@@ -3173,6 +3178,12 @@ def place_child(
     if parent is None:
         raise _ticket_not_found()
     child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    family = factory.tickets.get_family(caller.project.id, parent.id)
+    if family is None or child not in family.children:
+        # Reordering is fine; a new child under a task that's a project isn't.
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent.id)
     there = caller_on(
         factory,
         caller,

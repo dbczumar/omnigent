@@ -446,6 +446,31 @@ it.each([
   expect(detail).toHaveTextContent("The rest of this question hasn’t loaded here.");
 });
 
+// The server keeps a whole question now, so a long one folds at a word for display only.
+it("folds a long whole question at a word and shows all of it behind Show more", () => {
+  const question_ = "Should I stash the unpushed work and rebase onto a fresh worktree?";
+  const stored =
+    "Context: " + "the two local checkouts each have unpushed commits. ".repeat(12) + question_;
+  expect(Array.from(stored).length).toBeGreaterThan(600);
+  renderAsk({ ...question, question: stored }, stored);
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  expect(detail).not.toHaveTextContent(question_);
+  // Folded on a whole word, not mid-word.
+  expect(detail).toHaveTextContent(/the two local…Show more/);
+  const showMore = within(detail).getByRole("button", { name: "Show more" });
+  fireEvent.click(showMore);
+  expect(detail).toHaveTextContent(question_);
+  expect(detail).not.toHaveTextContent("hasn’t loaded");
+});
+
+it("folds a long question without spaces where it is, not back to its first word", () => {
+  const stored = "Context: " + "要不要先变基".repeat(120) + "？";
+  renderAsk({ ...question, question: stored }, stored);
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  expect(detail).toHaveTextContent(/Context: 要不要先变基要不要/);
+  expect(detail).toHaveTextContent(/…Show more/);
+});
+
 // Structured buttons leave authored choice lines readable when a cut ask expands.
 const emptyStemAsk = `Reply with A or B.\nA. Compact\nB. ${"Spacious ".repeat(60)}Tail retained only in the full comment.`;
 it.each([

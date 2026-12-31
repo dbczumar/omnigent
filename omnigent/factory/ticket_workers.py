@@ -47,6 +47,14 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
+from omnigent.factory.worker_repos import (
+    agent_repository,
+    ask_for_repository,
+    clear_repository_ask,
+    replied_since,
+    repository_asked_at,
+    task_repository,
+)
 from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import (
@@ -60,7 +68,7 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
-    from omnigent.factory.ticket_store import Ticket
+    from omnigent.factory.ticket_store import Ticket, TicketEvent
 
 _logger = logging.getLogger(__name__)
 
@@ -228,6 +236,22 @@ def worker_still_on(
             involvement
         ):
             return involvement != _ENDED
+    return False
+
+
+def worker_set_aside(
+    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str
+) -> bool:
+    """Whether the role's newest worker for the ticket was archived to be replaced or moved.
+
+    :func:`worker_still_on` counts such a worker as on, though no worker runs until its
+    replacement starts.
+    """
+    for session, involvement in _workers(factory, project, ticket_id):
+        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id and not _reviews(
+            involvement
+        ):
+            return session.archived and involvement in (_REPLACED, _MOVED)
     return False
 
 
@@ -852,6 +876,9 @@ NO_WORKTREE_COMMENT = (
     "in its host's shared folder and won't commit there until it has a branch of its own."
 )
 
+#: How the note that a worker with a branch was kept rather than moved begins.
+NOT_MOVED_COMMENT_START = "Kept this worker on host"
+
 
 def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn the back office gets for a ticket: route it, don't work it."""
@@ -916,6 +943,8 @@ class TicketWorkers:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        #: When the reconcile holding each ticket's lock began.
+        self._began: dict[tuple[str, str], float] = {}
         self._coordinator_locks: dict[tuple[int, str], asyncio.Lock] = {}
         #: Projects whose coordinator check is in flight, and when a failed start may retry.
         self._coordinator_checks: set[tuple[int, str]] = set()
@@ -968,8 +997,31 @@ class TicketWorkers:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def retry_start(self, project_id: str, ticket_id: str) -> bool:
+        """Reconcile the ticket in the background unless one is under way; whether it began.
+
+        Never waits: a start can wait on its host for up to an hour.
+        """
+        lock = self._locks.get((project_id, ticket_id))
+        if self._stopped or (lock is not None and lock.locked()):
+            return False
+        self._schedule(current_workspace_id(), project_id, ticket_id)
+        return True
+
+    def start_under_way_for(self, project_id: str, ticket_id: str) -> float | None:
+        """Seconds the reconcile under way on the ticket has run, or ``None`` if none is."""
+        lock = self._locks.get((project_id, ticket_id))
+        if lock is None or not lock.locked():
+            return None
+        began = self._began.get((project_id, ticket_id))
+        return 0.0 if began is None else max(time.time() - began, 0.0)
+
     async def reconcile(
-        self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
+        self,
+        project_id: str,
+        ticket_id: str,
+        *,
+        workspace_id: int | None = None,
     ) -> str | None:
         """Bring the ticket's worker in line with the ticket; returns its session id."""
         # One reconcile per ticket at a time, so two quick writes start one worker.
@@ -978,8 +1030,12 @@ class TicketWorkers:
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
         try:
             async with lock:
-                with background_scope(workspace):
-                    return await self._reconcile(project_id, ticket_id)
+                self._began[key] = time.time()
+                try:
+                    with background_scope(workspace):
+                        return await self._reconcile(project_id, ticket_id)
+                finally:
+                    self._began.pop(key, None)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1394,7 +1450,8 @@ class TicketWorkers:
         ):
             return None
         host = await asyncio.to_thread(hosts.get_host, old_host)
-        if host is not None and host_is_live(host) and not restarted:
+        old_host_live = host is not None and host_is_live(host)
+        if old_host_live and not restarted:
             return None
         # The same lock reconcile takes, so a reconcile can't start a second worker mid-move.
         key = (project.id, ticket.id)
@@ -1402,7 +1459,7 @@ class TicketWorkers:
         try:
             async with lock:
                 return await self._move_worker_locked(
-                    project, ticket, role_id, worker, old_host, set(moved_from)
+                    project, ticket, role_id, worker, old_host, set(moved_from), old_host_live
                 )
         finally:
             if not lock.locked() and self._locks.get(key) is lock:
@@ -1416,7 +1473,9 @@ class TicketWorkers:
         worker: Conversation,
         old_host: str,
         moved_from: set[str],
+        old_host_live: bool = False,
     ) -> tuple[str, str | None, str] | None:
+        from omnigent.factory.identity_sessions import NoWorktreeForWorker
         from omnigent.factory.session_overlay import uses_sandbox_placement
         from omnigent.omni_agents.folders import chat_folder
         from omnigent.server.performance_metrics import (
@@ -1467,9 +1526,22 @@ class TicketWorkers:
         )
         try:
             await self._archive(project, ticket, worker, involvement, ended=_MOVED)
+            # A worker with its own branch on a live host is kept, to restart there, rather
+            # than replaced by one that can't commit in the new host's shared folder. One on a
+            # dead host could only restart there until flagged Stuck, so it moves regardless.
             session_id = await self._start(
-                project, ticket, role_id, placement_override=(target, chat_folder(project))
+                project,
+                ticket,
+                role_id,
+                placement_override=(target, chat_folder(project)),
+                require_worktree=worker.git_branch is not None and old_host_live,
             )
+        except NoWorktreeForWorker as exc:
+            await self._restore_worker(project, ticket, worker, involvement)
+            await asyncio.to_thread(
+                self._say_not_moved, project, ticket, worker, target, exc.cause
+            )
+            return None
         except Exception:
             # Put the worker back as it was, so the restart that follows has a session to revive.
             _logger.warning("Could not move a ticket worker; keeping it", exc_info=True)
@@ -1482,6 +1554,40 @@ class TicketWorkers:
         self.record_placement(target)
         record_worker_replacement()
         return session_id, old_host, target
+
+    def _say_not_moved(
+        self, project: Project, ticket: Ticket, worker: Conversation, target: str, cause: str
+    ) -> None:
+        """Say on *ticket*, as its *worker*, why it wasn't moved to *target*.
+
+        Once per worker: each restart try that declines the move again doesn't repeat it.
+        """
+        from omnigent.factory.access import agent_caller
+        from omnigent.factory.tickets import comment_on_ticket
+
+        text = (
+            f"{NOT_MOVED_COMMENT_START} {worker.host_id} rather than move it to host {target}: "
+            f"no git worktree of its own could be made there, since {cause}. It restarts "
+            f"where its branch `{worker.git_branch}` is."
+        )
+        try:
+            said = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            if any(
+                event.actor.session_id == worker.id
+                and str(event.payload.get("text") or "").startswith(NOT_MOVED_COMMENT_START)
+                for event in said
+            ):
+                return
+            caller = agent_caller(
+                self._factory, project, worker.id, None, credential_owner=project.user_id
+            )
+            comment_on_ticket(self._factory, caller, ticket.id, text=text, audience="human")
+        except Exception:
+            _logger.warning(
+                "Couldn't note T-%s's worker wasn't moved", ticket.number, exc_info=True
+            )
 
     async def _note_placement(self, session_id: str, host_id: str) -> None:
         """Count a fresh start toward its host, once it really landed there.
@@ -1530,9 +1636,19 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
+        require_worktree: bool = False,
     ) -> str | None:
+        """Start *ticket*'s worker, or reviewer with *review*; ``None`` when it isn't placed.
+
+        :raises NoWorktreeForWorker: With *require_worktree*, when the worker would have no
+            git worktree of its own where it starts.
+        """
         from omnigent.factory.access import FactoryCaller
-        from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
+        from omnigent.factory.identity_sessions import (
+            NoWorktreeForWorker,
+            TicketWorker,
+            start_identity_session,
+        )
         from omnigent.omni_agents.scope import is_task
         from omnigent.server.auth import LEVEL_MANAGE
 
@@ -1559,24 +1675,67 @@ class TicketWorkers:
                     await self._mark_unplaced(project, ticket.id, unplaced=True, reason=reason)
                     return None
         ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
-        started = await start_identity_session(
-            request,
-            self._factory,
-            caller,
-            role_id,
-            trigger="ticket_review" if review else "ticket_assigned",
-            ticket=TicketWorker(
-                ticket.id,
-                f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
-                review=review,
-                # A reviewer reads the worker's branch; only a worker writes, on its own.
-                branch_name=None if review or office else ticket_branch_name(ticket.number),
-                chat_host_id=placement[0] if placement is not None else None,
-                chat_workspace=placement[1] if placement is not None else None,
-                permission_ceiling=ceiling,
-            ),
-        )
+        repository, ask, comments, asked_at = None, False, [], None
+        if not review and not office and _runs_on_owned_hosts(project):
+            comments, asked_at = await asyncio.to_thread(self._repo_activity, project, ticket)
+            repository, unusable = task_repository(ticket, comments, asked_at)
+            if repository is None and (repository := agent_repository(project)) is not None:
+                # The agent's default stands in for a repo label that won't do.
+                unusable = None
+            # A new worker waits for a repo rather than start where it can't commit; a
+            # moved one keeps how it moves.
+            ask = placement_override is None
+            if ask and repository is None and not replied_since(comments, asked_at):
+                # Asked already, and no reply yet: it keeps waiting.
+                return None
+            if ask and unusable is not None:
+                await asyncio.to_thread(
+                    ask_for_repository, self._factory, project, ticket, unusable
+                )
+                return None
+        try:
+            started = await start_identity_session(
+                request,
+                self._factory,
+                caller,
+                role_id,
+                trigger="ticket_review" if review else "ticket_assigned",
+                ticket=TicketWorker(
+                    ticket.id,
+                    f"{'Review of ' if review else ''}T-{ticket.number}: {ticket.title}",
+                    review=review,
+                    # A reviewer reads the worker's branch; only a worker writes, on its own.
+                    branch_name=None if review or office else ticket_branch_name(ticket.number),
+                    chat_host_id=placement[0] if placement is not None else None,
+                    chat_workspace=placement[1] if placement is not None else None,
+                    permission_ceiling=ceiling,
+                    require_worktree=require_worktree,
+                    repository=repository,
+                    needs_repository=ask,
+                ),
+            )
+        except NoWorktreeForWorker as exc:
+            if not ask:
+                raise
+            _logger.info("T-%s's worker waits for a repo: %s", ticket.number, exc.cause)
+            if exc.host_unreachable:
+                # A host that isn't connected is no reason to ask for another repo; the
+                # start is tried again once it's back.
+                return None
+            if replied_since(comments, asked_at):
+                await asyncio.to_thread(
+                    ask_for_repository,
+                    self._factory,
+                    project,
+                    ticket,
+                    # Why only when a repo was named: with none, the ask says it all.
+                    exc.cause if repository is not None else None,
+                )
+            return None
         session_id = started["session_id"]
+        if ask and asked_at is not None:
+            # Started from a reply: the question is answered, whoever answered it.
+            await asyncio.to_thread(clear_repository_ask, self._factory, project, ticket.id)
         if placement_override is None and placement is not None:
             await self._note_placement(session_id, placement[0])
         # Before the link, which is what lets the ticket's activity, such as the review
@@ -1617,9 +1776,34 @@ class TicketWorkers:
             involvement=_REVIEWING if review else _WORKING,
         )
         if shared_folder:
-            await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
+            await asyncio.to_thread(
+                self._say_no_worktree,
+                project,
+                ticket,
+                session_id,
+                started.get("no_worktree_cause"),
+            )
         self._refresh_agent_sessions(project)
         return session_id
+
+    def _repo_activity(
+        self, project: Project, ticket: Ticket
+    ) -> tuple[list[TicketEvent], int | None]:
+        """*ticket*'s latest comments, newest first, and where it last asked for a repo.
+
+        None of either when they can't be read.
+        """
+        try:
+            comments = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            asks = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "ask", limit=20
+            ).items
+        except Exception:
+            _logger.warning("Couldn't read T-%s's activity", ticket.number, exc_info=True)
+            return [], None
+        return comments, repository_asked_at(asks)
 
     def _board_categories(self, project: Project) -> list[str]:
         """The categories on *project*'s recent tasks; none when they can't be read."""
@@ -1629,8 +1813,11 @@ class TicketWorkers:
             _logger.warning("Couldn't read the categories on %s", project.id, exc_info=True)
             return []
 
-    def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
-        """Comment on *ticket*, as its worker, that the worker has no worktree of its own.
+    def _say_no_worktree(
+        self, project: Project, ticket: Ticket, session_id: str, cause: str | None = None
+    ) -> None:
+        """Comment on *ticket*, as its worker, that the worker has no worktree of its own,
+        and the *cause* when the start knows it, so the board shows why without logs.
 
         Once per worker: a retried start that joins the same session doesn't say it again.
         """
@@ -1643,16 +1830,15 @@ class TicketWorkers:
             ).items
             if any(
                 event.actor.session_id == session_id
-                and event.payload.get("text") == NO_WORKTREE_COMMENT
+                and str(event.payload.get("text") or "").startswith(NO_WORKTREE_COMMENT)
                 for event in said
             ):
                 return
             caller = agent_caller(
                 self._factory, project, session_id, None, credential_owner=project.user_id
             )
-            comment_on_ticket(
-                self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
-            )
+            text = NO_WORKTREE_COMMENT + (f" Why: {cause}." if cause else "")
+            comment_on_ticket(self._factory, caller, ticket.id, text=text, audience="human")
         except Exception:
             _logger.warning(
                 "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
@@ -1774,7 +1960,14 @@ class TicketWorkers:
             return
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            flagged = any(label.get("key") == STUCK_LABEL for label in locked.labels)
+            from omnigent.omni_agents.hand_offs import is_role_unstarted_reason
+
+            # The no-host cause is the more useful one to show than a role not picking it up.
+            flagged = any(
+                label.get("key") == STUCK_LABEL
+                and not is_role_unstarted_reason(str(label.get("value") or ""))
+                for label in locked.labels
+            )
             if (unplaced and flagged) or (not unplaced and not ours(locked)):
                 # Another cause's flag is left as it is.
                 return TicketChange()

@@ -59,7 +59,9 @@ vi.mock("@/hooks/useConversations", async () => {
   const { conversationHooksMock } = await import("@/test/sidebarMockHelpers");
   return {
     ...conversationHooksMock(),
-    useProjects: () => ({ data: [{ id: PROJECT_ID, name: PROJECT_NAME }] }),
+    useProjects: () => ({
+      data: [{ id: PROJECT_ID, name: PROJECT_NAME, factory_enabled: true }],
+    }),
     useProjectSessions: () => ({
       data: undefined,
       isLoading: false,

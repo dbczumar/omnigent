@@ -87,16 +87,23 @@ vi.mock("./FileViewer", () => ({
     path,
     open,
     mediaActive,
+    mobileOverlay,
     onExitFullScreen,
   }: {
     path: string;
     open: boolean;
     mediaActive: boolean;
+    mobileOverlay?: boolean;
     onExitFullScreen?: () => void;
   }) => {
     paneRenders("file");
     return (
-      <div data-testid="file-viewer-stub" data-open={open} data-media-active={mediaActive}>
+      <div
+        data-testid="file-viewer-stub"
+        data-open={open}
+        data-media-active={mediaActive}
+        data-mobile-overlay={String(mobileOverlay)}
+      >
         {path}
         {onExitFullScreen && (
           <button type="button" onClick={onExitFullScreen}>
@@ -667,6 +674,45 @@ describe("WorkspacePanel surface presentation", () => {
 
     expect(await screen.findByRole("button", { name: "Final report" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: token })).toBeNull();
+  });
+
+  it("fills a phone with an open project file as a sheet over the chat", async () => {
+    // The phone state the layout hook reports; the file's sheet is what the rule is about.
+    isMobileMock.mockReturnValue(true);
+    const fileId = "a".repeat(32);
+    const token = `temp:project-file:${"b".repeat(32)}:${fileId}`;
+    const projectFile = {
+      id: fileId,
+      revision: "r",
+      filename: "final-report.md",
+      title: "Final report",
+      description: "",
+      kind: "upload",
+      content_type: "text/markdown",
+      bytes: 4,
+      folder: "",
+      ticket_id: null,
+      session_id: null,
+      user_id: null,
+      created_at: 0,
+      url: "",
+    };
+    vi.spyOn(identity, "authenticatedFetch").mockImplementation(
+      async (input) =>
+        new Response(
+          JSON.stringify(
+            String(input).includes("/files/")
+              ? projectFile
+              : { data: [], projects: [], truncated: false },
+          ),
+          { status: 200 },
+        ),
+    );
+    renderWorkspace({ rightRailTab: "files", openFiles: [token], selectedFilePath: token });
+
+    // This file's viewer is the stub; the real sheet is checked in ProjectFileTabViewer's test.
+    const viewer = await screen.findByTestId("file-viewer-stub");
+    expect(viewer).toHaveAttribute("data-mobile-overlay", "true");
   });
 
   it("gives an agent chat with a plan a Plan tab beside its Tasks, showing the chat's steps", () => {

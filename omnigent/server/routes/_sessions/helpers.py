@@ -94,6 +94,7 @@ from omnigent.harnesses.codex_native.side_chat import is_side_chat_child
 from omnigent.host.frames import RUNNER_LOG_TAIL_HEADING
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.mcp_selection import mcp_selection_revision
+from omnigent.models.claude_model_vocabulary import CLAUDE_MODEL_REFUSED_CODE
 from omnigent.models.model_metadata import concrete_reported_model
 from omnigent.native.failure_telemetry import (
     FailureContext,
@@ -462,6 +463,9 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 from omnigent.version import VERSION
+
+# Codes whose turn was refused for one model: its budget ran out, or the gateway denied it.
+_MODEL_REFUSAL_CODES = frozenset({"budget_exhausted", CLAUDE_MODEL_REFUSED_CODE})
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -7044,6 +7048,21 @@ RUN_INTERRUPTION_ERROR_CODES = frozenset(
 )
 
 
+def _note_refused_model(
+    session_id: str, message: str, conversation_store: ConversationStore
+) -> None:
+    """Record that the gateway refused a session's model for the caller. Never raises."""
+    from omnigent.omni_agents.launch_defaults import note_budget_refusal
+
+    try:
+        conv = conversation_store.get_conversation(session_id)
+        if conv is None:
+            return
+        note_budget_refusal(conv, conversation_store, _resolve_harness(conv), message)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't record session %s's refused model", session_id, exc_info=True)
+
+
 async def _persist_session_status_error_labels(
     session_id: str,
     error: ErrorDetail | None,
@@ -7108,6 +7127,9 @@ async def _persist_session_status_error_labels(
             _LAST_TASK_ERROR_RUNNER_ID_LABEL_KEY: "",
         }
     )
+    if error is not None and error.code == CLAUDE_MODEL_REFUSED_CODE:
+        # Passes the refused model over on this host now, so a new session doesn't pick it.
+        await asyncio.to_thread(_note_refused_model, session_id, error.message, conversation_store)
     if error is not None:
         interrupted = error.code in RUN_INTERRUPTION_ERROR_CODES
         updates[RUN_INTERRUPTED_AT_LABEL_KEY] = (
@@ -8587,13 +8609,17 @@ async def repin_budget_exhausted_session(
 ) -> str | None:
     """See :func:`omnigent.omni_agents.launch_defaults.repin_off_budget_exhausted_model`.
 
-    Only a session whose last turn failed with ``budget_exhausted`` asks its
-    host for the model list, so the check is free for every other session.
+    Only a session whose last turn was refused for one model (see
+    :data:`_MODEL_REFUSAL_CODES`) asks its host for the model list, so the check is
+    free for every other session.
     """
-    from omnigent.omni_agents.launch_defaults import repin_off_budget_exhausted_model
+    from omnigent.omni_agents.launch_defaults import (
+        note_budget_refusal,
+        repin_off_budget_exhausted_model,
+    )
 
     error = _last_task_error_from_labels(conv.labels)
-    if error is None or error["code"] != "budget_exhausted" or conv.model_override is None:
+    if error is None or error["code"] not in _MODEL_REFUSAL_CODES or conv.model_override is None:
         return None
     # Already moved off the model the error is from; the host isn't asked again.
     if _budget_failed_model(conv) != conv.model_override:
@@ -8610,6 +8636,11 @@ async def repin_budget_exhausted_session(
     except Exception:  # noqa: BLE001
         _logger.warning("Couldn't read session %s's harness", conv.id, exc_info=True)
         return None
+    if error["code"] == CLAUDE_MODEL_REFUSED_CODE:
+        # Passes the refused model over on this host before the session picks its next one.
+        await asyncio.to_thread(
+            note_budget_refusal, conv, conversation_store, harness, error["message"]
+        )
     return await repin_off_budget_exhausted_model(
         conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
     )
@@ -8741,7 +8772,7 @@ def _budget_refused_sessions(
     answers: list[tuple[float, str]] = []
     for conv in _sessions_on_host(conversation_store, host_id):
         error = _last_task_error_from_labels(conv.labels)
-        if error is not None and error["code"] == "budget_exhausted":
+        if error is not None and error["code"] in _MODEL_REFUSAL_CODES:
             refused.append(conv)
         at, _, model = (conv.labels.get(BUDGET_ANSWERED_LABEL_KEY) or "").partition(" ")
         if at.isdigit() and model:
@@ -14096,6 +14127,7 @@ def _reject_server_reserved_label_seed(
             f"label {WORKTREE_ROOT_LABEL_KEY!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
     from omnigent.session_level_cap import reject_level_cap_labels
 
     for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL):
@@ -14104,6 +14136,17 @@ def _reject_server_reserved_label_seed(
                 f"label {server_key!r} is server-internal and cannot be set by clients",
                 code=ErrorCode.INVALID_INPUT,
             )
+    # Casefolded like the thread label: a case-insensitive label column would match it.
+    task_chat_keys = [key for key in labels if key.casefold() == TASK_CHAT_LABEL_KEY]
+    if task_chat_keys:
+        if not at_creation:
+            raise OmnigentError(
+                f"label {TASK_CHAT_LABEL_KEY!r} is server-internal and cannot be set by clients",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        # A native /clear copies every label; its terminal transfer moves this one.
+        for key in task_chat_keys:
+            del labels[key]
     # Permission state is server-owned: a copied value on create grants nothing,
     # and a client may not set it on an existing session.
     from omnigent.factory.role_launch import (

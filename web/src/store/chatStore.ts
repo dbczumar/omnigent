@@ -1542,6 +1542,8 @@ export interface ChatActions {
   ) => string | null;
   /** Let a conversation's messages held for an offline host flush again. */
   releaseHostHeldMessages: (conversationId: string) => void;
+  /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
+  failHostHeldMessages: (conversationId: string, reason: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -2982,6 +2984,25 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         ),
       };
     });
+  },
+
+  failHostHeldMessages: (conversationId, reason) => {
+    if (!waitsForHost(get().queuedMessages, conversationId)) return;
+    setActive((s) => {
+      return {
+        queuedMessages: s.queuedMessages.map((m) => {
+          if (m.conversationId !== conversationId || !m.waitingForHost) return m;
+          const { waitingForHost: _held, ...rest } = m;
+          return { ...rest, requiresRetry: true };
+        }),
+      };
+    });
+    setterFor(conversationId)((s) => ({
+      blocks: [
+        ...s.blocks,
+        { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
+      ],
+    }));
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {
@@ -7473,7 +7494,10 @@ async function bindStream(
           })
         : candidatePending;
       const syntheticError: ErrorBlock | null =
-        session.status === "failed" && session.lastTaskError != null && !hasErrorBlock
+        session.status === "failed" &&
+        session.lastTaskError != null &&
+        !hasErrorBlock &&
+        !launchRetriedByQueuedSend(undefined, session.lastTaskError.code, snapshotPending)
           ? {
               type: "error",
               ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "", itemId: null },
@@ -7481,6 +7505,7 @@ async function bindStream(
               source: "",
               code: session.lastTaskError.code,
               ...structuredErrorFields(session.lastTaskError, session.lastTaskError.agent_name),
+              fromSessionStatus: true,
             }
           : null;
       return {
@@ -10296,10 +10321,15 @@ export async function pumpStreamEvents(
         // had their preview replaced when their `text_done` committed, so
         // this is usually a no-op.
         get().blocks.forEach((candidate) => ignoreLivePreview(candidate, ignoredMessages));
+        const completed =
+          settlesTurn &&
+          block.status === "completed" &&
+          get().activeResponse?.state !== "cancelled";
         set((s) => {
-          const blocks = s.blocks.some(isLiveProvisionalBlock)
+          const live = s.blocks.some(isLiveProvisionalBlock)
             ? s.blocks.filter((b) => !isLiveProvisionalBlock(b))
             : s.blocks;
+          const blocks = (completed ? withoutStatusOnlyErrors(live) : null) ?? live;
           return {
             status: "idle",
             blocks:
@@ -11092,6 +11122,41 @@ function isSavedSend(p: PendingUserMessage): boolean {
   return p.pendingId !== undefined || p.replayed === true;
 }
 
+/**
+ * Whether the server holds this message for a launch it hasn't made yet. A send it
+ * forwarded to a running pane, or one a turn already outlived, is not retried.
+ */
+function awaitsLaunchDelivery(p: PendingUserMessage): boolean {
+  return isSavedSend(p) && p.outlivedTurn !== true && p.sentMidTurn !== true;
+}
+
+/**
+ * Whether a `failed` status is a terminal launch the server will retry: a harness
+ * refusal outside any turn while a message waits for that launch. Delivering the
+ * message starts the terminal again and stores any failure with the message, so
+ * the refusal alone is not the session's verdict.
+ */
+function launchRetriedByQueuedSend(
+  responseId: string | undefined,
+  code: string | undefined,
+  pending: readonly PendingUserMessage[],
+): boolean {
+  return (
+    responseId === undefined &&
+    code === "harness_not_configured" &&
+    pending.some(awaitsLaunchDelivery)
+  );
+}
+
+/**
+ * Drop cards carried only by a `failed` status once a turn completes: a reload
+ * shows none of them, as the session is no longer failed. Null when none.
+ */
+function withoutStatusOnlyErrors(blocks: AnyBlock[]): AnyBlock[] | null {
+  const kept = blocks.filter((b) => !(b.type === "error" && b.fromSessionStatus));
+  return kept.length === blocks.length ? null : kept;
+}
+
 /** Whether the server holds messages for this session that no turn has taken yet. */
 export function hasServerQueuedInputs(state: Pick<ChatState, "pendingUserMessages">): boolean {
   return state.pendingUserMessages.some(isSavedSend);
@@ -11506,6 +11571,20 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       emitBrowserActionRequest(event, sourceConversationId);
       return;
     case "session_status": {
+      // The session is still starting: the queued message's delivery decides the outcome.
+      if (event.status === "failed" && event.conversationId === sourceConversationId) {
+        const target =
+          setterForState(event.conversationId) ??
+          (useChatStore.getState().conversationId === event.conversationId
+            ? useChatStore.getState()
+            : null);
+        if (
+          target !== null &&
+          launchRetriedByQueuedSend(event.responseId, event.error?.code, target.pendingUserMessages)
+        ) {
+          return;
+        }
+      }
       // Captured BEFORE the patch below adopts event.responseId, so a
       // running/waiting status carrying an unseen id marks a new turn.
       const prevResponseId = useChatStore.getState().activeResponse?.responseId;
@@ -11762,6 +11841,10 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
               ),
           );
           if (reachable.length !== current.length) patch.blocks = reachable;
+        }
+        if (patch.activeResponse?.state === "completed") {
+          const cleared = withoutStatusOnlyErrors(patch.blocks ?? s.blocks);
+          if (cleared !== null) patch.blocks = cleared;
         }
         return patch;
       });

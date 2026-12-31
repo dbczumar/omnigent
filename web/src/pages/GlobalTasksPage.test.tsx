@@ -160,11 +160,14 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 function renderPage({
   list = listing,
   omniThread = "c-omni",
+  taskChat = "c-omni-task",
   omniAgents,
   sidebarProjects,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
   omniThread?: string | null | "forbidden";
+  /** The viewer's chat about any of Omni's tasks, or why they can't have one. */
+  taskChat?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
 } = {}) {
@@ -177,6 +180,13 @@ function renderPage({
     if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
     if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
       return respond({ enabled: true });
+    const chatOf = /^\/v1\/omni-agents\/p-omni\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (chatOf) {
+      if (taskChat === "forbidden") {
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+      }
+      return respond({ agent_id: "p-omni", ticket_id: chatOf[1], conversation_id: taskChat });
+    }
     if (url === "/v1/omni-agents/p-omni/thread") {
       if (omniThread === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
@@ -193,7 +203,7 @@ function renderPage({
       <MemoryRouter initialEntries={["/inbox"]}>
         <GlobalTasksPage />
         <Location />
-        <DetailShown conversationId="c-omni" />
+        <DetailShown conversationId="c-omni-task" />
         <Toaster />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -791,7 +801,7 @@ describe("GlobalTasksPage", () => {
     expect(wait.className).toContain("@max-[640px]:whitespace-normal");
     expect(row).not.toHaveTextContent("mcp__");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
-    for (const name of ["Approve", "Deny"]) {
+    for (const name of ["Approve", "Reject"]) {
       // Drawn at the desktop size, with a 44px hit area around it on a phone.
       expect(within(row).getByRole("button", { name })).toHaveClass("mobile-hit-area");
     }
@@ -804,13 +814,13 @@ describe("GlobalTasksPage", () => {
     renderPage({ list: { ...listing, data: [gatedTask()] } });
     const row = await screen.findByTestId("global-task-t-gated");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
-    await userEvent.click(await within(row).findByRole("button", { name: "Deny" }));
+    await userEvent.click(await within(row).findByRole("button", { name: "Reject" }));
     expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", {
       action: "decline",
       _meta: { native_delivery_attempt: "att-1" },
     });
     // Until the harness takes it, the row says so instead of offering the buttons again.
-    expect(await within(row).findByText("Denying…")).toBeInTheDocument();
+    expect(await within(row).findByText("Rejecting…")).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
@@ -842,7 +852,7 @@ describe("GlobalTasksPage", () => {
     );
     // Nothing on the ticket to approve, and the question needs its own card.
     expect(within(needs).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(needs).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(needs).queryByRole("button", { name: "Reject" })).toBeNull();
     await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
   });
@@ -892,13 +902,13 @@ describe("GlobalTasksPage", () => {
     await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
   });
 
-  it("offers no approve or deny for an agent task's prompt that asks for more", async () => {
+  it("offers no approve or reject for an agent task's prompt that asks for more", async () => {
     renderPage({ list: { ...listing, data: [agentGatedTask({ yes_no: false })] } });
     const row = await screen.findByTestId("global-task-t-gated");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
-    expect(within(row).getByText("Needs more than approve or deny")).toBeInTheDocument();
+    expect(within(row).getByText("Needs more than approve or reject")).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Reject" })).toBeNull();
   });
 
   it("offers only the answer an unconfirmed delivery must repeat", async () => {
@@ -908,7 +918,7 @@ describe("GlobalTasksPage", () => {
     const row = await screen.findByTestId("global-task-t-gated");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     expect(within(row).getByRole("button", { name: "Approve" })).toBeInTheDocument();
-    expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Reject" })).toBeNull();
   });
 
   it.each([
@@ -922,7 +932,7 @@ describe("GlobalTasksPage", () => {
     const answer = await screen.findByTestId("answer-t-gated");
     await waitFor(() => expect(answer).toHaveAttribute("data-prompt-read"));
     expect(within(answer).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(answer).queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(within(answer).queryByRole("button", { name: "Reject" })).toBeNull();
     expect(within(answer).getByRole("button", { name: "Review" })).toBeInTheDocument();
     expect(sessionsApi.approve).not.toHaveBeenCalled();
   });
@@ -938,25 +948,27 @@ describe("GlobalTasksPage", () => {
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your thread with it, focused on the task", async () => {
+  it("opens an agent's task in your own chat about it, focused on the task", async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
-    expect(getFocusedTask("c-omni")).toEqual({
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
+    // The thread with the agent isn't focused on it.
+    expect(getFocusedTask("c-omni")).toBeNull();
+    expect(getFocusedTask("c-omni-task")).toEqual({
       projectId: "p-omni",
       ticketId: "t-omni",
       number: 5,
       title: "Answer the release question",
     });
     expect(screen.getByTestId("detail-shown").textContent).toBe("true");
-    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni-task");
     expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/projects/p-omni"))).toBe(
       false,
     );
   });
 
   it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage({ omniThread: null });
+    renderPage({ omniThread: null, taskChat: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
@@ -965,7 +977,8 @@ describe("GlobalTasksPage", () => {
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ omniThread: "forbidden" });
+    // The server refuses both reads for an agent the viewer can't chat with.
+    renderPage({ taskChat: "forbidden", omniThread: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -979,7 +992,9 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => /\/(thread|chat)$/.test(String(path)))).toBe(
+      false,
+    );
   });
 
   it("says why a task its agent's monthly limit holds back is paused in its hover, not on the row", async () => {
@@ -1556,7 +1571,7 @@ describe("GlobalTasksPage", () => {
     const group = screen.getByTestId("global-tasks-group-in-progress");
     expect(within(group).getAllByTestId(/^global-task-/)[0]).toBe(row);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
   });
 
   it("files nothing when turning the board on fails, and says why in the dialog", async () => {

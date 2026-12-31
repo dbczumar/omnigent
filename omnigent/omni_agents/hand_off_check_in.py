@@ -28,6 +28,7 @@ from omnigent.omni_agents.hand_offs import (
 
 if TYPE_CHECKING:
     from omnigent.planes.project_records import Ticket
+    from omnigent.stores.conversation_store import ConversationStore
 
 _logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def _workers(factory: Any, receiver: Ticket) -> set[str]:
     return sessions
 
 
-def _latest_worker_message(store: Any, sessions: set[str]) -> str | None:
+def _latest_worker_message(store: ConversationStore, sessions: set[str]) -> str | None:
     newest: tuple[int, str] | None = None
     for session_id in sessions:
         try:
@@ -103,7 +104,7 @@ def _latest_worker_message(store: Any, sessions: set[str]) -> str | None:
 
 
 def _quiet_since(
-    store: Any, chat_id: str, senders: set[str], marker: str, sent_at: float
+    store: ConversationStore, chat_id: str, senders: set[str], marker: str, sent_at: float
 ) -> tuple[float, int] | None:
     """When the chat last heard from the agent, and how many check-ins it has had since.
 
@@ -132,7 +133,7 @@ def _quiet_since(
 
 def due_check_in(
     factory: Any,
-    store: Any,
+    store: ConversationStore,
     sender: Ticket,
     receiver: Ticket,
     *,
