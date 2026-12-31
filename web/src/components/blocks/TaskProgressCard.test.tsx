@@ -77,6 +77,9 @@ const ANSWERED: Card = {
 
 afterEach(cleanup);
 
+// Positions a row's links and buttons above the title's phone tap target.
+const ROWS_ABOVE_TITLE = "[&_:is(a,button):not(.absolute)]:relative";
+
 function renderCard(
   card: Card,
   { agentChat = true, detail }: { agentChat?: boolean; detail?: string } = {},
@@ -296,6 +299,50 @@ describe("TaskProgressCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show result" }));
     expect(screen.getByTestId("task-progress-detail").textContent).toContain("twice as fast");
     expect(screen.getByRole("button", { name: "Hide result" })).toBeTruthy();
+  });
+
+  it("gives each link on a Done card a 44px phone target and keeps the desktop's sizes", () => {
+    renderCard({ ...DONE, questions: 1 }, { detail: "The export runs **twice as fast** now." });
+    const classes = (element: HTMLElement) => element.className.split(/\s+/);
+    const result = screen.getByRole("button", { name: "Show result" });
+    const question = screen.getByRole("button", { name: "1 question is waiting for you" });
+    const open = screen.getByRole("button", { name: "Open task" });
+    // The result and question links are 44px boxes of their own on a phone, as Open task is, so
+    // no enlarged area reaches over a neighbor.
+    for (const link of [result, question]) {
+      expect(classes(link)).toEqual(expect.arrayContaining(["max-md:h-11", "max-md:min-w-11"]));
+      expect(classes(link)).not.toContain("mobile-hit-area");
+    }
+    expect(classes(open)).toContain("max-md:h-11");
+    // The title's target overlays the rows around it, so the header's layout doesn't change; a
+    // link or button in the result leading the card is positioned, so it stays above that target.
+    const title = screen.getByRole("button", { name: DONE.title });
+    expect(classes(title)).toEqual(expect.arrayContaining(["relative", "mobile-hit-area"]));
+    expect(classes(screen.getByTestId("task-progress-change"))).toContain(ROWS_ABOVE_TITLE);
+    // Desktop: the links keep their compact text size, with no unprefixed height or width.
+    for (const link of [result, question]) {
+      expect(classes(link)).toEqual(expect.arrayContaining(["h-auto", "p-0"]));
+      expect(classes(link)).not.toEqual(
+        expect.arrayContaining([expect.stringMatching(/^(h|min-w)-11$/)]),
+      );
+    }
+    // The toggle keeps its name and state once its result shows.
+    fireEvent.click(result);
+    const hide = screen.getByRole("button", { name: "Hide result" });
+    expect(hide).toHaveAttribute("aria-expanded", "true");
+    expect(classes(hide)).toContain("max-md:h-11");
+  });
+
+  it("keeps the links of a row right under the title above its phone target", () => {
+    const classes = (element: HTMLElement) => element.className.split(/\s+/);
+    // No asker row: the question comes straight after the title.
+    renderCard({ ...WAITING, ask: { ...WAITING.ask!, title: WAITING.title } });
+    expect(screen.queryByTestId("task-progress-asker")).toBeNull();
+    expect(classes(screen.getByTestId("task-progress-question"))).toContain(ROWS_ABOVE_TITLE);
+    cleanup();
+    // A card part way through, with no change or finished rows, shows its take next.
+    renderCard({ ...PART, finished: [] });
+    expect(classes(screen.getByTestId("task-progress-take"))).toContain(ROWS_ABOVE_TITLE);
   });
 
   it("shows only the question: no address, lead-up, or what it's waiting for", () => {
