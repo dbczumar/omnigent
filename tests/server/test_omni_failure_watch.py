@@ -2402,7 +2402,7 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
-    assert len(delivery.sent) == 1
+    assert [target for target, _ in delivery.sent if target == chat.id] == [chat.id]
     assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
         "Work on it has started."
     )
@@ -2621,7 +2621,7 @@ async def test_own_work_whose_worker_never_got_a_host_is_flagged_stuck_with_why_
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
-    assert len(delivery.sent) == 1
+    assert [target for target, _ in delivery.sent if target == chat.id] == [chat.id]
 
 
 @pytest.mark.asyncio
@@ -2667,15 +2667,17 @@ async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_clear
     delivery = _RecordingDelivery()
     watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
     await watch.check_once()
-    assert stuck() == [] and delivery.sent == []
+    # It ended its turn with nothing filed, so it was given a turn to route the task.
+    assert stuck() == [] and [target for target, _ in delivery.sent] == [worker]
 
     # Quiet past the window: Stuck, and the chat that recorded it hears once.
     clock[0] = wrote + OWN_WORK_QUIET_SECONDS + 30
     await watch.check_once()
     await watch.check_once()
     assert stuck() == ["Work on it stopped 10 min ago"]
-    assert [target for target, _ in delivery.sent] == [chat.id]
-    notice = delivery.sent[0][1].text
+    notices = [request.text for target, request in delivery.sent if target == chat.id]
+    assert len(notices) == 1
+    notice = notices[0]
     assert notice.startswith(
         f"[System: Task stopped]\nWork on T-{ticket.number} stopped 10 min ago and the task "
         "hasn't moved, so the task is marked Stuck."
@@ -2691,7 +2693,7 @@ async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_clear
     clock[0] = time.time() + 60
     await watch.check_once()
     assert stuck() == []
-    assert len(delivery.sent) == 1
+    assert [target for target, _ in delivery.sent if target == chat.id] == [chat.id]
     assert _watch_events(tickets, project_id, ticket.id)[-1].payload["text"] == (
         "Work on it is moving again."
     )
@@ -2942,6 +2944,89 @@ def _chat_lines(conversations: SqlAlchemyConversationStore, chat_id: str) -> lis
         if item.type == "resource_event"
         and getattr(item.data, "event_type", None) == "omni.task.outcome_notice"
     ]
+
+
+@pytest.mark.asyncio
+async def test_own_work_its_back_office_left_unrouted_gets_a_turn_to_route_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A task to start now is filed into the in-progress lane. A back office that ended its
+    turn there without routing it gets a turn to route it: nothing else starts its work."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    in_progress = next(
+        stage.id
+        for stage in project_stages(factory_settings(project.config)).stages
+        if stage.id == "in_progress"
+    )
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Count the Python files",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=in_progress,
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+        ],
+    )
+    back_office = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    _say(conversations, back_office, "user")
+    _say(conversations, back_office, "assistant")
+    wrote = time.time()
+    clock = [wrote + 30]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+
+    # Just ended its turn: it may still be about to route it.
+    await watch.check_once()
+    assert delivery.sent == []
+
+    clock[0] = wrote + 90
+    await watch.check_once()
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [back_office]
+    text = delivery.sent[0][1].text
+    assert text.startswith(
+        f"[System: Task not started]\nNo one is working on T-{ticket.number} yet, and no one "
+        "else will start it"
+    )
+    assert "Route it now" in text and "Count the Python files" in text
+    assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
+        "No one had picked it up, so its back office was asked to route it."
+    ]
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None and STUCK_LABEL not in [label["key"] for label in stored.labels]
+
+    # Routed: a task with work filed under it is its children's to move.
+    child = tickets.create_ticket(
+        project_id,
+        title="Count them",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+    )
+    tickets.place_child(
+        TicketRef(project_id, ticket.id),
+        TicketRef(project_id, child.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+    clock[0] = wrote + 90 + HAND_OFF_STALL_SECONDS
+    await watch.check_once()
+    assert len(delivery.sent) == 1
 
 
 @pytest.mark.asyncio

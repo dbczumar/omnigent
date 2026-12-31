@@ -790,6 +790,8 @@ class FailureWatch:
         self._start_under_way_for = start_under_way_for
         #: When each first-stage ticket no worker picked up was last started again.
         self._unstarted_retried_at: dict[tuple[str, str], float] = {}
+        # (ticket id, window key) of each back office this replica asked to route its task.
+        self._route_kicked: set[tuple[str, str]] = set()
         # When each board role was last revived and the session it got, by (project, identity).
         self._revived: dict[tuple[str, str], tuple[float, str | None]] = {}
         self._revive_times: dict[tuple[str, str], list[float]] = {}
@@ -1302,7 +1304,6 @@ class FailureWatch:
         # A held hand-off is sent here when a resume missed it, stall rules or not.
         flags_stalls = stall_rules(project.config, board).enabled
         open_stages = [stage.id for stage in board if not stage.is_complete]
-        initial = board[0].id
         # Work the agent's spend limit holds back is paused, not stalled.
         budget = await asyncio.to_thread(omni_budget.read_budget, self._factory, project)
         after = None
@@ -1323,9 +1324,7 @@ class FailureWatch:
                     elif await self._sub_tasks(project, ticket):
                         continue
                     elif _own_work(ticket):
-                        await self._own_work(
-                            workspace, project, ticket, open_stages, initial, budget
-                        )
+                        await self._own_work(workspace, project, ticket, open_stages, budget)
                 except Exception as error:
                     if (
                         label_value(ticket, HANDED_OFF_LABEL) is not None
@@ -1869,7 +1868,6 @@ class FailureWatch:
         project: Project,
         ticket: Ticket,
         open_stages: list[str],
-        initial: str,
         budget: Budget | None,
     ) -> None:
         """Start, flag or clear a task the chat kept for this agent's own workers."""
@@ -1909,65 +1907,64 @@ class FailureWatch:
         quiet: float | None = None
         # A worker that never got a host can't run, so the wait for it to start is over.
         hostless = False
-        if ticket.stage_id != initial:
-            # The back office moved it on: it's under way.
-            started: bool | None = True
+        started: bool
+        # Still the back office's with nothing filed under it, so not routed yet, in whatever
+        # stage: a task to start now is filed straight into the in-progress lane.
+        role = assignee_role(ticket.labels)
+        worker = await asyncio.to_thread(
+            open_ticket_worker, self._factory, project, ticket.id, role
+        )
+        if worker is None:
+            closed = await asyncio.to_thread(
+                ticket_worker_id, self._factory, project, ticket.id, role
+            )
+            # A worker that wrote and was closed did start; one that never did didn't.
+            if closed is not None and await asyncio.to_thread(
+                worker_started, self._conversations, closed
+            ):
+                return
+            if closed is None and waits_for_repository(ticket.labels):
+                # No worker yet because it waits on the person to name its repo.
+                return
+            started = False
         else:
-            role = assignee_role(ticket.labels)
-            worker = await asyncio.to_thread(
+            started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
+            if started and await self._may_go_quiet(project, ticket, worker):
+                # A worker that died mid-call writes nothing more, and the task sits.
+                last = await asyncio.to_thread(worker_last_active, self._conversations, worker.id)
+                if last is None:
+                    # Unreadable: leave the task as it is until a pass can read it.
+                    return
+                if self._clock() - last >= OWN_WORK_QUIET_SECONDS:
+                    quiet = self._clock() - last
+                elif self._clock() - last >= OWN_WORK_RETRY_SECONDS:
+                    # Its back office ended its turn without routing it, and nothing
+                    # else will.
+                    await self._route_unrouted(workspace, project, ticket, worker)
+        if started is False:
+            # No worker, or one with no output yet: a failed start is only logged, so
+            # try again. A live worker is kept; one that never got a host is replaced.
+            if self._reconcile is not None:
+                try:
+                    await self._reconcile(project.id, ticket.id)
+                except Exception:
+                    _logger.warning("Failure watch could not start a task's worker", exc_info=True)
+            # Read after the reconcile: a stranded worker it replaced starts afresh.
+            current = await asyncio.to_thread(
                 open_ticket_worker, self._factory, project, ticket.id, role
             )
-            if worker is None:
-                closed = await asyncio.to_thread(
-                    ticket_worker_id, self._factory, project, ticket.id, role
-                )
-                # A worker that wrote and was closed did start; one that never did didn't.
-                if closed is not None and await asyncio.to_thread(
-                    worker_started, self._conversations, closed
-                ):
-                    return
-                if closed is None and waits_for_repository(ticket.labels):
-                    # No worker yet because it waits on the person to name its repo.
-                    return
-                started = False
-            else:
-                started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
-                if started and await self._may_go_quiet(project, ticket, worker):
-                    # A worker that died mid-call writes nothing more, and the task sits.
-                    last = await asyncio.to_thread(
-                        worker_last_active, self._conversations, worker.id
-                    )
-                    if last is None:
-                        # Unreadable: leave the task as it is until a pass can read it.
-                        return
-                    if self._clock() - last >= OWN_WORK_QUIET_SECONDS:
-                        quiet = self._clock() - last
-            if started is False:
-                # No worker, or one with no output yet: a failed start is only logged, so
-                # try again. A live worker is kept; one that never got a host is replaced.
-                if self._reconcile is not None:
-                    try:
-                        await self._reconcile(project.id, ticket.id)
-                    except Exception:
-                        _logger.warning(
-                            "Failure watch could not start a task's worker", exc_info=True
-                        )
-                # Read after the reconcile: a stranded worker it replaced starts afresh.
-                current = await asyncio.to_thread(
-                    open_ticket_worker, self._factory, project, ticket.id, role
-                )
-                hostless = (
-                    current is not None
-                    and current.host_id is None
-                    and current.runner_id is None
-                    and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
-                )
+            hostless = (
+                current is not None
+                and current.host_id is None
+                and current.runner_id is None
+                and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
+            )
         if started is False and waited >= HAND_OFF_STALL_SECONDS:
             # A task held until the person's go is timed from its first worker, made then.
             first = await asyncio.to_thread(first_worker_at, self._factory, project, ticket.id)
             if first is not None:
                 waited = min(waited, self._clock() - first)
-        if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
+        if not started and not hostless and waited < HAND_OFF_STALL_SECONDS:
             return
         moving = started and quiet is None
         if moving != ours:
@@ -2168,6 +2165,52 @@ class FailureWatch:
         ):
             self._unstarted_retried_at[key] = self._clock()
         return on_state
+
+    async def _route_unrouted(
+        self, workspace: int, project: Project, ticket: Ticket, worker: Conversation
+    ) -> None:
+        """Give a back office that left its task unrouted a turn to route it, once a window."""
+        window = int(self._clock() // HAND_OFF_STALL_SECONDS)
+        key = f"route-unrouted:{worker.id}:{window}"
+        if (ticket.id, key) in self._route_kicked:
+            return
+        self._route_kicked.add((ticket.id, key))
+        reference = _reference(ticket)
+        title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
+        try:
+            await self._delivery.deliver(
+                worker.id,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=hashlib.sha256(
+                        f"failure-watch-route-unrouted-v1:{project.id}:{ticket.id}:{worker.id}:"
+                        f"{window}".encode()
+                    ).hexdigest()[:32],
+                    text=(
+                        f"{watch_notice_header('Task not started')}\n"
+                        f"No one is working on {reference} yet, and no one else will start it: "
+                        "the chat that recorded it left it to you. Route it now as your "
+                        "back-office guidance says.\n\n"
+                        f"{fenced_data('UNROUTED_TASK', 'Ticket title', title)}"
+                    ),
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            self._route_kicked.discard((ticket.id, key))
+            _logger.warning("Failure watch could not give a back office its turn", exc_info=True)
+            return
+        await self._record(
+            ticket,
+            Cycle("own-work"),
+            key,
+            "No one had picked it up, so its back office was asked to route it.",
+            EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+            marker={"kind": "back_office_rerouted", "session_id": worker.id},
+        )
 
     async def _kick_idle_worker(
         self, workspace: int, project: Project, ticket: Ticket, worker: Conversation
