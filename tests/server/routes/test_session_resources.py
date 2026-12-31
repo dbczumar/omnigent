@@ -9404,6 +9404,14 @@ def published_stream_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
     return published
 
 
+def _assert_only_the_reconnect_line(events: list[dict[str, Any]], *, waited: bool) -> None:
+    """Nothing reached the stream but the host-reconnecting line, shown and then cleared."""
+    shown = [("session.sandbox_status", "reconnecting"), ("session.sandbox_status", "ready")]
+    assert [(event.get("type"), event.get("stage")) for event in events] == (
+        shown if waited else []
+    )
+
+
 def _host_bound_native_conv(store: _ConversationStore) -> Conversation:
     """The canned native session row, bound to a host and to a runner on it."""
     import dataclasses
@@ -9486,7 +9494,7 @@ async def test_native_dispatch_host_bound_tunnel_drop_refuses_send_when_runner_s
     assert [call for call in client.calls if call[0] == "POST"] == [("POST", terminals_path)]
     # Nothing consumed: no user or error item, no failed status, no optimistic bubble.
     assert store.appended_items == []
-    assert published_stream_events == []
+    _assert_only_the_reconnect_line(published_stream_events, waited=True)
     assert not pending_inputs.has_pending(conv.id)
 
 
@@ -9520,7 +9528,7 @@ async def test_native_dispatch_host_bound_retry_failure_refuses_send_after_one_a
         ("POST", terminals_path),
     ]
     assert store.appended_items == []
-    assert published_stream_events == []
+    _assert_only_the_reconnect_line(published_stream_events, waited=True)
     assert not pending_inputs.has_pending(conv.id)
 
 
@@ -9588,7 +9596,7 @@ async def test_native_dispatch_host_bound_readiness_timeout_keeps_input(
     ensure_attempts = [("POST", terminals_path)] * len(failures)
     assert [call for call in client.calls if call[0] == "POST"] == ensure_attempts
     assert store.appended_items == []
-    assert published_stream_events == []
+    _assert_only_the_reconnect_line(published_stream_events, waited=bool(router.waits))
     assert not pending_inputs.has_pending(conv.id)
     assert sessions_module._session_status_cache[conv.id] == initial_status
 
