@@ -6020,7 +6020,11 @@ function NewChatLandingContent({
     // session as model-pinned and never route. Read from storage (not state) so
     // this holds on every run of this effect — including the re-run when the
     // model catalog resolves, which lands after the routing seed below.
-    const storedRoutingOn = stored.routing === "on";
+    // A chat in an agent's project seeds only from this visit's own picks: a remembered
+    // plain-chat model or effort would be sent as the pin that keeps the agent's saved
+    // choice from applying.
+    const seedFrom: HarnessOptions = agentProjectId === null ? stored : editedOptions;
+    const storedRoutingOn = seedFrom.routing === "on";
     // The project's configured default model (validated against the current
     // vocab) outranks both the remembered pick and remembered routing while
     // the composer sits on the project's configured agent — unless the user
@@ -6084,17 +6088,17 @@ function NewChatLandingContent({
       setPickedModel(
         projectSeed(claudeModelOptions) ??
           (!storedRoutingOn &&
-          stored.model != null &&
-          claudeModelOptions.some((m) => m.id === stored.model)
-            ? stored.model
+          seedFrom.model != null &&
+          claudeModelOptions.some((m) => m.id === seedFrom.model)
+            ? seedFrom.model
             : ""),
       );
       seedEffort(
         projectEffortSeed(claudeModelOptions, ""),
         !storedRoutingOn &&
-          stored.effort != null &&
-          CLAUDE_NATIVE_EFFORTS.some((e) => e.value === stored.effort)
-          ? stored.effort
+          seedFrom.effort != null &&
+          CLAUDE_NATIVE_EFFORTS.some((e) => e.value === seedFrom.effort)
+          ? seedFrom.effort
           : "",
       );
     } else if (supportsApprovalMode) {
@@ -6163,6 +6167,7 @@ function NewChatLandingContent({
     projectDefaultEffort,
     readRememberedHarnessOptions,
     omniAgentAutoMode,
+    agentProjectId,
   ]);
   useEffect(() => {
     if (!sandboxDefaultModelsEnabled || !previewHarness) return;

@@ -45,6 +45,7 @@ from omnigent.omni_agents.launch_defaults import (
     move_sessions_off_budget_exhausted_models,
     pick_default_model,
     register_project_reader,
+    resolve_launch_defaults,
     strongest_model,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -2313,3 +2314,93 @@ class TestPaneModelSwitch:
         launched = self._moved(reported_model=None)
         self._switch(launched, "claude-opus-5-5")
         assert launched.conv.model_override == self.ASTRA
+
+
+def _options(rows: list[dict[str, Any]]) -> Any:
+    async def model_options(_harness: str) -> list[dict[str, Any]]:
+        return rows
+
+    return model_options
+
+
+PLAIN_ROUTE = {"id": "gw.claude-sonnet-5-5", "model": "gw.claude-sonnet-5-5"}
+CONTEXT_ROUTE = {"id": "gw.claude-sonnet-5-5[1m]", "model": "gw.claude-sonnet-5-5[1m]"}
+# A native Claude Code host that lists its models by alias.
+ALIAS_ROWS = [
+    {"id": "opus", "model": "claude-opus-4-7", "isDefault": True},
+    {"id": "sonnet", "model": "claude-sonnet-4-6"},
+]
+
+
+class TestSavedModelUnderAnotherSpelling:
+    """A saved model the host lists under another spelling still starts the agent's chats."""
+
+    async def test_a_saved_bare_id_starts_on_the_gateway_route_the_host_lists(self) -> None:
+        assert (
+            await default_model("claude-native", _managed_rows, saved="claude-sonnet-5-5")
+            == "gw.claude-sonnet-5-5"
+        )
+
+    @pytest.mark.parametrize(
+        "rows",
+        [[PLAIN_ROUTE, CONTEXT_ROUTE], [CONTEXT_ROUTE, PLAIN_ROUTE]],
+        ids=["plain-first", "context-first"],
+    )
+    async def test_a_bare_saved_model_takes_the_plain_route_in_any_order(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
+        assert (
+            await default_model("claude-native", _options(rows), saved="claude-sonnet-5-5")
+            == "gw.claude-sonnet-5-5"
+        )
+
+    @pytest.mark.parametrize(
+        "rows",
+        [[PLAIN_ROUTE, CONTEXT_ROUTE], [CONTEXT_ROUTE, PLAIN_ROUTE]],
+        ids=["plain-first", "context-first"],
+    )
+    async def test_a_context_saved_model_takes_the_context_route_in_any_order(
+        self, rows: list[dict[str, Any]]
+    ) -> None:
+        assert (
+            await default_model("claude-native", _options(rows), saved="claude-sonnet-5-5[1m]")
+            == "gw.claude-sonnet-5-5[1m]"
+        )
+
+    async def test_a_context_saved_model_falls_back_to_a_plain_route(
+        self,
+    ) -> None:
+        assert (
+            await default_model("claude-native", _managed_rows, saved="gw.claude-sonnet-5-5[1m]")
+            == "gw.claude-sonnet-5-5"
+        )
+
+    async def test_an_alias_listed_under_its_own_name_keeps_its_saved_effort(
+        self,
+    ) -> None:
+        assert await resolve_launch_defaults(
+            "agent",
+            "claude-native",
+            _options(ALIAS_ROWS),
+            host_id=None,
+            saved=("claude-sonnet-4-6", "high"),
+        ) == ("claude-sonnet-4-6", "high")
+
+    async def test_the_saved_effort_goes_with_the_saved_model_under_another_spelling(
+        self,
+    ) -> None:
+        assert await resolve_launch_defaults(
+            "agent",
+            "claude-native",
+            _managed_rows,
+            host_id=None,
+            saved=("claude-sonnet-5-5", "low"),
+        ) == ("gw.claude-sonnet-5-5", "low")
+
+    async def test_a_legacy_pin_moves_to_the_host_default_not_the_saved_model(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(model="claude-sonnet-5-5")
+        store = _Store(_legacy(model_override=NEWER_OPUS, reasoning_effort="medium"))
+        assert await _move(store) == DEFAULT_OPUS
+        assert store.conv.model_override == DEFAULT_OPUS

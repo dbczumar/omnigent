@@ -17133,6 +17133,101 @@ describe("NewChatLandingScreen agent landing", () => {
     );
   });
 
+  it("sends no model for an agent's new chat when the model it is saved with isn't known yet", async () => {
+    mockClaudeModels([
+      { id: "opus", model: "claude-opus-5-5", displayName: "Opus 5.5", isDefault: true },
+      { id: "sonnet", model: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+    ]);
+    // Opus was picked for a plain chat, so it's remembered for Claude Code everywhere.
+    localStorage.setItem(
+      HARNESS_OPTIONS_KEY,
+      JSON.stringify({ "claude-native": { model: "opus", modelChosen: "1" } }),
+    );
+    const fallback = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/agent-defaults")
+        ? // The host can't list its models yet, so the server names no model for the agent.
+          Promise.resolve({
+            ok: true,
+            json: async () => ({ model: null, effort: null }),
+          } as Response)
+        : (fallback?.(input, init) ??
+          Promise.resolve({
+            ok: true,
+            json: async () => ({ id: "conv_new" }),
+          } as Response))) as typeof authenticatedFetch);
+    renderLanding({}, "/?project=Omni");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "run the build" },
+    });
+    fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
+    const { body } = await readCreateBody();
+    // The remembered Opus would pin the chat ahead of the agent's saved model.
+    expect(body.model_override ?? null).toBeNull();
+  });
+
+  it("keeps the model and effort picked in an agent's new chat when its defaults refresh", async () => {
+    mockClaudeModels([
+      { id: "opus", model: "claude-opus-5-5", displayName: "Opus 5.5", isDefault: true },
+      { id: "sonnet", model: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+    ]);
+    const fallback = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/agent-defaults")
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ model: null, effort: null }),
+          } as Response)
+        : (fallback?.(input, init) ??
+          Promise.resolve({
+            ok: true,
+            json: async () => ({ id: "conv_new" }),
+          } as Response))) as typeof authenticatedFetch);
+    renderLanding({}, "/?project=Omni");
+    openAgentModels("a1");
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-sonnet"));
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
+    closePrimaryPicker();
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "run the build" },
+    });
+    fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
+    const { body } = await readCreateBody();
+    // The pick is the chat's own; a refresh of the agent's defaults after it doesn't drop it.
+    expect(body.model_override).toBe("sonnet");
+    expect(body.reasoning_effort).toBe("high");
+  });
+
+  it("starts an agent's new chat on the saved model the server names, over a remembered one", async () => {
+    mockClaudeModels([
+      { id: "opus", model: "claude-opus-5-5", displayName: "Opus 5.5", isDefault: true },
+      { id: "sonnet", model: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+    ]);
+    localStorage.setItem(
+      HARNESS_OPTIONS_KEY,
+      JSON.stringify({ "claude-native": { model: "opus", modelChosen: "1" } }),
+    );
+    const fallback = authenticatedFetchMock.getMockImplementation();
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/agent-defaults")
+        ? Promise.resolve({
+            ok: true,
+            json: async () => ({ model: "sonnet", effort: "medium" }),
+          } as Response)
+        : (fallback?.(input, init) ??
+          Promise.resolve({
+            ok: true,
+            json: async () => ({ id: "conv_new" }),
+          } as Response))) as typeof authenticatedFetch);
+    renderLanding({}, "/?project=Omni");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "run the build" },
+    });
+    fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
+    const { body } = await readCreateBody();
+    expect(body.model_override).toBe("sonnet");
+  });
+
   it("starts in Auto even when Manual was picked for another chat", async () => {
     localStorage.setItem(
       "omnigent:last-mode-by-harness",

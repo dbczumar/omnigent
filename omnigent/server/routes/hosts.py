@@ -1369,8 +1369,8 @@ def create_hosts_router(
         """
         from omnigent.omni_agents.automations import is_agent_project
         from omnigent.omni_agents.launch_defaults import (
-            default_effort,
             default_model,
+            launch_effort,
             read_project,
             saved_launch_defaults,
         )
@@ -1417,10 +1417,7 @@ def create_hosts_router(
         )
         return {
             "model": model,
-            "effort": default_effort(
-                canonical,
-                saved=saved_effort if saved_model is None or model == saved_model else None,
-            ),
+            "effort": launch_effort(canonical, model, saved_model, saved_effort),
         }
 
     @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")

@@ -52,6 +52,7 @@ from omnigent.omni_agents.launch_defaults import (
     DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
     resolve_launch_defaults,
+    same_model,
     saved_for_project,
 )
 from omnigent.omni_agents.person_time import remember_timezone
@@ -891,7 +892,8 @@ def create_omni_agents_router(
                 model_after = fresh.model_override
                 if (
                     old_model is not None
-                    and fresh.model_override == old_model
+                    and fresh.model_override is not None
+                    and same_model(fresh.model_override, old_model)
                     and new_model is not None
                     and new_model != old_model
                 ):
@@ -929,7 +931,11 @@ def create_omni_agents_router(
                 for chat in chats:
                     # A chat that holds no old value can't move, so skip its message read.
                     if not (
-                        (old_model is not None and chat.model_override == old_model)
+                        (
+                            old_model is not None
+                            and chat.model_override is not None
+                            and same_model(chat.model_override, old_model)
+                        )
                         or (old_effort is not None and chat.reasoning_effort == old_effort)
                     ):
                         continue

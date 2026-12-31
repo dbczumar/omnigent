@@ -309,3 +309,91 @@ async def test_a_model_id_saved_in_another_spelling_reaches_unsent_chats_as_a_fr
         assert moved is not None and fresh is not None
         assert moved.model_override != "sonnet-5-5"
         assert moved.model_override == fresh.model_override
+
+
+async def test_an_unsent_chat_kept_on_the_saved_spelling_still_follows_a_later_save(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    moves: list[Any],
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    chats = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=GATEWAY_ROWS) as (host_id, _launched):
+        agent = (
+            await client.post("/v1/omni-agents", json={"name": "Gateway"}, headers=HEADERS)
+        ).json()
+        await _save(client, agent["id"], {"model": "claude-sonnet-5-5"})
+        chat_id = await _first_chat(client, agent["id"], host_id, tmp_path)
+        # A chat made before this deploy holds the saved spelling, not the host's route.
+        chats.update_conversation_with_changes(chat_id, model_override="claude-sonnet-5-5")
+        await _save(client, agent["id"], {"model": "claude-opus-5-5"})
+        await _settled(moves)
+        moved = chats.get_conversation(chat_id)
+        assert moved is not None
+        assert moved.model_override == "gw.claude-opus-5-5"
+
+
+# A gateway host whose default is its Opus. It lists Sonnet under the gateway's own id,
+# which is how the saved bare "claude-sonnet-5-5" has to be found.
+GATEWAY_ROWS = [
+    {"id": "gw.claude-opus-5-5", "model": "gw.claude-opus-5-5", "isDefault": True},
+    {"id": "gw.claude-sonnet-5-5", "model": "gw.claude-sonnet-5-5"},
+]
+
+
+async def test_chats_on_an_agent_saved_on_sonnet_run_on_sonnet_under_the_hosts_own_id(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    moves: list[Any],
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    chats = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=GATEWAY_ROWS) as (host_id, _launched):
+        agent = (
+            await client.post("/v1/omni-agents", json={"name": "Sonnet"}, headers=HEADERS)
+        ).json()
+        await _save(client, agent["id"], {"model": "claude-sonnet-5-5", "effort": "medium"})
+        await _settled(moves)
+
+        # The composer's chip reads the same default before anything is sent.
+        shown = await client.get(
+            f"/v1/hosts/{host_id}/harnesses/claude-native/agent-defaults",
+            params={"project_id": agent["id"]},
+            headers=HEADERS,
+        )
+        assert shown.status_code == 200, shown.text
+        assert shown.json() == {"model": "gw.claude-sonnet-5-5", "effort": "medium"}
+
+        for _ in range(2):
+            chat_id = await _first_chat(client, agent["id"], host_id, tmp_path)
+            chat = chats.get_conversation(chat_id)
+            assert chat is not None
+            assert (chat.model_override, chat.reasoning_effort) == (
+                "gw.claude-sonnet-5-5",
+                "medium",
+            )
+
+
+async def test_an_agent_created_then_saved_on_opus_runs_its_first_chat_on_opus(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    moves: list[Any],
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    chats = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=GATEWAY_ROWS) as (host_id, _launched):
+        agent = (
+            await client.post("/v1/omni-agents", json={"name": "Opus"}, headers=HEADERS)
+        ).json()
+        await _save(client, agent["id"], {"model": "claude-opus-5-5", "effort": "medium"})
+        await _settled(moves)
+        chat_id = await _first_chat(client, agent["id"], host_id, tmp_path)
+        chat = chats.get_conversation(chat_id)
+        assert chat is not None
+        assert (chat.model_override, chat.reasoning_effort) == ("gw.claude-opus-5-5", "medium")

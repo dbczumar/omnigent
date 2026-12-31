@@ -628,12 +628,38 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
     return [row for row in await model_options(harness) or () if usable(row)]
 
 
-def _lists(rows: list[Any], model: str) -> bool:
-    return any(
-        isinstance(row, Mapping)
-        and model in (str(row.get("id") or ""), str(row.get("model") or ""))
-        for row in rows
+def _listed_id(rows: list[Any], model: str) -> str | None:
+    """The id to pin for *model* among the host's *rows*, or ``None`` when no row runs it.
+
+    *model* itself when a row lists it exactly, so a saved alias or route keeps its
+    spelling. Otherwise the same model under another spelling counts, such as a bare id
+    for a gateway route (see :func:`same_model`). Among those, a row whose 1M-context
+    marker matches *model* wins, whatever order the host lists them in.
+    """
+    usable = [row for row in rows if isinstance(row, Mapping) and row.get("id")]
+    if any(model in (str(row["id"]), str(row.get("model") or "")) for row in usable):
+        return model
+    matches: list[tuple[str, str]] = []
+    for row in usable:
+        for spelling in (str(row["id"]), str(row.get("model") or "")):
+            if spelling and same_model(model, spelling, usable):
+                matches.append((str(row["id"]), spelling))
+                break
+    if not matches:
+        return None
+    wanted = "[1m]" in model
+    return next(
+        (row_id for row_id, spelling in matches if ("[1m]" in spelling) == wanted),
+        matches[0][0],
     )
+
+
+def launch_effort(
+    harness: str, model: str | None, saved_model: str | None, saved_effort: str | None
+) -> str | None:
+    """The effort a launch on *model* pins: the saved one when it goes with the saved model."""
+    goes_with_saved = saved_model is None or (model is not None and same_model(model, saved_model))
+    return default_effort(harness, saved=saved_effort if goes_with_saved else None)
 
 
 def cli_states_configured_default(rows: Iterable[Any]) -> bool:
@@ -679,8 +705,9 @@ async def default_model(
     """
     try:
         rows = await _usable_rows(harness, model_options)
-        if saved is not None and _lists(rows, saved):
-            return saved
+        listed = _listed_id(rows, saved) if saved is not None else None
+        if listed is not None:
+            return listed
         skip = skipped_models(host_id, harness) | {model.lower() for model in avoid}
         if harness.startswith("claude") and proven is not None and not _names_claude(proven):
             # An agent's answer on another vendor's model (a fallback, or another
@@ -754,9 +781,7 @@ async def _apply(
         )
     )
     # A saved effort goes with the saved model; on another model it may not be offered.
-    effort = default_effort(
-        harness, saved=saved_effort if saved_model is None or model == saved_model else None
-    )
+    effort = launch_effort(harness, model, saved_model, saved_effort)
 
     def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.
@@ -808,9 +833,7 @@ async def resolve_launch_defaults(
         proven=answered_model(project_id),
         saved=saved_model,
     )
-    effort = default_effort(
-        harness, saved=saved_effort if saved_model is None or model == saved_model else None
-    )
+    effort = launch_effort(harness, model, saved_model, saved_effort)
     return model, effort
 
 
