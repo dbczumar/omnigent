@@ -24,6 +24,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, FunctionCallData, MessageData, NewConversationItem
 from omnigent.factory import identity_sessions
 from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
+from omnigent.factory.asks import ASK_REWORDED_PAYLOAD_KEY
 from omnigent.factory.assignees import ASSIGNEE_LABEL, Roles, identity_assignee, project_roles
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.identity_store import (
@@ -1040,17 +1041,22 @@ async def test_a_persons_or_the_workers_own_open_question_tells_nobody(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["raises", "retry"])
 async def test_an_asker_that_cant_be_told_is_told_on_the_next_pass(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    failure: str,
 ) -> None:
     ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
     delivery = _RecordingDelivery()
     failing = [True]
 
-    async def deliver(session_id: str, request: TurnDeliveryRequest) -> bool:
+    async def deliver(session_id: str, request: TurnDeliveryRequest) -> bool | None:
         if failing[0]:
-            raise RuntimeError("no runner")
+            if failure == "raises":
+                raise RuntimeError("no runner")
+            # The plane asks for a retry.
+            return None
         return await _RecordingDelivery.deliver(delivery, session_id, request)
 
     delivery.deliver = deliver  # type: ignore[method-assign]
@@ -1066,6 +1072,99 @@ async def test_an_asker_that_cant_be_told_is_told_on_the_next_pass(
     await watch.check_once()
     assert [session for session, _ in delivery.sent] == ["c" * 32]
     assert "The worker is no longer waiting on its permission prompt." in _ticket_texts(ctx)
+
+
+@pytest.mark.asyncio
+async def test_an_asker_that_refuses_the_note_is_not_asked_again(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    tries: list[str] = []
+
+    async def refuse(session_id: str, request: TurnDeliveryRequest) -> bool:
+        tries.append(session_id)
+        return False
+
+    delivery = _RecordingDelivery()
+    delivery.deliver = refuse  # type: ignore[method-assign]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    await watch.check_once()
+    _raise_ask(ctx, "Approve the push?", session_id="c" * 32)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    await watch.check_once()
+    assert tries == ["c" * 32]
+    assert "The worker is no longer waiting on its permission prompt." in _ticket_texts(ctx)
+
+
+@pytest.mark.asyncio
+async def test_an_ask_answered_before_a_later_question_tells_its_asker_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery)
+    _raise_ask(ctx, "Approve the push?", session_id="c" * 32)
+    # A person answers it, and a question with no ask of its own is set later.
+    person = EventActor(user_id=ALICE)
+    ticket = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+    assert ticket is not None
+    ctx.tickets.update_ticket(
+        ctx.project_id,
+        ctx.ticket.id,
+        actor=person,
+        labels=[label for label in ticket.labels if label["key"] != NEEDS_HUMAN_LABEL],
+    )
+
+    def later(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+        return TicketChange(
+            labels=[*locked.labels, {"key": NEEDS_HUMAN_LABEL, "value": "Retry or cancel?"}]
+        )
+
+    assert ctx.tickets.edit_ticket(ctx.project_id, ctx.ticket.id, actor=person, edit=later)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    await watch.check_once()
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    assert delivery.sent == []
+    assert "The worker is no longer waiting on its permission prompt." in _ticket_texts(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_bare_ask_reworded_by_another_hand_still_tells_its_asker_its_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 1)
+    asker = EventActor(user_id=ALICE, session_id="c" * 32)
+
+    def bare(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+        return TicketChange(labels=[*locked.labels, {"key": NEEDS_HUMAN_LABEL, "value": ""}])
+
+    assert ctx.tickets.edit_ticket(ctx.project_id, ctx.ticket.id, actor=asker, edit=bare)
+    question = {"reason": "question", "responders": [ALICE], "question": "May I push?"}
+    ctx.tickets.append_event(
+        ctx.project_id, ctx.ticket.id, kind="ask", payload=question, actor=asker
+    )
+    ctx.tickets.append_event(
+        ctx.project_id,
+        ctx.ticket.id,
+        kind="ask",
+        payload={**question, "question": "May it push?", ASK_REWORDED_PAYLOAD_KEY: True},
+        actor=EventActor(user_id=ALICE),
+    )
+    await watch.check_once()
+    assert PROMPT_ASK_LABEL not in _labels(ctx)
+    ctx.conversations.set_pending_elicitation_count(ctx.worker, 0)
+    await watch.check_once()
+    assert [session for session, _ in delivery.sent] == ["c" * 32]
+    assert "May I push?" in delivery.sent[0][1].text
 
 
 @pytest.mark.asyncio

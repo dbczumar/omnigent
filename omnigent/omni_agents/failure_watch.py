@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
-from omnigent.factory.asks import ASK_EVENT, needs_human
+from omnigent.factory.asks import ASK_EVENT, ASK_REWORDED_PAYLOAD_KEY, needs_human
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
@@ -3895,11 +3895,14 @@ class FailureWatch:
         Its question may have been about the prompt, which is gone; whether it was is the
         asker's to say, so the watch neither reads the question nor takes it back.
 
-        :returns: False when the asker couldn't be told, so the next pass tries again.
+        :returns: False when the asker couldn't be told yet, so the next pass tries again.
         """
         current = await asyncio.to_thread(self._factory.tickets.get_ticket, project.id, ticket.id)
-        question = needs_human(current.labels) if current is not None else None
-        if current is None or not question or has_label(current, PROMPT_ASK_LABEL):
+        if (
+            current is None
+            or needs_human(current.labels) is None
+            or has_label(current, PROMPT_ASK_LABEL)
+        ):
             return True
         asks = await asyncio.to_thread(
             self._factory.tickets.recent_events,
@@ -3907,14 +3910,25 @@ class FailureWatch:
             ticket.id,
             ASK_EVENT,
             before=_NO_POSITION_LIMIT,
-            limit=1,
+            limit=_ASKS_READ,
         )
-        asker = asks[0].actor.session_id if asks else None
+        # A reworded ask is the same question, rewritten by whoever holds it for its asker.
+        ask = next(
+            (event for event in asks if not event.payload.get(ASK_REWORDED_PAYLOAD_KEY)), None
+        )
+        asker = ask.actor.session_id if ask is not None else None
         # A person's question is theirs to clear, and the worker knows it's past its prompt.
-        if asker is None or asker == worker_id:
+        if ask is None or asker is None or asker == worker_id:
             return True
+        if not _question_is_the_asks(needs_human(current.labels), ask) or not (
+            await self._ask_still_open(project, ticket, ask)
+        ):
+            return True
+        question = ask.payload.get("question")
+        if not isinstance(question, str) or not question:
+            question = needs_human(current.labels) or ""
         stable_id = hashlib.sha256(
-            f"failure-watch-prompt-past-v1:{ticket.id}:{prompt.position}:{asks[0].position}".encode()
+            f"failure-watch-prompt-past-v1:{ticket.id}:{prompt.position}:{ask.position}".encode()
         ).hexdigest()[:32]
         text = (
             f"{watch_notice_header('Prompt answered')}\n"
@@ -3925,7 +3939,7 @@ class FailureWatch:
             "If it wasn't, leave it."
         )
         try:
-            await self._delivery.deliver(
+            accepted = await self._delivery.deliver(
                 asker,
                 TurnDeliveryRequest(
                     workspace_id=workspace,
@@ -3940,7 +3954,27 @@ class FailureWatch:
         except Exception:
             _logger.warning("Failure watch could not tell an asker", exc_info=True)
             return False
-        return True
+        # Refused, as for a closed session, is final; only a retry the plane asks for waits.
+        return accepted is not None
+
+    async def _ask_still_open(self, project: Project, ticket: Ticket, ask: TicketEvent) -> bool:
+        """Whether the open question is still the one *ask* raised: no write since raised
+        another, such as a Stuck flag's, which has no ask of its own."""
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events,
+            project.id,
+            ticket.id,
+            newest_first=True,
+            limit=_EVENTS_READ,
+        )
+        for event in events.items:
+            if event.position <= ask.position:
+                return True
+            # Lines that don't record it, such as the watch's own, raise nothing.
+            if event.needs_human_raised:
+                return False
+        # Older than the events read: unknown, so nobody is told.
+        return False
 
     async def _withdraw_urgent_ask(
         self, project: Project, ticket: Ticket, actor: EventActor
@@ -4218,6 +4252,8 @@ PROMPT_PAST_KIND = "prompt_past"
 PROMPT_ASK_LABEL = "prompt-ask"
 #: Above any ticket event's position, to read a ticket's newest events of a kind.
 _NO_POSITION_LIMIT = 2**62
+#: Latest asks read to find the one an open question was raised by, past rewordings.
+_ASKS_READ = 5
 #: How that ask's question starts.
 _PROMPT_ASK_QUESTION = "The worker is waiting on a permission prompt"
 
@@ -4245,6 +4281,20 @@ def _prompt_ask_label(label: dict[str, Any]) -> bool:
     return key == PROMPT_ASK_LABEL or (
         key == NEEDS_HUMAN_LABEL and value.startswith(_PROMPT_ASK_QUESTION)
     )
+
+
+def _question_is_the_asks(label: str | None, ask: TicketEvent) -> bool:
+    """Whether the ``needs-human`` label is *ask*'s question, not one set later without an ask.
+
+    A bare label carries its question in the ask; a label with text is the ask's when the
+    one is the other, whole or cut short.
+    """
+    text = (label or "").strip()
+    if not text:
+        return True
+    asked = ask.payload.get("question")
+    asked = asked.strip() if isinstance(asked, str) else ""
+    return bool(asked) and (asked.startswith(text) or text.startswith(asked))
 
 
 def _marker_kind(event: TicketEvent) -> str | None:
