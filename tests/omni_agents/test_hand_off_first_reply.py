@@ -19,7 +19,7 @@ def test_the_guidance_records_first_before_any_skill_load_or_lookup() -> None:
 
 def test_the_guidance_writes_a_line_before_the_record() -> None:
     # The reply text comes out before the first tool call, so the person sees it at once.
-    line = _HAND_OFF.index("a short friendly line before the record")
+    line = _HAND_OFF.index("one short line on what you'll do, then")
     record = _HAND_OFF.index(f"`{TASK_TOOL_NAME}` as the first tool call")
     assert line < record
 
