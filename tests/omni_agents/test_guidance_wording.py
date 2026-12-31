@@ -548,7 +548,7 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
-        "what you do and how, one rule per line",
+        "what you do and how. A limit",
         "only when the person stated it, in their words",
     )
 
@@ -577,11 +577,13 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     # so a later, different ask was held up behind a "just this once?" question.
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "A limit they gave for this job goes on this job's line",
-        "so it covers only this job and never a later one",
+        "Write the job as one line holding the limits they gave for it",
+        "so a limit covers only this job and never a later one",
     )
     for tool in ("omni_agent_introduce", "omni_agent_create"):
-        assert_lives_in(f"tool:{tool}", "A limit given for one job goes on that job's line")
+        assert_lives_in(
+            f"tool:{tool}", "Write each job as one line holding the limits given for it"
+        )
     assert (
         "A limit on one job's line binds only that job; a request for other work isn't "
         "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
