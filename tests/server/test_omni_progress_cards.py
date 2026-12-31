@@ -882,7 +882,7 @@ async def test_a_note_the_agent_left_when_it_started_is_not_the_done_result(
         assert ticket.stage_id == "done", "the parts should have closed the task"
         result = task_result(factory, project, ticket, "done")
         assert _START_NOTE not in result, result
-        assert result == "; ".join(note.rstrip(" .") for note in (_FIRST_NOTE, _SECOND_NOTE))
+        assert result == f"{_FIRST_NOTE}\n\n{_SECOND_NOTE}", result
     finally:
         for remove in unregister:
             remove()
@@ -925,7 +925,7 @@ async def test_a_note_the_agent_left_after_the_parts_finished_is_the_done_result
         assert ticket is not None
         result = task_result(factory, project, ticket, "done")
         assert _START_NOTE not in result, result
-        delivered = "; ".join(note.rstrip(" .") for note in (_FIRST_NOTE, _SECOND_NOTE))
+        delivered = f"{_FIRST_NOTE}\n\n{_SECOND_NOTE}"
         assert result == f"{delivered}\n\n{_CLOSING_NOTE}", result
     finally:
         for remove in unregister:
