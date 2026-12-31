@@ -7876,9 +7876,18 @@ function NewChatLandingContent({
         (await sendToWarmAgent(warmed, launch, createLocation)) !== "cold"
       )
         return;
+      // The harness picked in this composer is the agent's, so its settings and its chats
+      // start on it rather than on the default.
+      const pickedNative =
+        effectiveAgentId != null && effectiveAgentId !== PENDING_AGENT_ID
+          ? nativeCodingAgentForAvailableAgent(agentList.find((a) => a.id === effectiveAgentId))
+          : undefined;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+        ...(pickedNative && effectiveAgentId
+          ? { worker_harness: pickedNative.harness, chat_agent_id: effectiveAgentId }
+          : {}),
       });
       await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
       showListedAgent(agent);
