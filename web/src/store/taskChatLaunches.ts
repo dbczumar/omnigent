@@ -95,16 +95,18 @@ export async function launchTaskChat(
   }
   const store = useChatStore.getState();
   if (outcome instanceof TaskChatReplaced) {
+    // Sent by the winner's own drain, which waits for its host.
     store.moveHostHeldMessages(conversationId, outcome.winner);
-    store.maybeFlushQueuedHead(outcome.winner);
     return;
   }
   if (outcome === "failed") {
     store.failHostHeldMessages(conversationId, TASK_CHAT_LAUNCH_FAILED);
     return;
   }
-  if (outcome === "launched") store.markRunnerLaunched(conversationId);
   store.releaseHostHeldMessages(conversationId);
+  // Only a runner just bound is known to be up; the chat's drain checks any other host.
+  if (outcome !== "launched") return;
+  store.markRunnerLaunched(conversationId);
   store.maybeFlushQueuedHead(conversationId);
 }
 

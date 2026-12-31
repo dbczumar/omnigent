@@ -340,7 +340,8 @@ describe("openGlobalTask", () => {
     const [moved] = useChatStore.getState().queuedMessages;
     expect(moved).toMatchObject({ text: "early", conversationId: "chat_first" });
     expect(moved.waitingForHost).toBeFalsy();
-    expect(flush).toHaveBeenCalledWith("chat_first");
+    // Left to the winner's own drain, which waits for its host.
+    expect(flush).not.toHaveBeenCalled();
     // A lost claim is no host failure: nothing is retried or failed.
     expect(fail).not.toHaveBeenCalled();
     expect(launchRunner).not.toHaveBeenCalled();
