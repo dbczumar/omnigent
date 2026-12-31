@@ -37,6 +37,17 @@ export const TASK_PROJECT_LABEL = "project";
  * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
  * them; the label editor still edits them. Person-facing labels, such as `category` and `needs-human`, aren't here.
  */
+/** Where a task came from, recorded when it was filed; its detail shows it as a Source row. */
+export const TASK_SOURCE_LABEL = "task-source";
+export const TASK_SOURCE_META_LABEL = "task-source-meta";
+export const TASK_SOURCE_URL_LABEL = "task-source-url";
+export const TASK_SOURCE_QUOTE_LABEL = "task-source-quote";
+export const TASK_SOURCE_LABELS: ReadonlySet<string> = new Set([
+  TASK_SOURCE_LABEL,
+  TASK_SOURCE_META_LABEL,
+  TASK_SOURCE_URL_LABEL,
+  TASK_SOURCE_QUOTE_LABEL,
+]);
 export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-task",
   "omni-task-notice",
@@ -53,6 +64,7 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   SLACK_THREAD_LABEL,
   STUCK_LABEL,
   BUDGET_LABEL,
+  ...TASK_SOURCE_LABELS,
 ]);
 
 /** The server's hold on Done until the app runs a merge: "… of owner/repo@sha (#817)". */

@@ -117,6 +117,7 @@ import {
 import type { ActivityData } from "./ticketActivityPages";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import { sourceFromLabels, TaskSourceDetail } from "@/pages/globalTasks/TaskSourceMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import {
   getTaskSubtasks,
@@ -587,6 +588,7 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
+  const source = sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -900,6 +902,7 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
+          {source && <TaskSourceDetail source={source} viewerId={viewerId} />}
           {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
           {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
