@@ -38,6 +38,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import (
@@ -76,6 +77,7 @@ from omnigent.models import model_catalog
 from omnigent.models.claude_model_vocabulary import (
     ALIAS_MODEL_ENV_VARS,
     CLAUDE_MODEL_REFUSED_CODE,
+    forbidden_claude_model,
     model_refused_message,
     refused_claude_model,
     served_alias_pins,
@@ -1884,6 +1886,62 @@ def _find_bundled_claude() -> str | None:
     return str(path) if path.is_file() else None
 
 
+# A catalog model the gateway refused for a profile is passed over for this long, so one
+# bad answer doesn't drop a model for good.
+REFUSED_CATALOG_TTL_S = 15 * 60
+_catalog_lock = threading.Lock()
+# Profile key -> {lowercased model id: monotonic time it was refused}.
+_REFUSED_CATALOG_MODELS: dict[str, dict[str, float]] = {}
+
+
+def _catalog_profile_key(profile: str | None) -> str:
+    """The key a profile's catalog state is stored under; the default profile is ``DEFAULT``."""
+    return profile or "DEFAULT"
+
+
+def _catalog_lists_model(profile: str | None, model: str) -> bool:
+    """Whether a fresh live catalog read for *profile* succeeds and still lists *model*.
+
+    A read that failed, or listed other models, leaves the credential unproven for
+    *model*, so the caller keeps the sign-in copy.
+    """
+    try:
+        from omnigent.models.databricks_model_discovery import discover_databricks_claude_catalog
+        from omnigent.runtime.credentials.databricks import resolve_databricks_workspace
+
+        creds = resolve_databricks_workspace(profile)
+        families = discover_databricks_claude_catalog(creds.host, creds.token).families
+    except Exception:
+        logger.info("claude-sdk: catalog re-read failed for profile %r", profile, exc_info=True)
+        return False
+    return any(served and served.lower() == model.lower() for served in families.values())
+
+
+def _live_refused_catalog_models(profile: str | None) -> frozenset[str]:
+    """The catalog models refused for *profile* within the TTL, lowercased."""
+    now = time.monotonic()
+    with _catalog_lock:
+        marks = _REFUSED_CATALOG_MODELS.setdefault(_catalog_profile_key(profile), {})
+        for model, seen in list(marks.items()):
+            if now - seen > REFUSED_CATALOG_TTL_S:
+                del marks[model]
+        return frozenset(marks)
+
+
+def _note_refused_catalog_model(profile: str | None, model: str) -> None:
+    """Remember that the gateway refused catalog *model* for *profile*."""
+    with _catalog_lock:
+        _REFUSED_CATALOG_MODELS.setdefault(_catalog_profile_key(profile), {})[model.lower()] = (
+            time.monotonic()
+        )
+
+
+def _clear_refused_catalog_model(profile: str | None, model: str) -> None:
+    """Forget a refusal of *model* for *profile*: a turn on it just succeeded."""
+    with _catalog_lock:
+        _REFUSED_CATALOG_MODELS.get(_catalog_profile_key(profile), {}).pop(model.lower(), None)
+
+
 # DATABRICKS-PATCH(claude-sdk-live-model-discovery)
 def _resolve_databricks_claude_model(profile: str | None) -> str:
     """Resolve the launch model from what the workspace serves.
@@ -1892,6 +1950,10 @@ def _resolve_databricks_claude_model(profile: str | None) -> str:
     the legacy ``databricks-`` spelling the gateway now answers with ``501 … Use
     Unity Catalog model services (v3)``. Resolve from the live Unity Catalog
     listing as claude-native does, using the catalog only if discovery fails.
+
+    A catalog model refused for the profile recently is passed over, so the next tier
+    in precedence order launches instead. If every tier is marked refused, the marks
+    are ignored and normal precedence applies.
 
     :param profile: Databricks CLI profile backing the gateway.
     :returns: The model id to launch on.
@@ -1903,19 +1965,21 @@ def _resolve_databricks_claude_model(profile: str | None) -> str:
         creds = resolve_databricks_workspace(profile)
         families = discover_databricks_claude_catalog(creds.host, creds.token).families
         # The precedence claude-native itself falls back to.
-        for tier in ("opus", "sonnet", "haiku", "fable"):
-            servable = families.get(tier)
-            if servable:
-                logger.warning(
-                    "claude-sdk: no model pinned for this session; resolved %r "
-                    "from the %r workspace catalog (%s precedence). Pin a model "
-                    "in the agent spec or dispatch to control which endpoint "
-                    "is billed.",
-                    servable,
-                    profile or "DEFAULT",
-                    " > ".join(("opus", "sonnet", "haiku", "fable")),
-                )
-                return servable
+        ordered = [m for tier in ("opus", "sonnet", "haiku", "fable") if (m := families.get(tier))]
+        refused = _live_refused_catalog_models(profile)
+        usable = [m for m in ordered if m.lower() not in refused] or ordered
+        if usable:
+            servable = usable[0]
+            logger.warning(
+                "claude-sdk: no model pinned for this session; resolved %r "
+                "from the %r workspace catalog (%s precedence). Pin a model "
+                "in the agent spec or dispatch to control which endpoint "
+                "is billed.",
+                servable,
+                profile or "DEFAULT",
+                " > ".join(("opus", "sonnet", "haiku", "fable")),
+            )
+            return servable
     except Exception:  # the bundled catalog is the last resort
         logger.warning(
             "claude-sdk: live Databricks model discovery failed for profile %r; "
@@ -5571,6 +5635,25 @@ class ClaudeSDKExecutor(Executor):
                                 error_status in {401, 403}
                                 or retry_error == "authentication_failed"
                             ):
+                                # A bare 403 refuses the launched model only before any answer,
+                                # on an auto-picked model, and only if a fresh catalog read
+                                # succeeds and still lists it, so the credential is proven.
+                                refused_model = (
+                                    forbidden_claude_model(error_status, model)
+                                    if error_status == 403
+                                    and observed_model is None
+                                    and not response_text
+                                    and self._launch_model_refusable(model, cfg.model is None)
+                                    and await run_sync_on_thread(
+                                        _catalog_lists_model, self._databricks_profile, model
+                                    )
+                                    else None
+                                )
+                                if refused_model is not None:
+                                    self._note_launch_refusal(refused_model)
+                                    terminal_error = model_refused_message(refused_model)
+                                    terminal_model_refused = True
+                                    break
                                 terminal_error = (
                                     "Claude SDK provider authentication failed"
                                     f" ({retry_error}, status={error_status}). "
@@ -5780,6 +5863,7 @@ class ClaudeSDKExecutor(Executor):
             if compaction_event is not None:
                 yield compaction_event
 
+        self._clear_launch_refusal(model)
         logger.info("ClaudeSDKExecutor: turn complete")
         yield TurnComplete(
             response=response_text,
@@ -5790,6 +5874,30 @@ class ClaudeSDKExecutor(Executor):
             if framework_context.injected
             else None,
         )
+
+    def _launch_model_refusable(self, model: str | None, auto_picked: bool) -> bool:
+        """Whether *model* is a catalog pick this executor made for a Databricks-profile gateway.
+
+        A pinned model, a model set on the turn's config, or another gateway never
+        qualifies: a bare 403 on those keeps the sign-in copy.
+        """
+        return (
+            auto_picked
+            and self._model_override is None
+            and self._gateway_uses_databricks_profile
+            and model is not None
+            and model == self._resolved_default_model
+        )
+
+    def _note_launch_refusal(self, model: str) -> None:
+        """Pass a refused catalog-picked model over, and re-resolve on the next turn."""
+        _note_refused_catalog_model(self._databricks_profile, model)
+        self._resolved_default_model = None
+
+    def _clear_launch_refusal(self, model: str | None) -> None:
+        """A turn on a catalog-picked model just succeeded, so its refusal mark goes."""
+        if self._gateway_uses_databricks_profile and model:
+            _clear_refused_catalog_model(self._databricks_profile, model)
 
     async def _spec_or_default_model(self) -> str | None:
         """
