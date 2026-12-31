@@ -4,6 +4,9 @@ The agent's task needs a specialist's answer, so the agent files a request on th
 specialist's board. Once the specialist finishes the request, the requesting task gets a
 comment with the specialist's result, without the person or the agent asking for it.
 
+The person made the specialist, so the agent has no link to it: the task asks its person
+once before the agent reaches the specialist, and the person allows it.
+
 It runs the real server, host and Claude Code on a real model, and asserts the comment
 the app posts on the requesting task, never the model's wording.
 """
@@ -23,6 +26,8 @@ _POLL_S = 10.0
 #: The report is posted as the specialist's ticket finishes.
 _REPORT_S = 300.0
 _REPORT_SHAPE = "finished the request filed for this task"
+_AGENT_USE_ASK = "agent-use-ask"
+_NEEDS_HUMAN = "needs-human"
 
 
 def _specialist(agent: AgentStack) -> dict[str, Any]:
@@ -58,6 +63,20 @@ def _listed(agent: AgentStack, path: str) -> list[dict[str, Any]]:
             return rows
 
 
+def _allowed(agent: AgentStack, task: str, board: str) -> bool:
+    """Answer Allow when *task* asks to reach *board*; whether it asked."""
+    ticket = agent.client(OWNER).get(f"/v1/projects/{agent.project_id}/tickets/{task}")
+    assert ticket.status_code == 200, ticket.text
+    labels = {str(label["key"]): label.get("value") for label in ticket.json().get("labels", [])}
+    if labels.get(_AGENT_USE_ASK) != board or _NEEDS_HUMAN not in labels:
+        return False
+    answered = agent.client(OWNER).post(
+        f"/v1/projects/{agent.project_id}/tickets/{task}/comments", json={"text": "Allow"}
+    )
+    assert answered.status_code == 200, answered.text
+    return True
+
+
 def _wait(agent: AgentStack, check: Any, timeout: float, what: str) -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -80,9 +99,18 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
         "start. Then wait for its answer and finish this task with it.",
     )
 
+    asked: list[bool] = []
+
+    def filed_once_allowed() -> list[dict[str, Any]]:
+        if not asked and _allowed(agent, task, board):
+            asked.append(True)
+        filed = _listed(agent, f"/v1/projects/{board}/tickets")
+        assert not filed or asked, "the request was filed before the person allowed it"
+        return filed
+
     filed = _wait(
         agent,
-        lambda: _listed(agent, f"/v1/projects/{board}/tickets"),
+        filed_once_allowed,
         TASK_TIMEOUT_S,
         "no request was filed on the specialist's board",
     )
