@@ -437,16 +437,14 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
 
 def _task_cards(
     store: ConversationStore, chat_id: str, ticket_id: str
-) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool, bool]:
+) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool]:
     """The chat's cards for the task: Waiting cards by question, the questions settled, the
-    newest New card with its item id, whether any other progress card followed it, and
-    whether the chat already has the task's done line."""
+    newest New card with its item id, and whether any other progress card followed it."""
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     waiting: dict[str, dict[str, Any]] = {}
     settled: set[str] = set()
     newest: tuple[str, dict[str, Any]] | None = None
     progressed = False
-    ended = False
     for item in page.data:
         data = item.data
         if getattr(data, "resource_id", None) != ticket_id or getattr(
@@ -454,12 +452,6 @@ def _task_cards(
         ) not in (PROGRESS_CARD_EVENT_TYPE, _OUTCOME_EVENT_TYPE):
             continue
         resource = getattr(data, "resource", None)
-        if (
-            getattr(data, "event_type", None) == _OUTCOME_EVENT_TYPE
-            and isinstance(resource, dict)
-            and resource.get("outcome") == "done"
-        ):
-            ended = True
         card = resource.get("card") if isinstance(resource, dict) else None
         if not isinstance(card, dict):
             continue
@@ -475,7 +467,12 @@ def _task_cards(
             settled.add(ask["key"])
         elif state == "waiting":
             waiting.setdefault(ask["key"], card)
-    return waiting, settled, newest, progressed, ended
+    return waiting, settled, newest, progressed
+
+
+#: Closing events this process already tried to post a Done line for, oldest first.
+_OUTCOMES_TRIED: dict[str, None] = {}
+_OUTCOMES_TRIED_MAX = 4096
 
 
 def _done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
@@ -581,7 +578,7 @@ def sync_task_cards(
     store = factory.conversation_store
     if not chat_id or store is None:
         return 0
-    waiting, settled, newest, progressed, ended = _task_cards(store, chat_id, task.id)
+    waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
     # A question already carded is the task's first card; a New one after it would be late.
     if newest is None and not progressed and not waiting and not settled:
@@ -610,12 +607,17 @@ def sync_task_cards(
             by_you = author is not None and author == _chat_person(factory, chat_id)
             ask.update(answer=answer, answered_by_you=by_you)
         written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
-    closing = None if ended else _done_event(factory, project, task)
-    if closing is not None:
+    closing = _done_event(factory, project, task)
+    if closing is not None and closing.id not in _OUTCOMES_TRIED:
         # The notifier writes this line too, under the same id, so whichever pass runs first
         # writes it and the other finds it there. Without this, a task closed while the
         # notifier skipped its event never gets a Done card.
-        from omnigent.omni_agents.task_outcomes import post_outcome
+        from omnigent.omni_agents.task_outcomes import outcome_item_id, post_outcome
 
-        post_outcome(factory, project, closing)
+        if store.get_item(chat_id, outcome_item_id(task.id, closing.id)) is None:
+            post_outcome(factory, project, closing)
+        # Some closings never get a line here (another chat, a sync close); try each once.
+        _OUTCOMES_TRIED[closing.id] = None
+        while len(_OUTCOMES_TRIED) > _OUTCOMES_TRIED_MAX:
+            _OUTCOMES_TRIED.pop(next(iter(_OUTCOMES_TRIED)))
     return written
