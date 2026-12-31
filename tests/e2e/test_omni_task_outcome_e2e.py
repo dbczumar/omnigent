@@ -467,7 +467,8 @@ async def test_a_finished_tasks_whole_result_reaches_its_chat_and_its_final_upda
             assert part_done.status_code == 200, part_done.text
             poll_until(lambda: line_for(third) is not None, timeout_s=120)
             detail = line_for(third).get("detail") or ""  # type: ignore[union-attr]
-            assert detail.startswith("rewrote the retry loop"), detail
+            # Shown on its own under the line, so it reads as the part wrote it, minus "Done:".
+            assert detail.startswith("Rewrote the retry loop"), detail
             assert detail.endswith(note), detail
             rolled = await final_of(third)
             assert rolled["state"] == "present", rolled

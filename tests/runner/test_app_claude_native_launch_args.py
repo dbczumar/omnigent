@@ -2028,6 +2028,9 @@ async def test_auto_create_claude_terminal_logs_stage_timings(
     assert record.attributes["total_ms"] >= sum(
         record.attributes[f"{stage}_ms"] for stage in stages
     ) - len(stages)
+    message = record.getMessage()
+    for stage in stages:
+        assert f"{stage}_ms={record.attributes[f'{stage}_ms']}" in message
 
 
 @pytest.mark.parametrize(

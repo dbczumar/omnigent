@@ -36,6 +36,7 @@ from omnigent.omni_agents.hand_off_link import (
     is_sync_close,
     receives_hand_off,
     reference_of,
+    sender_of,
 )
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -54,6 +55,7 @@ from omnigent.omni_agents.progress_cards import (
     card_chats,
     creating_thread,
     done_card,
+    done_event,
     persons_chat,
     shows_done_card,
     wake_saved,
@@ -62,7 +64,7 @@ from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import TicketRef, factory_settings
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
@@ -411,7 +413,11 @@ def _final_update(
             )
     else:
         text = _own_update(factory, project, ticket, full=False)
-    return _DONE_PREFIX.sub("", text) or ticket.title
+    stripped = _DONE_PREFIX.sub("", text)
+    if full and stripped != text:
+        # Whole, it's read on its own, so it starts a sentence where "Done:" was.
+        stripped = stripped[:1].upper() + stripped[1:]
+    return stripped or ticket.title
 
 
 def _finished_parts(
@@ -466,8 +472,9 @@ def _closed_by_parts_result(
     ``""`` when they closed it and neither they nor its agent said what was delivered.
 
     That close's brief is clipped, so the result is what they delivered, in full, then the
-    note its agent left the person. While a part on another board was out, the agent could
-    only say it was waiting, so then only what it said after the close counts.
+    note its agent left the person. What it said while a part was out, it could only say
+    it was waiting, so that doesn't count; for a part on another board, nothing said before
+    the close does.
     """
     from omnigent.factory.tickets import names_a_session
     from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
@@ -494,10 +501,24 @@ def _closed_by_parts_result(
     ):
         return None
     elsewhere = any(board.id != project.id for board, _ in finished)
+    # Between a part's placing and the close, its agent could only say it was waiting.
+    placed = (
+        len(events)
+        if elsewhere
+        else max(
+            (
+                index
+                for index, event in enumerate(events)
+                if _places(event, {child.id for _, child in finished})
+            ),
+            default=close,
+        )
+    )
     said = [
         event
-        for event in (events[:close] if elsewhere else events)
-        if event.kind == "comment"
+        for index, event in enumerate(events)
+        if (index < close or index > placed)
+        and event.kind == "comment"
         and event.payload.get("text")
         and not event.payload.get("system_actor")
         and event.actor.session_id is not None
@@ -529,6 +550,18 @@ def _closed_by_parts_result(
     return text
 
 
+def _places(event: TicketEvent, child_ids: set[str]) -> bool:
+    """Whether *event* placed one of *child_ids* under its ticket."""
+    changes = event.payload.get("changes")
+    children = changes.get("children") if isinstance(changes, dict) else None
+    return (
+        event.kind == "updated"
+        and isinstance(children, dict)
+        and children.get("action") == "added"
+        and children.get("ticket_id") in child_ids
+    )
+
+
 def delivered_text(
     factory: FactoryRuntime, finished: list[tuple[Project, Ticket]], *, full: bool = False
 ) -> str:
@@ -545,11 +578,14 @@ def delivered_text(
             own = "" if own == child.title else own
         else:
             own = _own_update(factory, project, child, full=False)
-        if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
+        part = _DONE_PREFIX.sub("", own.strip())
+        # Whole, each part reads as written; a brief runs them into one line.
+        part = part if full else part.rstrip(" .")
+        if part:
             parts.append(part)
         if len(parts) == _SUB_TASK_OUTCOMES:
             break
-    return "; ".join(parts)
+    return ("\n\n" if full else "; ").join(parts)
 
 
 def task_chat_or(factory: FactoryRuntime, project: Project, ticket_id: str, chat_id: str) -> str:
@@ -799,7 +835,11 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             except Exception:
                 _logger.warning("Could not write a task's line to a chat", exc_info=True)
     if part_of is None:
-        # Once per task it answers: a reopened one that closes again adds no second line.
+        # The first finish keeps its old key, so replays of it dedupe. A finish after a reopen
+        # is news, so it gets its own line.
+        asked_key = f"asked:{ticket.id}"
+        if outcome == "done" and _refinished(factory, project, ticket, event):
+            asked_key = f"asked:{ticket.id}:{event.id}"
         _post_to_asker(
             factory,
             project,
@@ -807,7 +847,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             chat_id,
             outcome,
             reason,
-            f"asked:{ticket.id}",
+            asked_key,
             detail=detail,
         )
 
@@ -1091,6 +1131,156 @@ def _post_to_asker(
     )
 
 
+def finish_wakes(
+    factory: FactoryRuntime, project_id: str, ticket_id: str, workspace_id: int
+) -> list[tuple[str, TurnDeliveryRequest]]:
+    """Wake the chat that asked for *ticket_id* when it finishes again after a reopen.
+
+    A first finish reaches that chat as its Done card, and starts no turn. A finish after a
+    reopen comes after the chat's agent may have told the person it was still pending, and
+    its transcript never shows the line, so the agent is woken with the line as a fact.
+    """
+    try:
+        return _finish_wakes(factory, project_id, ticket_id, workspace_id)
+    except Exception:
+        # The finish and its card stand either way.
+        _logger.warning("Could not tell a chat its task finished again", exc_info=True)
+        return []
+
+
+def _finish_wakes(
+    factory: FactoryRuntime, project_id: str, ticket_id: str, workspace_id: int
+) -> list[tuple[str, TurnDeliveryRequest]]:
+    from omnigent.db.utils import now_epoch
+
+    store = factory.conversation_store
+    project = factory.project(project_id, refresh_gate=False)
+    if store is None or project is None or not is_agent_board(project):
+        return []
+    task = factory.tickets.get_ticket(project.id, ticket_id)
+    if task is None or task.number is None:
+        return []
+    thread_id = _label(task, HAND_OFF_CHAT_LABEL)
+    asker_id = _label(task, ASKED_BY_LABEL)
+    if not thread_id or not asker_id:
+        return []
+    closing = done_event(factory, project, task)
+    if closing is None or closing.created_at < now_epoch() - _WAKE_FRESH_S:
+        # An old finish is what the chat already had, whenever a later write reaches it.
+        return []
+    if not _refinished(factory, project, task, closing):
+        return []
+    asker = store.get_conversation(asker_id)
+    if asker is None or not asker.project_id:
+        return []
+    handed = _handed_over(factory, store, asker, project.id, thread_id, task)
+    board = factory.project(asker.project_id, refresh_gate=False)
+    if handed is None or handed.number is None or board is None:
+        return []
+    # The chat closed its own task, and its Done card already says so.
+    if shows_done_card(store, asker.id, handed.id):
+        return []
+    stable_id = outcome_item_id(handed.id, f"asked-wake:{task.id}:{closing.id}")
+    if wake_saved(factory, asker.id, stable_id):
+        return []
+    line = outcome_line(
+        f"T-{handed.number}", "done", _final_update(factory, project, task, "done")
+    )
+    return [(asker.id, _finish_wake(workspace_id, board, stable_id, line))]
+
+
+#: How recent a finish after a reopen must be to wake its asker: a write reaching an old one
+#: after a restart mustn't.
+_WAKE_FRESH_S = 600
+#: Pages of a task's events read back for a reopen and a finish before it.
+_EVENT_PAGES = 20
+
+
+def _newest_events(
+    factory: FactoryRuntime, project_id: str, ticket_id: str
+) -> Iterator[TicketEvent]:
+    after: str | None = None
+    for _ in range(_EVENT_PAGES):
+        page = factory.tickets.list_events(
+            project_id, ticket_id, newest_first=True, limit=50, after=after
+        )
+        yield from page.items
+        after = page.next_cursor
+        if after is None:
+            return
+
+
+def _is_reopen(event: TicketEvent) -> bool:
+    """A move out of an end stage; a migration off a removed stage is not a reopen."""
+    stage = event.payload.get("stage")
+    previous = event.payload.get("previous_stage")
+    return (
+        event.kind == "updated"
+        and isinstance(stage, dict)
+        and isinstance(previous, dict)
+        and previous.get("is_complete") is True
+        and stage.get("is_complete") is False
+        and event.payload.get("reason") != "stage_removed"
+    )
+
+
+def _is_finish(event: TicketEvent) -> bool:
+    stage = event.payload.get("stage")
+    return (
+        event.kind == "updated"
+        and isinstance(stage, dict)
+        and stage.get("is_complete") is True
+        and event.payload.get("reason") != "stage_removed"
+    )
+
+
+def _refinished(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, closing: TicketEvent
+) -> bool:
+    """Whether *closing* finishes *ticket* again: a reopen came before it, after an earlier finish.
+
+    Reads back past the newest pages until it has both, so a long history doesn't hide one.
+    """
+    passed = reopened = False
+    for event in _newest_events(factory, project.id, ticket.id):
+        if not passed:
+            passed = event.id == closing.id
+            continue
+        if not reopened:
+            reopened = _is_reopen(event)
+            continue
+        if _is_finish(event):
+            return True
+    return False
+
+
+def _finish_wake(
+    workspace_id: int, project: Project, stable_id: str, line: str
+) -> TurnDeliveryRequest:
+    """The turn that tells the chat's agent the *line* it was just shown, as a fact."""
+    from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+    from omnigent.omni_agents.failure_watch import watch_notice_header
+    from omnigent.planes.api import TurnDeliveryRequest
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+    from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
+
+    text = (
+        f"{watch_notice_header('Task finished')}\n"
+        f'The chat now shows the person: "{line}" The task finished again after it was '
+        "reopened, so anything you told the person about it is out of date. If they are "
+        "waiting on it, say so in one line; otherwise write nothing."
+    )
+    return TurnDeliveryRequest(
+        workspace_id=workspace_id,
+        project_id=project.id,
+        user_id=project.user_id,
+        stable_id=stable_id,
+        text=text,
+        automatic=FAILURE_WATCH_ORIGIN,
+        label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+    )
+
+
 def _handed_over(
     factory: FactoryRuntime,
     store: ConversationStore,
@@ -1105,6 +1295,13 @@ def _handed_over(
     whose acknowledgement named *ticket*, open or closed (a task closed by the link's sync
     still answers). Failing that, the only open one sent before *ticket* was filed.
     """
+    linked = sender_of(factory, ticket)
+    if (
+        linked is not None
+        and _label(linked, HAND_OFF_CHAT_LABEL) == asker.id
+        and _label(linked, HAND_OFF_THREAD_LABEL) == thread_id
+    ):
+        return linked
     sent = [
         handed
         for handed in sent_hand_offs(factory, asker, agent_project_id)

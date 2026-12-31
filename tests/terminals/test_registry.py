@@ -485,6 +485,10 @@ async def test_launch_get_close_round_trip(
     assert launched.session_id == "conv_a"  # type: ignore[attr-defined]
     assert 0 <= timings["tmux_exec_ms"] <= timings["spawn_ms"] <= timings["total_ms"]
     assert {"model_access_ms", "environment_ms", "create_ms", "liveness_ms"} <= timings.keys()
+    # Hosts log at INFO without event attributes, so the split must be in the text.
+    message = launched.getMessage()
+    assert f"spawn_ms={timings['spawn_ms']}" in message
+    assert f"total_ms={timings['total_ms']}" in message
     # Same instance is returned on get.
     assert reg_with_tmux.get("conv_a", "bash", "s1") is instance
 

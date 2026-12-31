@@ -83,9 +83,37 @@ def closed_code(text: str) -> str:
     return text[: text.rfind("`")].rstrip()
 
 
+def closed_link(text: str) -> str:
+    """*text* without a markdown link its end cuts through, so a clipped take never shows a
+    link's raw brackets or a partial path."""
+    unclosed: list[int] = []
+    opener: dict[int, int] = {}
+    for index, char in enumerate(text):
+        if char == "[":
+            unclosed.append(index)
+        elif char == "]" and unclosed:
+            opener[index] = unclosed.pop()
+    if unclosed:
+        cut = unclosed[0]
+    else:
+        target = text.rfind("](")
+        if target != -1 and ")" in text[target + 2 :]:
+            target = -1
+        if target == -1 and text.endswith("]"):
+            # The cut may fall between a link's label and its path.
+            target = len(text) - 1
+        if target not in opener:
+            return text
+        cut = opener[target]
+    # Dropping the cut link can leave another one open, such as a path holding a "[".
+    return closed_link(text[:cut].rstrip())
+
+
 def _clip(text: str, limit: int) -> str:
     text = defuse_tags(text, WRAPPER_TAGS).strip()
-    return text if len(text) <= limit else closed_code(text[: limit - 1].rstrip()) + "…"
+    if len(text) <= limit:
+        return text
+    return closed_code(closed_link(text[: limit - 1].rstrip())) + "…"
 
 
 def short_take(text: str) -> str:
@@ -167,9 +195,13 @@ def _listed_ids(store: ConversationStore, chats: list[str], ticket_id: str) -> s
 
 
 def shows_done_card(store: ConversationStore, chat_id: str, ticket_id: str) -> bool:
-    """Whether the chat's last card for the task is its Done card."""
+    """Whether the chat's last card for the task is its Done card from the task's own close.
+
+    A Done card naming the agent that did the task is the chat's copy of that agent's finish;
+    a finish after a reopen is news beside it, so it doesn't count.
+    """
     card = _last_progress_card(store, chat_id, ticket_id)
-    return card is not None and card.get("state") == "done"
+    return card is not None and card.get("state") == "done" and "doer" not in card
 
 
 def _last_progress_card(
@@ -570,7 +602,7 @@ _OUTCOMES_TRIED: dict[str, None] = {}
 _OUTCOMES_TRIED_MAX = 4096
 
 
-def _done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
+def done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
     """The event that moved *task* into its done stage, when the task is done now."""
     stage = project_stages(factory_settings(project.config)).get(task.stage_id)
     if stage is None or not stage.is_complete or stage.outcome != DONE:
@@ -792,7 +824,7 @@ def sync_task_cards(
                     factory, project, chat_id, (chat, item_id, card), False, None, None
                 )
         written += _settle_card(factory, project, chat_id, live, answered, answer, author)
-    closing = _done_event(factory, project, task)
+    closing = done_event(factory, project, task)
     if closing is not None and closing.id not in _OUTCOMES_TRIED:
         # The notifier writes this line too, under the same id, so whichever pass runs first
         # writes it and the other finds it there. Without this, a task closed while the

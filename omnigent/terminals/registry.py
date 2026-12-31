@@ -465,8 +465,13 @@ class TerminalRegistry:
             raise
 
         # Stage split of this launch, to find which step a slow one spends its time in.
+        launch_timings = timings.attributes()
         logger.info(
-            "Terminal launched",
+            "Terminal launched: session=%s terminal=%s tmux_exec_ms=%s %s",
+            conversation_id,
+            terminal_name,
+            created.instance.tmux_exec_ms,
+            StageTimings.summary(launch_timings),
             extra=debug_event(
                 "terminal_launched",
                 session_id=conversation_id,
@@ -474,7 +479,7 @@ class TerminalRegistry:
                 terminal_key=session_key,
                 terminal_instance_id=created.instance.diagnostic_id,
                 tmux_exec_ms=created.instance.tmux_exec_ms,
-                **timings.attributes(),
+                **launch_timings,
             ),
         )
         with self._lock:
