@@ -13,13 +13,15 @@ import contextlib
 import threading
 import time
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import httpx
 import pytest
 
 from omnigent.server.host_session_recovery import RECOVERY_LOAD_WAIT_MAX_S
+from tests._helpers.native_session import create_native_session
 from tests.e2e.resilience.lab.driver import SessionDriver, Turn
-from tests.e2e.resilience.lab.lab import Lab
+from tests.e2e.resilience.lab.lab import Lab, message_text
 from tests.e2e.resilience.scenarios import _contract as contract
 
 # Recovery waits for the cut runner's liveness stamp to lapse, then for the host's
@@ -31,6 +33,10 @@ _RESUME_S = contract.GRACE_S + 120.0
 _LOADED_RESUME_S = _RESUME_S + RECOVERY_LOAD_WAIT_MAX_S
 # The continuation the server sends when it resumes a cut turn.
 _RESUMED = "[System: session resumed]"
+# A daemon restart's cut turn resumes within this long of the host being back.
+_RESUME_WITHIN_S = 60.0
+# Other sessions bound to the same host, so the walk over them is real work on each pass.
+_HOST_BACKLOG = 40
 
 
 @contextlib.contextmanager
@@ -286,4 +292,104 @@ def test_s8_question_pending_across_host_restart_is_still_asked(
     # Claude resends the re-ask prompt with every later turn, and its longer match
     # token would keep routing them to the spent re-ask queue.
     lab.model.reset()
+    driver.round_trip(timeout=contract.RECOVERY_S)
+
+
+def _bind_backlog(lab: Lab, count: int) -> None:
+    """Bind *count* unlaunched sessions to the lab host, as a host's older history is."""
+    assert lab.client is not None
+    for _ in range(count):
+        create_native_session(
+            lab.client,
+            lab.proxies.client.url,
+            harness="claude",
+            metadata={"workspace": str(lab.workspace), "host_id": lab.host_id},
+        )
+
+
+@contextlib.contextmanager
+def _watch_status(lab: Lab, session_id: str) -> Iterator[list[tuple[float, dict[str, Any]]]]:
+    """Sample the session's server snapshot about twice a second, as the UI's reads do."""
+    samples: list[tuple[float, dict[str, Any]]] = []
+    stop = threading.Event()
+
+    def _poll() -> None:
+        while not stop.is_set():
+            with contextlib.suppress(httpx.HTTPError):
+                samples.append((time.monotonic(), lab.snapshot(session_id)))
+            stop.wait(0.5)
+
+    poller = threading.Thread(target=_poll, name="status-samples", daemon=True)
+    poller.start()
+    try:
+        yield samples
+    finally:
+        stop.set()
+        poller.join(timeout=60)
+
+
+def _last_work_item(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest item the transcript shows as work, skipping hidden continuations."""
+    work = [
+        item
+        for item in items
+        if item.get("type") in {"message", "function_call", "function_call_output"}
+        and not item.get("is_meta")
+    ]
+    return work[-1] if work else None
+
+
+@pytest.mark.timeout(1200)
+def test_turn_cut_by_a_daemon_restart_resumes_within_a_minute(
+    lab_factory: Callable[..., Lab],
+) -> None:
+    """A daemon restart cuts a turn; the turn resumes on a new runner within a minute.
+
+    The server reads show no failure between the cut and the finish, the resume note
+    stays hidden, and the finished turn ends on its reply, not an unanswered tool call.
+    """
+    lab = lab_factory(recover_interrupted_sessions=True)
+    _bind_backlog(lab, _HOST_BACKLOG)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+    old_runner = lab.snapshot(driver.session_id).get("runner_id")
+
+    with (
+        _watch_status(lab, driver.session_id) as samples,
+        _owner_keeps_reading(lab, driver.session_id),
+    ):
+        cut_at = time.monotonic()
+        lab.restart_host()
+        host_back = time.monotonic()
+        resumed_at: float | None = None
+        deadline = host_back + _RESUME_WITHIN_S
+        while resumed_at is None and time.monotonic() < deadline:
+            snapshot = lab.snapshot(driver.session_id)
+            if (
+                snapshot.get("runner_online")
+                and snapshot.get("runner_id") not in (None, old_runner)
+                and snapshot.get("status") != "failed"
+            ):
+                resumed_at = time.monotonic()
+            else:
+                time.sleep(0.5)
+        last = lab.snapshot(driver.session_id)
+        assert resumed_at is not None, (
+            f"the cut turn was not back on a new runner within {_RESUME_WITHIN_S:g} s of the "
+            f"host: status={last.get('status')} runner_online={last.get('runner_online')}"
+        )
+        driver.wait_done(turn, timeout=contract.RECOVERY_S)
+
+    failed = [at for at, snap in samples if at >= cut_at and snap.get("status") == "failed"]
+    assert not failed, "the session read as failed while its turn was being resumed"
+    assert driver.count_text(turn.reply, role="assistant") == 1, "the cut turn replied twice"
+    notices = [item for item in lab.items(driver.session_id) if _RESUMED in message_text(item)]
+    assert len(notices) == 1, "the cut turn was not resumed exactly once"
+    assert notices[0].get("is_meta"), "the resume note is shown to the person"
+    last_work = _last_work_item(lab.items(driver.session_id))
+    assert last_work is not None and last_work.get("role") == "assistant", (
+        "the resumed turn ends on an unanswered tool call, not its reply"
+    )
+    assert turn.reply in message_text(last_work), "the resumed turn did not reply"
     driver.round_trip(timeout=contract.RECOVERY_S)

@@ -20,6 +20,8 @@ MAX_RECOVERY_ATTEMPTS = 3
 RECOVERY_MAX_AGE_S = 86400
 RECOVERY_RETRY_S = 30
 RECOVERY_ATTEMPT_S = 120
+# Episodes that still owe their session a resume; a host's restart starts with these.
+OPEN_RECOVERY_PHASES = ("active", "pending", "launching", "submitted", "dispatching")
 
 
 def reject_recovery_labels(keys: Iterable[str]) -> None:
