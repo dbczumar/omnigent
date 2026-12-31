@@ -273,8 +273,9 @@ class TaskRecord(BaseModel):
         min_length=1,
         max_length=160,
         description=(
-            "The task in the asker's own words, short enough for a title; for an open-ended "
-            "ask, its first look (see the tool description)."
+            "The task in the asker's own words, short enough for a title. An open-ended ask to "
+            "find and fix things, even one that is your whole job, is titled as its first look "
+            '("Initial investigation: …"), never as finding and fixing them.'
         ),
     )
     details: str = Field(
@@ -425,8 +426,9 @@ _SCHEMA = {
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back as is, adding no task number. Never say the task exists before this "
         "returns its number. An open-ended ask, to find what's wrong somewhere and fix it "
-        "with no list yet, is recorded as its first concrete look, never as the ask or your "
-        'own job restated: "Initial investigation: which checkout errors fire and why", with '
+        "with no list yet, even when that is your whole job, is recorded as its first "
+        'concrete look, never as the ask or your own job restated: "Initial investigation: '
+        'which checkout errors fire and why", with '
         "their ask in `details`. Its result says what was found and proposes a plan; load "
         "`omni-tasks` to size the work. On the person's first task, if someone else manages "
         "the agent, `notice` is the privacy note the chat already shows them; don't repeat "

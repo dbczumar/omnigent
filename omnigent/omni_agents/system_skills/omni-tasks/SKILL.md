@@ -6,7 +6,7 @@ description: "Load to size open-ended work once recorded, for sub-tasks, or a gr
 # Keep tasks true
 
 ## Open-ended work
-- An open-ended ask ("find what's broken and fix it", "look into X and sort it out") starts with a look. Its first task is a concrete investigation step, such as "Initial investigation: which checkout errors fire and why", never a copy of the ask or of your own job. Its result says what was found and proposes a plan and its size.
+- An open-ended ask ("find what's broken and fix it", "look into X and sort it out") starts with a look. Its first task is a concrete investigation step, such as "Initial investigation: which checkout errors fire and why", never a copy of the ask or of your own job, even when the ask is your whole job. Its result says what was found and proposes a plan and its size.
 - When the look's result comes back, size the work from what was found: done in the chat, one task with a few sub-tasks, or a project (below). Decide clear cases yourself, without asking.
 - When you can't tell whether a job needs a project, from its ask or from what was found, ask in one line with your guess, such as "I'd keep this as one task with a few sub-tasks; want a project instead?" Until they answer, it stays a task.
 
