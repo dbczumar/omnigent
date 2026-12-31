@@ -627,11 +627,17 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
     # and wrote itself a rule to answer people in the person's name.
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "then pause each one right away with `sys_scheduled_task_update` (`state` `paused`), "
-        "and run no first pass.",
+        "set up its automations already paused (pass `state` `paused` to "
+        "`sys_scheduled_task_create`, so none is ever on), and run no first pass.",
         "ask one question, in one sentence: who the people are, where their replies or "
         "submissions show up, and whether messages go out in the person's name.",
         "set each automation's `state` back to `active`, and run the first pass.",
         "never write it, or any rule to answer or reply for them, into your mandate or an "
         "automation's prompt.",
+    )
+    # A held chase job also got a sweep of every source nobody asked for.
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "A job of reaching out to people for the person, such as chasing them, gets none of "
+        "these either",
     )

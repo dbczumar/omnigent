@@ -6523,6 +6523,32 @@ async def test_paused_task_has_null_next_run_at(
     assert patched["next_run_at"] is None
 
 
+async def test_a_create_stored_paused_never_arms_its_schedule(
+    auth_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A create with state paused is held from the start: no next run is scheduled."""
+    _make_user(db_uri)
+    created = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(state="paused"), headers=_headers()
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["state"] == "paused"
+    assert created.json()["next_run_at"] is None
+    listed = (await auth_client.get("/v1/scheduled-tasks", headers=_headers())).json()
+    stored = next(task for task in listed["scheduled_tasks"] if task["id"] == created.json()["id"])
+    assert stored["state"] == "paused"
+
+
+async def test_a_create_rejects_an_unknown_state(
+    auth_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    _make_user(db_uri)
+    resp = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(state="running"), headers=_headers()
+    )
+    assert resp.status_code == 422, resp.text
+
+
 # ── POST /v1/scheduled-tasks/{id}/run (run now) ──────────────────────────────
 
 

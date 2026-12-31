@@ -30,7 +30,8 @@ def test_check_slack_every_hour_is_an_hourly_schedule_not_a_watch() -> None:
 def test_the_sweep_is_a_plain_fifteen_minute_automation_for_every_job() -> None:
     assert_lives_in(
         HOME,
-        'The sweep, for every job: a plain automation named "Find work from connected sources"',
+        "The sweep, for every job except one of reaching out to people, whose work is the "
+        'reaching out: a plain automation named "Find work from connected sources"',
         "`rrule` `FREQ=MINUTELY;INTERVAL=15` and no weekday or hours limit",
         'A sweep with nothing new ends with one line, "Nothing new."',
     )

@@ -409,6 +409,8 @@ class CreateScheduledTaskRequest(BaseModel):
     # Left out, the task runs as the agent of the session that asks for it, and from an
     # Omni Agent's chat as that Omni Agent (see ``_target_calling_agent``).
     agent_id: str | None = Field(default=None, min_length=1)
+    # "paused" stores the task held from the start, so it never fires until resumed.
+    state: Literal["active", "paused"] = "active"
     # Only explicit null opts into the owner's recorded zone; omission stays UTC.
     timezone: str | None = "UTC"
     model_override: str | None = None
@@ -3183,7 +3185,8 @@ def create_scheduled_tasks_router(
                         # A clone of a paused automation stays paused, so it can't run unasked.
                         state=(
                             "paused"
-                            if cloned_from is not None and cloned_from.state == "paused"
+                            if body.state == "paused"
+                            or (cloned_from is not None and cloned_from.state == "paused")
                             else "active"
                         ),
                         # An interval schedule's phase follows the creation time, so a

@@ -801,6 +801,9 @@ def _worker_watch_skip_review(
 def _person_request_skip_review(
     fallback: Callable[[PolicyEvent], PolicyResponse] | None,
     conversation: Conversation | None,
+    *,
+    factory: Any = None,
+    owner: str | None = None,
 ) -> Callable[[PolicyEvent], PolicyResponse] | None:
     """The scheduled-task review for a turn a person's own message started in an agent's chat.
 
@@ -809,6 +812,8 @@ def _person_request_skip_review(
 
     :param fallback: The session's ordinary scheduled-task review, or ``None`` for other specs.
     :param conversation: The row the build loaded, with the turn-source and review labels.
+    :param factory: The Factory the session's automations are stored in, if it is wired.
+    :param owner: The user the session's calls are made for.
     :returns: A policy callable, or ``None``.
     """
     from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
@@ -822,7 +827,7 @@ def _person_request_skip_review(
         or started_by_an_agent(conversation)
     ):
         return None
-    return person_requested_automation_review(fallback)
+    return person_requested_automation_review(fallback, factory=factory, owner=owner)
 
 
 def build_guard_policy_engine(
@@ -902,7 +907,9 @@ def build_guard_policy_engine(
         )
         if worker_review is not None:
             fallback = worker_review
-        person_review = _person_request_skip_review(fallback, conv)
+        person_review = _person_request_skip_review(
+            fallback, conv, factory=automation_factory, owner=automation_owner
+        )
         if person_review is not None:
             fallback = person_review
         if automation_factory is not None and fallback is not None:
@@ -1411,7 +1418,9 @@ def build_policy_engine(
         )
         if worker_review is not None:
             fallback = worker_review
-        person_review = _person_request_skip_review(fallback, conv)
+        person_review = _person_request_skip_review(
+            fallback, conv, factory=automation_factory, owner=automation_owner
+        )
         if person_review is not None:
             fallback = person_review
         if (

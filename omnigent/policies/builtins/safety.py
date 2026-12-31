@@ -1144,6 +1144,12 @@ def _scheduled_task_review(
         project_line = "Project: none\n"
     elif action == "create" and runs_as is None and create_uses_default_automation_project(args):
         project_line = f"Project: {DEFAULT_AUTOMATION_PROJECT_NAME}, unless you ask for another\n"
+    # Said outright: a held create otherwise reads like a live one in the settings list.
+    held_line = (
+        "Created paused: no run happens until it is resumed\n"
+        if action == "create" and args.get("state") == "paused"
+        else ""
+    )
     settings = _scheduled_task_settings(
         args, skip=_SCHEDULED_TASK_FULL_TEXT_FIELDS | _SCHEDULED_TASK_CARD_FIELDS
     )
@@ -1155,6 +1161,7 @@ def _scheduled_task_review(
         f"{session_line}"
         f"{link_back_line}"
         f"{project_line}"
+        f"{held_line}"
         f"{f'Permissions: {permission_mode}' + chr(10) if permission_mode else ''}"
         f"{f'Other settings: {settings}' + chr(10) if settings else ''}"
         "Instructions:\n"
@@ -1553,13 +1560,47 @@ def watcher_approval_skip(
     return review
 
 
-def _person_requested_verdict(event: PolicyEvent) -> PolicyResponse:
+def _owned_plain_pause(args: dict[str, object], factory: Any, owner: str | None) -> bool:
+    """Whether *args* only pauses an automation *owner* owns.
+
+    A pause stops runs, so it needs no card. The stored task is read here because the
+    call names only an id; an unreadable task keeps the card.
+    """
+    if factory is None or args.get("state") != "paused":
+        return False
+    from omnigent.automation_permissions import is_plain_automation_pause
+    from omnigent.server.routes.scheduled_task_permissions import (
+        owns_scheduled_task,
+        scheduled_task_owner_id,
+    )
+    from omnigent.tools.builtins.scheduled_tasks import canonical_scheduled_task_id
+
+    try:
+        task_id = canonical_scheduled_task_id(args.get("scheduled_task_id"))
+        tasks = factory.scheduled_task_store
+        stored = tasks.get(task_id) if task_id and tasks is not None else None
+        return (
+            stored is not None
+            and owns_scheduled_task(stored, scheduled_task_owner_id(owner))
+            and is_plain_automation_pause(args, stored)
+        )
+    except Exception:
+        _logging.getLogger(__name__).warning(
+            "Couldn't read the automation a pause names; asking", exc_info=True
+        )
+        return False
+
+
+def _person_requested_verdict(
+    event: PolicyEvent, factory: Any = None, owner: str | None = None
+) -> PolicyResponse:
     """The verdict on an automation change in a turn a person's own message started.
 
     The person asked for it, so a valid change runs without the card. A change whose
     unattended runs would skip approval, or that aims another session, still asks: the
     turn may have read text that steered the agent, and those widen what runs unseen.
-    A malformed change is refused as everywhere else.
+    A pause of the caller's own automation also runs without the card, since it only
+    stops runs. A malformed change is refused as everywhere else.
     """
     tool = event.get("target")
     if tool not in ("sys_scheduled_task_create", "sys_scheduled_task_update"):
@@ -1572,6 +1613,8 @@ def _person_requested_verdict(event: PolicyEvent) -> PolicyResponse:
     error = scheduled_task_review_error(args, action=action, require_complete=False)
     if error:
         return {"result": "DENY", "reason": f"Cannot {action} a scheduled task. {error}"}
+    if action == "update" and _owned_plain_pause(args, factory, owner):
+        return _ALLOW
     caller = (event.get("context") or {}).get("conversation_id")
     if action == "create":
         mode = "continue" if "trigger_template" in args else args.get("session_mode", "new")
@@ -1588,6 +1631,9 @@ def _person_requested_verdict(event: PolicyEvent) -> PolicyResponse:
 
 def person_requested_automation_review(
     fallback: Callable[[PolicyEvent], PolicyResponse],
+    *,
+    factory: Any = None,
+    owner: str | None = None,
 ) -> Callable[[PolicyEvent], PolicyResponse]:
     """The review for a turn a person's own message started in their chat with an agent.
 
@@ -1595,6 +1641,9 @@ def person_requested_automation_review(
     the model says. Every other tool goes to *fallback*.
 
     :param fallback: The ordinary consent rule for the session.
+    :param factory: The Factory whose stored automations a pause is checked against, or
+        ``None``, which keeps every pause on the card.
+    :param owner: The user the call is made for; the pause must be this user's own.
     :returns: A policy callable for :class:`FunctionPolicy`.
     """
 
@@ -1603,7 +1652,7 @@ def person_requested_automation_review(
             event.get("type") == "tool_call"
             and event.get("target") in SCHEDULED_TASK_APPROVAL_TOOLS
         ):
-            return _person_requested_verdict(event)
+            return _person_requested_verdict(event, factory, owner)
         return fallback(event)
 
     return review
