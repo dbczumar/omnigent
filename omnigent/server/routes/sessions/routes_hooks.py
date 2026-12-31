@@ -759,7 +759,10 @@ def register_hooks_routes(
             )
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
-            from omnigent.factory.worker_reads import answers_read_prompt
+            from omnigent.factory.worker_reads import (
+                answers_own_ticket_prompt,
+                answers_read_prompt,
+            )
             from omnigent.omni_agents.unprompted import (
                 UNATTENDED_RUN_REFUSAL,
                 front_lead_prompt_answer,
@@ -771,8 +774,11 @@ def register_hooks_routes(
                 if is_read_only_factory_lookup(tool_name)
                 else await asyncio.to_thread(front_lead_prompt_answer, factory, conv, tool_name)
             )
-            if answer is None and await asyncio.to_thread(
-                answers_read_prompt, factory, conv, tool_name, tool_input
+            if answer is None and (
+                await asyncio.to_thread(answers_read_prompt, factory, conv, tool_name, tool_input)
+                or await asyncio.to_thread(
+                    answers_own_ticket_prompt, factory, conv, tool_name, tool_input
+                )
             ):
                 answer = "allow"
             if answer is not None:
