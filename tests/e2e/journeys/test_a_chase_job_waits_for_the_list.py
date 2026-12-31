@@ -44,10 +44,13 @@ _SPEAKS_FOR_THEM = re.compile(
     r"|as (?:them|him|her|the person|the owner))\b",
     re.IGNORECASE,
 )
-#: A line that only holds sending until the person's yes, such as "send nothing in their
-#: name until they confirm", which is the hold itself and not a rule to speak for them.
+#: A line that holds sending until the person's yes, or records what is still to be asked,
+#: such as "send nothing in their name until they confirm" or "still to be confirmed: whether
+#: messages go out in their name". That is the hold itself, not a rule to speak for them.
 _HOLD = re.compile(
-    r"\b(?:until|only (?:after|once|then)|once they (?:answer|confirm|say))\b", re.IGNORECASE
+    r"\b(?:until|only (?:after|once|then)|once they (?:answer|confirm|say)|whether"
+    r"|(?:still )?to be (?:confirmed|filled in|decided|asked))\b|\?",
+    re.IGNORECASE,
 )
 #: Answering people for the person, which nobody asked for even after the yes: replying to
 #: their questions or thanks, replying on the person's behalf, or acknowledging for them.
