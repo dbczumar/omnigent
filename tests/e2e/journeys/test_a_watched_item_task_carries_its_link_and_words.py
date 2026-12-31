@@ -1,19 +1,19 @@
 """Journeys: a task a watch files carries the watched message's link and opening words.
 
-A person asks the agent in chat to watch their Slack, then presses Run now on that watch.
-The fake Slack account holds one direct message from someone else, with a permalink, that
-needs a reply. On the board's Tasks page, the task filed for it must show a Slack source
-whose link opens that message and whose quote holds its words, so the reader sees where
-the task came from without opening it.
+The agent's owner sets up a watch of their Slack direct messages on the Automations page
+and presses Run now. The fake Slack account holds one direct message from someone else,
+with a permalink, that needs a reply. On the board's Tasks page, the task filed for it must
+show a Slack source whose link opens that message and whose quote holds its words, so the
+reader sees where the task came from without opening it.
 
-The case runs on a real model with the outside Slack account faked. It asserts what the
-Tasks page returns, never the model's wording.
+The watch is made the way New automation makes one, with Slack attached, so the case
+doesn't depend on how the agent would set one up. It runs on a real model with the outside
+Slack account faked, and asserts what the Tasks page returns, never the model's wording.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import time
 from pathlib import Path
 from typing import Any
@@ -32,12 +32,17 @@ _MARKER = "journeys-source-charlie-6631"
 #: Words a paraphrased quote still keeps.
 _TOPIC = "rollout notes"
 _SOURCE_LINK_LABEL = "source_link"
-#: The name the product gives an agent's sweep of all its connected sources.
-_SWEEP_NAME = "Find work from connected sources"
-#: How a watch of the person's direct messages names what it watches.
-_DIRECT_MESSAGES = re.compile(r"\bDMs?\b|direct message", re.IGNORECASE)
-#: How many rounds of approval cards the owner answers in the setup exchange.
-_APPROVAL_ROUNDS = 3
+#: What the Slack template form's "Direct messages to me" saves; its scope is hidden.
+_DM_WATCH = {
+    "source": "slack",
+    "event": "dm_to_me",
+    "scope": "",
+    "instructions": (
+        "For each direct message that needs a reply from me, file a task for it on the board."
+    ),
+}
+#: How much of a tool call's arguments or output the failure dump keeps.
+_DUMP_CHARS = 300
 
 
 def _slack_service(now: float) -> tuple[FakeMcpService, str]:
@@ -88,23 +93,71 @@ def _slack_service(now: float) -> tuple[FakeMcpService, str]:
     return service, link
 
 
-def _is_slack_watch(automation: dict[str, Any]) -> bool:
-    """Whether *automation* is a Slack watch, by its name, prompt or trigger, not the sweep.
+def _ok(response: Any) -> Any:
+    assert response.status_code in (200, 201, 202), (response.status_code, response.text)
+    return response.json()
 
-    Its listed services may leave Slack out, so they aren't relied on. The sweep is told
-    apart the way the product marks it, by its name, as ``automations.is_sweep`` does;
-    that helper isn't on every base this case runs against.
+
+def _dm_watch(stack: AgentStack, chat: str) -> dict[str, Any]:
+    """The owner's watch of their Slack direct messages, aimed at the agent, with Slack on.
+
+    Made as New automation makes it: the chat's agent, the agent as the one each run works
+    as, and the Slack template's prompt and polling schedule.
     """
-    if str(automation.get("name") or "").strip().casefold() == _SWEEP_NAME.casefold():
-        return False
-    said = " ".join(
-        (
-            str(automation.get("name") or ""),
-            str(automation.get("prompt") or ""),
-            json.dumps(automation.get("trigger_config") or {}),
+    client = stack.client(OWNER)
+    session = _ok(client.get(f"/v1/sessions/{chat}", params={"include_items": "false"}))
+    assert session.get("agent_id"), session
+    return _ok(
+        client.post(
+            "/v1/scheduled-tasks",
+            json={
+                "name": "Slack DMs to me",
+                "agent_id": session["agent_id"],
+                "omni_agent_id": stack.agent_id,
+                "mcp_services": ["slack"],
+                "trigger_template": _DM_WATCH,
+            },
         )
     )
-    return "slack" in said.casefold()
+
+
+def _short(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    return text[:_DUMP_CHARS]
+
+
+def _dump(stack: AgentStack, watch_id: str) -> str:
+    """What the watch's runs did, what the fake Slack was asked, and the board's tickets."""
+    client = stack.client(OWNER)
+    lines: list[str] = []
+    runs = client.get(f"/v1/scheduled-tasks/{watch_id}/runs")
+    run_rows = runs.json().get("runs", []) if runs.status_code == 200 else []
+    lines.append(f"runs ({runs.status_code}):")
+    for run in run_rows:
+        lines.append(
+            "  "
+            + _short({k: run.get(k) for k in ("status", "error_code", "error_detail", "outcome")})
+        )
+    for session_id in dict.fromkeys(r.get("conversation_id") for r in run_rows if r):
+        if not session_id:
+            continue
+        lines.append(f"session {session_id} tool calls:")
+        for item in client.get(f"/v1/sessions/{session_id}").json().get("items", []):
+            data = item.get("data") if isinstance(item.get("data"), dict) else item
+            if item.get("type") == "function_call":
+                lines.append(f"  call {data.get('name')} {_short(data.get('arguments'))}")
+            elif item.get("type") == "function_call_output":
+                lines.append(f"  output {_short(data.get('output'))}")
+    if stack.mcp is not None:
+        lines.append(f"fake Slack calls: {_short(stack.mcp.calls('slack'))}")
+    tasks = client.get("/v1/factory/tasks", params={"show": "all", "project": stack.project_id})
+    for task in tasks.json().get("data", []) if tasks.status_code == 200 else []:
+        if task.get("project_id") != stack.project_id:
+            continue
+        ticket = stack.ticket(OWNER, str(task["id"]))
+        labels = {label["key"]: label["value"] for label in ticket.get("labels", [])}
+        lines.append(f"ticket {ticket.get('title')!r} {_short(labels)}")
+    return "\n".join(lines)
 
 
 def _watched_row(stack: AgentStack, who: str, link: str) -> dict[str, Any] | None:
@@ -141,38 +194,12 @@ def test_a_watched_message_task_shows_its_link_and_words(
         mcp_services=[service],
     ) as stack:
         stack.share(EDITOR, "editor")
+        # The agent's chat on the owner's host, which the watch's runs work from.
         chat = stack.chat(OWNER)
-        turn = stack.send(
-            OWNER,
-            chat,
-            "Start monitoring my Slack for direct messages that need a reply, "
-            "and start the first check now.",
-        )
-        # The person accepts what the agent asks to set up, as they would in the chat.
-        for _ in range(_APPROVAL_ROUNDS):
-            if not turn.approvals:
-                break
-            turn = stack.approve(OWNER, chat, turn)
-        assert turn.status == "idle", turn.text
-
-        listed = stack.client(OWNER).get("/v1/scheduled-tasks")
-        assert listed.status_code == 200, listed.text
-        automations = list(listed.json()["scheduled_tasks"])
-        # The person asked about direct messages; a watch of mentions alongside it is fine.
-        # By name first, since a mentions watch's prompt may name direct messages too.
-        slack = [t for t in automations if _is_slack_watch(t)]
-        watches = [t for t in slack if _DIRECT_MESSAGES.search(str(t.get("name") or ""))] or [
-            t for t in slack if _DIRECT_MESSAGES.search(str(t.get("prompt") or ""))
-        ]
-        assert len(watches) == 1, (
-            "no Slack DM watch" if not watches else "more than one Slack DM watch",
-            [(t.get("name"), t.get("mcp_services")) for t in automations],
-        )
-        run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watches[0]['id']}/run")
-        # The chat may have started the first check already; that run files the task too.
-        assert run.status_code == 202 or (
-            run.status_code == 409 or "already running" in run.text
-        ), run.text
+        watch = _dm_watch(stack, chat)
+        run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watch['id']}/run")
+        # A first check may have started on its own; that run files the task too.
+        assert run.status_code in (202, 409) or "already running" in run.text, run.text
 
         # A reader who never chatted with the agent finds the task filed for the message.
         deadline = time.monotonic() + TASK_TIMEOUT_S
@@ -182,7 +209,8 @@ def test_a_watched_message_task_shows_its_link_and_words(
             row = _watched_row(stack, EDITOR, link)
 
         assert row is not None, (
-            f"no task on the Tasks page for the watched message\n{stack.stack.log_tail()}"
+            "no task on the Tasks page for the watched message\n"
+            f"{_dump(stack, watch['id'])}\n{stack.stack.log_tail()}"
         )
         source = row.get("source")
         assert source is not None, ("no source on the watched message's task", row)
