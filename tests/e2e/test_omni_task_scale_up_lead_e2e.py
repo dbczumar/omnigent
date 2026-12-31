@@ -2,9 +2,10 @@
 
 A real ``omnigent`` server with Factory on and a real host daemon. An Omni Agent on that
 host records a task with sub-tasks and a comment, then scales it up with the person's
-ask. The new project's Lead must start on its own within a minute, and its first turn
-must carry the ask, the comment and the sub-tasks as work already under way, and the Lead
-may read that task and its sub-tasks, but nothing else, on the agent's board. A later ask
+ask. The sub-tasks must move to the project's board in order, and the agent's board must
+stop coordinating them. The new project's Lead must start on its own within a minute, and
+its first turn must carry the ask, the comment and the moved sub-tasks in plain words, and
+the Lead may read that task, but nothing else, on the agent's board. A later ask
 about the task must reach the same Lead. A scale-up while the chat's host is reconnecting
 still briefs the Lead once the host is back, without the person asking again.
 
@@ -27,6 +28,7 @@ import pytest
 import yaml
 
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketRef
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
@@ -43,6 +45,7 @@ pytestmark = pytest.mark.timeout(300)
 
 _TITLE = "Migrate every service to the new build system"
 _SUB_TASKS = ["Pilot on the billing service", "Roll out to the rest"]
+_STEP = "Port the billing build files"
 
 
 @dataclass(frozen=True)
@@ -242,6 +245,17 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             rpc, chat, "ticket_comment", ticket_id=task["id"], text="Billing goes first."
         )
         assert not failed, commented
+        # The pilot has a step of its own, as a worker that split it would file.
+        tickets = SqlAlchemyProjectTicketStore(env.db_uri)
+        actor = EventActor(user_id=RESERVED_USER_LOCAL)
+        pilot = tickets.get_ticket(board, sub_task_ids[0])
+        assert pilot is not None
+        step = tickets.create_ticket(
+            board, title=_STEP, description="", stage_id=pilot.stage_id, actor=actor
+        )
+        tickets.place_child(
+            TicketRef(board, pilot.id), TicketRef(board, step.id), position=None, actor=actor
+        )
 
         failed, scaled = await _call(
             rpc,
@@ -262,9 +276,45 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             assert _ok(client.get(f"/v1/sessions/{lead}"))["host_id"] == env.host_id
             assert _TITLE in brief
             assert "Billing goes first." in brief
-            assert all(title in brief for title in _SUB_TASKS)
-            assert "Don't file copies" in brief
-            assert "<<<SUB_TASKS" in brief and "<<<TASK" in brief
+            # The person sees it as the Lead's first message: plain words, no ids, no
+            # markers, and no gate on their OK.
+            assert "ticket_id" not in brief and "<<<" not in brief
+            assert task["id"] not in brief and "wait for the person's OK to plan" in brief
+            # The sub-tasks moved to the project's board, in order, as the task's children.
+            family = _ok(client.get(f"/v1/projects/{board}/tickets/{task['id']}/children"))
+            children = family["children"]
+            assert [child["project_id"] for child in children] == [project_id] * len(_SUB_TASKS)
+            moved = [
+                _ok(client.get(f"/v1/projects/{project_id}/tickets/{child['ticket_id']}"))
+                for child in children
+            ]
+            assert [ticket["title"] for ticket in moved] == _SUB_TASKS
+            for ticket in moved:
+                assert f"T-{ticket['number']}: {ticket['title']}" in brief
+            # The agent's board stops coordinating them: each original is dropped there,
+            # naming its new home.
+            for sub_task, ticket in zip(sub_task_ids, moved, strict=True):
+                original = _ok(client.get(f"/v1/projects/{board}/tickets/{sub_task}"))
+                assert original["stage_id"] == "canceled", original
+                events = json.dumps(
+                    _ok(client.get(f"/v1/projects/{board}/tickets/{sub_task}/events"))
+                )
+                assert f"as T-{ticket['number']}" in events, events
+            # The pilot's own step moved with it, under its copy, and was dropped here.
+            steps = _ok(
+                client.get(f"/v1/projects/{project_id}/tickets/{moved[0]['id']}/children")
+            )["children"]
+            assert [child["project_id"] for child in steps] == [project_id], steps
+            copied = _ok(client.get(f"/v1/projects/{project_id}/tickets/{steps[0]['ticket_id']}"))
+            assert copied["title"] == _STEP
+            # Where it came from rides in its description: a comment would wake the Lead.
+            assert "Moved from" in copied["description"], copied
+            assert _ok(client.get(f"/v1/projects/{board}/tickets/{step.id}"))["stage_id"] == (
+                "canceled"
+            )
+            # The Lead's mandate says how to read the task it took over.
+            mandate = _ok(client.get(f"/v1/projects/{project_id}"))["config"]["factory"]
+            assert f"project_id {board} and ticket_id {task['id']}" in json.dumps(mandate)
             # The project's list shows the task with its sub-tasks: the same tickets.
             listed = _ok(
                 client.get("/v1/factory/tasks", params={"show": "all", "project": project_id})
@@ -272,10 +322,23 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             row = next(row for row in listed["data"] if row["id"] == task["id"])
             assert row["progress"]["total"] == len(_SUB_TASKS)
 
-        # The Lead reads the task it took over and its sub-tasks on the agent's board, by
-        # the ids its brief gives, though the board doesn't list the project as a reader.
-        assert f"ticket_id {task['id']}" in brief and f"project_id {board}" in brief
-        assert all(f"ticket_id {sub_task}" in brief for sub_task in sub_task_ids)
+        # The agent's board files no new sub-task under the task: the project's Lead does.
+        failed, extra = await _call(
+            rpc, chat, "ticket_create", title="One more step", related_ids=[task["id"]]
+        )
+        assert not failed, extra
+        failed, refused = await _call(
+            rpc,
+            chat,
+            "ticket_child_place",
+            ticket_id=task["id"],
+            child_ticket_id=extra["id"],
+            position=0,
+        )
+        assert failed and "project's board" in refused, refused
+
+        # The Lead reads the task it took over on the agent's board, though the board
+        # doesn't list the project as a reader.
         other = await _call(rpc, chat, "omni_task_record", title="Unrelated chore")
         assert not other[0], other
         lead_chat = _rebind(env.db_uri, lead)
@@ -298,15 +361,6 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             ticket_id=task["id"],
         )
         assert not failed and "Billing goes first." in read["content"], read
-        failed, read = await _call(
-            rpc,
-            lead_chat,
-            "project_board_read",
-            project_id=board,
-            action="get",
-            ticket_id=sub_task_ids[0],
-        )
-        assert not failed and _SUB_TASKS[0] in read["content"], read
         # Nothing else on the board: not another task, and not the board's list.
         failed, refused = await _call(
             rpc,
@@ -341,6 +395,15 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         )
         assert not failed, again
         assert again["made"] is False and again["lead_briefed"] is True, again
+        # Asking again moves nothing twice.
+        with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
+            family = _ok(client.get(f"/v1/projects/{board}/tickets/{task['id']}/children"))
+            assert [child["ticket_id"] for child in family["children"]] == [
+                ticket["id"] for ticket in moved
+            ]
+            listed = _ok(client.get(f"/v1/projects/{project_id}/tickets", params={"limit": 50}))
+            titles = [row["title"] for row in listed["data"]]
+            assert sorted(titles) == sorted([*_SUB_TASKS, _STEP]), titles
 
     with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
         followed, turn = _lead_turn(client, env.db_uri, project_id, "CI images over too")

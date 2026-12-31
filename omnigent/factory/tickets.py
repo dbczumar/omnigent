@@ -1360,6 +1360,9 @@ def create_ticket(
         parent_id = parse_id(parent_ticket_id)
         if parent_id is None:
             raise _ticket_not_found()
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent_id)
     if follow_up_for not in (None, "source_owner", "caller"):
         raise _invalid("Choose source_owner or caller for follow-up attribution")
     if follow_up_for is not None and source_ticket_id is None:
@@ -3170,6 +3173,12 @@ def place_child(
     if parent is None:
         raise _ticket_not_found()
     child = _link_target(child_project_id, child_ticket_id, caller.project.id)
+    family = factory.tickets.get_family(caller.project.id, parent.id)
+    if family is None or child not in family.children:
+        # Reordering is fine; a new child under a task that's a project isn't.
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent.id)
     there = caller_on(
         factory,
         caller,

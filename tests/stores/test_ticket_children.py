@@ -256,3 +256,40 @@ def test_a_full_activity_log_doesnt_strand_a_link(
     assert (written.parent_events, written.child_events) == ([], [])
     assert _children(store, parent) == []
     assert _parent(store, child) is None
+
+
+def test_a_replacement_takes_the_childs_place_even_in_a_full_list(
+    store: SqlAlchemyProjectTicketStore,
+) -> None:
+    home, other = _project(store), _project(store)
+    parent = _ticket(store, home, "Outcome")
+    children = [_ticket(store, home, f"Step {index}") for index in range(CHILDREN_MAX)]
+    for child in children:
+        store.place_child(parent, child, position=None, actor=ACTOR)
+    copy = _ticket(store, other, "Step 3, moved")
+
+    written = store.replace_child(parent, children[3], copy, actor=ACTOR)
+
+    assert written is not None
+    assert _children(store, parent) == [*children[:3], copy, *children[4:]]
+    assert _parent(store, copy) == parent
+    assert _parent(store, children[3]) is None
+
+
+def test_a_refused_replacement_changes_nothing(store: SqlAlchemyProjectTicketStore) -> None:
+    home = _project(store)
+    parent, other_parent = _ticket(store, home, "Outcome"), _ticket(store, home, "Other")
+    child, taken, stray = (_ticket(store, home, name) for name in ("A", "B", "C"))
+    store.place_child(parent, child, position=None, actor=ACTOR)
+    store.place_child(other_parent, taken, position=None, actor=ACTOR)
+
+    # The replacement already has a parent.
+    with pytest.raises(TicketStoreError, match="already has a parent"):
+        store.replace_child(parent, child, taken, actor=ACTOR)
+    # What it replaces isn't a child.
+    with pytest.raises(TicketStoreError, match="isn't one of"):
+        store.replace_child(parent, stray, _ticket(store, home, "D"), actor=ACTOR)
+
+    assert _children(store, parent) == [child]
+    assert _parent(store, child) == parent
+    assert _parent(store, taken) == other_parent

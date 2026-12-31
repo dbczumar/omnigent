@@ -2579,6 +2579,72 @@ class SqlAlchemyProjectTicketStore:
             lambda: run_write_transaction(self._session_immediate, "remove_child", write)
         )
 
+    def replace_child(
+        self, parent: TicketRef, old: TicketRef, new: TicketRef, *, actor: EventActor
+    ) -> FamilyWrite | None:
+        """Put *new* in *old*'s place among *parent*'s children, in one transaction.
+
+        *old* loses its back-link. The count never grows, so a full list still swaps, and
+        a failure leaves both as they were. Checks are :meth:`place_child`'s.
+
+        :returns: What was written for *new*, or ``None`` when any ticket is missing.
+        :raises TicketStoreError: When *old* isn't one of *parent*'s children, or for a
+            refused placement.
+        """
+        refs = [self._ref(ref.project_id, ref.ticket_id) for ref in (parent, old, new)]
+        if any(ref is None for ref in refs):
+            return None
+        parent, old, new = cast("list[TicketRef]", refs)
+        if len({parent, old, new}) < 3:
+            raise TicketStoreError("A ticket can't take its own place")
+        _check_actor(actor, self._session_ids)
+        numbers_ready = self._ticket_numbers_ready()
+
+        def write(session: Session) -> FamilyWrite | None:
+            rows: dict[TicketRef, SqlProjectTicket] = {}
+            for ref in sorted((parent, old, new)):
+                row = _family_row(session, ref, include_number=numbers_ready, lock=True)
+                if row is None:
+                    return None
+                rows[ref] = row
+            parent_row, old_row = rows[parent], rows[old]
+            children = _unpack_refs(parent_row.child_refs)
+            if old not in children:
+                raise TicketStoreError("That ticket isn't one of this ticket's children")
+            index = children.index(old)
+            children.remove(old)
+            parent_row.child_refs = _pack_refs(children)
+            _note_link(
+                session,
+                parent_row,
+                {"changes": {"children": {"action": "removed", **old.view(), "position": index}}},
+                actor,
+                session_ids=self._session_ids,
+            )
+            if _unpack_ref(old_row.parent_ref) == parent:
+                old_row.parent_ref = None
+                _note_link(
+                    session,
+                    old_row,
+                    {"changes": {"parent": None}},
+                    actor,
+                    session_ids=self._session_ids,
+                )
+            return _link_child_rows(
+                session,
+                parent,
+                new,
+                parent_row,
+                rows[new],
+                position=index,
+                actor=actor,
+                session_ids=self._session_ids,
+            )
+
+        return _sized(
+            lambda: run_write_transaction(self._session_immediate, "replace_child", write)
+        )
+
     def edit_ticket(
         self,
         project_id: str,
