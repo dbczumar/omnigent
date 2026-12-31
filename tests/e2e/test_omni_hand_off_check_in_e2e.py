@@ -21,15 +21,18 @@ import sqlalchemy as sa
 from omnigent.db.db_models import SqlConversationItem, SqlProjectTicket
 from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
 from omnigent.omni_agents.hand_offs import (
-    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_HELD_LABEL,
     HAND_OFF_REF_LABEL,
     HAND_OFF_SENT_AT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
+    TAKEN_OVER_AT_LABEL,
 )
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -50,13 +53,15 @@ from tests.server.test_omni_agent_sessions import _agent_project
 #: The first check-in comes after this much quiet; kept here so the test also runs on base.
 _FIRST_CHECK_IN_S = 20 * 60
 _BLOCKER = "Blocked: the commit hooks fail on unrelated files, so the fix can't be committed."
+#: What `take_over` drops; it keeps the chat label and adds the taken-over time.
 _TAKEN_OVER_LABELS = (
     HANDED_OFF_LABEL,
     HAND_OFF_THREAD_LABEL,
-    HAND_OFF_CHAT_LABEL,
     HAND_OFF_SENT_AT_LABEL,
+    HAND_OFF_HELD_LABEL,
     HAND_OFF_TASK_LABEL,
     HAND_OFF_REF_LABEL,
+    STUCK_VIA_LABEL,
 )
 
 
@@ -195,6 +200,8 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
         ("blocked", "Fix the slow terminal start"),
         ("finished", "Ship the build"),
         ("taken", "Rotate the logs"),
+        ("asking", "Renew the certificate"),
+        ("stuck", "Move the bucket"),
     ):
         failed, sender = await _call(
             client, omni_chat, "omni_task_record", title=title, handed_to=deploys
@@ -251,12 +258,44 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
 
     def take_back(_project: Any, locked: Any, _latest: Any) -> TicketChange:
         return TicketChange(
-            labels=[label for label in locked.labels if label["key"] not in _TAKEN_OVER_LABELS]
+            labels=[
+                *(label for label in locked.labels if label["key"] not in _TAKEN_OVER_LABELS),
+                {"key": TAKEN_OVER_AT_LABEL, "value": str(int(time.time()))},
+            ]
         )
 
     tickets = SqlAlchemyProjectTicketStore(db_uri)
     assert tickets.edit_ticket(
         omni_id, pairs["taken"][0]["id"], actor=EventActor(user_id=ALICE), edit=take_back
+    )
+
+    # One waits on the person through its sub-task's question; one its own watch flagged Stuck.
+    failed, sub_task = await _call(
+        client,
+        office,
+        "ticket_create",
+        title="Which certificate authority?",
+        parent_ticket_id=pairs["asking"][1]["id"],
+    )
+    assert not failed, sub_task
+
+    def labeled(key: str, value: str) -> Any:
+        def edit(_project: Any, locked: Any, _latest: Any) -> TicketChange:
+            return TicketChange(labels=[*locked.labels, {"key": key, "value": value}])
+
+        return edit
+
+    assert tickets.edit_ticket(
+        deploys,
+        sub_task["id"],
+        actor=EventActor(user_id=ALICE),
+        edit=labeled(NEEDS_HUMAN_LABEL, "Which certificate authority should it use?"),
+    )
+    assert tickets.edit_ticket(
+        deploys,
+        pairs["stuck"][1]["id"],
+        actor=EventActor(user_id=ALICE),
+        edit=labeled(STUCK_LABEL, "The storage account is locked."),
     )
 
     _went_quiet(db_uri, omni_id, omni_chat_id, [sender["id"] for sender, _ in pairs.values()])
@@ -277,10 +316,10 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
     assert "one line" in body and "Don't send it again or take it over" in body, body
     assert f"Check-in on hand-off {blocked_sender['id']}." in body, body
 
-    # Two more passes: the same quiet stretch is checked in on once, and the finished and
-    # taken-back tasks never are.
+    # Two more passes: the same quiet stretch is checked in on once, and the finished,
+    # taken-back, asking and Stuck tasks never are.
     await asyncio.sleep(130)
     check_ins = _check_ins(db_uri, omni_chat_id)
     assert len(check_ins) == 1, [_text(item) for item in check_ins]
-    for name in ("finished", "taken"):
+    for name in ("finished", "taken", "asking", "stuck"):
         assert pairs[name][0]["id"] not in _text(check_ins[0])

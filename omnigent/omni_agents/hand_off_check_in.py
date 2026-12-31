@@ -120,7 +120,9 @@ def _quiet_since(
             if text.startswith(headers):
                 heard = float(item.created_at)
                 break
-            if getattr(item.data, "origin", None) == FAILURE_WATCH_ORIGIN and marker in text:
+            if getattr(
+                item.data, "origin", None
+            ) == FAILURE_WATCH_ORIGIN and text.rstrip().endswith(marker):
                 check_ins.append(item.created_at)
     except Exception:
         _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)

@@ -99,7 +99,7 @@ from omnigent.omni_agents.hand_off_delivery import (
     delivery_state,
     note_delivery,
 )
-from omnigent.omni_agents.hand_off_link import sync_hand_off
+from omnigent.omni_agents.hand_off_link import asking_of, sync_hand_off
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -1352,8 +1352,19 @@ class FailureWatch:
         reference: str,
     ) -> None:
         """Tell the chat where a started hand-off stands once its agent has gone quiet."""
-        if has_label(ticket, NEEDS_HUMAN_LABEL) or has_label(receiver, NEEDS_HUMAN_LABEL):
+        if has_label(ticket, NEEDS_HUMAN_LABEL):
             # Waiting on the person, whose question the chat already shows.
+            return
+
+        def halted() -> bool:
+            # A question on it or a sub-task is already on the chat's row, and a receiver its
+            # own watch flagged Stuck isn't "still on it".
+            return (
+                self._open_stuck(receiver) is not None
+                or asking_of(self._factory, receiver) is not None
+            )
+
+        if await asyncio.to_thread(halted):
             return
         their = f"T-{receiver.number}" if receiver.number else reference
         due = await asyncio.to_thread(
