@@ -13,6 +13,7 @@ from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.stages import project_stages
 from omnigent.factory.task_filed import drain
+from omnigent.omni_agents import working
 from omnigent.omni_agents.guidance import TASK_TOOL_NAME
 from omnigent.omni_agents.working import clear_busy_cache
 from omnigent.planes.project_records import factory_settings
@@ -38,7 +39,9 @@ LATENCY_BUDGET_SECONDS = 1.5
 
 
 @pytest.fixture(autouse=True)
-def _fresh_busy_answers() -> None:
+def _fresh_busy_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A forget rescans on the next read here; the production grace has its own test.
+    monkeypatch.setattr(working, "FORGET_GRACE_SECONDS", 0.0)
     clear_busy_cache()
 
 

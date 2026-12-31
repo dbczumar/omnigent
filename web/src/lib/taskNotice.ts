@@ -241,7 +241,8 @@ interface RewritableNotice {
   kind: string;
   outcome?: string;
   ticketId?: string;
-  text: string;
+  // Optional so non-notice bubbles pass through; only task notices are rewritten.
+  text?: string;
   detail?: string;
   card?: TaskProgressCard;
   rewrites?: true;
