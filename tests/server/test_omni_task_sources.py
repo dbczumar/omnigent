@@ -4,16 +4,23 @@ and New task on the Tasks page."""
 
 from __future__ import annotations
 
+import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from omnigent.entities.conversation import MessageData, NewConversationItem
+from omnigent.harnesses.claude_native.bridge import read_transcript_items_since
+from omnigent.harnesses.claude_native.forwarder import _external_conversation_item_event
 from omnigent.omni_agents import tools as omni_tools
 from omnigent.omni_agents.automations import AGENT_RUN_BRIEF_MARKER
 from omnigent.omni_agents.guidance import TASK_TOOL_NAME
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.runtime import pending_inputs
+from omnigent.server.routes._sessions.orchestration import _persist_external_conversation_item
+from omnigent.server.schemas import SessionEventInput
 from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
@@ -100,6 +107,73 @@ async def test_a_persons_chat_files_its_task_with_who_asked_and_what_they_said(
     finally:
         for stop in unregister:
             stop()
+
+
+async def _mirrored(db_uri: str, session: dict[str, str], text: str, tmp_path: Path) -> None:
+    """A message a person sent a native chat from the web, as its transcript mirror stores it."""
+    conversation_id = session[ORCHESTRATION_SOURCE_HEADER]
+    store = SqlAlchemyConversationStore(db_uri)
+    conv = store.get_conversation(conversation_id)
+    assert conv is not None
+    content = [{"type": "input_text", "text": text}]
+    pending_inputs.record(conversation_id, content, created_by=ALICE)
+    transcript = tmp_path / f"{uuid.uuid4().hex}.jsonl"
+    record = {
+        "uuid": uuid.uuid4().hex,
+        "type": "user",
+        "message": {"role": "user", "content": text},
+    }
+    transcript.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    [parsed] = read_transcript_items_since(transcript, 0, agent_name="Claude")[2]
+    body = SessionEventInput.model_validate(_external_conversation_item_event(parsed))
+    await _persist_external_conversation_item(conversation_id, conv, body, store, created_by=ALICE)
+
+
+async def test_two_tasks_from_one_chat_each_quote_their_own_message(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, board, ALICE)
+        _said(db_uri, chat, "Please file a note on how JSON escapes quotes.")
+        first = await _record(client, chat, title="Write the JSON escaping note")
+        # Later sends to a native chat are stored by its transcript mirror.
+        await _mirrored(db_uri, chat, "Now file one on YAML anchors.", tmp_path)
+        second = await _record(client, chat, title="Write the YAML anchors note")
+        await _mirrored(db_uri, chat, "And a TOML one, please.", tmp_path)
+        third = await _record(client, chat, title="Write the TOML note")
+        # A notice no one sent isn't the person's request.
+        SqlAlchemyConversationStore(db_uri).append(
+            chat[ORCHESTRATION_SOURCE_HEADER],
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=f"turn-{uuid.uuid4().hex}",
+                    data=MessageData(
+                        role="user", content=[{"type": "input_text", "text": "[System: note]"}]
+                    ),
+                )
+            ],
+        )
+        fourth = await _record(client, chat, title="Add a TOML example")
+
+        rows = {row["id"]: row for row in await _tasks(client, board)}
+        sources = [rows[task["id"]]["source"] for task in (first, second, third, fourth)]
+        assert [source["quote"] for source in sources] == [
+            "Please file a note on how JSON escapes quotes.",
+            "Now file one on YAML anchors.",
+            "And a TOML one, please.",
+            "And a TOML one, please.",
+        ]
+        assert sources[0]["when"] <= sources[1]["when"] <= sources[2]["when"]
+    finally:
+        for stop in unregister:
+            stop()
+        pending_inputs.reset_for_tests()
 
 
 async def test_another_agents_request_and_an_automations_hand_off_record_their_sources(

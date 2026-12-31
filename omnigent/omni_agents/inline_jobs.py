@@ -90,7 +90,11 @@ def asks_for_the_chat(text: str) -> bool:
 def _latest_person_message(
     store: ConversationStore, conversation_id: str
 ) -> tuple[str, float] | None:
-    """The text and time of the latest message a person typed in the chat, if one is read."""
+    """The text and time of the latest message a person typed in the chat, if one is read.
+
+    A native chat's mirror stores a person's web send with its sender but without
+    ``user_authored``, so either one marks a person's message.
+    """
     from omnigent.entities.conversation import MessageData
     from omnigent.server.routes._sessions.helpers import _message_text
 
@@ -100,7 +104,7 @@ def _latest_person_message(
         if (
             isinstance(data, MessageData)
             and data.role == "user"
-            and data.user_authored
+            and (data.user_authored or item.created_by is not None)
             and data.origin is None
             and not data.is_meta
         ):
