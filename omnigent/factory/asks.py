@@ -50,8 +50,12 @@ QUESTION = "question"
 ASK_RESPONDERS_MAX = 20
 #: Most grants read to find who an ask can be routed to.
 ASK_MEMBERS_MAX = 200
-#: Longest stored question, in code points. web/src/lib/ticketUpdateMessage.ts assumes it.
-ASK_QUESTION_MAX_CHARS = 500
+#: Longest stored question, in code points: a whole comment (``tickets.COMMENT_MAX_CHARS``),
+#: so an ask is kept whole and only its display clamps. web/src/lib/ticketUpdateMessage.ts
+#: assumes it.
+ASK_QUESTION_MAX_CHARS = 2_000
+#: The limit asks raised before were cut at, which the web still reads as possibly cut.
+LEGACY_ASK_QUESTION_MAX_CHARS = 500
 ASK_OPTIONS_MAX = 6
 ASK_OPTION_MAX_CHARS = 120
 _ASKS_FOR_PRODUCT_OK = re.compile(r"product[\s-]*ok|product\s+(?:approv|sign[\s-]*off)", re.I)
