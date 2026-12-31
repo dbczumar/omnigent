@@ -590,8 +590,9 @@ async def test_a_thread_labelled_update_runs_a_fixed_number_of_statements(manage
         assert await asyncio.to_thread(usage_delivery.flush)
     assert written.status_code == 200, written.text
     # Project and identity reads, the thread's claim and link, the ticket's edit and Lead notice,
-    # then the usage event; each session opens with SQLite's two pragmas.
-    assert len(statements) == 42, statements
+    # the Lead wake's agent-project read for its launch defaults, then the usage event; each
+    # session opens with SQLite's two pragmas.
+    assert len(statements) == 45, statements
 
 
 @pytest.mark.parametrize("team", [False, True], ids=["personal", "team"])
