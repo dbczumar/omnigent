@@ -84,7 +84,10 @@ class ModelGateway:
         return f"{self.relay}{urlparse(url).path}" if self.relay else url
 
     def anthropic_url(self) -> str:
-        # The gateway route locally too, so a local run launches Claude Code as CI does.
+        # The gateway's route locally too. Behind the relay the URL is loopback http, so
+        # the harness skips what it adds only for an https gateway URL: attribution
+        # headers and the advisor-tool kill switch (moot: no advisor model is set). The
+        # relay adds the CI request tags itself.
         return self._via_relay(ci_gateway_base_url(self.host, "anthropic"))
 
     def openai_url(self) -> str:
@@ -703,53 +706,57 @@ def agent_stack(
     env = _base_env(gateway)
     emails = list(people.values())
     owner = emails[0]
-    with ExitStack() as resources:
-        mcp = (
-            resources.enter_context(fake_mcp(root / "mcp", mcp_services)) if mcp_services else None
-        )
-        server_env = {**env, "OMNIGENT_MCP_REGISTRY": str(mcp.registry_path)} if mcp else env
-        stack = resources.enter_context(
-            server_runner(root / "stack", base_env=process_env(), server_env=server_env)
-        )
-        clients = {
-            email: resources.enter_context(
-                httpx.Client(
-                    base_url=stack.base_url,
-                    headers={"X-Forwarded-Email": email},
-                    timeout=60,
-                    trust_env=False,
-                )
+    try:
+        with ExitStack() as resources:
+            mcp = (
+                resources.enter_context(fake_mcp(root / "mcp", mcp_services))
+                if mcp_services
+                else None
             )
-            for email in emails
-        }
-        built = AgentStack(
-            stack=stack,
-            gateway=gateway,
-            people={email: Person(email, clients[email]) for email in emails},
-            owner=owner,
-            _env=env,
-            _root=root,
-            _resources=resources,
-            mcp=mcp,
-        )
-        body: dict[str, str] = {"instructions": instructions}
-        if agent_name is not None:
-            body["name"] = agent_name
-        created = clients[owner].post("/v1/omni-agents", json=body)
-        assert created.status_code == 200, created.text
-        built.agent_id = str(created.json()["id"])
-        built.project_id = str(created.json()["project_id"])
-        activated = clients[owner].post(f"/v1/omni-agents/{built.agent_id}/activate")
-        assert activated.status_code == 200, activated.text
-        pin_app_model(clients[owner], built.agent_id, gateway)
-        yield built
-    # Every process has exited; nothing they wrote may hold the real key.
-    if gateway.relay:
-        from tests.e2e.learning._key_relay import files_holding_key
+            server_env = {**env, "OMNIGENT_MCP_REGISTRY": str(mcp.registry_path)} if mcp else env
+            stack = resources.enter_context(
+                server_runner(root / "stack", base_env=process_env(), server_env=server_env)
+            )
+            clients = {
+                email: resources.enter_context(
+                    httpx.Client(
+                        base_url=stack.base_url,
+                        headers={"X-Forwarded-Email": email},
+                        timeout=60,
+                        trust_env=False,
+                    )
+                )
+                for email in emails
+            }
+            built = AgentStack(
+                stack=stack,
+                gateway=gateway,
+                people={email: Person(email, clients[email]) for email in emails},
+                owner=owner,
+                _env=env,
+                _root=root,
+                _resources=resources,
+                mcp=mcp,
+            )
+            body: dict[str, str] = {"instructions": instructions}
+            if agent_name is not None:
+                body["name"] = agent_name
+            created = clients[owner].post("/v1/omni-agents", json=body)
+            assert created.status_code == 200, created.text
+            built.agent_id = str(created.json()["id"])
+            built.project_id = str(created.json()["project_id"])
+            activated = clients[owner].post(f"/v1/omni-agents/{built.agent_id}/activate")
+            assert activated.status_code == 200, activated.text
+            pin_app_model(clients[owner], built.agent_id, gateway)
+            yield built
+    finally:
+        # Runs even when teardown raised: nothing the processes wrote may hold the key.
+        if gateway.relay:
+            from tests.e2e.learning._key_relay import files_holding_key
 
-        leaked = files_holding_key(gateway.relay, root)
-        assert not leaked, f"the model key was written to {[str(p) for p in leaked]}"
-        print(f"[real-agent] key scan: no copy in {root}", flush=True)
+            leaked = files_holding_key(gateway.relay, root)
+            assert not leaked, f"the model key was written to {[str(p) for p in leaked]}"
+            print(f"[real-agent] key scan: no copy in {root}", flush=True)
 
 
 def pin_app_model(client: httpx.Client, agent_id: str, gateway: ModelGateway) -> None:
@@ -830,18 +837,24 @@ def _model_key(config: Any) -> str | None:
 
     if not config.getoption("--llm-api-key-stdin"):
         return config.getoption("--llm-api-key")
+    import pytest
+
+    if config.getoption("capture") != "no":
+        raise pytest.UsageError("--llm-api-key-stdin needs -s: capture hides stdin")
+    if hasattr(config, "workerinput"):
+        raise pytest.UsageError("--llm-api-key-stdin can't run under -n: workers get no stdin")
     if not hasattr(config, "_model_key_from_stdin"):
         config._model_key_from_stdin = read_key_from_stdin()
-    return config._model_key_from_stdin
+    return config._model_key_from_stdin.value
 
 
 def _relayed(config: Any, gateway: ModelGateway) -> ModelGateway:
     """Front *gateway* with a relay so no process the stack starts gets the real key."""
-    from tests.e2e.learning._key_relay import PLACEHOLDER_KEY, key_relay
+    from tests.e2e.learning._key_relay import PLACEHOLDER_KEY, ModelKey, key_relay
 
     if id(config) not in _RELAYS:
         relay = ExitStack()
-        base = relay.enter_context(key_relay(gateway.host, gateway.api_key))
+        base = relay.enter_context(key_relay(gateway.host, ModelKey(gateway.api_key)))
         config.add_cleanup(relay.close)
         config.add_cleanup(lambda: _RELAYS.pop(id(config), None))
         _RELAYS[id(config)] = ModelGateway(

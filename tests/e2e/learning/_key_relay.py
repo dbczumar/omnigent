@@ -25,6 +25,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from omnigent.databricks_ai_gateway import with_ci_request_tags
+
 #: What the stack's processes see in place of the key; the relay rejects anything else.
 PLACEHOLDER_KEY = "relay-held-key"
 
@@ -46,17 +48,36 @@ _HOP_HEADERS = frozenset(
 _AUTH_HEADERS = ("authorization", "x-api-key")
 
 
-def read_key_from_stdin() -> str:
-    """Read one key line from file descriptor 0, under pytest's stdin capture."""
+class ModelKey:
+    """The real key, with a repr that hides it from tracebacks and ``--showlocals``."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        return "ModelKey(<hidden>)"
+
+    __str__ = __repr__
+
+
+def read_key_from_stdin() -> ModelKey:
+    """Read one key line from file descriptor 0.
+
+    Needs ``-s`` (``--capture=no``): pytest's default capture points fd 0 at /dev/null.
+    """
     with os.fdopen(os.dup(0), "r", encoding="utf-8") as stdin:
         key = stdin.readline().strip()
     if not key:
         sys.exit("--llm-api-key-stdin: no key on stdin")
-    return key
+    return ModelKey(key)
 
 
-def _relay_handler(upstream: str, key: str) -> type[BaseHTTPRequestHandler]:
+def _relay_handler(upstream: str, key: ModelKey) -> type[BaseHTTPRequestHandler]:
     client = httpx.Client(base_url=upstream, timeout=httpx.Timeout(600.0), trust_env=False)
+    # The harness adds these only for an https gateway URL, which the relay's isn't.
+    ci_tags = {str(k): str(v) for k, v in with_ci_request_tags({}).items()}
 
     class Relay(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -73,8 +94,14 @@ def _relay_handler(upstream: str, key: str) -> type[BaseHTTPRequestHandler]:
                 # this machine that finds the port gets nothing signed.
                 self.send_error(401, "relay: unknown key")
                 return
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                # Unread chunked bytes would corrupt the next request on this connection.
+                self.send_error(411, "relay: send a Content-Length")
+                return
             for name in sent:
-                headers[name] = headers[name].replace(PLACEHOLDER_KEY, key)
+                headers[name] = headers[name].replace(PLACEHOLDER_KEY, key.value)
+            for name, value in ci_tags.items():
+                headers.setdefault(name, value)
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
             request = client.build_request(self.command, self.path, headers=headers, content=body)
@@ -105,7 +132,7 @@ def _relay_handler(upstream: str, key: str) -> type[BaseHTTPRequestHandler]:
 
 
 #: Each running relay's base URL and key, so a stack can check its files for copies.
-_KEYS: dict[str, str] = {}
+_KEYS: dict[str, ModelKey] = {}
 
 
 def files_holding_key(relay: str, root: Path) -> list[Path]:
@@ -113,7 +140,7 @@ def files_holding_key(relay: str, root: Path) -> list[Path]:
     key = _KEYS.get(relay)
     if not key:
         return []
-    needle = key.encode()
+    needle = key.value.encode()
     found: list[Path] = []
     for path in root.rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -124,7 +151,7 @@ def files_holding_key(relay: str, root: Path) -> list[Path]:
 
 
 @contextmanager
-def key_relay(workspace_host: str, key: str) -> Iterator[str]:
+def key_relay(workspace_host: str, key: ModelKey) -> Iterator[str]:
     """Run the relay to *workspace_host* and yield its ``http://127.0.0.1:port`` base.
 
     A bare host or ``https://`` URL is reached over HTTPS; an ``http://`` URL (a local

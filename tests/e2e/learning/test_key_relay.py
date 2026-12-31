@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests.e2e.learning._key_relay import PLACEHOLDER_KEY, files_holding_key, key_relay
+from tests.e2e.learning._key_relay import PLACEHOLDER_KEY, ModelKey, files_holding_key, key_relay
 
 REAL_KEY = "relay-test-real-key"
 
@@ -45,7 +45,8 @@ def relay() -> Iterator[str]:
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
     try:
-        with key_relay(f"http://127.0.0.1:{upstream.server_address[1]}", REAL_KEY) as base:
+        address = f"http://127.0.0.1:{upstream.server_address[1]}"
+        with key_relay(address, ModelKey(REAL_KEY)) as base:
             yield base
     finally:
         upstream.shutdown()
@@ -87,3 +88,19 @@ def test_the_key_scan_finds_a_written_copy(relay: str, tmp_path: Path) -> None:
     leaked = tmp_path / "nested" / "settings.json"
     leaked.write_text(json.dumps({"apiKey": REAL_KEY}))
     assert files_holding_key(relay, tmp_path) == [leaked]
+
+
+def test_the_key_never_shows_in_a_repr() -> None:
+
+    key = ModelKey(REAL_KEY)
+    assert REAL_KEY not in repr(key) and REAL_KEY not in str(key)
+
+
+def test_a_chunked_request_body_is_refused(relay: str) -> None:
+    response = httpx.post(
+        f"{relay}/v1/messages",
+        headers={"Authorization": f"Bearer {PLACEHOLDER_KEY}"},
+        content=iter([b"{}"]),
+        trust_env=False,
+    )
+    assert response.status_code == 411
