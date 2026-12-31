@@ -434,6 +434,7 @@ async def _proxy_clone_repository(
     url: str,
     branch: str | None,
     path: str,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Send a ``host.clone_repository`` frame and await the result.
 
@@ -445,6 +446,7 @@ async def _proxy_clone_repository(
     :param url: Validated clone URL, without a ``#`` fragment.
     :param branch: Validated branch, or ``None`` for the remote default.
     :param path: Destination directory, expanded by the host.
+    :param refresh: Fetch the clone already at *path* instead; needs ``CAP_REFRESH_CLONE``.
     :returns: Dict with ``status``, ``path``, ``error`` and ``error_code``.
     :raises HTTPException: 502 when the tunnel drops, 504 on timeout.
     """
@@ -459,6 +461,7 @@ async def _proxy_clone_repository(
             url=url,
             path=path,
             branch=branch,
+            refresh=refresh,
         )
     )
     lost_contact = (

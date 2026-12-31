@@ -126,7 +126,8 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
     assert (progress["done"], progress["total"]) == (1, 2)
     assert progress["finished"] == ["Merge the ramp to 0%"]
     assert progress["next"] == "Check new exports skip the old queue"
-    assert progress["take"] == ""
+    # The part's own result, from its final update, is the card's take.
+    assert progress["take"] == "The export is at 0% (merged at 11:43 AM)"
 
     # The second part asks the person: its Waiting card posts with no judgment call.
     failed, asked = await _call(
