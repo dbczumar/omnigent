@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
-from omnigent.factory.asks import needs_human
+from omnigent.factory.asks import ASK_EVENT, needs_human
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
@@ -2494,7 +2494,9 @@ class FailureWatch:
             if worker is not None:
                 prompt = _unpassed_prompt(events, worker.id)
                 if prompt is not None or has_label(ticket, PROMPT_ASK_LABEL):
-                    await self._prompt_past(project, ticket, cycle, worker.id, prompt, actor)
+                    await self._prompt_past(
+                        workspace, project, ticket, cycle, worker.id, prompt, actor
+                    )
             if _retrying(ticket):
                 # Up isn't enough after a retry: only a turn shows the failure is past.
                 # Since its restart, or since the retry when it wasn't down to restart.
@@ -3823,6 +3825,7 @@ class FailureWatch:
 
     async def _prompt_past(
         self,
+        workspace: int,
         project: Project,
         ticket: Ticket,
         cycle: Cycle,
@@ -3867,6 +3870,9 @@ class FailureWatch:
             if any(_marker_kind(event) == PROMPT_PAST_KIND for event in written[1]):
                 return
         if prompt is not None:
+            if not await self._tell_asker(workspace, project, ticket, worker_id, prompt):
+                # Unsaid, so the next pass finds the prompt again and tells them then.
+                return
             await self._record(
                 ticket,
                 cycle,
@@ -3875,6 +3881,66 @@ class FailureWatch:
                 actor,
                 marker=marker,
             )
+
+    async def _tell_asker(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        worker_id: str,
+        prompt: TicketEvent,
+    ) -> bool:
+        """Tell the agent whose question is open that the worker is past its prompt.
+
+        Its question may have been about the prompt, which is gone; whether it was is the
+        asker's to say, so the watch neither reads the question nor takes it back.
+
+        :returns: False when the asker couldn't be told, so the next pass tries again.
+        """
+        current = await asyncio.to_thread(self._factory.tickets.get_ticket, project.id, ticket.id)
+        question = needs_human(current.labels) if current is not None else None
+        if current is None or not question or has_label(current, PROMPT_ASK_LABEL):
+            return True
+        asks = await asyncio.to_thread(
+            self._factory.tickets.recent_events,
+            project.id,
+            ticket.id,
+            ASK_EVENT,
+            before=_NO_POSITION_LIMIT,
+            limit=1,
+        )
+        asker = asks[0].actor.session_id if asks else None
+        # A person's question is theirs to clear, and the worker knows it's past its prompt.
+        if asker is None or asker == worker_id:
+            return True
+        stable_id = hashlib.sha256(
+            f"failure-watch-prompt-past-v1:{ticket.id}:{prompt.position}:{asks[0].position}".encode()
+        ).hexdigest()[:32]
+        text = (
+            f"{watch_notice_header('Prompt answered')}\n"
+            f"The worker on {_reference(current)} is no longer waiting on its permission "
+            "prompt. The question you raised there is still open:\n\n"
+            f"{fenced_data('OPEN_QUESTION', 'Question', question)}\n\n"
+            "If it was about that prompt, take it back with `omnigent_factory__ticket_update`. "
+            "If it wasn't, leave it."
+        )
+        try:
+            await self._delivery.deliver(
+                asker,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=stable_id,
+                    text=text,
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning("Failure watch could not tell an asker", exc_info=True)
+            return False
+        return True
 
     async def _withdraw_urgent_ask(
         self, project: Project, ticket: Ticket, actor: EventActor
@@ -4150,6 +4216,8 @@ PROMPT_PAST_KIND = "prompt_past"
 #: Marks the ask the watch raised for a worker's permission prompt: ``<worker>:<position>``
 #: of the paused line, so taking it back leaves anyone else's question alone.
 PROMPT_ASK_LABEL = "prompt-ask"
+#: Above any ticket event's position, to read a ticket's newest events of a kind.
+_NO_POSITION_LIMIT = 2**62
 #: How that ask's question starts.
 _PROMPT_ASK_QUESTION = "The worker is waiting on a permission prompt"
 
