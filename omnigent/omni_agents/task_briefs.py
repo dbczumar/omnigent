@@ -7,7 +7,8 @@ sub-tasks, :class:`TaskBriefs` reads the task again:
 - When its last sub-task is done, it moves the task to Done.
 - Otherwise, when what the brief says changed (the state, the count done, or which
   question is open), it posts one activity line with the new brief, which becomes the
-  task's latest update. Nothing is written on a timer, so a quiet task stays quiet.
+  task's latest update. A periodic catch-up reads open tasks again for writes nothing
+  heard, and writes only where the chat and the board disagree, so a quiet task stays quiet.
 - A question the task or a sub-task raises, or one answered since, updates its card in the
   chat that recorded the task (:func:`~omnigent.omni_agents.progress_cards.sync_task_cards`).
 """
@@ -15,6 +16,7 @@ sub-tasks, :class:`TaskBriefs` reads the task again:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import logging
@@ -64,6 +66,7 @@ _DOERS_TOLD_MAX = 4096
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
+    from omnigent.factory.background import OwnedProjects
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
     from omnigent.omni_agents.task_outcomes import DoerMemo
     from omnigent.planes.api import TurnDelivery
@@ -108,6 +111,13 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _RESULT_CHARS = 300
 #: The longest update a done task's sub-tasks' results make.
 _DELIVERED_CHARS = 500
+#: Seconds between catch-up passes, and before the first one after a start.
+CATCH_UP_SECONDS = 120.0
+_CATCH_UP_FIRST_SECONDS = 15.0
+#: Projects one catch-up pass reads, and open tickets per project, so a pass stays bounded.
+_CATCH_UP_PROJECTS = 40
+_CATCH_UP_TICKET_PAGES = 2
+_PROJECT_KEYS_PAGE = 10
 #: Event kinds that never change a task's progress, so they don't trigger a read.
 _QUIET_KINDS = frozenset({"execution", "output"})
 #: A ticket an ask cites, by its board number.
@@ -391,10 +401,23 @@ def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTas
 class TaskBriefs:
     """Reconcile a task's brief and Done with its sub-tasks after each write."""
 
-    def __init__(self, factory: FactoryRuntime, delivery: TurnDelivery | None = None) -> None:
-        """*delivery* wakes the chat that recorded a task when a part of it finishes."""
+    def __init__(
+        self,
+        factory: FactoryRuntime,
+        delivery: TurnDelivery | None = None,
+        *,
+        owned_projects: OwnedProjects | None = None,
+    ) -> None:
+        """*delivery* wakes the chat that recorded a task when a part of it finishes.
+
+        :param owned_projects: Which projects this replica owns, so only one replica catches
+            a board up; every project when omitted.
+        """
         self._factory = factory
         self._delivery = delivery
+        self._owned_projects = owned_projects
+        self._catch_up: asyncio.Task[None] | None = None
+        self._catch_up_after: tuple[int, str] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -407,15 +430,33 @@ class TaskBriefs:
         self._doer_memo: DoerMemo | None = None
 
     def start(self) -> None:
-        """Listen for ticket writes; call on the server's loop."""
+        """Listen for ticket writes and catch boards up now and then; call on the server's loop."""
         self._loop = asyncio.get_running_loop()
         self._remove = self._factory.on_ticket_events(self._heard)
+
+        async def catch_up() -> None:
+            await asyncio.sleep(_CATCH_UP_FIRST_SECONDS)
+            while True:
+                try:
+                    await self.catch_up_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _logger.warning("Task progress catch-up pass failed", exc_info=True)
+                await asyncio.sleep(CATCH_UP_SECONDS)
+
+        self._catch_up = self._loop.create_task(catch_up(), name="omni-task-progress-catch-up")
 
     async def stop(self) -> None:
         self._stopped = True
         if self._remove is not None:
             self._remove()
             self._remove = None
+        if self._catch_up is not None:
+            self._catch_up.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._catch_up
+            self._catch_up = None
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -486,6 +527,76 @@ class TaskBriefs:
             raise
         except Exception:
             _logger.warning("Task progress for %s/%s failed", project_id, ticket_id, exc_info=True)
+
+    async def catch_up_once(self) -> int:
+        """One bounded pass over owned agent boards after the saved cursor: each open task a
+        chat recorded is read again, as a write to it would be; returns the tasks read.
+
+        A write is heard only by the process that made it, while it runs, so one made just
+        before a restart, or whose read failed, would leave the task's brief and its chat's
+        cards behind until the next write. What each read writes comes from the board and
+        what the chat already holds, so a task already in line gets nothing new.
+        """
+        if self._stopped or not self._factory.background_enabled():
+            return 0
+        tickets = self._factory.tickets
+        read = 0
+        seen = 0
+        while seen < _CATCH_UP_PROJECTS:
+            keys = await asyncio.to_thread(
+                tickets.scan_project_keys, self._catch_up_after, _PROJECT_KEYS_PAGE
+            )
+            owned = (
+                set(await self._owned_projects([project_id for _, project_id in keys]))
+                if self._owned_projects is not None
+                else None
+            )
+            for workspace, project_id in keys:
+                if self._stopped or not self._factory.background_enabled():
+                    return read
+                self._catch_up_after = (workspace, project_id)
+                seen += 1
+                if owned is not None and project_id not in owned:
+                    continue
+                try:
+                    read += await self._catch_up_project(workspace, project_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _logger.warning("Task progress catch-up skipped a project", exc_info=True)
+            if len(keys) < _PROJECT_KEYS_PAGE:
+                self._catch_up_after = None
+                return read
+        return read
+
+    async def _catch_up_project(self, workspace: int, project_id: str) -> int:
+        with background_scope(workspace):
+            project = await asyncio.to_thread(
+                self._factory.project, project_id, refresh_gate=False
+            )
+            if project is None or agent_block(project.config) is None:
+                return 0
+            open_stages = [
+                stage.id
+                for stage in project_stages(factory_settings(project.config)).stages
+                if not stage.is_complete
+            ]
+            if not open_stages:
+                return 0
+            recorded: list[str] = []
+            after = None
+            for _ in range(_CATCH_UP_TICKET_PAGES):
+                page = await asyncio.to_thread(
+                    self._factory.tickets.scan_ticket_page, project_id, open_stages, after=after
+                )
+                recorded += [ticket.id for ticket in page.items if recording_chat(ticket)]
+                after = page.next_cursor
+                if after is None:
+                    break
+        for ticket_id in recorded:
+            await self.reconcile(project_id, ticket_id, workspace_id=workspace)
+            await self.sync_cards(project_id, ticket_id, workspace_id=workspace)
+        return len(recorded)
 
     async def _tell_doer_changes(
         self, tasks: list[tuple[TicketRef, TicketFamily | None]], workspace: int

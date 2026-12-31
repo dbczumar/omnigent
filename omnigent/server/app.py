@@ -4063,7 +4063,11 @@ def create_app(
         from omnigent.omni_agents.task_briefs import TaskBriefs
 
         task_briefs = (
-            TaskBriefs(app.state.factory, app.state.turn_delivery)
+            TaskBriefs(
+                app.state.factory,
+                app.state.turn_delivery,
+                owned_projects=factory_owned_projects,
+            )
             if app.state.factory is not None
             else None
         )

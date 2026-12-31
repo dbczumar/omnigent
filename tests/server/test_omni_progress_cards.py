@@ -82,6 +82,73 @@ _CLOSING_NOTE = (
     "Both notes are written, and the rollback steps are the ones to check first. Tell me if "
     "anything in them needs changing."
 )
+
+
+async def test_writes_no_listener_heard_reach_the_chat_on_the_next_catch_up(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a sub-task finishing and another asking, while nothing was listening (a
+    restart, or a read that failed), still reach the chat that recorded the task on the next
+    catch-up: its count, the finished part's card and the Waiting card, each posted once,
+    and only by the replica that owns the board."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = _agent_project(db_uri)
+        chat = _agent_in(db_uri, board)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, board, ALICE, role=True)
+        failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title="Plan the offsite")
+        assert not failed, receipt
+        task = receipt["id"]
+        one = await _sub_task(client, office, board, task, "Break down the request")
+        two = await _sub_task(client, office, board, task, "Book the venue")
+        await _finish(client, office, one, _FINAL)
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=two,
+            add_labels=[{"key": "needs-human", "value": "Which city?"}],
+            comment=f"@{ALICE} Which city should the venue be in?",
+        )
+        assert not failed, asked
+        # Nothing heard those writes, so the chat still shows the plan only.
+        before = [entry["card"]["state"] for entry in _cards(db_uri, chat_id)]
+        assert "waiting" not in before, before
+
+        async def owns_nothing(projects: Any) -> set[str]:
+            return set()
+
+        elsewhere = TaskBriefs(factory, _Delivery(), owned_projects=owns_nothing)  # type: ignore[arg-type]
+        assert await elsewhere.catch_up_once() == 0
+        assert [entry["card"]["state"] for entry in _cards(db_uri, chat_id)] == before
+
+        async def owns_all(projects: Any) -> set[str]:
+            return set(projects)
+
+        briefs = TaskBriefs(factory, _Delivery(), owned_projects=owns_all)  # type: ignore[arg-type]
+        assert await briefs.catch_up_once() >= 1
+        cards = _cards(db_uri, chat_id)
+        latest = cards[-1]["card"]
+        assert latest["state"] == "waiting", [entry["card"]["state"] for entry in cards]
+        assert (latest["done"], latest["total"]) == (1, 2)
+        assert latest["ask"]["ticket_id"] == two
+        assert any(
+            entry["card"]["state"] == "progress" and entry["card"]["done"] == 1 for entry in cards
+        ), [entry["card"]["state"] for entry in cards]
+        # The board and the chat now agree, so another pass writes nothing.
+        await briefs.catch_up_once()
+        assert len(_cards(db_uri, chat_id)) == len(cards)
+    finally:
+        for remove in unregister:
+            remove()
+
+
 _GREETED_SECOND_NOTE = f"Thanks, Sam! {_SECOND_NOTE}"
 
 
