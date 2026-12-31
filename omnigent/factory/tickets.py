@@ -128,8 +128,8 @@ from omnigent.factory.stages import (
 from omnigent.factory.stall import (
     WAITING_LABEL,
     check_wait_value,
+    closing_labels,
     wait_ticket_number,
-    without_wait,
 )
 from omnigent.factory.system_actors import SYSTEM_WRITER_AGENT_IDS
 from omnigent.factory.ticket_outputs import (
@@ -1744,11 +1744,12 @@ def update_ticket(
             and settled.previous is not None
             and settled.previous.reason == QUESTION
         )
-        # A wait the closing edit sets itself is the one it means to keep.
+        # A wait or question the closing edit sets itself is the one it means to keep.
         sets_wait = any(label["key"] == WAITING_LABEL for label in added)
+        asks = any(label["key"] == NEEDS_HUMAN_LABEL for label in added)
         after = (
-            without_wait(settled.labels)
-            if moved_to is not None and moved_to.is_complete and not sets_wait
+            closing_labels(settled.labels, asks=asks, keeps_wait=sets_wait)
+            if moved_to is not None and moved_to.is_complete
             else settled.labels
         )
         labels = after if after != ticket.labels else None
