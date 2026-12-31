@@ -91,7 +91,33 @@ RECOVERY_LOAD_WAIT_MAX_S = 600.0
 RECOVERY_UNHELD_LAUNCHES_PER_PASS = 2
 # Host listing page size, shared by the candidate and full walks.
 _HOST_PAGE_SIZE = 32
+# How late a live runner's next liveness stamp may land after its ping interval: the
+# stamp write is queued, and the ping loop sleeps before doing its own work.
+_RESTAMP_SLACK_S = 5.0
 _asyncio_sleep = asyncio.sleep
+
+
+def _stamp_released(
+    status: str | None, runner_last_seen: int | None, connection: HostConnection
+) -> bool:
+    """Whether the host's answer outweighs a cut runner's fresh liveness stamp.
+
+    ``"dead"`` always does. A restarted daemon answers ``"unknown"`` for every runner it
+    didn't spawn, including one still alive behind another replica's tunnel, which keeps
+    re-stamping. So ``"unknown"`` counts only for a stamp written before this connection,
+    once the connection has been up a full runner ping plus slack: a live runner would
+    have re-stamped by then, even with its ping loop running late.
+    """
+    from omnigent.server.routes.runner_tunnel import PING_INTERVAL_S
+
+    if status == "dead":
+        return True
+    if status != "unknown" or runner_last_seen is None:
+        return False
+    return (
+        runner_last_seen < connection.connected_at
+        and time.time() - connection.connected_at >= PING_INTERVAL_S + _RESTAMP_SLACK_S
+    )
 
 
 def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
@@ -312,6 +338,10 @@ class HostSessionRecoverer:
         # Saved-input service and app: queued input is delivered through the send path.
         self.startup_inputs = startup_inputs
         self.app = app
+        # host id -> connected_at of the connection whose open episodes were listed. The
+        # label scan behind that listing isn't indexed by phase, and only a fresh
+        # connection's resumes need the head start, so later passes skip it.
+        self._candidates_listed: dict[str, float] = {}
         self._retirement_tasks: set[asyncio.Task[None]] = set()
         self._validate_prompt(recovery_prompt)
         for config in sandbox_config.configs if sandbox_config is not None else ():
@@ -424,6 +454,7 @@ class HostSessionRecoverer:
 
     async def retire_disabled(self, connection: HostConnection) -> None:
         """Opting out closes existing episodes without storing a host preference."""
+        self._candidates_listed.pop(connection.host_id, None)
         host = await asyncio.to_thread(self.host_store.get_host, connection.host_id)
         if (
             not self.store.supports_session_recovery
@@ -489,30 +520,12 @@ class HostSessionRecoverer:
         # A restart's open episodes go first, so a host with many older sessions doesn't
         # delay its resumes behind a walk over them. The full walk still follows for the
         # queued inputs and orphaned cards that have no open episode.
-        after = None
-        while True:
-            ids = await asyncio.to_thread(
-                self.store.list_host_open_recovery_ids,
-                connection.host_id,
-                after=after,
-                limit=_HOST_PAGE_SIZE,
-            )
-            for session_id in ids:
-                if self.hosts.get(connection.host_id) is not connection:
-                    return
-                recovery_pass.candidates.add(session_id)
-                await self._visit(
-                    connection,
-                    session_id,
-                    live_runners,
-                    recovery_pass,
-                    first_look=True,
-                    defer=True,
-                    candidate=True,
-                )
-            if len(ids) < _HOST_PAGE_SIZE:
-                break
-            after = ids[-1]
+        if self._candidates_listed.get(connection.host_id) != connection.connected_at:
+            walked = await self._walk_candidates(connection, live_runners, recovery_pass)
+            if walked is False:
+                return
+            if walked:
+                self._candidates_listed[connection.host_id] = connection.connected_at
         after = None
         while True:
             ids = await asyncio.to_thread(
@@ -554,6 +567,51 @@ class HostSessionRecoverer:
                 defer=False,
                 candidate=False,
             )
+
+    async def _walk_candidates(
+        self,
+        connection: HostConnection,
+        live_runners: list[str],
+        recovery_pass: _RecoveryPass,
+    ) -> bool | None:
+        """Visit the host's open episodes first.
+
+        :returns: ``False`` when the connection was replaced meanwhile, ``None`` when the
+            listing failed, so the next pass lists again.
+        """
+        after = None
+        while True:
+            try:
+                ids = await asyncio.to_thread(
+                    self.store.list_host_open_recovery_ids,
+                    connection.host_id,
+                    after=after,
+                    limit=_HOST_PAGE_SIZE,
+                )
+            except Exception:
+                # A priority, not a gate: the full walk still reaches every session.
+                _logger.warning(
+                    "Host session recovery candidate listing failed host=%s",
+                    connection.host_id,
+                    exc_info=True,
+                )
+                return None
+            for session_id in ids:
+                if self.hosts.get(connection.host_id) is not connection:
+                    return False
+                recovery_pass.candidates.add(session_id)
+                await self._visit(
+                    connection,
+                    session_id,
+                    live_runners,
+                    recovery_pass,
+                    first_look=True,
+                    defer=True,
+                    candidate=True,
+                )
+            if len(ids) < _HOST_PAGE_SIZE:
+                return True
+            after = ids[-1]
 
     async def _visit(
         self,
@@ -781,7 +839,7 @@ class HostSessionRecoverer:
         status: str | None = None
         if runner_seen_is_fresh(conv.runner_last_seen):
             status = await self._cut_runner_status(connection, conv, recovery, live_runners)
-            if status not in {"dead", "unknown"}:
+            if not _stamp_released(status, conv.runner_last_seen, connection):
                 return "runner_fresh"
         if (
             recovery is not None
@@ -831,13 +889,14 @@ class HostSessionRecoverer:
                 conv, recovery, "Automatic session recovery exhausted its retry budget."
             )
             return "exhausted"
+        unheld = False
         if defer and self._host_overloaded(connection):
             # A restart's first few resumes start anyway; the rest wait for headroom.
             if recovery_pass is None or recovery_pass.unheld >= RECOVERY_UNHELD_LAUNCHES_PER_PASS:
                 if recovery_pass is not None:
                     recovery_pass.deferred.append(session_id)
                 return "deferred"
-            recovery_pass.unheld += 1
+            unheld = True
         attempt = replace(
             recovery,
             phase="launching",
@@ -850,6 +909,8 @@ class HostSessionRecoverer:
             self.store.replace_session_recovery, session_id, recovery, attempt
         ):
             return "raced"
+        if unheld and recovery_pass is not None:
+            recovery_pass.unheld += 1
         try:
             async with asyncio.timeout(RECOVERY_ATTEMPT_S):
                 # Reuse admission and binding tokens; do not call ensure_runner_connected,

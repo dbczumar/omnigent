@@ -1701,3 +1701,45 @@ def test_open_recovery_episodes_are_listed_per_host_in_pages(
         after = page[-1]
     assert paged == expected
     assert store.list_host_open_recovery_ids("e" * 32) == []
+
+
+@pytest.mark.parametrize("single_database", [False, True])
+def test_open_recovery_listing_pages_past_the_bind_ceiling(
+    store: SqlAlchemyConversationStore, omnigent_db: Path, single_database: bool
+) -> None:
+    """A window of open episodes is matched to the host in chunks under the D1 bind cap."""
+    from omnigent.session_recovery import SessionRecovery
+    from omnigent.stores.conversation_store.sqlalchemy_store import _D1_MAX_BOUND_PARAMETERS
+
+    if single_database:
+        store = SqlAlchemyConversationStore(f"sqlite:///{omnigent_db}")
+    host = "f" * 32
+    count = _D1_MAX_BOUND_PARAMETERS + 20
+    expected = []
+    for _ in range(count):
+        conv = store.create_conversation(host_id=host, runner_id="runner", workspace="/w")
+        episode = SessionRecovery(host, "runner", 100, phase="pending", response_id="turn-1")
+        assert store.replace_session_recovery(conv.id, None, episode)
+        expected.append(conv.id)
+    assert store.list_host_open_recovery_ids(host, limit=1000) == sorted(expected)
+
+
+@pytest.mark.parametrize("single_database", [False, True])
+def test_open_recovery_listing_follows_a_subclass_host_listing(
+    store: SqlAlchemyConversationStore, omnigent_db: Path, single_database: bool
+) -> None:
+    """A subclass that changes which sessions a host has also changes its open episodes."""
+    from omnigent.session_recovery import SessionRecovery
+
+    if single_database:
+        store = SqlAlchemyConversationStore(f"sqlite:///{omnigent_db}")
+    host = "9" * 32
+    conv = store.create_conversation(host_id=host, runner_id="runner", workspace="/w")
+    episode = SessionRecovery(host, "runner", 100, phase="pending", response_id="turn-1")
+    assert store.replace_session_recovery(conv.id, None, episode)
+    assert store.list_host_open_recovery_ids(host) == [conv.id]
+
+    # A wrapper set on the instance has no function identity to match, so it takes the
+    # fallback through the base listing.
+    store.list_host_conversation_ids = lambda host_id, *, after=None, limit=500: []
+    assert store.list_host_open_recovery_ids(host) == []

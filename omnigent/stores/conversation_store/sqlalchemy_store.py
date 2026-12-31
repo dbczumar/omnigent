@@ -310,6 +310,8 @@ _SESSION_TODOS_STATE_KEY = "_omnigent_native_plan_snapshot_v1"
 _RUNNER_BINDING_LIMIT = 200
 # Open recovery labels read per window when listing a host's candidates.
 _RECOVERY_CANDIDATE_WINDOW = 500
+# Ids per host-filter query, leaving room for the workspace and host binds.
+_RECOVERY_HOST_FILTER_CHUNK = 90
 _RUNNER_HOST_LOOKUP_LIMIT = 10_000
 _RUNNER_HOST_PAGE_SIZE = 500
 
@@ -5572,6 +5574,14 @@ class SqlAlchemyConversationStore(ConversationStore):
         order, then each window's ids filtered to the host. Windows repeat until
         *limit* matches are found or the labels run out.
         """
+        if (
+            getattr(self.list_host_conversation_ids, "__func__", None)
+            is not SqlAlchemyConversationStore._startup_work_listing
+            and getattr(self.list_host_open_recovery_ids, "__func__", None)
+            is SqlAlchemyConversationStore._open_recovery_listing
+        ):
+            # A host listing this filter doesn't know would disagree with it.
+            return super().list_host_open_recovery_ids(host_id, after=after, limit=limit)
         if not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         phase_key = RECOVERY_LABEL_PREFIX + "phase"
@@ -5598,20 +5608,26 @@ class SqlAlchemyConversationStore(ConversationStore):
                 break
             cursor = window[-1]
             with self._session("list_host_open_recovery_ids") as session:
-                found.extend(
-                    session.scalars(
-                        select(SqlConversationMetadata.id)
-                        .where(
-                            SqlConversationMetadata.workspace_id == current_workspace_id(),
-                            SqlConversationMetadata.host_id == host_id,
-                            SqlConversationMetadata.id.in_(window),
+                # Chunked under D1's bind cap; the window itself is larger.
+                for start in range(0, len(window), _RECOVERY_HOST_FILTER_CHUNK):
+                    found.extend(
+                        session.scalars(
+                            select(SqlConversationMetadata.id)
+                            .where(
+                                SqlConversationMetadata.workspace_id == current_workspace_id(),
+                                SqlConversationMetadata.host_id == host_id,
+                                SqlConversationMetadata.id.in_(
+                                    window[start : start + _RECOVERY_HOST_FILTER_CHUNK]
+                                ),
+                            )
+                            .order_by(SqlConversationMetadata.id)
                         )
-                        .order_by(SqlConversationMetadata.id)
                     )
-                )
             if len(window) < _RECOVERY_CANDIDATE_WINDOW:
                 break
         return found[:limit]
+
+    _open_recovery_listing = list_host_open_recovery_ids
 
     # The host listing list_host_startup_work_page filters; an override or a replacement
     # of the method no longer matches it.

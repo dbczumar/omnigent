@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -67,6 +69,9 @@ def recovery(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         owner="owner",
         hello=SimpleNamespace(recover_interrupted_sessions=True),
         registered_with_managed_token=False,
+        # Up longer than a runner ping, so an "unknown" answer about a stamp written before
+        # the connection can count.
+        connected_at=time.time() - 40,
     )
     hosts = Mock(get=lambda _: connection)
     host = SimpleNamespace(
@@ -375,13 +380,14 @@ async def test_ineligible_session_is_not_restarted(
     elif reason == "survived":
         recovery.online.add("old")
     elif reason == "other_replica":
-        # Another replica holds the runner's tunnel and its stamp; the host still parents it.
+        # Another replica holds the tunnel and its fresh stamp; a restarted host answers
+        # "unknown" for a runner it did not spawn, which must not release the stamp.
         from omnigent.db.utils import now_epoch
 
         recovery.store.touch_runner_liveness(["old"], now_epoch())
         monkeypatch.setattr(
             "omnigent.server.routes.sessions._query_host_runner_status",
-            AsyncMock(return_value="alive"),
+            AsyncMock(return_value="unknown"),
         )
     elif reason == "other_owner":
         recovery.store.get_session_owner = Mock(return_value="someone-else")
@@ -1509,10 +1515,13 @@ async def test_a_replaced_connection_ends_the_load_wait(
 async def test_a_fresh_stamp_does_not_hold_a_resume_once_the_host_lost_the_runner(
     recovery: Any, host_answer: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A restarted daemon no longer has the cut runner, so its stamp must not hold the resume."""
+    """A restarted daemon no longer has the cut runner, so its stamp must not hold the resume.
+
+    The stamp predates this connection, so the runner can't have been reached by a ping from it.
+    """
     import time
 
-    recovery.store.touch_runner_liveness(["old"], int(time.time()))
+    recovery.store.touch_runner_liveness(["old"], int(time.time()) - 70)
     monkeypatch.setattr(
         "omnigent.server.routes.sessions._query_host_runner_status",
         AsyncMock(return_value=host_answer),
@@ -1525,6 +1534,67 @@ async def test_a_fresh_stamp_does_not_hold_a_resume_once_the_host_lost_the_runne
     assert (
         state.interrupted_at == recovery.store.get_conversation(recovery.conv.id).runner_last_seen
     )
+
+
+@pytest.mark.asyncio
+async def test_unknown_does_not_release_a_stamp_written_on_this_connection(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that restarted can answer "unknown" for a runner it did not spawn, still alive.
+
+    The stamp came from this connection, so another replica holding the tunnel is the likelier
+    reading, and nothing launches.
+    """
+    import time
+
+    recovery.store.touch_runner_liveness(["old"], int(time.time()))
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value="unknown"),
+    )
+    await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()
+    recovery.initializer.initialize.assert_not_awaited()
+    assert recovery.store.get_session_recovery(recovery.conv.id).phase == "active"
+
+
+@pytest.mark.asyncio
+async def test_unknown_waits_for_a_runner_ping_on_a_new_connection(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stamp from before the connection holds until a runner ping could reach the runner."""
+    import time
+
+    recovery.connection.connected_at = time.time() - 5
+    recovery.store.touch_runner_liveness(["old"], int(time.time()) - 70)
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value="unknown"),
+    )
+    await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unknown_waits_out_a_late_restamp_after_one_ping(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live runner stamped just before the connection may restamp a little after one ping.
+
+    Up one ping and a second, the connection hasn't yet seen that late stamp, so the
+    earlier one still holds.
+    """
+    import time
+
+    now = time.time()
+    recovery.connection.connected_at = now - 31
+    recovery.store.touch_runner_liveness(["old"], int(now - 32))
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value="unknown"),
+    )
+    await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1628,3 +1698,34 @@ def test_the_base_store_lists_open_episodes_from_the_host_listing() -> None:
         "conv_a"
     ]
     fake.list_host_conversation_ids.assert_called_once_with("h", after="conv_0", limit=5)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_candidate_listing_still_walks_every_session(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Open episodes are a priority, not a gate: a listing error falls through to the walk."""
+
+    def unavailable(*_args: Any, **_kwargs: Any) -> list[str]:
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(recovery.store, "list_host_open_recovery_ids", unavailable)
+    with caplog.at_level(logging.WARNING):
+        await recovery.service.recover(recovery.connection, [])
+    recovery.launch.assert_awaited_once()
+    assert "candidate listing failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_candidates_are_listed_once_per_host_connection(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open-episode label scan isn't indexed by phase, so later passes skip it."""
+    listing = Mock(wraps=recovery.store.list_host_open_recovery_ids)
+    monkeypatch.setattr(recovery.store, "list_host_open_recovery_ids", listing)
+    await recovery.service.recover(recovery.connection, [])
+    await recovery.service.recover(recovery.connection, [])
+    assert listing.call_count == 1
+    recovery.connection.connected_at += 1
+    await recovery.service.recover(recovery.connection, [])
+    assert listing.call_count == 2
