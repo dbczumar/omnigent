@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
@@ -45,6 +46,8 @@ _PROGRESS_STATES = ("new", "progress", "done")
 _ASK_STATES = ("waiting", "answered", "retired")
 
 TAKE_MAX_CHARS = 600
+#: A Done card's take: about three lines. The whole result is behind Show result.
+DONE_TAKE_MAX_CHARS = 280
 NEXT_MAX_CHARS = 200
 #: Chat items read back to find the task's last card.
 _CARD_LOOKBACK = 200
@@ -72,6 +75,32 @@ def sub_task_title(sub_task: SubTask) -> str:
 def _clip(text: str, limit: int) -> str:
     text = defuse_tags(text, WRAPPER_TAGS).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def short_take(text: str) -> str:
+    """The first paragraph of *text*, clipped to about three lines."""
+    first = next((part for part in text.strip().split("\n\n") if part.strip()), "")
+    return _clip(first, DONE_TAKE_MAX_CHARS) if first else ""
+
+
+def creating_thread(factory: FactoryRuntime, project: Project, task: Ticket) -> str | None:
+    """The person's chat that filed *task* itself, outside its task tool, if one did."""
+    from omnigent.omni_agents.scope import is_task_worker, is_team_session
+
+    first = factory.tickets.list_events(project.id, task.id, limit=1).items
+    created = first[0] if first and first[0].kind == "created" else None
+    session_id = created.actor.session_id if created is not None else None
+    chat = factory.session_conversation(session_id) if session_id else None
+    # Only a person's own chat: not a role, its helpers, a worker, or a chat's sub-agent.
+    if (
+        chat is None
+        or chat.project_id != project.id
+        or (chat.root_conversation_id or chat.id) != chat.id
+        or is_team_session(factory, chat)
+        or is_task_worker(factory, project.id, chat)
+    ):
+        return None
+    return chat.id
 
 
 def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> list[str] | None:
@@ -139,7 +168,9 @@ def build_card(
         if state in ("new", "waiting")
         else [sub_task_title(sub_task) for sub_task in done if sub_task.ref.ticket_id not in seen],
         "planned": [sub_task_title(sub_task) for sub_task in open_ones] if state == "new" else [],
-        "take": _clip(take, TAKE_MAX_CHARS) if take else "",
+        "take": (short_take(take) if state == "done" else _clip(take, TAKE_MAX_CHARS))
+        if take
+        else "",
         "next": upcoming,
         "questions": questions,
         "done_ids": sorted(sub_task.ref.ticket_id for sub_task in done),
@@ -205,6 +236,8 @@ def post_card(
     else:
         seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}"
     stable_id = hashlib.sha256(f"progress:{seed}".encode()).hexdigest()[:32]
+    # The time its header shows; an answered card shows where its question's was posted.
+    card = {**card, "posted_at": int(time.time())}
     item_data: dict[str, Any] = {
         "event_type": PROGRESS_CARD_EVENT_TYPE,
         "resource_id": card["ticket_id"],
@@ -249,6 +282,9 @@ def post_new_card(
         if ticket is None:
             return None
         card = build_card(factory, project, ticket, "new")
+        # Posted once, with its plan: a task planned later gets it when its plan lands.
+        if card["total"] == 0:
+            return None
         return card if post_card(factory, project, chat_id, card) else None
     except Exception:  # noqa: BLE001 -- The task is recorded either way.
         _logger.warning("Couldn't post a new task's card", exc_info=True)
@@ -473,20 +509,28 @@ def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> 
     """Bring the task's cards in the chat that recorded it in line with the board; returns
     how many items it wrote.
 
-    - The New card follows the plan until a part finishes, so the sub-tasks filed after the
-      task was recorded show on it.
+    - The New card is posted once its plan lands, and follows the plan until a part
+      finishes. A task worked with no plan has its question and Done cards.
     - Each new question gets a Waiting card, and each one asked no more is marked answered,
-      or no longer needed when nothing answered it.
+      or no longer needed when nothing answered it. A task the agent's chat filed itself
+      shows its questions there too.
 
     Ids come from the task and what each item says, so a repeat finds its item already there.
     """
-    chat_id = recording_chat(task)
+    recorded = recording_chat(task)
+    chat_id = recorded or creating_thread(factory, project, task)
     store = factory.conversation_store
     if not chat_id or store is None:
         return 0
     waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
-    if newest is not None and not progressed:
+    # A question already carded is the task's first card; a New one after it would be late.
+    if recorded and newest is None and not progressed and not waiting and not settled:
+        card = build_card(factory, project, task, "new")
+        stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+        if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
+            written += post_card(factory, project, chat_id, card)
+    elif newest is not None and not progressed:
         follows, shown = newest
         card = build_card(factory, project, task, "new")
         if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):

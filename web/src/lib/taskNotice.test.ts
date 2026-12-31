@@ -253,6 +253,7 @@ describe("a progress card", () => {
         take: "Merged; the export is faster.",
         next: "Tag the release",
         questions: 1,
+        posted_at: 1798675066,
       },
     },
   };
@@ -268,6 +269,7 @@ describe("a progress card", () => {
     take: "Merged; the export is faster.",
     next: "Tag the release",
     questions: 1,
+    postedAt: 1798675066,
   };
 
   it("reads the card the server filled in", () => {

@@ -105,7 +105,16 @@ export const SUBTASK_INDENT_PX = 22;
 type RowState = "needs-you" | "in-progress" | "to-do" | "done" | "canceled";
 
 /** A row's or group's colored state icon. */
-export function TaskStateIcon({ state, className }: { state: RowState; className?: string }) {
+export function TaskStateIcon({
+  state,
+  className,
+  label,
+}: {
+  state: RowState;
+  className?: string;
+  /** Read in place of the state's name, as "Finished" for a card's finished sub-task. */
+  label?: string;
+}) {
   const icon = cn("size-[15px] shrink-0", className);
   if (state === "needs-you")
     return (
@@ -144,7 +153,7 @@ export function TaskStateIcon({ state, className }: { state: RowState; className
       </svg>
     );
   return (
-    <svg viewBox="0 0 16 16" className={icon} aria-label="Done" role="img">
+    <svg viewBox="0 0 16 16" className={icon} aria-label={label ?? "Done"} role="img">
       <circle cx="8" cy="8" r="7" fill="var(--status-green)" />
       <path
         d="m5 8.2 2 2 4-4.2"

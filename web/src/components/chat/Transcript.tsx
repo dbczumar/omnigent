@@ -1822,7 +1822,8 @@ export function VirtualBubbleList({
     return (
       <div className="flex w-full flex-col" style={{ rowGap: ROW_GAP_PX }}>
         {bubbles.map((bubble, index) => (
-          <div key={rowKey(bubble)} className="relative">
+          // A row that renders nothing, as a folded card, takes no row gap.
+          <div key={rowKey(bubble)} className="relative empty:hidden">
             <BubbleView
               bubble={bubble}
               isLastAssistant={index === lastAssistantIndex}
@@ -1861,7 +1862,7 @@ export function VirtualBubbleList({
             data-index={item.index}
             data-bubble-key={rowKey(bubble)}
             ref={measureRow}
-            className="relative"
+            className="relative empty:hidden"
           >
             <BubbleView
               bubble={bubble}

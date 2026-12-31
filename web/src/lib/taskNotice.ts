@@ -63,6 +63,8 @@ export interface TaskProgressCard {
   questions: number;
   /** A question's card's question: waiting, answered, or no longer needed. */
   ask?: TaskProgressAsk;
+  /** When the card was posted, in epoch seconds; null on a card from before it was kept. */
+  postedAt: number | null;
 }
 
 /** A notice's text and, for a task's outcome line, how it ended and which task it names. */
@@ -104,6 +106,7 @@ export function readTaskProgressCard(value: unknown): TaskProgressCard | undefin
     next: typeof card.next === "string" && card.next.trim() ? card.next : null,
     questions: typeof card.questions === "number" ? card.questions : 0,
     ...(ask ? { ask } : {}),
+    postedAt: typeof card.posted_at === "number" ? card.posted_at : null,
   };
 }
 
@@ -228,7 +231,10 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
         (card.state !== "new" && head.card.state === card.state && head.card.ask === card.ask);
       if (!same) {
         const latest =
-          card.state === "new" ? card : { ...head.card, state: card.state, ask: card.ask };
+          card.state === "new"
+            ? // It stays where, and says when, the task's first card was posted.
+              { ...card, postedAt: head.card.postedAt ?? card.postedAt }
+            : { ...head.card, state: card.state, ask: card.ask };
         (out ??= entries.slice())[at] = { ...head, card: latest };
       }
     }
