@@ -31,7 +31,7 @@ from omnigent.entities.conversation import (
     SlashCommandData,
     StartupInputOptions,
 )
-from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError
 from omnigent.factory.notification_outcomes import no_host_retry
 from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL
 from omnigent.inner._subprocess_lifecycle import await_joined, to_thread_joined
@@ -93,6 +93,8 @@ _RECEIPT_TIMEOUT_S = 600.0
 # How long a submitted input still awaiting its echo holds back the saved inputs behind
 # it. After that they go out in order; its receipt watch still runs to _RECEIPT_TIMEOUT_S.
 _RECEIPT_HOLD_S = 30.0
+# How long a first message waits for its host to start a lost runner again before it fails.
+_LOST_RUNNER_WAIT_S = 120.0
 # "<item id>:<unix time>" of the input last submitted to a native harness, so its hold
 # survives a server restart. Written only with saved-message delivery on.
 SENT_AT_LABEL = "omnigent.startup.sent"
@@ -726,6 +728,9 @@ class ManagedStartupInputs:
         # Sessions whose capped input waited on a continuation's closure: when to try
         # again and the current back-off, doubling up to a minute.
         self._closed_retries: dict[tuple[int, str], tuple[float, float]] = {}
+        # Sessions whose input is kept for a runner that was lost before it went out: when
+        # the first such try failed.
+        self._runner_lost_since: dict[tuple[int, str], float] = {}
         self._catch_up_refusals: dict[tuple[int, str], str | None] = {}
         self._factory_idle: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._factory_idle_loop: asyncio.AbstractEventLoop | None = None
@@ -1801,6 +1806,7 @@ class ManagedStartupInputs:
             return
         self._deliveries[key] = task
         context: StartupInputContext | None = None
+        conv: Conversation | None = None
         sent = False
         dispatch_id = uuid4().hex
         try:
@@ -1936,6 +1942,12 @@ class ManagedStartupInputs:
                                 session_id,
                                 exc_info=True,
                             )
+                if self._runner_lost_since.pop(key, None) is not None:
+                    from omnigent.server.routes._sessions.orchestration import (
+                        clear_host_reconnecting,
+                    )
+
+                    clear_host_reconnecting(session_id)
                 # A Stop committed during delivery must remain cancelled.
                 await asyncio.to_thread(
                     self.conversations.replace_label_if,
@@ -1960,6 +1972,8 @@ class ManagedStartupInputs:
             raise
         except Exception as exc:
             if await self._waits_out_session_move(session_id, exc):
+                return
+            if self._waits_for_lost_runner(session_id, conv, exc, context):
                 return
             log_delivery(
                 "scheduled_run_stage_failed",
@@ -2166,6 +2180,49 @@ class ManagedStartupInputs:
         ):
             return False
         _logger.info("Saved message for session %s waits for /clear to finish", session_id)
+        return True
+
+    def _waits_for_lost_runner(
+        self,
+        session_id: str,
+        conv: Conversation | None,
+        exc: Exception,
+        context: StartupInputContext | None,
+    ) -> bool:
+        """Whether *exc* only lost the host's runner before the input went out.
+
+        A host that restarts, for an update say, takes its runners with it and is back
+        seconds later. The input stays queued, so the session's drain sends it again and
+        the message path launches a new runner; it fails only after
+        ``_LOST_RUNNER_WAIT_S`` of such tries.
+        """
+        if not (
+            isinstance(exc, OmnigentError)
+            and exc.code == ErrorCode.RUNNER_UNAVAILABLE
+            and (exc.details or {}).get(RUNNER_LOST_DETAIL)
+            and conv is not None
+            and conv.host_id is not None
+            and not (context and context.submitted)
+        ):
+            return False
+        key = (current_workspace_id(), session_id)
+        now = time.monotonic()
+        since = self._runner_lost_since.setdefault(key, now)
+        if since == now:
+            from omnigent.server.routes._sessions.orchestration import show_host_reconnecting
+
+            show_host_reconnecting(session_id)
+        if now - since >= _LOST_RUNNER_WAIT_S:
+            self._runner_lost_since.pop(key, None)
+            return False
+        _logger.info(
+            "Saved message for session %s waits for host %s to start its runner again",
+            session_id,
+            conv.host_id,
+            extra={"session_id": session_id},
+        )
+        if (worker := self._workers.get((key[0], conv.host_id))) is not None:
+            worker[2].set()
         return True
 
     def _watch_receipt(self, session_id: str, item_id: str, pending_id: str | None = None) -> None:

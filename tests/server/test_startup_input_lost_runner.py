@@ -1,0 +1,111 @@
+"""A saved message whose host lost its runner before sending stays queued for a while.
+
+A host restart (an update, say) takes its runners with it; the first message then
+failed for good although the host was back seconds later.
+"""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from omnigent.entities import MessageData, NewConversationItem
+from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError
+from omnigent.server import startup_inputs
+from omnigent.server.feature_flags import Feature, FeatureFlags
+from omnigent.server.host_registry import HostRegistry
+from omnigent.server.routes._sessions.common import _session_sandbox_status_cache
+from omnigent.server.schemas import SessionEventInput
+from omnigent.server.startup_inputs import ManagedStartupInputs, StartupInputContext
+from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+RUNNER = "runner-1"
+HOST = "e" * 32
+
+
+def _rig(db_uri: str) -> tuple[SqlAlchemyConversationStore, ManagedStartupInputs, Any, Any]:
+    store = SqlAlchemyConversationStore(db_uri)
+    session = store.create_conversation(
+        agent_id=uuid.uuid4().hex, runner_id=RUNNER, host_id=HOST, workspace="/workspace"
+    )
+    [item] = store.append(
+        session.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=PENDING_INPUT_RESPONSE_ID,
+                status="in_progress",
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Hi"}]),
+            )
+        ],
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            tunnel_registry={RUNNER: object()},
+            feature_flags=FeatureFlags(frozenset({Feature.SAVED_MESSAGE_DELIVERY})),
+        )
+    )
+    return store, ManagedStartupInputs(store, HostRegistry()), app, (session.id, item)
+
+
+def _runner_lost(store: SqlAlchemyConversationStore, sent: list[str], failures: int) -> Any:
+    async def dispatch(
+        context: StartupInputContext, session_id: str, event: SessionEventInput
+    ) -> dict[str, bool | str]:
+        if len(sent) < failures:
+            sent.append("lost")
+            raise OmnigentError(
+                "The runner is unreachable. Reconnect the host and retry your message.",
+                code=ErrorCode.RUNNER_UNAVAILABLE,
+                details={RUNNER_LOST_DETAIL: True},
+            )
+        assert await context.claim(store, session_id)
+        sent.append(event.data["content"][0]["text"])
+        return {"queued": True}
+
+    return dispatch
+
+
+def _errors(store: SqlAlchemyConversationStore, session_id: str) -> list[Any]:
+    return [item for item in store.list_items(session_id).data if item.type == "error"]
+
+
+@pytest.mark.asyncio
+async def test_the_message_waits_for_the_runner_and_then_goes_out(db_uri: str) -> None:
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    sent: list[str] = []
+    inputs.dispatch = _runner_lost(store, sent, failures=1)
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        assert [i.status for i in store.list_pending_inputs(session_id)] == ["in_progress"]
+        assert _errors(store, session_id) == []
+        # The chat says it waits for the host instead of showing Working.
+        assert _session_sandbox_status_cache[session_id].stage == "reconnecting"
+
+        await inputs._deliver_scoped(app, session_id, item)
+        assert sent == ["lost", "Hi"]
+        assert _errors(store, session_id) == []
+        assert session_id not in _session_sandbox_status_cache
+    finally:
+        await inputs.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_message_fails_once_the_runner_stays_lost(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(startup_inputs, "_LOST_RUNNER_WAIT_S", 0.0)
+    store, inputs, app, (session_id, item) = _rig(db_uri)
+    inputs.dispatch = _runner_lost(store, [], failures=1)
+    try:
+        await inputs._deliver_scoped(app, session_id, item)
+        [failed] = store.list_pending_inputs(session_id)
+        assert failed.status == "failed"
+        [error] = _errors(store, session_id)
+        assert error.data.code == "startup_input_failed"
+    finally:
+        await inputs.shutdown()

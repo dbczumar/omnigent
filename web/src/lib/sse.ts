@@ -820,6 +820,7 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
       stage !== "cloning" &&
       stage !== "starting" &&
       stage !== "connecting" &&
+      stage !== "reconnecting" &&
       stage !== "ready" &&
       stage !== "failed"
     ) {

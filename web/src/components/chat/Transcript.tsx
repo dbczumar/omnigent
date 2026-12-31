@@ -372,7 +372,10 @@ function TranscriptImpl({
   const activeResponse = useChatStore((s) => s.activeResponse);
   const interruptedResponseIds = useChatStore((s) => s.interruptedResponseIds);
   const sessionStatus = useChatStore((s) => s.sessionStatus);
-  const sandboxFailed = useChatStore((s) => s.sandboxStatus?.stage === "failed");
+  // A failed launch or a message waiting for its host has its own line instead of Working.
+  const sandboxFailed = useChatStore(
+    (s) => s.sandboxStatus?.stage === "failed" || s.sandboxStatus?.stage === "reconnecting",
+  );
   const subagentRoutingOverride = useChatStore((s) => s.subagentRoutingOverride);
   const mcpStartupActive = useChatStore((s) => s.mcpStartup !== null);
   const conversationId = useChatStore((s) => s.conversationId);
