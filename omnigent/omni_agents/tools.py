@@ -99,11 +99,15 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_REF_LABEL,
     HAND_OFF_SENT_AT_LABEL,
     HAND_OFF_THREAD_LABEL,
+    STUCK_VIA_LABEL,
+    TAKEN_OVER_AT_LABEL,
     hand_off_delivered,
     hand_off_failure_reason,
     hand_off_held,
     hand_off_item_id,
+    hand_off_progress,
     hand_off_stall_reason,
+    hand_off_still_stalled_reason,
     held_record,
     record_hold,
     same_chat_duplicate,
@@ -1291,74 +1295,110 @@ class OmniTaskTools:
         """Give this chat's stalled hand-off to the agent's own workers, as the same task.
 
         Its hand-off labels go, so a late reply in the other agent's thread can't count as a
-        start, and it's assigned like a task the chat kept for its own workers.
+        start nor its ticket sync onto this one, and it's assigned like a task the chat kept
+        for its own workers. Written under the ticket's lock only while still unstarted.
         """
+        del actor, request
         from omnigent.factory.stages import project_stages
         from omnigent.factory.sub_tasks import STUCK_LABEL
+        from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
+        from omnigent.planes.project_records import EventActor, TicketChange
 
-        ticket = await to_thread_joined(self._factory.tickets.get_ticket, project.id, ticket_id)
-        values = {} if ticket is None else label_values(ticket.labels)
-        agent = values.get(VIA_LABEL_KEY)
-        stuck = values.get(STUCK_LABEL) or ""
+        refused = _error(
+            "Nothing changed: take_over is only for this chat's open hand-off that a "
+            '"[System: Hand-off not started …]" or "[System: Hand-off failed]" note names'
+        )
         stages = project_stages(factory_settings(project.config))
         closed = {stage.id for stage in stages.stages if stage.is_complete}
-        failed = agent is not None and stuck.startswith(
-            hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
-        )
-        stalled = agent is not None and stuck.startswith(
-            hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
-        )
-        if (
-            ticket is None
-            or agent is None
-            or not is_task(ticket)
-            or values.get(HAND_OFF_CHAT_LABEL) != conversation.id
-            or ticket.stage_id in closed
-            or not (stalled or failed)
-        ):
+
+        def stalled_kind(ticket: Ticket | None) -> tuple[str, str, str] | None:
+            """(agent, thread, kind) while *ticket* is still this chat's unstarted hand-off."""
+            if ticket is None or not is_task(ticket) or ticket.stage_id in closed:
+                return None
+            values = label_values(ticket.labels)
+            agent, thread = values.get(VIA_LABEL_KEY), values.get(HAND_OFF_THREAD_LABEL)
+            stuck = values.get(STUCK_LABEL) or ""
+            if not agent or not thread or values.get(HAND_OFF_CHAT_LABEL) != conversation.id:
+                return None
+            if stuck.startswith(hand_off_failure_reason(agent, "").rsplit(":", 1)[0]):
+                return agent, thread, "failed"
+            for reason in (hand_off_stall_reason, hand_off_still_stalled_reason):
+                if stuck.startswith(reason(agent, 0).rsplit(" after ", 1)[0]):
+                    return agent, thread, "stalled"
+            return None
+
+        ticket = await to_thread_joined(self._factory.tickets.get_ticket, project.id, ticket_id)
+        found = stalled_kind(ticket)
+        store = self._factory.conversation_store
+        if ticket is None or found is None or store is None:
+            return refused
+        started, _ = await to_thread_joined(hand_off_progress, store, ticket)
+        if started is not False:
             return _error(
-                "Nothing changed: take_over is only for this chat's open hand-off that a "
-                '"[System: Hand-off not started …]" or "[System: Hand-off failed]" note names'
+                f"Nothing changed: {found[0]} has started it, or its thread can't be read"
             )
         if not await to_thread_joined(ensure_back_office, self._factory, project):
             return _error("Nothing changed: this agent's own workers can't be set up right now")
         start_stage = await to_thread_joined(_start_stage_id, project)
-        updated = await self._board_tools.call(
-            conversation,
-            "ticket_update",
-            {
-                "ticket_id": ticket.id,
-                "remove_labels": [
-                    VIA_LABEL_KEY,
-                    HAND_OFF_THREAD_LABEL,
-                    HAND_OFF_SENT_AT_LABEL,
-                    HAND_OFF_HELD_LABEL,
-                    WAITING_LABEL,
-                    STUCK_LABEL,
+        dropped = {
+            VIA_LABEL_KEY,
+            HAND_OFF_THREAD_LABEL,
+            HAND_OFF_SENT_AT_LABEL,
+            HAND_OFF_HELD_LABEL,
+            HAND_OFF_TASK_LABEL,
+            HAND_OFF_REF_LABEL,
+            STUCK_VIA_LABEL,
+            WAITING_LABEL,
+            STUCK_LABEL,
+            ASSIGNEE_LABEL,
+        }
+        at = now_epoch()
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Re-checked under the lock: a start or flag change since the read wins.
+            stuck = label_values(locked.labels).get(STUCK_LABEL)
+            if stalled_kind(locked) != found or stuck != label_values(ticket.labels)[STUCK_LABEL]:
+                return TicketChange()
+            kept = [label for label in locked.labels if label.get("key") not in dropped]
+            return TicketChange(
+                labels=[
+                    *kept,
+                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+                    {"key": TAKEN_OVER_AT_LABEL, "value": str(at)},
                 ],
-                "add_labels": [
-                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
-                ],
-                **(
-                    {"stage_id": start_stage}
-                    if start_stage is not None and ticket.stage_id == stages.initial.id
-                    else {}
+                stage_id=(
+                    start_stage
+                    if start_stage is not None and locked.stage_id == stages.initial.id
+                    else None
                 ),
-                "comment": f"Taken over from {agent}: this agent's own workers do it now.",
-            },
-            actor,
-            request=request,
+                payload={
+                    "text": f"Taken over from {found[0]}: this agent's own workers do it now."
+                },
+            )
+
+        written = await to_thread_joined(
+            self._factory.tickets.edit_ticket,
+            project.id,
+            ticket.id,
+            actor=EventActor(
+                user_id=ticket.requested_by or project.user_id, session_id=conversation.id
+            ),
+            edit=edit,
+            lock_project=True,
         )
-        if updated.get("isError"):
-            return updated
-        verb = "couldn't start" if failed else "didn't start"
+        if written is None or not written[1]:
+            return _error(
+                f"Nothing changed: {found[0]}'s hand-off changed meanwhile; read it again"
+            )
+        self._factory.ticket_events_written(written[0], written[1])
+        verb = "couldn't start" if found[2] == "failed" else "didn't start"
         receipt = {
             "id": ticket.id,
             "number": ticket.number,
             "title": ticket.title,
             "reference": f"T-{ticket.number}",
-            "taken_over_from": agent,
-            "reply": f"{agent} {verb} it, so I've taken it on.",
+            "taken_over_from": found[0],
+            "reply": f"{found[0]} {verb} it, so I've taken it on.",
         }
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
