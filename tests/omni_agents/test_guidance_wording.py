@@ -22,6 +22,7 @@ from omnigent.omni_agents.guidance import (
     HERE_OVERRIDE,
     INTRODUCE_TOOL_NAME,
     KEEP_GOING_GUIDANCE,
+    LEAD_OMNI_GUIDANCE,
     NEW_AGENT_GUIDANCE,
     OMNI_GUIDANCE,
     PERSON_FACING_UPDATES_GUIDANCE,
@@ -46,8 +47,8 @@ from tests._helpers.omni_guidance import (
 
 @pytest.mark.parametrize(
     "guidance",
-    [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE, REQUESTER_STEPS_GUIDANCE],
-    ids=["front-desk", "role", "requester-steps"],
+    [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE, LEAD_OMNI_GUIDANCE, REQUESTER_STEPS_GUIDANCE],
+    ids=["front-desk", "role", "lead", "requester-steps"],
 )
 def test_guidance_calls_a_tasks_children_sub_tasks(guidance: str) -> None:
     # The agent repeats its guidance's words to people, who only ever see sub-tasks.
