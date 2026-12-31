@@ -51,11 +51,13 @@ _THREE_PARTS = (
 #: Four parts, the last of which asks the person a question before it can write.
 _FOUR_PARTS = (
     "Please take this on as one background task with four parts, and have your team split "
-    "it up: write the word alpha to notes/one.txt, write beta to notes/two.txt, write gamma "
-    "to notes/three.txt, and last, write notes/summary.txt under a title I pick. For that "
-    "last part, ask me which title to use and wait for my answer before writing it. File it "
-    "as a single task, not four, and keep me posted as the parts finish."
+    "it up: write notes/summary.txt under a title I pick, write the word alpha to "
+    "notes/one.txt, write beta to notes/two.txt, and write gamma to notes/three.txt. Start "
+    "the summary part first: ask me which title to use and wait for my answer before "
+    "writing it. Don't start the notes/three.txt part until I've answered that question. "
+    "File it as a single task, not four, and keep me posted as the parts finish."
 )
+# The three.txt part waits on the answer, so a part is still open when the answer lands.
 
 
 def _progress(message: str) -> None:
