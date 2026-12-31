@@ -83,7 +83,7 @@ import {
 } from "@/shell/sidebarNav";
 import { ApiError, apiErrorFromResponse, stopSession } from "@/lib/sessionsApi";
 import { isStaleCursorError, useRestartOnStaleCursor } from "@/lib/staleCursor";
-import { isRetryableRequestError } from "@/lib/queryRetry";
+import { isRetryableRequestError, readDeadlineSignal } from "@/lib/queryRetry";
 import { sessionRoutingHostId, setSessionHost, setSessionParent } from "@/lib/sessionHost";
 import {
   createProject as apiCreateProject,
@@ -2854,7 +2854,9 @@ export function useProjects({
   return useQuery<ProjectSummary[]>({
     queryKey: ["projects"],
     queryFn: async ({ signal }) => {
-      const res = await authenticatedFetch("/v1/sessions/projects", { signal });
+      const res = await authenticatedFetch("/v1/sessions/projects", {
+        signal: readDeadlineSignal(signal),
+      });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const projects = (await res.json()) as ProjectSummary[];
       return Array.isArray(projects)
@@ -3630,7 +3632,7 @@ export function useRenameProject({ mutationKey }: { mutationKey?: MutationKey } 
 export function useProjectConfig(id: string | null) {
   return useQuery<ProjectConfig>({
     queryKey: ["project-config", id],
-    queryFn: async () => (await apiGetProject(id as string)).config ?? {},
+    queryFn: async () => (await apiGetProject(id as string, readDeadlineSignal())).config ?? {},
     enabled: id !== null,
     staleTime: 30_000,
   });

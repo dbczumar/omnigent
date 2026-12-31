@@ -496,6 +496,34 @@ describe("resolveServerInfo after a failed read", () => {
     expect(getCachedServerInfo()).not.toBe(BOOT_FALLBACK_SERVER_INFO);
   });
 
+  it("gives up on a hung boot read and retries until the server answers", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    // The first read never answers, as one sent to a pod that rolled away mid-request.
+    fetchMock
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+          }),
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ features: { workflows: true } }));
+    const { BOOT_FALLBACK_SERVER_INFO, getCachedServerInfo, isFeatureEnabled, resolveServerInfo } =
+      await import("./capabilities");
+    let settled: unknown = "pending";
+    void resolveServerInfo().then((answer) => (settled = answer));
+
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settled).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(BOOT_FALLBACK_SERVER_INFO);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const recovered = getCachedServerInfo();
+    expect(recovered).not.toBe(BOOT_FALLBACK_SERVER_INFO);
+    expect(isFeatureEnabled(recovered!, "workflows")).toBe(true);
+  });
+
   it("does not retry an answer a retry can't change", async () => {
     fetchMock.mockResolvedValue(mockErrorResponse(404));
     const { BOOT_FALLBACK_SERVER_INFO, resolveServerInfo } = await import("./capabilities");
