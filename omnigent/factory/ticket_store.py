@@ -1788,6 +1788,21 @@ class SqlAlchemyProjectTicketStore:
             limit=limit,
         )[0]
 
+    def project_changed_since(self, project_id: str, since: int) -> bool:
+        """Whether any ticket on *project_id* was updated at or after *since* (epoch seconds).
+        One bounded probe within the project's ticket key range."""
+        with self._session("select_project_ticket_changed_since") as session:
+            found = session.execute(
+                select(SqlProjectTicket.id)
+                .where(
+                    SqlProjectTicket.workspace_id == current_workspace_id(),
+                    SqlProjectTicket.project_id == project_id,
+                    SqlProjectTicket.updated_at >= since,
+                )
+                .limit(1)
+            ).first()
+        return found is not None
+
     def scan_project_keys(
         self, after: tuple[int, str] | None, limit: int = 5
     ) -> list[tuple[int, str]]:

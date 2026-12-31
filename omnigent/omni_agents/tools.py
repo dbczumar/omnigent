@@ -65,6 +65,7 @@ from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
+from omnigent.omni_agents.auditor import ensure_auditor
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.categories import (
     CATEGORY_CHIP_CHARS,
@@ -155,6 +156,7 @@ from omnigent.omni_agents.scope import (
     ticket_in_scope,
 )
 from omnigent.planes.project_records import (
+    AUDITOR_IDENTITY_UUID,
     BACK_OFFICE_IDENTITY_UUID,
     LEAD_IDENTITY_UUID,
     api_identity_id,
@@ -1541,6 +1543,7 @@ class OmniTaskTools:
             return _error(
                 f"Nothing changed: {found[0]} has started it, or its thread can't be read"
             )
+        await to_thread_joined(ensure_auditor, self._factory, project)
         if not await to_thread_joined(ensure_back_office, self._factory, project):
             return _error("Nothing changed: this agent's own workers can't be set up right now")
         start_stage = await to_thread_joined(_start_stage_id, project)
@@ -1639,6 +1642,8 @@ class OmniTaskTools:
         back_office = handed is None and await to_thread_joined(
             ensure_back_office, self._factory, project
         )
+        if handed is None:
+            await to_thread_joined(ensure_auditor, self._factory, project)
         stages.mark("back_office")
         if back_office:
             labels.append(
@@ -2923,7 +2928,7 @@ class OmniTaskTools:
     def _convertible_role(self, creator: Project, role_id: str) -> ProjectIdentity:
         """The role *role_id* on *creator*'s board that may become an agent."""
         key = identity_key(role_id)
-        if key in (LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID):
+        if key in (LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID, AUDITOR_IDENTITY_UUID):
             raise OmnigentError(BOARD_ROLES_STAY, code=ErrorCode.INVALID_INPUT)
         role = self._factory.identities.get_identity(creator.id, key) if key else None
         if role is None:

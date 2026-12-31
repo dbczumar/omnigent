@@ -4144,6 +4144,26 @@ def create_app(
         app.state.failure_watch = failure_watch
         if failure_watch is not None:
             failure_watch.start()
+        # Each Omni Agent's auditor gets its review passes here, beside the failure watch.
+        from omnigent.omni_agents import auditor_passes
+
+        auditor_pass_loop = (
+            auditor_passes.AuditorPasses(
+                app.state.factory,
+                app.state.turn_delivery,
+                ticket_workers.start_role,
+                owned_projects=factory_owned_projects,
+                owner_scope=resolved_factory_owner_scope,
+            )
+            if app.state.factory is not None
+            and ticket_workers is not None
+            and auditor_passes.passes_enabled()
+            and app.state.factory.may_be_enabled()
+            else None
+        )
+        auditor_passes.install(auditor_pass_loop)
+        if auditor_pass_loop is not None:
+            auditor_pass_loop.start()
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -4163,6 +4183,9 @@ def create_app(
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
                 gc.unfreeze()
+            auditor_passes.install(None)
+            if auditor_pass_loop is not None:
+                await auditor_pass_loop.stop()
             if failure_watch is not None:
                 await failure_watch.stop()
             if task_briefs is not None:

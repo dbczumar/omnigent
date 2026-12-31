@@ -44,6 +44,7 @@ from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
+from omnigent.omni_agents.auditor import ensure_auditor
 from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
@@ -1426,6 +1427,7 @@ def create_omni_agents_router(
                 labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
             labels.extend(person_source(user_id, when=int(time.time())).labels())
             assigned = ensure_back_office(factory, agent.project)
+            ensure_auditor(factory, agent.project)
             if assigned:
                 labels.append(
                     {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
