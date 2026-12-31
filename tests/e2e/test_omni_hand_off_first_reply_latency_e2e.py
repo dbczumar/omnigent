@@ -20,7 +20,10 @@ Run against a Databricks workspace, with ``--llm-api-key`` a token for it::
 
     pytest tests/e2e/test_omni_hand_off_first_reply_latency_e2e.py --profile <profile> \
         --llm-api-key "$(databricks auth token -p <profile> \
-            | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')"
+            | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')" \
+        --model <workspace model>
+
+``--model`` defaults to the suite's Claude model; pass the one the app's agents run to time it.
 """
 
 from __future__ import annotations
@@ -47,15 +50,12 @@ from tests._helpers.system_config import (
     system_config_module_bootstrap,
 )
 from tests._model_pools import resolve_model
-from tests.e2e.conftest import _DATABRICKS_MODEL_MAP
 
 FIRST_REPLY_TARGET_S = 10.0
 TASK_RECORD_TARGET_S = 30.0
 
 _HAND_OFF = "Hand this off: write a small Python function that adds two numbers, with one test."
 _HARNESS = "claude-native"
-#: The Claude model the suite's real-model e2e use, mapped to its workspace twin under --profile.
-_CLAUDE_MODEL = "claude-sonnet-4-20250514"
 #: Generous: past the targets the test fails on the timing asserts, not on a poll.
 _REPLY_WAIT_S = 120.0
 _TASK_WAIT_S = 180.0
@@ -193,7 +193,7 @@ def test_first_reply_and_task_timing_helpers_measure_server_stamps() -> None:
 
 
 def _live_model(
-    llm_api_key: str, workspace_host: str
+    llm_api_key: str, workspace_host: str, model: str
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, str | None]]:
     """The chat's executor, the host's provider config, and the env every process gets.
 
@@ -209,7 +209,7 @@ def _live_model(
                 "anthropic": {
                     "base_url": ci_gateway_base_url(workspace_host, "anthropic"),
                     "api_key": llm_api_key,
-                    "models": {"default": resolve_model(_DATABRICKS_MODEL_MAP[_CLAUDE_MODEL])},
+                    "models": {"default": resolve_model(model)},
                 },
             }
         },
@@ -353,6 +353,7 @@ def test_a_hand_off_replies_and_files_within_target(
     llm_api_key: str,
     using_mock_llm: bool,
     databricks_workspace_host: str | None,
+    pytestconfig: pytest.Config,
 ) -> None:
     if using_mock_llm:
         pytest.skip("needs a real model: the mock answers in no time, so timings prove nothing")
@@ -360,7 +361,10 @@ def test_a_hand_off_replies_and_files_within_target(
         pytest.skip("claude-native's real-model route is the workspace gateway: pass --profile")
     if isolation := system_config_isolation_unavailable():
         pytest.skip(f"needs private /etc for the CLIs: {isolation}")
-    executor, providers, model_env = _live_model(llm_api_key, databricks_workspace_host)
+    # --model picks the workspace model, so a run can time the one the app's agents use.
+    executor, providers, model_env = _live_model(
+        llm_api_key, databricks_workspace_host, pytestconfig.getoption("--model")
+    )
     items, tasks, sent_at = _hand_off_in_an_omni_chat(tmp_path, executor, providers, model_env)
 
     assert has_reply(items), f"no reply to the hand-off; chat items: {items}"
