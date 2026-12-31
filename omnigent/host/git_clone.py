@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from omnigent.host.frames import HostCloneRepositoryFrame, HostCloneRepositoryResultFrame
@@ -42,6 +43,8 @@ def clone_repository(frame: HostCloneRepositoryFrame) -> HostCloneRepositoryResu
         destination = Path(frame.path)
     if not destination.is_absolute() or destination.name in ("", ".", ".."):
         return failed("invalid_input", "Choose an absolute or ~/ path for the new checkout")
+    if frame.refresh:
+        return _refresh(frame, destination, failed)
     try:
         destination.mkdir()
         reserved = destination.stat(follow_symlinks=False)
@@ -60,33 +63,7 @@ def clone_repository(frame: HostCloneRepositoryFrame) -> HostCloneRepositoryResu
         frame.url,
         str(destination),
     ]
-    # No prompts: an empty GIT_ASKPASS also overrides an inherited SSH_ASKPASS.
-    environment = {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": "",
-        "SSH_ASKPASS_REQUIRE": "never",
-        "GCM_INTERACTIVE": "never",
-    }
-    returncode: int | None
-    try:
-        with subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=environment,
-            **_proc.spawn_kwargs(),
-        ) as process:
-            try:
-                returncode = process.wait(timeout=CLONE_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                _proc.kill_tree(process)
-                process.wait()
-                returncode = None
-    except OSError:
-        _logger.warning("Could not start git for clone into %s", destination, exc_info=True)
-        returncode = -1
+    returncode = _run_git(command, f"clone into {destination}")
 
     if returncode == 0:
         # The URL may carry a credential in its path, so only the destination is logged.
@@ -111,3 +88,68 @@ def clone_repository(frame: HostCloneRepositoryFrame) -> HostCloneRepositoryResu
         "clone_failed",
         "Git could not clone the repository. Check the URL, branch and this host's Git access",
     )
+
+
+def _run_git(command: list[str], what: str) -> int | None:
+    """Run *command* with no prompts and its output discarded; its exit code, or ``None``
+    when it ran past :data:`CLONE_TIMEOUT_S` and was stopped."""
+    # No prompts: an empty GIT_ASKPASS also overrides an inherited SSH_ASKPASS.
+    environment = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS_REQUIRE": "never",
+        "GCM_INTERACTIVE": "never",
+    }
+    try:
+        with subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            **_proc.spawn_kwargs(),
+        ) as process:
+            try:
+                return process.wait(timeout=CLONE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                _proc.kill_tree(process)
+                process.wait()
+                return None
+    except OSError:
+        _logger.warning("Could not start git for %s", what, exc_info=True)
+        return -1
+
+
+def _refresh(
+    frame: HostCloneRepositoryFrame,
+    destination: Path,
+    failed: Callable[[str, str], HostCloneRepositoryResultFrame],
+) -> HostCloneRepositoryResultFrame:
+    """Fetch the clone of ``frame.url`` at *destination* from its ``origin``.
+
+    Only a clone whose ``origin`` is that URL is fetched, so a refresh never reaches
+    another repo's remote. Its files and branches are left as they are.
+    """
+    if not (destination / ".git").is_dir() or destination.is_symlink():
+        return failed("invalid_input", f"{destination} isn't a clone to refresh")
+    origin = subprocess.run(
+        ["git", "-C", str(destination), "config", "--get", "remote.origin.url"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if origin.returncode != 0 or origin.stdout.strip() != frame.url:
+        return failed("invalid_input", f"{destination} isn't a clone of that repository")
+    returncode = _run_git(
+        ["git", "-C", str(destination), "fetch", "--prune", "--quiet", "origin"],
+        f"fetch in {destination}",
+    )
+    if returncode == 0:
+        return HostCloneRepositoryResultFrame(
+            request_id=frame.request_id, status="ok", path=str(destination)
+        )
+    if returncode is None:
+        return failed("clone_timeout", "The fetch took too long and was stopped")
+    return failed("clone_failed", "Git could not fetch the repository")

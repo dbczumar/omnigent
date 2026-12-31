@@ -93,6 +93,7 @@ from omnigent.factory.ticket_workers import (
     worker_still_on,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
+from omnigent.factory.worker_repos import waits_for_repository
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
@@ -1833,8 +1834,12 @@ class FailureWatch:
             # A hand-off taken over is new to its workers from then, not from when it was filed.
             since = max(since, int(taken_over_at))
         waited = self._clock() - since
-        # Not started because the person said not to start it yet.
-        if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
+        # Not started because the person said not to start it yet, or hasn't named its repo.
+        if (
+            waited < OWN_WORK_RETRY_SECONDS
+            or held_for_go(ticket.labels)
+            or waits_for_repository(ticket.labels)
+        ):
             return
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
@@ -2020,9 +2025,15 @@ class FailureWatch:
             ticket = await self._lift_unpicked(workspace, project, ticket, _UNPICKED_LIFTED)
             stuck = label_value(ticket, STUCK_LABEL)
             ours = stuck is not None and is_role_unstarted_reason(stuck)
-        if held_for_go(ticket.labels) or (
-            not on
-            and await asyncio.to_thread(ticket_worker_id, self._factory, project, ticket.id, role)
+        if (
+            held_for_go(ticket.labels)
+            or waits_for_repository(ticket.labels)
+            or (
+                not on
+                and await asyncio.to_thread(
+                    ticket_worker_id, self._factory, project, ticket.id, role
+                )
+            )
         ):
             # Not to be started yet, or a worker was here and its part ended.
             self._unstarted_retried_at.pop(key, None)
@@ -2062,6 +2073,7 @@ class FailureWatch:
                     locked.stage_id == ticket.stage_id
                     and assignee_role(locked.labels) == role
                     and not held_for_go(locked.labels)
+                    and not waits_for_repository(locked.labels)
                     and not _own_work(locked)
                 ),
                 started_text="Work on it has started.",

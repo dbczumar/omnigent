@@ -283,11 +283,18 @@ async def _ticket_worktree_branch(
 
 
 async def _ticket_repository_folder(
-    request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
+    request: Request,
+    factory: FactoryRuntime,
+    project: Project,
+    fields: Mapping[str, Any],
+    ticket: TicketWorker,
 ) -> tuple[str | None, str | None]:
     """The host clone of *ticket*'s repo that its worktree is made from, else why there's
-    none. Neither when it names no repo, or its host isn't connected here to clone on."""
-    from omnigent.factory.worker_repos import cached_clone
+    none. Neither when it names no repo, or its host isn't connected here to clone on.
+
+    A clone that couldn't be fetched is still used, and the task says it may be stale.
+    """
+    from omnigent.factory.worker_repos import cached_clone, note_on_task, stale_clone_note
 
     repo = ticket.repository
     if repo is None or ticket.branch_name is None or fields.get("host_type") == "managed":
@@ -298,11 +305,16 @@ async def _ticket_repository_folder(
     if conn is None:
         return None, None
     try:
-        return await cached_clone(host_registry=registry, host_conn=conn, repo=repo), None
+        folder, current = await cached_clone(host_registry=registry, host_conn=conn, repo=repo)
     except ValueError as exc:
         _logger.info("The worker for ticket %s has no clone: %s", ticket.ticket_id, exc)
         name = getattr(conn.hello, "name", None) or host_id
         return None, f"host {name} {exc}"
+    if not current:
+        await asyncio.to_thread(
+            note_on_task, factory, project, ticket.ticket_id, stale_clone_note(repo)
+        )
+    return folder, None
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1538,7 +1550,7 @@ async def _start_identity_session(
             code=ErrorCode.CONFLICT,
         )
     repo_folder, no_clone_cause = (
-        await _ticket_repository_folder(request, project, validated.start.fields, ticket)
+        await _ticket_repository_folder(request, factory, project, validated.start.fields, ticket)
         if validated is not None and ticket is not None
         else (None, None)
     )
@@ -1629,9 +1641,10 @@ async def _start_identity_session(
                 "base_branch"
             )
             if ticket is not None and repo_folder is not None and ticket.repository is not None:
-                # The clone is the repo's, not the role's: only the branch the task names.
+                # The clone is the repo's, not the role's: the branch the task names, else
+                # the repo's default branch as just fetched.
                 branch = ticket.repository.branch
-                base = f"origin/{branch}" if branch else None
+                base = f"origin/{branch}" if branch else "origin/HEAD"
             fields["git"] = {"branch_name": worktree_branch}
             if base:
                 fields["git"]["base_branch"] = base

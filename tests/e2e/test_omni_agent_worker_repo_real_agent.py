@@ -1,56 +1,88 @@
 """A new worker on an agent's board works in a worktree of a repo, or asks for one.
 
-A real Omni agent on a real server, host and model; the person's side goes through the
-app API. The task names a repo, or the agent has a default repo, and the worker commits
-on its own branch in a worktree of the host's cached clone. With neither, the worker
-asks on the task for a repo and starts once a person replies with one.
+A real ``omnigent server`` with Factory on, a real host daemon, and Claude Code on a real
+model. Tasks are filed and answered through the app's routes. The task names a repo, or
+the agent has a default repo, and the worker commits on its own branch in a worktree of
+the host's cached clone. With neither, the task asks its requester for a repo, and the
+worker starts once they answer through Reply.
 
-The repo URLs are placeholders the host's git maps to local repos, so no network or
-account is needed beyond the model.
+The repo URL is a placeholder the host's git maps to a local repo, so no network or
+account is needed beyond the model. The agent is pinned to Opus 5.5 at medium effort.
 
-Runs only on a real model, through the learning suite's harness: pass ``--llm-api-key``
-and ``--profile``, from a scrubbed environment. Without them, or until that harness is on
-this branch, the test skips. The agent is pinned to Opus 5.5 at medium effort.
+Skips without ``--llm-api-key``, the way the other real-model tests do. Under
+``--profile`` the key is the workspace's token and Claude goes through its gateway;
+without it, the key is an Anthropic key.
 """
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
-import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, cache_folder
 from omnigent.onboarding.sandboxes.types import RepoWorkspace
-
-_stack = pytest.importorskip("tests.e2e.learning._stack")
+from tests._helpers.host import Host, isolated_host
+from tests._helpers.live_server import isolated_local_server
+from tests._helpers.polling import poll_until
 
 pytestmark = [pytest.mark.posix_only, pytest.mark.live]
 
-MANAGER = "worker-repo-manager@example.com"
 _APP_URL = "https://git.example.com/team/app.git"
 _TASK = (
     "Add a file named NOTES.md containing the single line 'hello from the worker', "
     "commit it on your branch, and say when it's done. Don't open a pull request."
 )
-_MODEL = "databricks-claude-opus-5-5"
 _EFFORT = "medium"
-_TIMEOUT_S = 1800.0
+_TIMEOUT_S = 1500.0
 
 
-@pytest.fixture(scope="module")
-def gateway(request: pytest.FixtureRequest) -> object:
-    found = _stack.gateway_from_options(
-        request.config.getoption("--profile"),
-        request.config.getoption("--llm-api-key"),
-        # Set explicitly: this journey runs on the app's model, whatever --model says.
-        _MODEL,
-    )
-    if found is None:
-        pytest.skip("the worker-repo e2e needs a real model: pass --llm-api-key and --profile")
-    return found
+@dataclass(frozen=True)
+class _Agent:
+    client: httpx.Client
+    host: Host
+    agent_id: str
+
+    def file_task(self, description: str) -> str:
+        filed = _ok(
+            self.client.post(
+                f"/v1/omni-agents/{self.agent_id}/tasks",
+                json={"title": "Add notes", "description": description},
+            )
+        )
+        return str(filed["id"])
+
+    def ticket(self, ticket_id: str) -> dict[str, Any]:
+        return _ok(self.client.get(f"/v1/projects/{self.agent_id}/tickets/{ticket_id}"))
+
+    def reply(self, ticket_id: str, text: str) -> None:
+        # The route the app's Reply uses, on the Needs you card and the Tasks row.
+        _ok(
+            self.client.post(
+                f"/v1/projects/{self.agent_id}/tickets/{ticket_id}/comments", json={"text": text}
+            )
+        )
+
+    def set_config(self, **fields: Any) -> None:
+        project = _ok(self.client.get(f"/v1/projects/{self.agent_id}"))
+        _ok(
+            self.client.patch(
+                f"/v1/projects/{self.agent_id}",
+                json={"config": {**project.get("config", {}), **fields}},
+            )
+        )
+
+
+def _ok(response: httpx.Response) -> Any:
+    assert response.status_code in (200, 201), (response.request.url, response.text)
+    return response.json()
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -70,78 +102,153 @@ def _remote(root: Path) -> Path:
     return repo
 
 
+def _model_route(request: pytest.FixtureRequest, workspace_host: str | None) -> tuple[str, str]:
+    """The Anthropic base URL and the Opus 5.5 model id for this run's credentials."""
+    if request.config.getoption("--profile"):
+        assert workspace_host is not None
+        return f"{workspace_host}/serving-endpoints/anthropic", "databricks-claude-opus-5-5"
+    return "https://api.anthropic.com", "claude-opus-5-5"
+
+
 @pytest.fixture
-def agent(gateway: object, tmp_path: Path) -> Iterator[object]:
+def agent(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    using_mock_llm: bool,
+    llm_api_key: str,
+    databricks_workspace_host: str | None,
+) -> Iterator[_Agent]:
+    if using_mock_llm:
+        pytest.skip("requires a real model: the worker must write and commit the change")
+    if shutil.which("claude") is None or shutil.which("tmux") is None:
+        pytest.skip("requires Claude Code and tmux on the host")
+    claude_url, model = _model_route(request, databricks_workspace_host)
     remote = _remote(tmp_path)
-    with _stack.agent_stack(tmp_path / "stack", gateway, {"manager": MANAGER}) as stack:
-        agent_info = stack.client(MANAGER).get(f"/v1/omni-agents/{stack.agent_id}").json()
-        assert (agent_info.get("model"), agent_info.get("effort")) == (_MODEL, _EFFORT)
-        # The host's git reads the placeholder URL as the local repo. Set before the
-        # host starts, which the first task does.
-        stack._env.update(
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    home = tmp_path / "host" / "home"
+    home.mkdir(parents=True)
+    # Claude Code starts without its first-run prompts, trusting the key it's given.
+    (home / ".claude.json").write_text(
+        json.dumps(
             {
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": f"url.{remote}.insteadOf",
-                "GIT_CONFIG_VALUE_0": _APP_URL,
+                "hasCompletedOnboarding": True,
+                "customApiKeyResponses": {"approved": [llm_api_key[-20:]]},
             }
         )
-        yield stack
+    )
+    host_config = {
+        "runner": {"idle_timeout_s": 0},
+        "providers": {
+            "e2e": {
+                "kind": "key",
+                "default": ["anthropic"],
+                "anthropic": {
+                    "base_url": claude_url,
+                    "api_key": llm_api_key,
+                    "models": {"default": model},
+                },
+            }
+        },
+    }
+    host_env = {
+        # The host's git reads the placeholder URL as the local repo.
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{remote}.insteadOf",
+        "GIT_CONFIG_VALUE_0": _APP_URL,
+        "GIT_AUTHOR_NAME": "worker",
+        "GIT_AUTHOR_EMAIL": "worker@example.com",
+        "GIT_COMMITTER_NAME": "worker",
+        "GIT_COMMITTER_EMAIL": "worker@example.com",
+        "ANTHROPIC_BASE_URL": claude_url,
+        "ANTHROPIC_API_KEY": llm_api_key,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        "TERM": "xterm-256color",
+    }
+    with (
+        isolated_local_server(tmp_path / "server", env={"OMNIGENT_FEATURES": "factory"}) as url,
+        httpx.Client(base_url=url, timeout=60.0, trust_env=False) as client,
+        isolated_host(
+            tmp_path / "host",
+            url,
+            env=host_env,
+            config=host_config,
+            ready=lambda host: host.wait_online(client, timeout=90),
+        ) as host,
+    ):
+        agent_id = str(_ok(client.post("/v1/omni-agents", json={"name": "Repo worker"}))["id"])
+        _ok(client.put(f"/v1/projects/{agent_id}/factory", json={"enabled": True}))
+        _ok(client.post(f"/v1/omni-agents/{agent_id}/activate"))
+        pinned = _ok(
+            client.patch(f"/v1/omni-agents/{agent_id}", json={"model": model, "effort": _EFFORT})
+        )
+        assert (pinned.get("model"), pinned.get("effort")) == (model, _EFFORT), pinned
+        made = _Agent(client, host, agent_id)
+        # A folder that isn't a git repo, so a worker needs a repo to work in.
+        made.set_config(host_id=host.host_id, workspace=str(folder))
+        yield made
 
 
-def _set_default_repo(agent: object, url: str) -> None:
-    client = agent.client(MANAGER)
-    project = client.get(f"/v1/projects/{agent.project_id}")
-    assert project.status_code == 200, project.text
-    config = {**project.json().get("config", {}), "repository": {"url": url}}
-    saved = client.patch(f"/v1/projects/{agent.project_id}", json={"config": config})
-    assert saved.status_code == 200, saved.text
-
-
-def _wait_commit(agent: object) -> tuple[Path, str]:
-    """The worker's worktree of the cached clone, once it holds a commit with NOTES.md."""
+def _clone(agent: _Agent) -> Path:
     cache = cache_folder(RepoWorkspace(url=_APP_URL, branch=None, repo_name="app"))
-    relative = cache.removeprefix("~/")
-    deadline = time.monotonic() + _TIMEOUT_S
-    while time.monotonic() < deadline:
-        for clone in agent._root.glob(f"**/{relative}"):
-            for worktree in Path(f"{clone}-worktrees").glob("**/.git"):
-                tree = worktree.parent
-                if (tree / "NOTES.md").exists() and "NOTES.md" in _git(
-                    tree, "log", "-1", "--name-only", "--format="
-                ):
-                    return tree, _git(tree, "rev-parse", "--abbrev-ref", "HEAD")
-        time.sleep(10)
-    raise AssertionError(f"no worker committed in a worktree of {cache}\n{agent.stack.log_tail()}")
+    return agent.host.home / cache.removeprefix("~/")
 
 
-def _wait_ask(agent: object, ticket_id: str) -> dict:
-    deadline = time.monotonic() + _TIMEOUT_S / 3
-    while time.monotonic() < deadline:
-        for comment in agent.comments(MANAGER, ticket_id):
-            if str(comment.get("text", "")).startswith(NO_REPOSITORY_ASK):
-                return comment
-        time.sleep(5)
-    raise AssertionError(f"the worker never asked for a repo\n{agent.stack.log_tail()}")
+def _worker_commit(agent: _Agent) -> str:
+    """The branch of the worker's worktree of the cached clone, once it commits NOTES.md."""
+    found: list[str] = []
+
+    def committed() -> bool:
+        for marker in Path(f"{_clone(agent)}-worktrees").glob("**/.git"):
+            tree = marker.parent
+            if (tree / "NOTES.md").exists() and "NOTES.md" in _git(
+                tree, "log", "-1", "--name-only", "--format="
+            ):
+                found.append(_git(tree, "rev-parse", "--abbrev-ref", "HEAD"))
+                return True
+        return False
+
+    poll_until(committed, timeout_s=_TIMEOUT_S, interval_s=10.0)
+    return found[0]
 
 
-def test_a_worker_commits_in_a_worktree_of_the_repo_its_task_names(agent: object) -> None:
-    ticket_id = agent.file_task(MANAGER, "Add notes", f"Repo: {_APP_URL}\n\n{_TASK}")
-    tree, branch = _wait_commit(agent)
-    assert branch not in ("main", "HEAD")
-    assert agent.task_sessions(MANAGER, ticket_id)
+def _asked(agent: _Agent, ticket_id: str) -> dict[str, Any]:
+    """The task's open question, once it asks for a repo."""
+    seen: list[dict[str, Any]] = []
+
+    def asked() -> bool:
+        ask = agent.ticket(ticket_id).get("ask")
+        if isinstance(ask, dict) and str(ask.get("question", "")).startswith(NO_REPOSITORY_ASK):
+            seen.append(ask)
+            return True
+        return False
+
+    poll_until(asked, timeout_s=_TIMEOUT_S / 3, interval_s=5.0)
+    return seen[0]
 
 
-def test_a_worker_commits_in_a_worktree_of_the_agents_default_repo(agent: object) -> None:
-    _set_default_repo(agent, _APP_URL)
-    agent.file_task(MANAGER, "Add notes", _TASK)
-    _tree, branch = _wait_commit(agent)
-    assert branch not in ("main", "HEAD")
+@pytest.mark.timeout(1800)
+def test_a_worker_commits_in_a_worktree_of_the_repo_its_task_names(agent: _Agent) -> None:
+    agent.file_task(f"Repo: {_APP_URL}\n\n{_TASK}")
+    assert _worker_commit(agent) not in ("main", "HEAD")
 
 
-def test_a_worker_with_no_repo_asks_for_one_and_starts_once_told(agent: object) -> None:
-    ticket_id = agent.file_task(MANAGER, "Add notes", _TASK)
-    _wait_ask(agent, ticket_id)
-    assert not agent.task_sessions(MANAGER, ticket_id)
-    agent.comment(MANAGER, ticket_id, f"Use {_APP_URL}")
-    _tree, branch = _wait_commit(agent)
-    assert branch not in ("main", "HEAD")
+@pytest.mark.timeout(1800)
+def test_a_worker_commits_in_a_worktree_of_the_agents_default_repo(agent: _Agent) -> None:
+    agent.set_config(repository={"url": _APP_URL})
+    agent.file_task(_TASK)
+    assert _worker_commit(agent) not in ("main", "HEAD")
+
+
+@pytest.mark.timeout(1800)
+def test_a_worker_with_no_repo_asks_its_requester_and_starts_once_they_reply(
+    agent: _Agent,
+) -> None:
+    ticket_id = agent.file_task(_TASK)
+    ask = _asked(agent, ticket_id)
+    assert ask["responders"], ask
+    assert not _clone(agent).exists()
+    agent.reply(ticket_id, f"Use {_APP_URL}")
+    assert _worker_commit(agent) not in ("main", "HEAD")
+    assert agent.ticket(ticket_id).get("ask") is None

@@ -104,6 +104,8 @@ CAP_TCP_EGRESS = "tcp_egress"
 CAP_WORKTREE_CREATE_BUDGET = "worktree_create_budget"
 # The host clones a git repository into a new directory (``host.clone_repository``):
 CAP_CLONE_REPOSITORY = "clone_repository"
+# The host fetches an existing clone on ``host.clone_repository`` with ``refresh``.
+CAP_REFRESH_CLONE = "refresh_clone"
 # The host answers ``host.workspace_call`` (the workspace API through the server).
 CAP_WORKSPACE_API = "workspace_api"
 # The host's runners accept session messages up to ``SESSION_MESSAGE_MAX_CHARS``
@@ -166,6 +168,7 @@ HOST_CAPABILITIES: list[str] = [
     CAP_HARNESS_ACCOUNTS,
     CAP_HARNESS_LOGIN,
     CAP_CLONE_REPOSITORY,
+    CAP_REFRESH_CLONE,
     CAP_LONG_SESSION_MESSAGES,
     CAP_MEMORY_IMPORT_SKILL,
     CAP_ORCHESTRATOR_SKILL,
@@ -1080,12 +1083,16 @@ class HostCloneRepositoryFrame:
     :param path: Absolute or tilde-prefixed destination, e.g.
         ``"~/code/app"``. Its parent must already exist.
     :param branch: Branch to check out, or ``None`` for the remote default.
+    :param refresh: Fetch the clone of ``url`` already at ``path`` instead, without
+        touching its files. Hosts without ``CAP_REFRESH_CLONE`` ignore it and refuse the
+        existing path.
     """
 
     request_id: str
     url: str
     path: str
     branch: str | None = None
+    refresh: bool = False
 
 
 @dataclass
@@ -2647,6 +2654,7 @@ def encode_host_frame(frame: HostFrame) -> str:
                 "url": frame.url,
                 "path": frame.path,
                 "branch": frame.branch,
+                **({"refresh": True} if frame.refresh else {}),
             }
         )
     if isinstance(frame, HostCloneRepositoryResultFrame):
@@ -4464,6 +4472,7 @@ def _decode_clone_repository(msg: _JsonObject) -> HostCloneRepositoryFrame:
         url=_required_str(msg, "url"),
         path=_required_str(msg, "path"),
         branch=_optional_nullable_str(msg, "branch"),
+        refresh=msg.get("refresh") is True,
     )
 
 

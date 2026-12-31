@@ -254,3 +254,55 @@ def test_clone_timeout_stops_process_tree_and_keeps_partial_checkout(
     process_id = int(child_pid.read_text())
     # SIGKILL delivery is asynchronous; a surviving child would still be sleeping.
     poll_until(lambda: not _proc.process_alive(process_id), timeout_s=5, interval_s=0.05)
+
+
+def test_refresh_fetches_the_clone_without_touching_its_files(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A refresh brings in what reached the repo since, leaving the checkout as it was."""
+    destination = tmp_path / "checkout"
+    made = clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    assert made.status == "ok", made.error
+    author = ["-c", "user.name=Example", "-c", "user.email=a@example.com"]
+    subprocess.run(
+        ["git", "-C", str(local_repository), *author, "commit", "--allow-empty", "-qm", "Later"],
+        check=True,
+    )
+
+    refreshed = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+
+    assert refreshed.status == "ok", refreshed.error
+    log = subprocess.run(
+        ["git", "-C", str(destination), "log", "-1", "--format=%s", "origin/HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert log.stdout.strip() == "Later"
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_refresh_refuses_a_folder_that_isnt_a_clone_of_that_repo(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A refresh never fetches another repo's remote, nor a folder that isn't a clone."""
+    destination = tmp_path / "checkout"
+    clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    other = "https://git.example.com/team/other.git"
+
+    assert (
+        clone_repository(
+            HostCloneRepositoryFrame("r", other, str(destination), refresh=True)
+        ).error_code
+        == "invalid_input"
+    )
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert (
+        clone_repository(
+            HostCloneRepositoryFrame("r", REPOSITORY_URL, str(plain), refresh=True)
+        ).error_code
+        == "invalid_input"
+    )

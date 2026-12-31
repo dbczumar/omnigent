@@ -48,10 +48,10 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.factory.worker_repos import (
-    NO_REPOSITORY_ASK,
-    NO_REPOSITORY_STUCK_REASON,
     agent_repository,
-    last_ask_answered,
+    ask_for_repository,
+    replied_since,
+    repository_asked_at,
     task_repository,
 )
 from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
@@ -618,7 +618,7 @@ def _is_placement_stuck_reason(value: object) -> bool:
     """Whether a Stuck flag's value is one a task's placement sets, so placement may clear it."""
     from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
 
-    return value in (OWN_WORK_NO_HOST_REASON, NO_REPOSITORY_STUCK_REASON) or (
+    return value == OWN_WORK_NO_HOST_REASON or (
         isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
     )
 
@@ -1674,18 +1674,21 @@ class TicketWorkers:
                     await self._mark_unplaced(project, ticket.id, unplaced=True, reason=reason)
                     return None
         ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
-        repository, ask, comments = None, False, []
+        repository, ask, comments, asked_at = None, False, [], None
         if not review and not office and _runs_on_owned_hosts(project):
-            comments = await asyncio.to_thread(self._comments, project, ticket)
-            repository, unusable = task_repository(ticket, comments)
+            comments, asked_at = await asyncio.to_thread(self._repo_activity, project, ticket)
+            repository, unusable = task_repository(ticket, comments, asked_at)
             if repository is None and unusable is None:
                 repository = agent_repository(project)
             # A new worker waits for a repo rather than start where it can't commit; a
             # moved one keeps how it moves.
             ask = placement_override is None
+            if ask and repository is None and not replied_since(comments, asked_at):
+                # Asked already, and no reply yet: it keeps waiting.
+                return None
             if ask and unusable is not None:
                 await asyncio.to_thread(
-                    self._ask_for_repository, project, ticket, comments, unusable
+                    ask_for_repository, self._factory, project, ticket, unusable
                 )
                 return None
         try:
@@ -1713,14 +1716,15 @@ class TicketWorkers:
             if not ask:
                 raise
             _logger.info("T-%s's worker waits for a repo: %s", ticket.number, exc.cause)
-            await asyncio.to_thread(
-                self._ask_for_repository,
-                project,
-                ticket,
-                comments,
-                # Why only when a repo was named: with none, the ask says it all.
-                exc.cause if repository is not None else None,
-            )
+            if replied_since(comments, asked_at):
+                await asyncio.to_thread(
+                    ask_for_repository,
+                    self._factory,
+                    project,
+                    ticket,
+                    # Why only when a repo was named: with none, the ask says it all.
+                    exc.cause if repository is not None else None,
+                )
             return None
         session_id = started["session_id"]
         if placement_override is None and placement is not None:
@@ -1773,60 +1777,24 @@ class TicketWorkers:
         self._refresh_agent_sessions(project)
         return session_id
 
-    def _comments(self, project: Project, ticket: Ticket) -> list[TicketEvent]:
-        """*ticket*'s latest comments, newest first; none when they can't be read."""
+    def _repo_activity(
+        self, project: Project, ticket: Ticket
+    ) -> tuple[list[TicketEvent], int | None]:
+        """*ticket*'s latest comments, newest first, and where it last asked for a repo.
+
+        None of either when they can't be read.
+        """
         try:
-            return self._factory.tickets.list_events_of_kind(
+            comments = self._factory.tickets.list_events_of_kind(
                 project.id, ticket.id, "comment", limit=100
             ).items
+            asks = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "ask", limit=20
+            ).items
         except Exception:
-            _logger.warning("Couldn't read T-%s's comments", ticket.number, exc_info=True)
-            return []
-
-    def _ask_for_repository(
-        self,
-        project: Project,
-        ticket: Ticket,
-        comments: list[TicketEvent],
-        cause: str | None = None,
-    ) -> None:
-        """Ask on *ticket* which repo its new worker should work in, and flag it Stuck until
-        a reply names one. Once per reply: a start tried again before one doesn't repeat it.
-        """
-        from omnigent.factory.sub_tasks import STUCK_LABEL
-        from omnigent.factory.ticket_store import EventActor, TicketChange
-
-        if not last_ask_answered(comments):
-            return
-        text = NO_REPOSITORY_ASK + (f" Why: {cause}." if cause else "")
-
-        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            flagged = any(label.get("key") == STUCK_LABEL for label in locked.labels)
-            comment = {"text": text, "audience": "human", "system_actor": KICKOFF_ACTOR_NAME}
-            if flagged:
-                # Another cause's flag, or this one from an earlier ask, stays as it is.
-                return TicketChange(comment=comment)
-            return TicketChange(
-                labels=[
-                    *locked.labels,
-                    {"key": STUCK_LABEL, "value": NO_REPOSITORY_STUCK_REASON},
-                ],
-                payload={
-                    "text": f"Flagged Stuck: {NO_REPOSITORY_STUCK_REASON}.",
-                    "system_actor": KICKOFF_ACTOR_NAME,
-                },
-                comment=comment,
-            )
-
-        try:
-            written = self._factory.tickets.edit_ticket(
-                project.id, ticket.id, actor=EventActor(user_id=project.user_id), edit=edit
-            )
-        except Exception:
-            _logger.warning("Couldn't ask on T-%s for a repo", ticket.number, exc_info=True)
-            return
-        if written is not None and written[1]:
-            self._factory.ticket_events_written(written[0], written[1])
+            _logger.warning("Couldn't read T-%s's activity", ticket.number, exc_info=True)
+            return [], None
+        return comments, repository_asked_at(asks)
 
     def _board_categories(self, project: Project) -> list[str]:
         """The categories on *project*'s recent tasks; none when they can't be read."""

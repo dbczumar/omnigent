@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import subprocess
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ import pytest
 from omnigent.factory import tickets
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
+from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, stale_clone_note
 from omnigent.host.frames import (
     HOST_CAPABILITIES,
     HostCloneRepositoryFrame,
@@ -35,6 +36,7 @@ from omnigent.host.frames import (
 )
 from omnigent.host.git_clone import clone_repository
 from omnigent.host.git_worktree import WorktreeError, create_worktree, list_worktrees
+from omnigent.server.managed_hosts import parse_repo_workspace
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_routes import _NoSocket
@@ -152,6 +154,7 @@ async def _git_host(
                 url=str(source) if source is not None else frame.url,
                 path=_on_host(frame.path, home),
                 branch=frame.branch,
+                refresh=frame.refresh,
             )
         )
         reply = {key: value for key, value in vars(made).items() if key != "request_id"}
@@ -248,6 +251,8 @@ async def test_two_workers_on_one_board_each_get_their_own_worktree_and_branch(
 
 #: The repo URL tickets and boards name; the host clones it from a local repo.
 _APP_URL = "https://git.example.com/team/app.git"
+#: The repo's GitHub page, which a person replying to the ask may paste instead.
+_APP_PAGE = "https://github.com/team/app"
 
 
 async def _workers_for(
@@ -261,12 +266,16 @@ async def _workers_for(
     board_repository: dict[str, str] | None = None,
     reply: str | None = None,
     retries: int = 0,
+    between: Callable[[Path], None] | None = None,
 ) -> dict[str, Any]:
     """Tickets assigned to one role on an agent's board whose folder isn't a git repo.
 
-    The host clones :data:`_APP_URL` from a real local repo. With *board_repository*, the
-    agent saves it as its default repo; with *reply*, the person answers on each ticket
-    once its workers have had their start, and *retries* starts each again before that.
+    The host clones :data:`_APP_URL` (or :data:`_APP_PAGE`) from a real local repo. With
+    *board_repository*, the agent saves it as its default repo. With *reply*, Alice
+    answers each ticket's ask once its workers have had their start, through the comment
+    route the app's Reply uses; *retries* starts each again before that. With *between*,
+    the first ticket's worker starts before the rest are filed, and *between* gets the
+    remote repo in the meantime.
     """
     remote = _repo(tmp_path / "remote")
     (tmp_path / "home").mkdir()
@@ -281,9 +290,8 @@ async def _workers_for(
             project_id, config={**board.config, "repository": board_repository}, user_id=ALICE
         )
     factory = app.state.factory
-    async with _git_host(
-        app, db_uri, home=tmp_path / "home", remotes={_APP_URL: remote}
-    ) as host_id:
+    remotes = {_APP_URL: remote, _APP_PAGE: remote}
+    async with _git_host(app, db_uri, home=tmp_path / "home", remotes=remotes) as host_id:
         SqlAlchemyProjectIdentityStore(db_uri).update_identity(
             project_id,
             role_id,
@@ -294,33 +302,39 @@ async def _workers_for(
         workers.start()
         try:
             assigned = [{"key": "assignee", "value": role_id}, *labels]
-            filed = [
-                tickets.create_ticket(
-                    factory,
-                    _caller(app, project_id),
-                    title=title,
-                    description=description,
-                    labels=assigned,
+            filed = []
+            for index, title in enumerate(titles):
+                filed.append(
+                    tickets.create_ticket(
+                        factory,
+                        _caller(app, project_id),
+                        title=title,
+                        description=description,
+                        labels=assigned,
+                    )
                 )
-                for title in titles
-            ]
+                if between is not None and index == 0:
+                    await _settled(workers)
+                    between(remote)
             await _settled(workers)
             for _ in range(retries):
                 for ticket in filed:
                     await workers.reconcile(project_id, ticket["id"])
             asked = {
-                ticket["id"]: [
-                    event
-                    for event in factory.tickets.list_events(project_id, ticket["id"]).items
-                    if event.kind == "comment"
-                ]
+                ticket["id"]: (
+                    factory.tickets.get_ticket(project_id, ticket["id"]).labels,
+                    factory.tickets.list_events(project_id, ticket["id"]).items,
+                )
                 for ticket in filed
             }
             if reply is not None:
                 for ticket in filed:
-                    tickets.comment_on_ticket(
-                        factory, _caller(app, project_id), ticket["id"], text=reply
+                    response = await client.post(
+                        f"/v1/projects/{project_id}/tickets/{ticket['id']}/comments",
+                        json={"text": reply},
+                        headers={"X-Forwarded-Email": ALICE},
                     )
+                    assert response.status_code in (200, 201), response.text
                 await _settled(workers)
         finally:
             await workers.stop()
@@ -369,6 +383,36 @@ def _check_worktrees_of_one_clone(run: dict[str, Any]) -> None:
     assert not (run["folder"] / ".git").exists()
 
 
+def _repo_asks(events: list[Any]) -> list[Any]:
+    return [
+        event
+        for event in events
+        if event.kind == "ask" and event.payload.get("question", "").startswith(NO_REPOSITORY_ASK)
+    ]
+
+
+def _check_asked_once(run: dict[str, Any], ticket: dict[str, Any]) -> None:
+    """The ticket asked its requester for a repo once, as a question, with no Stuck flag."""
+    labels, events = run["asked"][ticket["id"]]
+    [ask] = _repo_asks(events)
+    assert ask.payload["reason"] == "question"
+    assert ask.payload["responders"] == [ALICE]
+    assert {"key": "needs-human", "value": NO_REPOSITORY_ASK} in labels
+    assert not any(label["key"] == "stuck" for label in labels), labels
+    # A question, not a plain comment.
+    assert not any(
+        event.kind == "comment" and "Which repo" in event.payload.get("text", "")
+        for event in events
+    )
+
+
+def _caller_for(run: dict[str, Any]) -> Any:
+    from omnigent.factory.access import FactoryCaller
+    from omnigent.server.auth import LEVEL_MANAGE
+
+    return FactoryCaller(ALICE, run["factory"].project(run["project_id"]), LEVEL_MANAGE)
+
+
 async def test_a_worker_works_in_a_worktree_of_the_repo_its_task_names(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -409,24 +453,29 @@ async def test_a_worker_with_no_repo_named_asks_for_one_and_starts_once_told(
 
     factory = run["factory"]
     for ticket in run["filed"]:
-        # Before the reply: no worker in the plain folder, one plain ask on the ticket.
-        asks = [
-            event
-            for event in run["asked"][ticket["id"]]
-            if "Which repo should I work in?" in event.payload.get("text", "")
-        ]
-        assert len(asks) == 1, run["asked"][ticket["id"]]
-        assert asks[0].payload["audience"] == "human"
-        assert asks[0].payload["text"].startswith("Which repo should I work in?")
-        events = factory.tickets.list_events(run["project_id"], ticket["id"]).items
+        _check_asked_once(run, ticket)
+        _labels, events = run["asked"][ticket["id"]]
         assert not any("no git worktree" in event.payload.get("text", "") for event in events)
-        # The reply named a repo, so the wait's flag is gone.
+        # The reply answered the ask.
         current = factory.tickets.get_ticket(run["project_id"], ticket["id"])
-        assert not any(label["key"] == "stuck" for label in current.labels), current.labels
-        assert any(
-            event.payload.get("text") == "Flagged Stuck: Waiting for a repo to work in."
-            for event in events
-        )
+        assert not any(label["key"] == "needs-human" for label in current.labels)
+    _check_worktrees_of_one_clone(run)
+
+
+async def test_a_reply_with_the_repos_github_page_starts_the_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        reply=f"It's {_APP_PAGE}",
+    )
+
+    _check_asked_once(run, run["filed"][0])
     _check_worktrees_of_one_clone(run)
 
 
@@ -442,16 +491,110 @@ async def test_a_worker_with_no_repo_named_waits_without_asking_twice(
     factory = run["factory"]
     [ticket] = run["filed"]
     assert run["sessions"] == [None]
-    current = factory.tickets.get_ticket(run["project_id"], ticket["id"])
-    assert {"key": "stuck", "value": "Waiting for a repo to work in"} in current.labels
-    asks = [
-        event
-        for event in factory.tickets.list_events(run["project_id"], ticket["id"]).items
-        if event.kind == "comment"
-        and event.payload.get("text", "").startswith("Which repo should I work in?")
-    ]
     # Started again and again, as the failure watch retries, it still asked only once.
-    assert len(asks) == 1
+    _check_asked_once(run, ticket)
+    assert len(_repo_asks(factory.tickets.list_events(run["project_id"], ticket["id"]).items)) == 1
+    # The task shows it as its open question, waiting on Alice.
+    view = tickets.get_ticket(factory, _caller_for(run), ticket["id"])
+    assert view["ask"]["question"] == NO_REPOSITORY_ASK
+    assert ALICE in view["ask"]["responders"]
+
+
+async def test_a_new_worker_starts_from_the_repos_latest_commit(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    def push(remote: Path) -> None:
+        _git(
+            remote,
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Later",
+        )
+
+    run = await _workers_for(
+        client_for("factory"), db_uri, tmp_path, board_repository={"url": _APP_URL}, between=push
+    )
+
+    first, second = run["sessions"]
+    assert _git(Path(first.workspace), "log", "-1", "--format=%s") == "start"
+    # The second worker's worktree has what reached the repo after the clone was made.
+    assert _git(Path(second.workspace), "log", "-1", "--format=%s") == "Later"
+    events = run["factory"].tickets.list_events(run["project_id"], run["filed"][1]["id"]).items
+    assert not any("may be stale" in event.payload.get("text", "") for event in events)
+
+
+async def test_a_clone_that_cant_be_fetched_still_starts_its_worker_and_says_so(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    def go_offline(remote: Path) -> None:
+        remote.rename(remote.with_name("gone"))
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        board_repository={"url": _APP_URL},
+        between=go_offline,
+    )
+
+    first, second = run["sessions"]
+    assert second is not None and Path(second.workspace).is_dir()
+    assert _git(Path(second.workspace), "log", "-1", "--format=%s") == "start"
+    notes = [
+        event.payload["text"]
+        for event in run["factory"]
+        .tickets.list_events(run["project_id"], run["filed"][1]["id"])
+        .items
+        if event.kind == "comment" and "may be stale" in event.payload.get("text", "")
+    ]
+    assert notes == [stale_clone_note(parse_repo_workspace(_APP_URL))]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "ext::sh -c touch% /tmp/pwned",
+        "file:///tmp/team/app.git",
+        "/tmp/team/app.git",
+        "-uhttps://git.example.com/team/app.git",
+        "git@-oProxyCommand=touch:team/app.git",
+        "https://git.example.com/team/app.git\x07",
+        "https://git.example.com/team/../app.git",
+    ],
+)
+async def test_a_task_naming_a_repo_the_host_mustnt_clone_asks_instead(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    named: str,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": named},),
+    )
+
+    assert run["sessions"] == [None]
+    assert not run["clones"].exists()
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    [ask] = [
+        event
+        for event in events
+        if event.kind == "ask" and event.payload.get("question", "").startswith(NO_REPOSITORY_ASK)
+    ]
+    assert "repository label" in ask.payload["question"]
 
 
 async def test_a_host_slow_to_answer_the_check_still_gives_each_worker_its_own_worktree(
