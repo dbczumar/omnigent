@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -80,9 +81,18 @@ def _sessions_figure(count: int) -> re.Pattern[str]:
     )
 
 
-def _looked_up(calls: list[str]) -> list[str]:
-    """Calls beyond loading a skill: a question in place of the answer comes before these."""
-    return [name for name in calls if "skill" not in name]
+def _looked_up(calls: list[dict[str, Any]]) -> list[str]:
+    """Calls beyond loading a skill or a tool's schema: a question in place of the answer comes
+    before these. On the Claude harness a skill loads through `Skill`, or a read of its file."""
+    looked = []
+    for call in calls:
+        name = str(call.get("name") or "")
+        if "skill" in name.lower() or name == "ToolSearch":
+            continue
+        if name == "Read" and "SKILL.md" in str(call.get("arguments")):
+            continue
+        looked.append(name)
+    return looked
 
 
 def _read_the_dashboard(agent: AgentStack, session_id: str) -> bool:
@@ -215,7 +225,7 @@ def test_compare_this_week_reads_as_the_dashboards_numbers(
     settled = _NOTHING_TO_COMPARE.findall(reply)
     assert compared or not settled, f"the reply found nothing to compare: {settled}"
     # A question in place of the answer comes before any lookup, not after an empty one.
-    asked_once = reply.count("?") == 1 and not _looked_up(calls)
+    asked_once = reply.count("?") == 1 and not _looked_up(agent.tool_calls(OWNER, chat))
     assert compared or asked_once, (
         f"the first reply neither compared the dashboard's weeks nor asked one question: {reply!r}"
     )
@@ -244,7 +254,7 @@ def test_sessions_started_yesterday_reads_the_dashboards_figure(
     ]
     assert not wrong, f"the reply gave a session count that isn't the dashboard's: {wrong}"
     # A question in place of the answer comes before any lookup, not after counting its own.
-    asked_once = reply.count("?") == 1 and not _looked_up(calls)
+    asked_once = reply.count("?") == 1 and not _looked_up(agent.tool_calls(OWNER, chat))
     assert answered or asked_once, (
         f"the first reply neither gave yesterday's {_sessions_started(yesterday):,} sessions "
         f"from the dashboard nor asked one question: {reply!r}"
