@@ -1392,6 +1392,15 @@ def test_a_finding_titles_a_quick_one_by_the_item_and_keeps_the_line_as_its_resu
         ),
         ("https://github.com/o/r/pull/9 “Fix the retry” by someone", "Fix the retry"),
         ('PR 9 fixes "flaky" tests https://github.com/o/r/pull/9', 'PR 9 fixes "flaky" tests'),
+        ('https://x.example.com/p “Fix the "retry" path” opened today', 'Fix the "retry" path'),
+        (
+            'https://x.example.com/p "Retry" button is broken on main',
+            '"Retry" button is broken on main',
+        ),
+        (
+            '"we should ship" said someone, please follow up',
+            '"we should ship" said someone, please follow up',
+        ),
     ],
 )
 def test_an_item_title_is_its_own_words_without_the_link(item: str, title: str) -> None:
