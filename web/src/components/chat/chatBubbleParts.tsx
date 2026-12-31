@@ -81,6 +81,7 @@ import { TaskProgressCard } from "@/components/blocks/TaskProgressCard";
 import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
 import { FiledTaskLine } from "@/components/chat/FiledTaskLine";
+import { SendRetryLink, UNSENT_ACTION_CLASS } from "@/components/chat/SendRetryLink";
 import { TicketUpdatePreview } from "./TicketUpdateCards";
 import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
@@ -432,7 +433,6 @@ function RateLimitedSendNotice({ send }: { send: RateLimitedSend }) {
     return () => window.clearInterval(timer);
   }, [counting]);
   const seconds = send.resendAt === null ? 0 : Math.ceil((send.resendAt - now) / 1_000);
-  const action = "h-auto px-1 text-[11px] underline underline-offset-2";
   return (
     <div
       data-testid="message-rate-limited"
@@ -444,15 +444,7 @@ function RateLimitedSendNotice({ send }: { send: RateLimitedSend }) {
       {send.waitsForRetry ? (
         <>
           {send.failed ? "Not sent." : "Rate limited: not sent."}
-          <Button
-            variant="link"
-            size="xs"
-            className={action}
-            aria-label="Retry sending this message"
-            onClick={send.retry}
-          >
-            Retry
-          </Button>
+          <SendRetryLink onRetry={send.retry} />
         </>
       ) : (
         <>
@@ -468,7 +460,7 @@ function RateLimitedSendNotice({ send }: { send: RateLimitedSend }) {
       <Button
         variant="link"
         size="xs"
-        className={action}
+        className={UNSENT_ACTION_CLASS}
         aria-label="Remove this unsent message"
         onClick={send.remove}
       >

@@ -324,9 +324,9 @@ def test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable(
 
             card = page.get_by_test_id("error-pill")
             expect(card).to_have_attribute("data-level", "error")
-            expect(page.get_by_test_id("composer-queued-strip")).to_contain_text("Send failed")
+            expect(page.get_by_test_id("composer-queued-strip")).to_contain_text("Not sent.")
             expect(
-                page.get_by_role("button", name="Retry queued message", exact=True)
+                page.get_by_role("button", name="Retry sending this message", exact=True)
             ).to_be_visible()
             page.get_by_test_id("error-headline").click()
             expect(card).to_contain_text(_GAVE_UP_CAUSE)
