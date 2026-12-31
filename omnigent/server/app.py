@@ -5122,7 +5122,12 @@ def create_app(
     # run-completion hook (persist_scheduled_run_completion) fired from
     # _publish_status when a fired conversation's turn reaches terminal.
     session_live_state.configure(
-        conversation_store, scheduled_task_store, host_session_recoverer=host_session_recoverer
+        conversation_store,
+        scheduled_task_store,
+        host_session_recoverer=host_session_recoverer,
+        host_busy_retries_enabled=lambda: app.state.feature_flags.enabled(
+            Feature.AUTOMATION_HOST_BUSY_RETRIES
+        ),
     )
     if scheduled_task_store is not None:
         from omnigent.omni_agents.automations import run_finished_hook, turn_ended_hook
