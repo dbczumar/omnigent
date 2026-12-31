@@ -261,9 +261,15 @@ class McpPolicyAdapter:
                     # hide tools the session's real board offers.
                     return preloaded_factory_tools(factory.tool_schemas(), None)
             config = project.config if project is not None else None
-            person_chat = agent_block(config) is not None and not await asyncio.to_thread(
-                is_team_session, factory, context.conversation
-            )
+            person_chat = False
+            if agent_block(config) is not None:
+                # A failed root lookup loads nothing extra rather than failing the listing.
+                try:
+                    person_chat = not await asyncio.to_thread(
+                        is_team_session, factory, context.conversation
+                    )
+                except Exception:
+                    _logger.warning("Listing Factory tools as a team session", exc_info=True)
             return preloaded_factory_tools(
                 offered_factory_tools(factory.tool_schemas(), config),
                 config,

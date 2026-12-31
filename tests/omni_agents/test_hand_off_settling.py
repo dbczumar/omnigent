@@ -125,6 +125,8 @@ async def test_a_repeat_record_while_its_delivery_is_pending_is_the_same_task(
         if tools._in_flight == {}:
             break
         await asyncio.sleep(0.01)
+    assert tools._in_flight == {}
+    await asyncio.gather(*tools._settling)
     assert delivered == ["t1"]
 
 

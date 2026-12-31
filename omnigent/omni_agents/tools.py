@@ -1682,7 +1682,13 @@ class OmniTaskTools:
         if watch is not None:
             await watch.flag_hand_off_failed(project, ticket_id, handed["name"], failure)
             return
-        await self._flag_hand_off_stuck(conversation, ticket_id, handed, failure, actor, request)
+        try:
+            await self._flag_hand_off_stuck(
+                conversation, ticket_id, handed, failure, actor, request
+            )
+        except Exception:
+            # Nothing awaits this background task, so an unlogged error would vanish.
+            _logger.warning("Couldn't flag late hand-off %s Stuck", ticket_id, exc_info=True)
 
     async def _flag_hand_off_stuck(
         self,
