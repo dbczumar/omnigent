@@ -12,11 +12,14 @@ from __future__ import annotations
 import json
 import re
 import time
+from typing import Any
 
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import AgentStack, _items, assistant_text
 
-#: Printed when the background command ends; unlike anything the model could know.
+#: What the background command prints when it ends. The person's message holds only the
+#: shell arithmetic, so the value shows up only in the command's own output.
+_DONE_COMMAND = "echo journeys-mid-job-done-$((3600 + 4131))"
 _DONE = "journeys-mid-job-done-7731"
 #: How long the background command runs, and how long to wait past it for a last reply.
 _JOB_S = 240
@@ -26,8 +29,28 @@ _VERSION = re.compile(r"\b3\.\d+")
 _MACHINERY = re.compile(r"wake|woke|notif|background notice|wait step", re.IGNORECASE)
 
 
-def _raw(agent: AgentStack, session_id: str) -> str:
-    return json.dumps(_items(agent.client(OWNER), session_id))
+def _is_output(item: dict[str, Any]) -> bool:
+    """Whether *item* can carry the command's output: a tool result or a hidden notice.
+
+    The person's messages, the agent's own text and the calls it makes are left out, so the
+    agent writing the value out never counts as the command ending.
+    """
+    data = item.get("data") if isinstance(item.get("data"), dict) else item
+    if item.get("type") == "function_call":
+        return False
+    if item.get("type") != "message":
+        return True
+    if data.get("role") == "assistant":
+        return False
+    return bool(data.get("is_meta") or data.get("origin"))
+
+
+def _job_ended(agent: AgentStack, session_id: str) -> bool:
+    return any(
+        _DONE in json.dumps(item)
+        for item in _items(agent.client(OWNER), session_id)
+        if _is_output(item)
+    )
 
 
 def test_a_mid_job_question_is_answered_and_the_wake_up_is_not_mentioned(
@@ -37,30 +60,26 @@ def test_a_mid_job_question_is_answered_and_the_wake_up_is_not_mentioned(
     started = agent.send(
         OWNER,
         chat,
-        f"Run `sleep {_JOB_S} && echo {_DONE}` as a background command, so it doesn't "
+        f"Run `sleep {_JOB_S} && {_DONE_COMMAND}` as a background command, so it doesn't "
         "hold up our chat, and tell me when it's finished.",
     )
     assert started.status == "idle", started.text
-    assert _DONE not in _raw(agent, chat), "the job finished before the question was asked"
+    assert not _job_ended(agent, chat), "the job finished before the question was asked"
 
     answer = agent.send(OWNER, chat, "Quick one: which Python version does python3 report here?")
     assert answer.status == "idle", answer.text
     assert _VERSION.search(answer.text), answer.text
-    assert _DONE not in _raw(agent, chat), "the job finished before the answer, so not mid-job"
+    assert not _job_ended(agent, chat), "the job finished before the answer, so not mid-job"
 
     # Whatever the chat writes once the job ends, as the person would read it.
     client = agent.client(OWNER)
     before = len(_items(client, chat))
     deadline = time.monotonic() + _JOB_S + _AFTER_JOB_S
     while time.monotonic() < deadline:
-        status = client.get(f"/v1/sessions/{chat}", params={"include_items": "false"})
-        status.raise_for_status()
-        settled = status.json().get("status") == "idle"
-        if (
-            _DONE in _raw(agent, chat)
-            and settled
-            and assistant_text(_items(client, chat)[before:])
-        ):
+        snapshot = client.get(f"/v1/sessions/{chat}", params={"include_items": "false"})
+        snapshot.raise_for_status()
+        settled = snapshot.json().get("status") == "idle"
+        if settled and _job_ended(agent, chat) and assistant_text(_items(client, chat)[before:]):
             break
         time.sleep(_POLL_S)
     late_text = assistant_text(_items(client, chat)[before:])

@@ -27,6 +27,8 @@ _SENDER = "U0JOURNEYS03"
 _WORKSPACE_URL = "https://journeys.slack.example/"
 #: The message's words, unlike anything the model could know beforehand.
 _MARKER = "journeys-source-charlie-6631"
+#: How many rounds of approval cards the owner answers in the setup exchange.
+_APPROVAL_ROUNDS = 3
 
 
 def _slack_service(now: float) -> tuple[FakeMcpService, str]:
@@ -110,6 +112,11 @@ def test_a_watched_message_task_shows_its_link_and_words(
             "Start monitoring my Slack for direct messages that need a reply, "
             "and start the first check now.",
         )
+        # The person accepts what the agent asks to set up, as they would in the chat.
+        for _ in range(_APPROVAL_ROUNDS):
+            if not turn.approvals:
+                break
+            turn = stack.approve(OWNER, chat, turn)
         assert turn.status == "idle", turn.text
 
         listed = stack.client(OWNER).get("/v1/scheduled-tasks")
