@@ -684,7 +684,7 @@ def turn_error_display_message(code: str, message: str) -> str:
         # The gateway's text names internal budget ids and amounts; one plain line says enough.
         return budget_exhausted_message(None, None)
     if code == CLAUDE_MODEL_REFUSED_CODE:
-        return model_refused_message(refused_claude_model(message) or "this model")
+        return model_refused_message(refused_claude_model(message) or "")
     return message
 
 

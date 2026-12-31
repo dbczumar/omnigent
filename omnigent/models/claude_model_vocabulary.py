@@ -531,10 +531,17 @@ _CLAUDE_MODEL_ID = r"(?:[a-z0-9_]+[.-])*claude-[a-z0-9.-]*[a-z0-9]"
 # scope or an IP list, or a budget, never counts as a model refusal.
 _MODEL_REFUSAL = re.compile(
     rf"(?P<model>{_CLAUDE_MODEL_ID})\s+(?:is\s+not|isn['’]t|not)\s+(?:available|permitted|enabled|supported)\b"
-    rf"|(?:does\s+not|doesn['’]t)\s+have\s+access\s+to\s+(?:the\s+)?(?:model\s+)?(?P<model_access>{_CLAUDE_MODEL_ID})",
+    rf"|(?:does\s+not|doesn['’]t)\s+have\s+access\s+to\s+(?:the\s+)?(?:model\s+)?(?P<model_access>{_CLAUDE_MODEL_ID})"
+    rf"|endpoint\s+[\"'`]?(?P<model_endpoint>{_CLAUDE_MODEL_ID})[\"'`]?\s+is\s+disabled\b",
     re.IGNORECASE,
 )
+_ANY_CLAUDE_MODEL = re.compile(rf"\b{_CLAUDE_MODEL_ID}", re.IGNORECASE)
 _FORBIDDEN_STATUS = re.compile(r"\b403\b")
+_UNAUTHENTICATED_STATUS = re.compile(r"\b401\b|\bUNAUTHENTICATED\b")
+# The gateway's denial status counts when it names a Claude model; token, scope and
+# IP-list wording keeps its own failure.
+_PERMISSION_DENIED = re.compile(r"\bPERMISSION_DENIED\b")
+_CALLER_NOT_MODEL_WORDING = re.compile(r"\bIP\b|\bACL\b|\bscope\b|\btoken\b", re.IGNORECASE)
 # Budget and rate-limit wording belongs to the budget path, which keeps its own code.
 _BUDGET_OR_LIMIT_WORDING = re.compile(r"\bbudget\b|reached its limit|rate limit", re.IGNORECASE)
 _CLAUDE_FAMILIES = frozenset({"opus", "sonnet", "haiku", "fable"})
@@ -544,17 +551,30 @@ def refused_claude_model(text: str | None) -> str | None:
     """The Claude model a 403 refused for the caller, e.g. ``"claude-opus-5-6"``.
 
     :returns: ``None`` when *text* isn't a model refusal, e.g. a sign-in, token-scope,
-        IP-list or budget failure.
+        IP-list or budget failure, or a ``PERMISSION_DENIED`` that names no model.
     """
-    if not text or _FORBIDDEN_STATUS.search(text) is None:
+    if not text or (
+        _FORBIDDEN_STATUS.search(text) is None and _PERMISSION_DENIED.search(text) is None
+    ):
         return None
-    if _BUDGET_OR_LIMIT_WORDING.search(text):
+    # A 401 is a sign-in failure whatever else it says.
+    if _BUDGET_OR_LIMIT_WORDING.search(text) or _UNAUTHENTICATED_STATUS.search(text):
         return None
     found = _MODEL_REFUSAL.search(text)
-    if found is None:
+    if found is not None:
+        model = (
+            found.group("model") or found.group("model_access") or found.group("model_endpoint")
+        )
+        if _is_claude_family(model):
+            return model
+    if _PERMISSION_DENIED.search(text) is None or _CALLER_NOT_MODEL_WORDING.search(text):
         return None
-    model = found.group("model") or found.group("model_access")
-    return model if _CLAUDE_FAMILIES & set(re.split(r"[^a-z]+", model.lower())) else None
+    named = (m.group(0) for m in _ANY_CLAUDE_MODEL.finditer(text))
+    return next((model for model in named if _is_claude_family(model)), None)
+
+
+def _is_claude_family(model: str) -> bool:
+    return bool(_CLAUDE_FAMILIES & set(re.split(r"[^a-z]+", model.lower())))
 
 
 def _short_claude_model(model: str) -> str:
@@ -570,7 +590,7 @@ def model_refused_message(model: str, fallback_model: str | None = None) -> str:
     :param model: The refused model, e.g. ``"databricks-claude-opus-5-6"``.
     :param fallback_model: The model the chat moved to, if any.
     """
-    name = _short_claude_model(model)
+    name = _short_claude_model(model) if model else "This model"
     if fallback_model:
         return (
             f"{name} isn't available for this profile, so this chat switched to "
