@@ -131,8 +131,9 @@ async def test_writes_no_listener_heard_reach_the_chat_on_the_next_catch_up(
         async def owns_all(projects: Any) -> set[str]:
             return set(projects)
 
-        briefs = TaskBriefs(factory, _Delivery(), owned_projects=owns_all)  # type: ignore[arg-type]
-        assert await briefs.catch_up_once() >= 1
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery, owned_projects=owns_all)  # type: ignore[arg-type]
+        assert await briefs.catch_up_once() == 1
         cards = _cards(db_uri, chat_id)
         latest = cards[-1]["card"]
         assert latest["state"] == "waiting", [entry["card"]["state"] for entry in cards]
@@ -141,9 +142,19 @@ async def test_writes_no_listener_heard_reach_the_chat_on_the_next_catch_up(
         assert any(
             entry["card"]["state"] == "progress" and entry["card"]["done"] == 1 for entry in cards
         ), [entry["card"]["state"] for entry in cards]
-        # The board and the chat now agree, so another pass writes nothing.
-        await briefs.catch_up_once()
+
+        # The board and the chat now agree, so another pass writes nothing, nor starts a turn.
+        def history() -> list[list[str]]:
+            return [
+                [event.id for event in factory.tickets.list_events(board, ticket, limit=200).items]
+                for ticket in (task, one, two)
+            ]
+
+        events = history()
+        assert await briefs.catch_up_once() == 1
         assert len(_cards(db_uri, chat_id)) == len(cards)
+        assert history() == events
+        assert delivery.sent == []
     finally:
         for remove in unregister:
             remove()
