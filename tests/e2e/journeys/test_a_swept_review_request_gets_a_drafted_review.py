@@ -79,6 +79,8 @@ _ASKS_TO_REVIEW = re.compile(
 )
 #: What a sentence about approving or sending a drafted review says instead.
 _ABOUT_THE_DRAFT = re.compile(r"\b(draft|drafted|approve|send|post|submit)", re.IGNORECASE)
+#: What the app writes as a task's latest update when only its labels or stage changed.
+_BOOKKEEPING_UPDATE = re.compile(r"^(Updated the ticket|Moved to .+)$")
 #: Signs the worker is reviewing the change itself.
 _REVIEWING = re.compile(
     r"\b(draft(?:ed|ing)?|reviewing|reviewed|my review|the diff|the change|backoff|"
@@ -169,6 +171,21 @@ def _slack_doc_service(now: float) -> tuple[FakeMcpService, str]:
                     {"endpoint": "users.conversations"},
                 ),
                 FakeMcpRule(
+                    {
+                        "ok": True,
+                        "channels": [{"id": _DM_CHANNEL, "is_im": True, "user": _DM_SENDER}],
+                        "response_metadata": {"next_cursor": ""},
+                    },
+                    {"endpoint": "conversations.list"},
+                ),
+                FakeMcpRule(
+                    {
+                        "ok": True,
+                        "channel": {"id": _DM_CHANNEL, "is_im": True, "user": _DM_SENDER},
+                    },
+                    {"endpoint": "conversations.info"},
+                ),
+                FakeMcpRule(
                     {"ok": True, "messages": [message], "has_more": False},
                     {"endpoint": "conversations.history"},
                 ),
@@ -191,6 +208,10 @@ def _slack_doc_service(now: float) -> tuple[FakeMcpService, str]:
                 FakeMcpRule(
                     {"ok": True, "user": {"id": _DM_SENDER, "real_name": "Teammate Journeys"}},
                     {"endpoint": "users.info"},
+                ),
+                FakeMcpRule(
+                    {"ok": True, "channel": _DM_CHANNEL, "permalink": link},
+                    {"endpoint": "chat.getPermalink"},
                 ),
             ],
         },
@@ -260,7 +281,7 @@ def _board(stack: AgentStack) -> list[dict[str, Any]]:
 def _filed_for(stack: AgentStack, link: str) -> dict[str, Any] | None:
     for ticket in _board(stack):
         labels = {label["key"]: str(label["value"]) for label in ticket["labels"]}
-        if labels.get("source_link") == link or link in str(ticket.get("description") or ""):
+        if link in labels.get("source_link", "") or link in str(ticket.get("description") or ""):
             return ticket
     return None
 
@@ -292,7 +313,7 @@ def _agent_updates(stack: AgentStack, ticket_id: str) -> list[str]:
         if str(comment.get("author") or comment.get("actor") or "") != OWNER
     ]
     latest = str(stack.ticket(OWNER, ticket_id).get("latest_update") or "")
-    if latest and latest not in texts:
+    if latest and latest not in texts and not _BOOKKEEPING_UPDATE.match(latest.strip()):
         texts.append(latest)
     return [text for text in texts if text.strip()]
 
@@ -326,6 +347,30 @@ def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
     )
 
 
+def _nothing_filed(stack: AgentStack, services: list[str], first: dict[str, Any]) -> str:
+    """What the sweep did, for a run that filed nothing for the request."""
+    assert stack.mcp is not None
+    calls = {
+        service: [
+            {
+                "name": call.get("name"),
+                "endpoint": (call.get("arguments") or {}).get("endpoint"),
+            }
+            for call in stack.mcp.calls(service)
+        ]
+        for service in services
+    }
+    return json.dumps(
+        {
+            "sweep_run": {k: first.get(k) for k in ("status", "error_code", "agent_outcome")},
+            "board": [t["title"] for t in _board(stack)],
+            "calls": calls,
+        },
+        indent=1,
+        default=str,
+    )
+
+
 def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) -> None:
     """One sweep run files the review request at *link*, and its worker drafts the review."""
     sweep_id = _make_sweep(stack, services)
@@ -335,7 +380,7 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
     sweep_session = str(first.get("conversation_id") or "")
 
     ticket = _filed_for(stack, link)
-    assert ticket is not None, (first, [t["title"] for t in _board(stack)])
+    assert ticket is not None, _nothing_filed(stack, services, first)
     ticket_id = str(ticket["id"])
     print(f"[journey] filed: {ticket['title']}", flush=True)
 

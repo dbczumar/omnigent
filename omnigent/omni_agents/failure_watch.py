@@ -3053,16 +3053,25 @@ class FailureWatch:
                     not in _RUNNER_CUT_CODES
                     and _agent_state(session, int(now)) in ("error", "failed")
                 )
+                # A back office whose tasks each get their own session gets no prompt (see
+                # _revive), so an errored one is replaced instead.
+                replaced = unplaced or (
+                    errored
+                    and identity_key(identity_id) == BACK_OFFICE_IDENTITY_UUID
+                    and ticket_workers_on(project.config)
+                )
                 started = await self._revive(
                     workspace,
                     project,
                     identity_id,
                     label,
                     anchor,
-                    existing=session.id if errored and session is not None else None,
+                    existing=session.id
+                    if errored and not replaced and session is not None
+                    else None,
                     cut_at=None if counted else cut_at,
                     # Resuming a session that has no host would only hand it back.
-                    replacing=session.id if unplaced and session is not None else None,
+                    replacing=session.id if replaced and session is not None else None,
                 )
             except Exception:
                 _logger.warning("Failure watch skipped a board role", exc_info=True)

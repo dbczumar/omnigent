@@ -4222,6 +4222,31 @@ async def test_a_revived_back_office_is_not_briefed_to_work_the_board(
 
 
 @pytest.mark.asyncio
+async def test_an_errored_back_office_is_replaced_since_it_gets_no_prompt(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(board.back_office, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    # Prompting it is how an errored coordinator resumes; with no prompt to send, the
+    # back office would stay stopped unless a fresh session replaces it.
+    assert starts.calls == [BACK_OFFICE_IDENTITY_UUID]
+    assert starts.replacing == [board.back_office]
+    assert [request.text for _, request in delivery.sent if request.text == REVIVED_BRIEF] == []
+
+
+@pytest.mark.asyncio
 async def test_a_revived_back_office_is_bookkeeping_for_agents_not_news_for_the_person(
     client_for: Any,  # noqa: F811
     db_uri: str,
