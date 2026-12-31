@@ -93,7 +93,7 @@ it.each([
   ["chat", "From Chat", "lucide-message-square"],
   ["agent", "From Researcher", "lucide-corner-up-right"],
   ["schedule", "From Schedule", "lucide-clock"],
-  ["person", "Added by you", "lucide-user"],
+  ["person", "You", "lucide-user"],
 ])("marks a task from %s with its icon in the source column", (kind, label, iconClass) => {
   const names: Record<string, string> = {
     slack: "Slack",
@@ -108,7 +108,12 @@ it.each([
     schedule: "Schedule",
     person: "You",
   };
-  renderRow(task({ source: source({ kind, name: names[kind] }) }));
+  // A person's mark names the viewer when they asked, which this row's viewer did.
+  renderRow(
+    task({
+      source: source({ kind, name: names[kind], ...(kind === "person" ? { who: ME } : {}) }),
+    }),
+  );
   const cell = screen.getByTestId("task-row-source-cell-t-1");
   const mark = within(cell).getByRole("img", { name: label });
   expect(mark.querySelector("svg")).toHaveClass(iconClass);
@@ -205,21 +210,49 @@ it("opens the card when the mark takes keyboard focus", () => {
   expect(screen.getByTestId("task-row-source-card-t-1")).toBeInTheDocument();
 });
 
-it("names a person's own task as added by them, and a shared one as a person's", () => {
+it("names a person's request You when the viewer asked, else their name, from their email when only that is known", () => {
   renderRow(task({ source: source({ kind: "person", name: "You", where: null, who: ME }) }));
-  let card = hoverMark();
-  expect(within(card).getByTestId("task-row-source-card-t-1-title")).toHaveTextContent(
-    /^Added by you$/,
-  );
-  // The name already says it was the viewer.
+  const card = hoverMark();
+  expect(within(card).getByTestId("task-row-source-card-t-1-title")).toHaveTextContent(/^You$/);
+  // The title already names the viewer, so the meta line doesn't repeat it.
   expect(within(card).getByTestId("task-row-source-card-t-1-meta")).not.toHaveTextContent(ME);
   cleanup();
-  renderRow(task({ source: source({ kind: "person", name: "A person", where: null, who: null }) }));
-  expect(screen.getByRole("img", { name: "A person" })).toBeInTheDocument();
-  card = hoverMark();
-  expect(within(card).getByTestId("task-row-source-card-t-1-title")).toHaveTextContent(
-    /^A person$/,
+
+  renderRow(
+    task({
+      source: source({
+        kind: "person",
+        name: "Alice Example",
+        where: null,
+        who: "alice@example.com",
+      }),
+    }),
   );
+  expect(screen.getByRole("img", { name: "Alice Example" })).toBeInTheDocument();
+  cleanup();
+
+  renderRow(
+    task({
+      source: source({ kind: "person", name: "You", where: null, who: "alice@example.com" }),
+    }),
+  );
+  // Only the email is known, so the name comes from it, as the Requested-by row writes it.
+  expect(screen.getByRole("img", { name: "Alice" })).toBeInTheDocument();
+  cleanup();
+
+  // A single-user server's one person is always the viewer, even before identity loads.
+  renderRow(task({ source: source({ kind: "person", name: "You", where: null, who: "local" }) }));
+  expect(screen.getByRole("img", { name: "You" })).toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "local" })).toBeNull();
+  cleanup();
+});
+
+it("names a copy of a request filed on another board Someone, with no email", () => {
+  renderRow(task({ source: source({ kind: "person", name: "Someone", where: null, who: null }) }));
+  expect(screen.getByRole("img", { name: "Someone" })).toBeInTheDocument();
+  const card = hoverMark();
+  expect(within(card).getByTestId("task-row-source-card-t-1-title")).toHaveTextContent(/^Someone$/);
+  expect(document.body).not.toHaveTextContent("A person");
 });
 
 it.each([

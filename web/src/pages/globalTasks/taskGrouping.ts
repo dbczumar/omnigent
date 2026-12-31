@@ -6,7 +6,13 @@ import {
 } from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
 import { isKnownSourceKind, sourceKindName } from "@/pages/globalTasks/TaskSourceMark";
-import { ASSIGNEE_LABEL, labelText, TASK_SOURCE_LABELS } from "@/projectHome/factoryTicketLabels";
+import { rowSourceOf } from "@/pages/globalTasks/taskSource";
+import {
+  AGENT_BOOKKEEPING_LABELS,
+  ASSIGNEE_LABEL,
+  labelText,
+  TASK_SOURCE_LABELS,
+} from "@/projectHome/factoryTicketLabels";
 
 export type FilterKey =
   "project" | "agent" | "state" | "requestedBy" | "category" | "source" | "label";
@@ -65,7 +71,8 @@ function filterableLabels(task: GlobalTask) {
     (label) =>
       label.key !== CATEGORY_LABEL &&
       label.key !== ASSIGNEE_LABEL &&
-      !TASK_SOURCE_LABELS.has(label.key),
+      !TASK_SOURCE_LABELS.has(label.key) &&
+      !AGENT_BOOKKEEPING_LABELS.has(label.key),
   );
 }
 
@@ -87,8 +94,8 @@ function filterValues(task: GlobalTask, key: FilterKey): { value: string; label:
     ];
   }
   if (key === "source") {
-    // A task filed before sources were kept has none, so it's under no kind.
-    const kind = task.source?.kind;
+    // A task with no source, or an older "via" label naming none, is under no kind.
+    const kind = rowSourceOf(task)?.kind;
     return kind && isKnownSourceKind(kind) ? [{ value: kind, label: sourceKindName(kind) }] : [];
   }
   return [{ value: filterValue(task, key), label: filterLabel(task, key) }];

@@ -190,6 +190,7 @@ export const NewProjectButton = memo(function NewProjectButton({
   hosts,
   hostsLoading,
   inPalette = false,
+  boardOnly = false,
 }: {
   /** Called with the project's name, and its id and whether Factory runs it. */
   onCreated: (name: string, created: CreatedProject) => void;
@@ -198,6 +199,8 @@ export const NewProjectButton = memo(function NewProjectButton({
   hostsLoading: boolean;
   /** Offer New project… in the QuickPick ⌘K palette; one mounted button does. */
   inPalette?: boolean;
+  /** Always make a Factory board, without the Factory switch, when Factory is available. */
+  boardOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -250,7 +253,7 @@ export const NewProjectButton = memo(function NewProjectButton({
   const isComposingRef = useRef(false);
   const serverInfo = useServerInfo();
   const factoryAvailable = isFeatureEnabled(serverInfo, "factory");
-  const factoryEnabled = factoryEnabledChoice ?? factoryAvailable;
+  const factoryEnabled = boardOnly ? factoryAvailable : (factoryEnabledChoice ?? factoryAvailable);
   const choosingFactoryAgent = open && factoryAvailable && factoryEnabled;
   const availableAgents = useAvailableAgents({
     enabled: choosingFactoryAgent,
@@ -1158,7 +1161,7 @@ export const NewProjectButton = memo(function NewProjectButton({
               </CollapsibleContent>
             </Collapsible>
           )}
-          {factoryAvailable && (
+          {factoryAvailable && !boardOnly && (
             <FactoryOptInControl
               owner
               checked={factoryEnabled}

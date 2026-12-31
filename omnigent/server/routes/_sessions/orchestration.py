@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 import httpx
 from fastapi import (
@@ -10071,6 +10071,7 @@ async def _persist_native_terminal_failure(
     *,
     created_by: str | None,
     failure_context: FailureContext | None = None,
+    cleared_pending_id: str | None = None,
 ) -> str:
     """
     Persist a consumed user message and terminal-start error.
@@ -10102,6 +10103,8 @@ async def _persist_native_terminal_failure(
     :param created_by: Authenticated posting actor, e.g.
         ``"alice@example.com"``; ``None`` in single-user mode.
     :param failure_context: Normalized cause metadata from the runner's ensure response.
+    :param cleared_pending_id: The pending-input entry this message had, so clients
+        drop its optimistic bubble for the stored message.
     :returns: Store-assigned id of the consumed user message item.
     """
     turn_id = generate_task_id()
@@ -10128,7 +10131,7 @@ async def _persist_native_terminal_failure(
         ),
     )
     consumed = persisted_items[0]
-    _publish_input_consumed(session_id, consumed)
+    _publish_input_consumed(session_id, consumed, cleared_pending_id)
     if error_persist_result == "persisted":
         _publish_error_event(session_id, error)
     _publish_terminal_pending(session_id, False)
@@ -12136,6 +12139,197 @@ def _mark_dispatch_in_flight(conversation_id: str) -> contextlib.AbstractContext
     return _count_in_flight(_dispatch_in_flight, conversation_id)
 
 
+_T = TypeVar("_T")
+
+
+class NativeSendQueue:
+    """
+    One app's native deliveries that run after their request answered, in send order per session.
+
+    A session with queued deliveries runs every later input behind them too, so
+    nothing reaches its pane ahead of a message already taken. The lifespan
+    shuts the queue down, so no taken message outlives the server unrecorded.
+    """
+
+    def __init__(self) -> None:
+        # Every unfinished delivery per session, in send order. A cancelled one
+        # leaves the others in place, so the session stays busy until all finish.
+        self._queued: dict[str, list[asyncio.Task[Any]]] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._closed = False
+
+    def busy(self, conversation_id: str) -> bool:
+        """Whether a delivery for *conversation_id* is still queued or running.
+
+        :param conversation_id: Session/conversation identifier.
+        """
+        return any(not task.done() for task in self._queued.get(conversation_id, ()))
+
+    def enqueue(
+        self,
+        conversation_id: str,
+        run: Callable[[Callable[[], Awaitable[None]]], Awaitable[_T]],
+    ) -> asyncio.Task[_T]:
+        """
+        Run *run* after every delivery already queued for *conversation_id*.
+
+        :param conversation_id: Session/conversation identifier.
+        :param run: The delivery. It receives a coroutine function to await
+            before it touches the runner: that returns once the earlier
+            deliveries finished. Awaiting inside *run* lets *run* handle a
+            cancellation that arrives while it waits.
+        :returns: The delivery task.
+        :raises OmnigentError: When the server is shutting down.
+        """
+        if self._closed:
+            raise OmnigentError(
+                "The server is restarting. Send your message again.",
+                code=ErrorCode.RUNNER_UNAVAILABLE,
+            )
+        queued = self._queued.setdefault(conversation_id, [])
+        earlier = tuple(task for task in queued if not task.done())
+
+        async def wait_turn() -> None:
+            pending = {task for task in earlier if not task.done()}
+            if not pending:
+                return
+            try:
+                # wait() leaves the earlier deliveries running if this one is cancelled.
+                await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                if self._closed:
+                    # Shutdown cancels every delivery at once; letting the earlier
+                    # ones record first keeps the stored failures in send order.
+                    await asyncio.wait(pending)
+                raise
+
+        async def _run() -> _T:
+            with _mark_dispatch_in_flight(conversation_id):
+                return await run(wait_turn)
+
+        task = asyncio.create_task(_run(), name=f"native-send:{conversation_id}")
+        queued.append(task)
+        self._tasks.add(task)
+
+        def _forget(done: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done)
+            remaining = self._queued.get(conversation_id)
+            if remaining is None:
+                return
+            if done in remaining:
+                remaining.remove(done)
+            if not remaining:
+                self._queued.pop(conversation_id, None)
+
+        task.add_done_callback(_forget)
+        return task
+
+    async def shutdown(self) -> None:
+        """Cancel queued and running deliveries and wait until each recorded its outcome."""
+        self._closed = True
+        tasks = tuple(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def native_send_queue(app: Any) -> NativeSendQueue:
+    """Return *app*'s native send queue, creating it on first use.
+
+    :param app: The FastAPI app the request belongs to.
+    """
+    queue = getattr(app.state, "native_send_queue", None)
+    if queue is None:
+        queue = NativeSendQueue()
+        app.state.native_send_queue = queue
+    return queue
+
+
+@dataclass
+class NativeDeliveryProgress:
+    """How far a queued native message got, so a failure is recorded only before its forward."""
+
+    #: Set once the runner accepted the forward; after that the pane has the message.
+    forwarded: bool = False
+
+
+def _native_message_queues_pending(native_harness: str | None, body: SessionEventInput) -> bool:
+    """
+    Whether a native message gets a pending-input entry until its mirror arrives.
+
+    :param native_harness: The pane's harness, e.g. ``"claude-native"``.
+    :param body: The user message event.
+    """
+    content = body.data.get("content")
+    # A codex /side command never reaches the main thread — the executor
+    # forks it into a side chat — so the transcript forwarder never mirrors
+    # it back and this bubble would sit in the parent chat forever.
+    if _opens_codex_side_chat(native_harness, body):
+        return False
+    # A Claude /btw answers in a TUI overlay that never enters the transcript, so nothing
+    # mirrors it back to drain an entry (the web clears its own bubble). With an attachment
+    # pasted ahead of the text it is an ordinary prompt, so only text-only content counts.
+    is_btw = (
+        native_harness == "claude-native"
+        and isinstance(content, list)
+        and all(isinstance(block, dict) and block.get("type") == "input_text" for block in content)
+        and bool(re.match(r"\s*/btw(\s|$)", _extract_user_text_for_routing(body)))
+    )
+    return isinstance(content, list) and bool(content) and not is_btw
+
+
+def _native_message_stable_id(body: SessionEventInput) -> str | None:
+    """The web client's well-formed stable id for this message, if it sent one."""
+    raw_stable_id = body.data.get("stable_id")
+    return (
+        raw_stable_id
+        if isinstance(raw_stable_id, str) and re.fullmatch(r"[0-9a-f]{32}", raw_stable_id)
+        else None
+    )
+
+
+def _record_native_pending_input(
+    session_id: str,
+    body: SessionEventInput,
+    *,
+    created_by: str | None,
+    background_titles_enabled: bool,
+    startup: bool = False,
+) -> str:
+    """
+    Record a native message's optimistic bubble so the snapshot replays it.
+
+    :param session_id: Session/conversation identifier.
+    :param body: The user message event.
+    :param created_by: Authenticated posting actor, e.g. ``"alice@example.com"``.
+    :param background_titles_enabled: Whether the mirror may seed a background title.
+    :param startup: Whether a saved startup input is being delivered.
+    :returns: The pending-input id.
+    """
+    content = body.data.get("content")
+    # What sent the message when no human typed it (a /loop run), restored onto
+    # the mirror the transcript sends back, as created_by is.
+    raw_origin = body.data.get("origin")
+    return pending_inputs.record(
+        session_id,
+        content if isinstance(content, list) else [],
+        created_by=created_by,
+        stable_id=_native_message_stable_id(body),
+        background_titles_enabled=background_titles_enabled,
+        origin=raw_origin if isinstance(raw_origin, str) else None,
+        # A hidden instruction is stored as meta, so its mirror must be too.
+        is_meta=body.data.get("is_meta") is True,
+        state_at_submit=(
+            "startup"
+            if startup
+            else "turn_running"
+            if _session_active_response_cache.get(session_id)
+            else "idle"
+        ),
+    )
+
+
 def _mark_session_moving(conversation_id: str) -> contextlib.AbstractContextManager[None]:
     """
     Hold *conversation_id* as moving to another session until the block exits.
@@ -12318,6 +12512,8 @@ async def _dispatch_session_event_to_runner_impl(
     factory_project: Project | None = None,
     runs_genie: bool = False,
     connection_delivery: dict[str, str] | None = None,
+    reserved_pending_id: str | None = None,
+    delivery_progress: NativeDeliveryProgress | None = None,
 ) -> _SessionEventDispatchResult:
     """
     Forward an item-event to the runner with harness-aware dispatch.
@@ -12398,6 +12594,11 @@ async def _dispatch_session_event_to_runner_impl(
     :param native_terminal: The caller's per-request native-terminal check, so
         a message whose session it already resolved is not resolved again.
         ``None`` resolves it here.
+    :param reserved_pending_id: The pending-input entry the caller already
+        recorded for this native message when it answered before delivering it.
+        The entry is used instead of recording one, and its owner clears it.
+    :param delivery_progress: Marked once the runner accepted the forward, for
+        a caller that records failures itself.
     :returns: A :class:`_SessionEventDispatchResult` carrying the
         persisted item id (non-native) or the pending-input id
         (claude-native message bypass).
@@ -12484,6 +12685,8 @@ async def _dispatch_session_event_to_runner_impl(
         if ensure_outcome.error is not None:
             if startup_input is not None:
                 raise OmnigentError(str(ensure_outcome.error), code=ErrorCode.RUNNER_UNAVAILABLE)
+            if reserved_pending_id is not None:
+                pending_inputs.resolve(session_id, reserved_pending_id)
             item_id = await _persist_native_terminal_failure(
                 session_id,
                 conv,
@@ -12493,6 +12696,7 @@ async def _dispatch_session_event_to_runner_impl(
                 runner_router,
                 created_by=created_by,
                 failure_context=ensure_outcome.failure_context,
+                cleared_pending_id=reserved_pending_id,
             )
             return _SessionEventDispatchResult(
                 item_id=item_id,
@@ -12512,20 +12716,7 @@ async def _dispatch_session_event_to_runner_impl(
         # server-side immediately (replayed into the snapshot). Roll it
         # back on any failure/cancellation so a message the TUI never
         # received doesn't replay as a ghost.
-        content = body.data.get("content")
-        # What sent the message when no human typed it (a /loop run), restored onto
-        # the mirror the transcript sends back, as created_by is.
-        raw_origin = body.data.get("origin")
-        message_origin = raw_origin if isinstance(raw_origin, str) else None
-        raw_stable_id = body.data.get("stable_id")
-        web_stable_id = (
-            raw_stable_id
-            if isinstance(raw_stable_id, str) and re.fullmatch(r"[0-9a-f]{32}", raw_stable_id)
-            else None
-        )
-        # A codex /side command never reaches the main thread — the executor
-        # forks it into a side chat — so the transcript forwarder never mirrors
-        # it back and this bubble would sit in the parent chat forever.
+        web_stable_id = _native_message_stable_id(body)
         opens_side_chat = _opens_codex_side_chat(native_harness, body)
         # An older host forwards `/side` to Codex as a plain prompt (no fork), so
         # the web side chat opens and hangs and the question lands on the main
@@ -12541,21 +12732,8 @@ async def _dispatch_session_event_to_runner_impl(
                 "omnigent on the host (>= 0.15.0) and reconnect it, then try again.",
                 code=ErrorCode.INVALID_INPUT,
             )
-        # A Claude /btw answers in a TUI overlay that never enters the transcript, so nothing
-        # mirrors it back to drain an entry (the web clears its own bubble). With an attachment
-        # pasted ahead of the text it is an ordinary prompt, so only text-only content counts.
-        is_btw = (
-            native_harness == "claude-native"
-            and isinstance(content, list)
-            and all(
-                isinstance(block, dict) and block.get("type") == "input_text" for block in content
-            )
-            and bool(re.match(r"\s*/btw(\s|$)", _extract_user_text_for_routing(body)))
-        )
-        queues_message = (
-            isinstance(content, list) and bool(content) and not opens_side_chat and not is_btw
-        )
-        if queues_message and web_stable_id is not None:
+        queues_message = _native_message_queues_pending(native_harness, body)
+        if queues_message and web_stable_id is not None and reserved_pending_id is None:
             repeated_pending_id = pending_inputs.pending_id_for_stable_id(
                 session_id, web_stable_id
             )
@@ -12588,22 +12766,14 @@ async def _dispatch_session_event_to_runner_impl(
             and (startup_input is None or startup_input.user_authored)
         )
         pending_id: str | None = (
-            pending_inputs.record(
+            reserved_pending_id
+            if reserved_pending_id is not None
+            else _record_native_pending_input(
                 session_id,
-                content,
+                body,
                 created_by=created_by,
-                stable_id=web_stable_id,
                 background_titles_enabled=background_titles_enabled,
-                origin=message_origin,
-                # A hidden instruction is stored as meta, so its mirror must be too.
-                is_meta=body.data.get("is_meta") is True,
-                state_at_submit=(
-                    "startup"
-                    if startup_input is not None
-                    else "turn_running"
-                    if _session_active_response_cache.get(session_id)
-                    else "idle"
-                ),
+                startup=startup_input is not None,
             )
             if queues_message
             else None
@@ -12817,6 +12987,8 @@ async def _dispatch_session_event_to_runner_impl(
                 ),
             )
             forwarded = True
+            if delivery_progress is not None:
+                delivery_progress.forwarded = True
             if pending_budget_switch is not None:
                 await clear_budget_moved_model(session_id, conversation_store)
             fresh_attempt = input_delivery.get("delivery_attempt_id")
@@ -12853,7 +13025,7 @@ async def _dispatch_session_event_to_runner_impl(
             )
             raise
         finally:
-            if not forwarded and pending_id is not None:
+            if not forwarded and pending_id is not None and reserved_pending_id is None:
                 pending_inputs.resolve(session_id, pending_id)
         # Emit the routing chip AFTER forwarding the message to the
         # terminal so the live SSE stream delivers the user bubble
