@@ -594,13 +594,44 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     )
 
 
-def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
-    # The host's own instruction files reach an agent too, and its replies relayed their
-    # checkout and stop/start caveats, which a person using the app can't act on.
+def test_an_agent_gives_people_one_plain_fact_not_the_machines_storage_notes() -> None:
+    # The host's own instruction files reach an agent too, and its replies recited their
+    # checkout policy and machine paths; the person needs only that the files may not last.
+    rules = flat(mandate_block("Rules.", agent=True))
     assert (
-        "the machine's own notes on what its checkouts keep or what survives a stop are for "
-        "whoever runs the machine, and people using the app can't act on them: unless someone "
-        "asks, don't pass them on or offer to move work because of them."
-    ) in mandate_block("Rules.", agent=True)
-    assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
+        "unless the person asks, don't pass them on, give its folder paths or offer to move "
+        "work into a checkout." in rules
+    )
+    assert (
+        "If they should know that what you make may not last, say it in one sentence, once, "
+        "in their terms, with no advice on keeping it" in rules
+    )
+    assert "Separately, the machine's own notes" in rules
     assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
+
+
+def test_an_asked_for_sources_check_leaves_the_mandate_as_it_is() -> None:
+    # Set up as the job's sweep, an asked-for check was also written into the standing rules.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "It's an automation they asked for, not a job given to you: make only the automation "
+        "and leave your mandate and description as they are.",
+        "An asked-for check of their connected sources isn't a job: it's the sweep above and "
+        "changes no mandate.",
+    )
+    assert_lives_in("skill:omni-automations", "it leaves your mandate as it is.")
+
+
+def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> None:
+    # Asked to chase people it had no list for, an agent turned the chase on, ran it at once
+    # and wrote itself a rule to answer people in the person's name.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "then pause each one right away with `sys_scheduled_task_update` (`state` `paused`), "
+        "and run no first pass.",
+        "ask one question, in one sentence: who the people are, where their replies or "
+        "submissions show up, and whether messages go out in the person's name.",
+        "set each automation's `state` back to `active`, and run the first pass.",
+        "never write it, or any rule to answer or reply for them, into your mandate or an "
+        "automation's prompt.",
+    )

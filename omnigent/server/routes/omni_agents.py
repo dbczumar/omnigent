@@ -27,11 +27,13 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from omnigent._wrapper_labels import UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.list_executor import WORKING_POLLS, single_flight
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
@@ -46,15 +48,22 @@ from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
+from omnigent.omni_agents.launch_defaults import (
+    DEFAULTS_APPLIED,
+    DEFAULTS_APPLIED_LABEL_KEY,
+    resolve_launch_defaults,
+    saved_for_project,
+)
 from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    Ticket,
     factory_enabled,
     validate_mandate,
 )
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
     OMNI_BUILTIN,
@@ -111,6 +120,10 @@ class CreateOmniAgentRequest(BaseModel):
     worker_harness: str | None = Field(default=None, min_length=1, max_length=64)
     #: The agent picked for that harness, which the agent's chats start on.
     chat_agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The model picked for the agent before it was made; its chats and workers start on it.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort picked the same way.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
@@ -247,6 +260,8 @@ _NEEDS = {LEVEL_EDIT: "an Editor can chat with it", LEVEL_MANAGE: "a Manager can
 
 #: A warm start older than this was left behind: the composer discards its own after 5 min.
 WARM_STALE_S = 6 * 60
+#: Chats read per page when looking for an agent's unsent ones.
+_UNSENT_SCAN_PAGE = 256
 
 
 def create_omni_agents_router(
@@ -372,7 +387,10 @@ def create_omni_agents_router(
                 now=int(time.time()),
             )
 
-        return {"object": "omni_agents.working", **await asyncio.to_thread(read)}
+        return {
+            "object": "omni_agents.working",
+            **await single_flight(("working", user_id), WORKING_POLLS, read),
+        }
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:
@@ -385,6 +403,14 @@ def create_omni_agents_router(
     @router.post("/omni-agents")
     async def create_omni_agent(request: Request, body: CreateOmniAgentRequest) -> dict[str, Any]:
         user_id = require_user(request, auth_provider)
+        if body.model is not None or body.effort is not None:
+            if request_from_agent(request):
+                raise OmnigentError(
+                    "Only a person can set an agent's model or effort", code=ErrorCode.FORBIDDEN
+                )
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
+            )
         agent = await asyncio.to_thread(
             lambda: service.create(
                 user_id,
@@ -397,6 +423,8 @@ def create_omni_agents_router(
                 warm_at=int(time.time()) if body.warm else None,
                 worker_harness=body.worker_harness,
                 chat_agent_id=body.chat_agent_id,
+                model=body.model,
+                effort=body.effort,
             )
         )
         announce_projects_changed(user_id)
@@ -434,6 +462,12 @@ def create_omni_agents_router(
             validate_session_model_metadata(
                 model_override=body.model, reasoning_effort=body.effort
             )
+        saved_before: tuple[str | None, str | None] | None = None
+        if launch_changes:
+            try:
+                saved_before = await asyncio.to_thread(saved_for_project, agent_id)
+            except Exception:
+                _logger.warning("Couldn't read an agent's saved defaults", exc_info=True)
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -485,6 +519,8 @@ def create_omni_agents_router(
         announce_projects_changed(user_id)
         if agent.project.user_id != user_id:
             announce_projects_changed(agent.project.user_id)
+        if launch_changes and saved_before is not None:
+            start_unsent_chat_move(request, agent, saved_before)
         return agent.to_response()
 
     def refuse_agent_ownership_change(request: Request) -> None:
@@ -734,6 +770,204 @@ def create_omni_agents_router(
             announce_projects_changed(user_id)
         return {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": discarded}
 
+    def _once_per_harness(model_options: Any) -> Any:
+        """Wrap a host's model-options factory so each harness's rows are listed once."""
+        rows: dict[str, Any] = {}
+
+        async def listed(launch_harness: str) -> Any:
+            if launch_harness not in rows:
+                rows[launch_harness] = await model_options(launch_harness)
+            return rows[launch_harness]
+
+        return listed
+
+    def start_unsent_chat_move(
+        request: Request, agent: OmniAgent, before: tuple[str | None, str | None]
+    ) -> None:
+        """Move the agent's unsent chats to its saved defaults in the background.
+
+        Never raises: the save has already happened, and the move must not fail the PATCH.
+        """
+        coroutine = move_unsent_chats(
+            getattr(request.app.state, "host_registry", None),
+            getattr(request.app.state, "runner_router", None),
+            agent.id,
+            before,
+        )
+        try:
+            conversation_store.create_background_task(
+                coroutine, name=f"omni-agent-unsent-chats-{agent.id}"
+            )
+        except Exception:
+            coroutine.close()
+            _logger.warning("Couldn't start moving an agent's unsent chats", exc_info=True)
+
+    async def move_unsent_chats(
+        host_registry: Any,
+        runner_router: Any,
+        agent_id: str,
+        before: tuple[str | None, str | None],
+    ) -> None:
+        """Re-pin the agent's chats that no person has sent to, from the defaults they had.
+
+        A chat pins the defaults it finds when it launches, and a warm start launches at
+        create, before the agent's model is saved. A field the chat still holds at the
+        old resolved default is moved; a field someone picked, or a chat someone sent
+        to, is left alone. Each write re-reads the chat and checks it has no message.
+        The live runner is told the moved fields, best effort.
+        """
+        try:
+            from omnigent.harnesses.codex_native.timeouts import (
+                SETTINGS_FORWARD_TIMEOUT_SECONDS as codex_timeout_s,
+            )
+            from omnigent.server.routes._sessions.common import (
+                _CLAUDE_NATIVE_WRAPPER_LABEL_KEY,
+                _CODEX_NATIVE_WRAPPER_LABEL_VALUE,
+            )
+            from omnigent.server.routes._sessions.helpers import (
+                _TUI_INJECT_FORWARD_TIMEOUT_S,
+                _agent_model_options,
+                _forward_session_change_to_runner,
+                _resolve_harness,
+            )
+
+            if host_registry is None:
+                return
+            after = await asyncio.to_thread(saved_for_project, agent_id)
+            if after == before:
+                return
+
+            def unsent_candidates() -> list[Any]:
+                found: list[Any] = []
+                after_id: str | None = None
+                while True:
+                    ids = conversation_store.list_project_conversation_ids_page(
+                        agent_id, after=after_id, limit=_UNSENT_SCAN_PAGE
+                    )
+                    if not ids:
+                        break
+                    batch = conversation_store.get_conversations(
+                        ids, label_keys=(DEFAULTS_APPLIED_LABEL_KEY,)
+                    )
+                    for chat in batch.values():
+                        if (
+                            not chat.archived
+                            and chat.parent_conversation_id is None
+                            and chat.labels.get(DEFAULTS_APPLIED_LABEL_KEY) == DEFAULTS_APPLIED
+                        ):
+                            found.append(chat)
+                    if len(ids) < _UNSENT_SCAN_PAGE:
+                        break
+                    after_id = ids[-1]
+                return found
+
+            def by_harness_and_host(chats: list[Any]) -> dict[tuple[str, str | None], list[Any]]:
+                groups: dict[tuple[str, str | None], list[Any]] = {}
+                for chat in chats:
+                    harness = _resolve_harness(chat)
+                    if harness is not None:
+                        groups.setdefault((harness, chat.host_id), []).append(chat)
+                return groups
+
+            def sent_to(chat_id: str) -> bool:
+                page = conversation_store.list_items(chat_id, limit=50, type="message")
+                return any(getattr(i.data, "role", None) == "user" for i in page.data)
+
+            def write_if_unsent(
+                chat_id: str,
+                old: tuple[str | None, str | None],
+                new: tuple[str | None, str | None],
+            ) -> dict[str, str]:
+                fresh = conversation_store.get_conversation(chat_id)
+                if fresh is None or fresh.archived or sent_to(chat_id):
+                    return {}
+                (old_model, old_effort), (new_model, new_effort) = old, new
+                moves: dict[str, str] = {}
+                model_after = fresh.model_override
+                if (
+                    old_model is not None
+                    and fresh.model_override == old_model
+                    and new_model is not None
+                    and new_model != old_model
+                ):
+                    moves["model_override"] = new_model
+                    model_after = new_model
+                # Effort follows only when the chat ends up on the new resolved model.
+                if (
+                    old_effort is not None
+                    and fresh.reasoning_effort == old_effort
+                    and new_effort is not None
+                    and new_effort != old_effort
+                    and model_after == new_model
+                ):
+                    moves["reasoning_effort"] = new_effort
+                if moves:
+                    changes: dict[str, Any] = dict(moves)
+                    conversation_store.update_conversation_with_changes(chat_id, **changes)
+                return moves
+
+            candidates = await asyncio.to_thread(unsent_candidates)
+            groups = await asyncio.to_thread(by_harness_and_host, candidates)
+            for (harness, host_id), chats in groups.items():
+                conn = host_registry.get(host_id) if host_id else None
+                if conn is None:
+                    continue
+                # Both resolutions read the host's rows once, so a save costs one host round trip.
+                model_options = _once_per_harness(_agent_model_options(host_registry, conn))
+                old = await resolve_launch_defaults(
+                    agent_id, harness, model_options, host_id=host_id, saved=before
+                )
+                new = await resolve_launch_defaults(
+                    agent_id, harness, model_options, host_id=host_id, saved=after
+                )
+                old_model, old_effort = old
+                for chat in chats:
+                    # A chat that holds no old value can't move, so skip its message read.
+                    if not (
+                        (old_model is not None and chat.model_override == old_model)
+                        or (old_effort is not None and chat.reasoning_effort == old_effort)
+                    ):
+                        continue
+                    try:
+                        moves = await asyncio.to_thread(write_if_unsent, chat.id, old, new)
+                        if not moves:
+                            continue
+                        codex = (
+                            chat.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY)
+                            == _CODEX_NATIVE_WRAPPER_LABEL_VALUE
+                        )
+                        timeout_s = codex_timeout_s if codex else _TUI_INJECT_FORWARD_TIMEOUT_S
+                        final_effort = moves.get("reasoning_effort", chat.reasoning_effort)
+                        events: list[dict[str, Any]] = []
+                        if codex and "model_override" in moves:
+                            # The composer sends a Codex model change with its effort in one event.
+                            events.append(
+                                {
+                                    "type": "model_change",
+                                    "model": moves["model_override"],
+                                    "effort": final_effort,
+                                }
+                            )
+                        else:
+                            if "model_override" in moves:
+                                events.append(
+                                    {"type": "model_change", "model": moves["model_override"]}
+                                )
+                            if "reasoning_effort" in moves:
+                                events.append(
+                                    {"type": "effort_change", "effort": moves["reasoning_effort"]}
+                                )
+                        for event in events:
+                            await _forward_session_change_to_runner(
+                                chat.id, runner_router, event, timeout_s=timeout_s
+                            )
+                    except Exception:
+                        _logger.warning(
+                            "Couldn't move chat %s to the saved defaults", chat.id, exc_info=True
+                        )
+        except Exception:
+            _logger.warning("Couldn't move an agent's unsent chats", exc_info=True)
+
     def unused(deleting: AgentDeletion, agent: OmniAgent) -> bool:
         """Whether *agent* is an unclaimed, unnamed warm start with no person's message."""
         if not agent.unnamed or agent.warm_at is None:
@@ -771,7 +1005,7 @@ def create_omni_agents_router(
             # The page sends only into a claimed agent, which a claim can no longer make this
             # one; this catches a message posted to its session some other way meanwhile.
             if only_if_unused and not unused(deleting, agent):
-                deleting.restore(agent)
+                deleting.restore(agent, user_id)
                 return None
             return deleting.purge_targets(agent)
 
@@ -815,7 +1049,7 @@ def create_omni_agents_router(
 
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            return deletion(request).restore(agent)
+            return deletion(request).restore(agent, user_id)
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)
@@ -1010,8 +1244,9 @@ def create_omni_agents_router(
 
     def require_task(
         request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
-    ) -> None:
-        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
+    ) -> Ticket:
+        """The task *ticket_id*, unless it isn't on the agent's board or the caller may not
+        read it."""
         factory = getattr(request.app.state, "factory", None)
         if factory is None:
             raise OmnigentError(
@@ -1023,6 +1258,7 @@ def create_omni_agents_router(
             and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
         ):
             raise _not_found()
+        return ticket
 
     @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
     async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
@@ -1071,6 +1307,93 @@ def create_omni_agents_router(
             }
 
         return await asyncio.to_thread(claim)
+
+    @router.post("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def open_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The caller's chat about the task, started as their thread with the agent is on a
+        first open: its agent, model, host, folder and terminal. One request, so a first open
+        doesn't wait on the thread's read, the chat's create and its claim in turn.
+
+        ``conversation_id`` is ``null`` while the caller has no thread to start it from.
+        ``launch`` names the thread's host and folder for the chat's runner, which the
+        caller starts: a new chat has none yet, and an earlier one may have lost its launch.
+        """
+        from omnigent.runner.subagent_routing import AUTO_HARNESS_LABEL_KEY
+        from omnigent.server.project_session_cleanup import project_fence_options
+
+        # The thread's labels a task chat keeps, so it shows and routes as the thread does.
+        label_keys = (UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY, AUTO_HARNESS_LABEL_KEY)
+        user_id = require_user(request, auth_provider)
+        factory = getattr(request.app.state, "factory", None)
+
+        def open_chat() -> dict[str, Any]:
+            # Read access brings back a chat the caller already has; starting one needs edit.
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_READ)
+            ticket = require_task(request, user_id, agent, ticket_id)
+            reply: dict[str, Any] = {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
+                "created": False,
+                "launch": None,
+            }
+            thread_id = threads.current(user_id, agent)
+            thread = (
+                conversation_store.get_conversation(thread_id, label_keys=label_keys)
+                if thread_id is not None
+                else None
+            )
+            if thread is None:
+                return reply
+            placed = bool(thread.host_id and thread.workspace)
+            if placed:
+                reply["launch"] = {"host_id": thread.host_id, "workspace": thread.workspace}
+            if reply["conversation_id"] is not None:
+                return reply
+            require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            # Placed by its runner's launch, as the app places a new chat; a thread with
+            # only one of the two gives the chat that one.
+            created = conversation_store.create_conversation(
+                title=ticket.title,
+                agent_id=thread.agent_id,
+                host_id=None if placed else thread.host_id,
+                workspace=None if placed else thread.workspace,
+                terminal_launch_args=thread.terminal_launch_args or None,
+                project_id=thread.project_id or agent.project.id,
+                inference_snapshot=thread.inference_snapshot,
+                labels={key: value for key in label_keys if (value := thread.labels.get(key))}
+                or None,
+                reasoning_effort=thread.reasoning_effort,
+                model_override=thread.model_override,
+                cost_control_mode_override=thread.cost_control_mode_override,
+                subagent_routing_override=thread.subagent_routing_override,
+                harness_override=thread.harness_override,
+                **project_fence_options(factory, user_id),
+            )
+            # Owned before it's claimed, as the app's create does, so the claim sees it.
+            try:
+                if permission_store is not None and user_id is not None:
+                    permission_store.ensure_user(user_id)
+                    permission_store.grant(user_id, created.id, LEVEL_OWNER)
+                winner, claimed = threads.claim_task_chat(user_id, agent, ticket_id, created.id)
+            except Exception:
+                conversation_store.archive_conversation_if_project(
+                    created.id, expected_project_id=agent.project.id
+                )
+                raise
+            try:
+                remember_timezone(conversation_store, winner, request.headers.get(TIMEZONE_HEADER))
+            except Exception:
+                _logger.exception("Could not keep the time zone on task chat %s", winner)
+            reply["conversation_id"] = winner
+            reply["created"] = claimed
+            if not claimed:
+                # The open that won the claim starts the chat's runner.
+                reply["launch"] = None
+            return reply
+
+        return await asyncio.to_thread(open_chat)
 
     @router.post("/omni-agents/{agent_id}/tasks")
     async def file_task(

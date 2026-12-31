@@ -81,11 +81,15 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
 def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:
     assert_lives_in(
         "skill:omni-new-agent",
-        "pass `max_cost_usd` 1 on each of these",
+        "pass `max_cost_usd` 1 on each watch and 2 on the sweep",
         "count toward the agent's monthly budget",
         "A sweep run that finds nothing ends in one short turn",
     )
     assert_lives_in("skill:omni-automations", "Pass `max_cost_usd` 1, the default per run")
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "and `max_cost_usd` 2, its default per run as it reads every source",
+    )
 
 
 def test_a_one_off_review_given_to_a_specialist_sets_up_no_automation() -> None:

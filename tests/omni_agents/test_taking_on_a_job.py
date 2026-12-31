@@ -234,5 +234,8 @@ def test_an_asked_for_check_of_connected_sources_is_the_sweep_and_still_files_ta
         "skill:omni-standing-jobs",
         "An asked-for check of the person's connected sources is this sweep too, named "
         "exactly that, at the interval they gave.",
+        "Call `omni_sources_check` first unless you already have this turn, and pass as "
+        "`mcp_services` each MCP service id in the `via` of a source it lists as connected, "
+        "so its runs can read them.",
         "limit only writes outside the app, never tasks on your own board",
     )

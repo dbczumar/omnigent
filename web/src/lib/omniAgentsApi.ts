@@ -121,6 +121,31 @@ export async function getOmniAgentTaskChat(
   );
 }
 
+/** The caller's chat about a task, as opening it leaves it. */
+export interface OmniAgentTaskChatOpened extends OmniAgentTaskChat {
+  /** Whether this open started it. */
+  created: boolean;
+  /** The thread's host and folder, for the chat's runner; null when the thread has none. */
+  launch: { host_id: string; workspace: string } | null;
+}
+
+/**
+ * Open the caller's chat about the task *ticketId*: on a first open the server starts it as
+ * their thread with the agent is, so the click waits on one request. `conversation_id` is
+ * null while they have no thread with the agent. Its runner is the caller's to start.
+ */
+export async function openOmniAgentTaskChat(
+  agentId: string,
+  ticketId: string,
+): Promise<OmniAgentTaskChatOpened> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
+      { method: "POST", headers: timezoneRequestHeaders(), retryRateLimited: true },
+    ),
+  );
+}
+
 /** A task the person files from Tasks › New task onto one of their agents' boards. */
 export interface NewOmniAgentTask {
   title: string;
@@ -226,6 +251,10 @@ export async function createOmniAgent(input: {
   worker_harness?: string;
   /** The agent picked for that harness; the agent's chats start on it. */
   chat_agent_id?: string;
+  /** The model picked before the first message; the agent's chats and workers start on it. */
+  model?: string;
+  /** The effort picked the same way. */
+  effort?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {

@@ -132,8 +132,12 @@ function sourceWhen(source: GlobalTaskSource): string | null {
   return source.when ? longRelativeTime(source.when * 1000) || null : null;
 }
 
-/** "Open in Slack", "Open issue": what the source's button opens. */
-export function sourceOpenLabel(kind: string): string {
+/** A GitHub pull request's page, or one of its tabs, rather than an issue's. */
+const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#]|$)/i;
+
+/** "Open in Slack", "Open issue", "Open PR": what the source's button opens at *url*. */
+export function sourceOpenLabel(kind: string, url?: string | null): string {
+  if (kind === "github" && url && GITHUB_PULL_REQUEST_URL.test(url)) return "Open PR";
   switch (kind) {
     case "slack":
       return "Open in Slack";
@@ -216,7 +220,7 @@ function SourceOpen({ source, testId }: { source: GlobalTaskSource; testId: stri
     <div className="flex min-w-0 items-center gap-2">
       <Button asChild variant="outline" size="sm" className="shrink-0">
         <a href={url.href} target="_blank" rel="noopener noreferrer" data-testid={testId}>
-          {sourceOpenLabel(source.kind)}
+          {sourceOpenLabel(source.kind, url.href)}
         </a>
       </Button>
       {/* Any agent can set this link, so say where it goes. */}

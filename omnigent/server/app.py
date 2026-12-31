@@ -15,6 +15,7 @@ import re
 import tarfile
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import cache, partial
@@ -331,6 +332,9 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
+#: The loop's default executor, which ``asyncio.to_thread`` shares across routes. The
+#: default is the CPU count plus four, which a small container can leave at a handful.
+DEFAULT_EXECUTOR_THREADS = 64
 _RECONNECT_BINDING_BATCH_SIZE = 128
 _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 # The ``Retry-After`` a ``RATE_LIMITED`` error sends when the limit gave no hint, and
@@ -3537,6 +3541,11 @@ def create_app(
 
         start_child_question_registrations()
         _to_thread.current_default_thread_limiter().total_tokens = 200
+        # asyncio.to_thread (most routes) uses the loop default pool, which is sized to the
+        # CPU count; a small container would queue every route behind a few slow reads.
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=DEFAULT_EXECUTOR_THREADS, thread_name_prefix="omnigent")
+        )
 
         # Read the running commit now: a dev clone's HEAD can move before the first
         # /v1/hosts request, and the cached value must describe the code loaded here.
@@ -3927,6 +3936,12 @@ def create_app(
             # backstop. Persistent scheduling separately recovers expired startups.
             from omnigent.omni_agents.automations import start_outcome_sweep
 
+            # An item's task is named by its pull request's title, read as the agent's owner.
+            omni_agent_automations.install_pull_request_title_reader(
+                lambda links, owner: github_pr_status.read_pull_request_titles(
+                    app_inst.state, links, owner
+                )
+            )
             # An agent run's outcome a restart stopped from being recorded.
             outcome_sweep = start_outcome_sweep(
                 task_store=scheduled_task_store,
@@ -4199,6 +4214,7 @@ def create_app(
             await pull_request_refresher.aclose()
             await stop_factory_retention()
             omni_agent_automations.install_match_run_requester(None)
+            omni_agent_automations.install_pull_request_title_reader(None)
             if outcome_sweep is not None:
                 outcome_sweep.cancel()
             await runner_session_initializer.shutdown()

@@ -42,7 +42,8 @@ class IntakeTicket(BaseModel):
         default=None,
         description=(
             "review when the request asks for a review of a pull request or change: its "
-            "ticket can only be done with the review's findings and a link to the posted review."
+            "ticket can only be done with the review's findings, and with a link to the posted "
+            "review when it names a pull request."
         ),
     )
 

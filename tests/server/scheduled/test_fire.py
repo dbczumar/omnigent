@@ -2154,6 +2154,40 @@ async def test_launch_failure_is_swallowed() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "shown"),
+    [
+        (
+            RuntimeError("host refused the start\nTraceback (most recent call last): ..."),
+            "runner launch/dispatch failed (RuntimeError: host refused the start)",
+        ),
+        (
+            ValueError("bad URL https://user:hunter2@example.com/x"),
+            "runner launch/dispatch failed (ValueError: bad URL https://[REDACTED]@example.com/x)",
+        ),
+        (
+            RuntimeError("Client error '403' for url 'https://box.example/v1/x?sig=abc&exp=1'"),
+            "runner launch/dispatch failed (RuntimeError: Client error '403' for url "
+            "'https://box.example/v1/x?[REDACTED]')",
+        ),
+        (KeyError(), "runner launch/dispatch failed (KeyError)"),
+    ],
+)
+async def test_an_unexpected_launch_failure_names_its_cause_on_the_run(
+    raised: Exception, shown: str
+) -> None:
+    """The owner can tell a host's refusal from a server fault, without seeing credentials."""
+    store = FakeScheduledTaskStore(rows={"task_1": _task()})
+
+    async def _boom(conv: Any, task: Any) -> None:
+        raise raised
+
+    await build_on_fire(_deps(store), launch_dispatch=_boom)(0, "task_1")
+    await _drain()
+    assert (store.runs[0]["error_code"], store.runs[0]["error"]) == ("launch_failed", shown)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["dispatch", "unexpected"])
 async def test_failed_legacy_fire_stops_counting_its_session_as_the_run(
     monkeypatch: pytest.MonkeyPatch, failure: str

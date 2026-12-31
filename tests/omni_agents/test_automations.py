@@ -1407,6 +1407,230 @@ def test_an_item_title_is_its_own_words_without_the_link(item: str, title: str) 
     assert automations.item_title(item) == title
 
 
+@pytest.mark.parametrize(
+    ("item", "title"),
+    [
+        (
+            'your review is requested on "Fix the retry backoff" https://github.com/o/r/pull/1',
+            'Your review is requested on "Fix the retry backoff"',
+        ),
+        (
+            '"Fix the retry" needs your review https://github.com/o/r/pull/2',
+            '"Fix the retry" needs your review',
+        ),
+        (
+            "review requested: “Add metrics” — https://github.com/o/r/pull/3",
+            "Review requested: “Add metrics”",
+        ),
+        ('He said "hi" and "bye" https://x.example.com/1', 'He said "hi" and "bye"'),
+        (
+            '"Fix the retry" needs review from "Sam" https://x.example.com/3',
+            '"Fix the retry" needs review from "Sam"',
+        ),
+        (
+            "review requested: Fix the retry (backoff) https://github.com/o/r/pull/4",
+            "Review requested: Fix the retry (backoff)",
+        ),
+        ("(draft) Fix the retry https://github.com/o/r/pull/5", "(draft) Fix the retry"),
+        # Cut short, the title drops the quote it can't close.
+        (
+            'Respond to "' + "word " * 60 + 'end" https://x.example.com/2',
+            "Respond to " + " ".join(["word"] * 29),
+        ),
+    ],
+)
+def test_a_sweep_title_keeps_its_quotes_and_brackets_paired(item: str, title: str) -> None:
+    assert automations.sweep_item_title(item) == title
+
+
+PR_LINK = "https://github.com/o/r/pull/9"
+PR_TITLE = "Use only a leading quoted title as an item's title"
+
+
+@pytest.mark.parametrize(
+    ("item", "pull_request_title", "title"),
+    [
+        # The pull request's own title, whatever the agent wrote.
+        (f"{PR_LINK} makes item_title use only a leading quote", PR_TITLE, PR_TITLE),
+        (f'{PR_LINK} "Some other quoted title", opened today', PR_TITLE, PR_TITLE),
+        # Otherwise the item's words, as a sentence, the rest left as written.
+        (f"{PR_LINK} makes item_title use only a leading quote", None, None),
+        ("the rollout thread stalled on iOS https://x.example.com/1", None, None),
+        ("<https://x.example.com/archives/C1/p2|the rollout thread>", None, "The rollout thread"),
+        ("Already a Sentence https://x.example.com/1", None, "Already a Sentence"),
+        ('"retry" button is broken https://x.example.com/1', None, None),
+        ("3 alerts fired https://x.example.com/1", None, "3 alerts fired"),
+        # A bare link isn't a sentence.
+        ("https://x.example.com/9", None, "https://x.example.com/9"),
+        ("", None, None),
+    ],
+)
+def test_an_item_task_title_is_its_pr_s_own_title_else_its_words_as_a_sentence(
+    item: str, pull_request_title: str | None, title: str | None
+) -> None:
+    expected = title
+    if expected is None and item:
+        words = automations.item_title(item)
+        assert words is not None
+        expected = words[0].upper() + words[1:] if words[0].isalpha() else words
+    assert automations.item_task_title(item, pull_request_title) == expected
+
+
+def test_a_finding_on_a_pr_is_titled_by_the_pr_s_own_title() -> None:
+    item = f"{PR_LINK} makes item_title use only a leading quoted title"
+    quick = finding_outcome(
+        AgentOutcome(line="Reviewed it. No task"), item, pull_request_title=PR_TITLE
+    )
+    assert quick.task_title == PR_TITLE and quick.line == f"Made a task: {PR_TITLE}"
+    # Without the pull request's title, the item's words name it, opening with a capital.
+    fallback = finding_outcome(AgentOutcome(line="Reviewed it. No task"), item)
+    assert fallback.task_title == "Makes item_title use only a leading quoted title"
+
+
+def test_a_sweep_task_filed_with_a_lowercase_title_is_still_retitled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task filed before sweep titles opened with a capital is still the sweep's own."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    import omnigent.factory.access as access
+    import omnigent.factory.tickets as tickets
+
+    @dataclass(frozen=True)
+    class Filed:
+        id: str
+        title: str
+
+    item = f"{PR_LINK} review requested: Fix the retry"
+    updated: list[str] = []
+    monkeypatch.setattr(access, "agent_caller", lambda *a, **k: object())
+    monkeypatch.setattr(
+        tickets, "update_ticket", lambda _f, _c, _id, *, title: updated.append(title)
+    )
+    project: Any = SimpleNamespace(user_id=ALICE)
+
+    def retitle(ticket: Filed) -> Any:
+        return automations._retitle_item_task(
+            object(), project, ticket, item, PR_TITLE, "c" * 32, _task()
+        )
+
+    assert retitle(Filed("t1", "review requested: Fix the retry")).title == PR_TITLE
+    assert updated == [PR_TITLE]
+    # A title someone chose stays.
+    renamed = Filed("t1", "Retry review")
+    assert retitle(renamed) is renamed and updated == [PR_TITLE]
+
+
+def _title_reader(titles: dict[str, str]) -> tuple[list[tuple[list[str], str | None]], Any]:
+    calls: list[tuple[list[str], str | None]] = []
+
+    def read(links: list[str], owner: str | None) -> dict[str, str]:
+        calls.append((list(links), owner))
+        return {link: titles[link] for link in links if link in titles}
+
+    return calls, read
+
+
+def _broken_reader(links: list[str], owner: str | None) -> dict[str, str]:
+    raise RuntimeError("GitHub is unreachable")
+
+
+@pytest.mark.parametrize("reader_works", [True, False])
+def test_a_listed_pr_item_s_run_files_its_task_by_the_pr_s_title(
+    db_uri: str, factory_app: Any, agent_project: Any, reader_works: bool
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Reviewed it.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    item = f"{PR_LINK} makes item_title use only a leading quoted title"
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    run_id = "e" * 32
+    store.set_labels(conversation_id, {match_label_key(run_id, 0): item})
+    run = _run(
+        conversation_id, run_id=run_id, trigger_key=match_trigger_key(conversation_id, run_id, 0)
+    )
+    calls, reader = _title_reader({PR_LINK: PR_TITLE})
+    automations.install_pull_request_title_reader(reader if reader_works else _broken_reader)
+    try:
+        assert resolve_run_outcome(
+            task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+        )
+    finally:
+        automations.install_pull_request_title_reader(None)
+    title = PR_TITLE if reader_works else "Makes item_title use only a leading quoted title"
+    tickets = factory.tickets.list_tickets(agent_project.id).items
+    assert [ticket.title for ticket in tickets] == [title]
+    if reader_works:
+        # Read as the agent's owner, whose connected account may see a private repository.
+        assert calls == [([PR_LINK], agent_project.user_id)]
+
+
+@pytest.mark.parametrize("reader_works", [True, False])
+def test_a_sweep_files_a_pr_item_s_task_by_the_pr_s_title_and_its_run_agrees(
+    db_uri: str,
+    factory_app: Any,
+    agent_project: Any,
+    reader_works: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME
+
+    item = f"{PR_LINK} makes item_title use only a leading quoted title"
+    invite = "uploader design review invite, waiting on a reply"
+    conversation_id = _conversation_with_reply(
+        db_uri, f"Two new items.\nMATCH: {item}\nMATCH: {invite}"
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    sweep = _task(name=SWEEP_AUTOMATION_NAME, prompt="Sweep my Slack for new work.")
+    calls, reader = _title_reader({PR_LINK: PR_TITLE})
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    automations.install_pull_request_title_reader(reader if reader_works else _broken_reader)
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=sweep, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        pr_title = PR_TITLE if reader_works else "Makes item_title use only a leading quoted title"
+        titles = sorted(t.title for t in factory.tickets.list_tickets(agent_project.id).items)
+        assert titles == sorted([pr_title, "Uploader design review invite, waiting on a reply"])
+        if reader_works:
+            # Both items' links in one read, before any is filed.
+            assert calls == [([PR_LINK], agent_project.user_id)]
+        # The item's own run names the same title as the task the sweep filed for it.
+        first = match_source(requested[0])
+        assert first is not None and first.index == 0
+        item_run = _run(
+            _conversation_with_reply(db_uri, "OUTCOME: Reviewed it."),
+            run_id="c" * 32,
+            trigger_key=match_trigger_key(conversation_id, check.id, 0),
+        )
+        found: list[AgentOutcome] = []
+
+        def recorded_finding(*args: Any, **kwargs: Any) -> AgentOutcome:
+            found.append(real_finding(*args, **kwargs))
+            return found[-1]
+
+        real_finding = automations.finding_outcome
+        monkeypatch.setattr(automations, "finding_outcome", recorded_finding)
+        assert resolve_run_outcome(
+            task=sweep,
+            run=item_run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        assert [outcome.task_title for outcome in found] == [pr_title]
+        assert run_outcome_fields(store, factory, item_run, agent_project.id)[
+            "agent_outcome"
+        ] == automations.added_line(pr_title)
+    finally:
+        install_match_run_requester(None)
+        automations.install_pull_request_title_reader(None)
+
+
 class _RequestStore:
     """Only the reads and the write the match-run requester makes; a real store is SQL."""
 

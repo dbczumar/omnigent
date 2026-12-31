@@ -54,6 +54,44 @@ async function settle() {
 }
 
 describe("useWarmNewAgent", () => {
+  it("saves the harness and chat agent the new agent was warmed on", async () => {
+    const { result } = renderHook(() => useWarmNewAgent());
+    const launch = { ...LAUNCH, workerHarness: "claude-native" };
+    act(() => result.current.warm(launch));
+    await settle();
+
+    expect(api.createOmniAgent).toHaveBeenCalledWith({
+      worker_harness: "claude-native",
+      chat_agent_id: "claude-native-ui",
+      warm: true,
+    });
+    await expect(result.current.take(launch)).resolves.toMatchObject({ agentId: "agent-1" });
+  });
+
+  it("saves the model and effort the new agent was warmed on", async () => {
+    const { result } = renderHook(() => useWarmNewAgent());
+    const launch = { ...LAUNCH, model: "opus", effort: "medium", modelChosen: true };
+    act(() => result.current.warm(launch));
+    await settle();
+
+    expect(api.createOmniAgent).toHaveBeenCalledWith({
+      model: "opus",
+      effort: "medium",
+      warm: true,
+    });
+    await expect(result.current.take(launch)).resolves.toMatchObject({ agentId: "agent-1" });
+  });
+
+  it("leaves a model the person didn't choose off the agent", async () => {
+    const { result } = renderHook(() => useWarmNewAgent());
+    const launch = { ...LAUNCH, model: "sonnet", effort: "low" };
+    act(() => result.current.warm(launch));
+    await settle();
+
+    expect(api.createOmniAgent).toHaveBeenCalledWith({ warm: true });
+    await expect(result.current.take(launch)).resolves.toMatchObject({ agentId: "agent-1" });
+  });
+
   it("starts one agent and session per launch, and a send with it takes them", async () => {
     const { result } = renderHook(() => useWarmNewAgent());
     act(() => result.current.warm(LAUNCH));

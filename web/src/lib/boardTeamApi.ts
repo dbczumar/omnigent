@@ -42,6 +42,7 @@ export async function addBoardTeamMember(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ agent_id: member.agentId, kind: member.kind }),
+    retryRateLimited: true,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as BoardTeamMember;

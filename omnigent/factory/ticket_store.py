@@ -26,12 +26,14 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Table,
+    and_,
     bindparam,
     case,
     delete,
     func,
     insert,
     inspect,
+    literal,
     or_,
     select,
     text,
@@ -4001,6 +4003,33 @@ class SqlAlchemyProjectTicketStore:
         with self._session("count_card_session_links") as session:
             return dict(session.execute(statement, _card_params(project_id, ids)).tuples().all())
 
+    def card_session_ids_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[str]]:
+        """:meth:`card_session_ids` for cards on any boards, as ``(board id, ticket id)``, in
+        one batch: a list over many boards reads its links once, not once a board."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        found: dict[tuple[str, str], list[str]] = {key: [] for key in keys}
+        statement = _card_pairs_session_ids_statement(len(keys))
+        with self._session("read_card_session_links_across") as session:
+            for card, session_id in session.execute(statement, _card_pairs_params(keys)):
+                found[keys[card]].append(self._session_ids.to_public(session_id))
+        return found
+
+    def card_session_totals_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], int]:
+        """:meth:`card_session_totals` for cards on any boards, as ``(board id, ticket id)``."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        statement = _card_pairs_session_totals_statement(len(keys))
+        with self._session("count_card_session_links_across") as session:
+            counted = dict(session.execute(statement, _card_pairs_params(keys)).tuples().all())
+        return {key: counted.get(index, 0) for index, key in enumerate(keys)}
+
     def card_asks(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, TicketEvent]:
         """The latest ask per requested card, using bounded index seeks in one statement."""
         project_id = _require_id(project_id, "project")
@@ -4472,6 +4501,58 @@ class SqlAlchemyProjectTicketStore:
             for row in rows
         ]
 
+    def list_recent_families_per_board(
+        self, project_ids: Sequence[str], *, limit: int = TICKET_PAGE_MAX
+    ) -> dict[str, list[tuple[Ticket, TicketFamily]]]:
+        """:meth:`list_recent_families_across` for each board on its own: every board keeps its
+        *limit* newest tickets, as its own read would, in one statement. A window ranks each
+        board's tickets by the same order that read uses."""
+        ids = list(dict.fromkeys(_require_id(value, "project") for value in project_ids))
+        found: dict[str, list[tuple[Ticket, TicketFamily]]] = {value: [] for value in ids}
+        if not ids:
+            return found
+        workspace = current_workspace_id()
+        newest_first = (SqlProjectTicket.updated_at.desc(), SqlProjectTicket.id.desc())
+        ranked = (
+            select(
+                SqlProjectTicket.workspace_id.label("workspace_id"),
+                SqlProjectTicket.project_id.label("project_id"),
+                SqlProjectTicket.id.label("ticket_id"),
+                func.row_number()
+                .over(partition_by=SqlProjectTicket.project_id, order_by=newest_first)
+                .label("position"),
+            )
+            .where(
+                SqlProjectTicket.workspace_id == workspace,
+                SqlProjectTicket.project_id.in_(ids),
+            )
+            .subquery("ranked")
+        )
+        statement = (
+            _ticket_select(include_number=self._ticket_numbers_ready())
+            .options(undefer(SqlProjectTicket.parent_ref), undefer(SqlProjectTicket.child_refs))
+            .join(
+                ranked,
+                and_(
+                    ranked.c.workspace_id == SqlProjectTicket.workspace_id,
+                    ranked.c.project_id == SqlProjectTicket.project_id,
+                    ranked.c.ticket_id == SqlProjectTicket.id,
+                ),
+            )
+            .where(
+                SqlProjectTicket.workspace_id == workspace,
+                ranked.c.position <= max(1, limit),
+            )
+            .order_by(SqlProjectTicket.project_id, *newest_first)
+        )
+        with self._session("list_recent_tickets_per_board") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+        for row in rows:
+            ticket = _ticket(row)
+            family = TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
+            found.setdefault(ticket.project_id, []).append((ticket, family))
+        return found
+
     def count_project_tickets(self, project_id: str, *, limit: int = 5_000) -> int:
         """Count at most *limit* tickets without opening customer payloads."""
         with self._session("count_project_tickets") as session:
@@ -4856,6 +4937,79 @@ def _card_session_totals_statement(cards: int) -> Any:
         ranges.append(
             select(bindparam(f"card_{index}", type_=String()), func.count()).select_from(limited)
         )
+    return union_all(*ranges)
+
+
+def _card_keys(cards: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The distinct ``(board id, ticket id)`` cards of one batch, validated and in order."""
+    if not cards:
+        return []
+    keys = list(
+        dict.fromkeys(
+            (_require_id(project_id, "project"), _require_id(ticket_id, "ticket"))
+            for project_id, ticket_id in cards
+        )
+    )
+    if len(keys) > TICKET_PAGE_MAX:
+        raise ValueError("Too many ticket cards")
+    return keys
+
+
+def _card_pairs_params(cards: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    """Bind values for a card batch across boards, one board and ticket per card."""
+    params: dict[str, Any] = {"workspace_id": current_workspace_id()}
+    for index, (project_id, ticket_id) in enumerate(cards):
+        params[f"project_{index}"] = project_id
+        params[f"ticket_{index}"] = ticket_id
+    return params
+
+
+def _card_pair_range(index: int) -> Any:
+    link = SqlProjectTicketSession
+    return select(link.session_id, link.created_at).where(
+        link.workspace_id == bindparam("workspace_id"),
+        link.project_id == bindparam(f"project_{index}"),
+        link.ticket_id == bindparam(f"ticket_{index}"),
+    )
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_session_ids_statement(cards: int) -> Any:
+    link = SqlProjectTicketSession
+    ranges = []
+    for index in range(cards):
+        newest = (
+            _card_pair_range(index)
+            .with_hint(
+                link, "FORCE INDEX (ix_project_ticket_sessions_created)", dialect_name="mysql"
+            )
+            .order_by(link.created_at.desc(), link.session_id.desc())
+            .limit(CARD_SESSIONS_MAX)
+            .subquery()
+        )
+        ranges.append(
+            select(literal(index).label("card"), newest.c.session_id, newest.c.created_at)
+        )
+    candidates = union_all(*ranges).subquery()
+    return select(candidates.c.card, candidates.c.session_id).order_by(
+        candidates.c.card, candidates.c.created_at.desc(), candidates.c.session_id.desc()
+    )
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_session_totals_statement(cards: int) -> Any:
+    link = SqlProjectTicketSession
+    ranges = []
+    for index in range(cards):
+        limited = (
+            _card_pair_range(index)
+            .with_only_columns(link.session_id)
+            .with_hint(link, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+            .order_by(link.session_id)
+            .limit(CARD_AGENTS_TOTAL_MAX + 1)
+            .subquery()
+        )
+        ranges.append(select(literal(index).label("card"), func.count()).select_from(limited))
     return union_all(*ranges)
 
 

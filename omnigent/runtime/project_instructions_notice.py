@@ -322,7 +322,7 @@ def _merge_into_launch(
     for section, key in zip(launch_sections, launch_keys, strict=True):
         if (update_has_binding and _is_binding(section)) or key in gone:
             continue
-        merged.append((key, resent.get(key, section)))
+        merged.append((key, resent.get(key, section) if key is not None else section))
     launch_key_set = set(launch_keys)
     for section, key in zip(update_sections, update_keys, strict=True):
         if key is None or _is_binding(section) or key in launch_key_set:

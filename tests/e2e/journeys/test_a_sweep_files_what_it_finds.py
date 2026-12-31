@@ -170,7 +170,7 @@ def test_one_sweep_run_puts_each_review_and_invite_on_the_board(
         agent_name="Journeys sweep agent",
         mcp_services=[_github_service(), _calendar_service()],
     ) as stack:
-        sweep_id = _make_sweep(stack, max_cost_usd=1.0)
+        sweep_id = _make_sweep(stack, max_cost_usd=2.0)
         run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{sweep_id}/run")
         assert run.status_code == 202, run.text
 

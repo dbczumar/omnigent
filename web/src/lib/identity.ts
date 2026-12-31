@@ -675,6 +675,9 @@ const HOST_TUNNEL_SETTLE_WAITS_MS = [500, 1_500, 3_000] as const;
  */
 const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/events(?:[?#]|$)/;
 
+/** A session create, resent the same way only while each refusal says it wrote nothing. */
+const SESSION_CREATE_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions(?:[?#]|$)/;
+
 /**
  * The `error` object of the server's wrong-replica signal
  * ({@link WRONG_REPLICA_CODE}), or `null` for any other response. Gated on 400
@@ -684,11 +687,13 @@ const SESSION_EVENTS_PATH = /^(?:https?:\/\/[^/]+)?\/v1\/sessions\/[^/?#]+\/even
  * @param res The response to inspect.
  * @returns The JSON body's `error` when it carries `code === "wrong_replica"`.
  */
-async function _wrongReplicaError(res: Response): Promise<{ slice_key?: unknown } | null> {
+async function _wrongReplicaError(
+  res: Response,
+): Promise<{ slice_key?: unknown; replay_safe?: unknown } | null> {
   if (res.status !== 400) return null;
   try {
     const body = (await res.clone().json()) as {
-      error?: { code?: string; slice_key?: unknown };
+      error?: { code?: string; slice_key?: unknown; replay_safe?: unknown };
     };
     return body.error?.code === WRONG_REPLICA_CODE ? body.error : null;
   } catch {
@@ -986,12 +991,16 @@ async function fetchWithIdentity(
     hostId: string,
   ): Promise<Response> => {
     const method = (init?.method ?? "GET").toUpperCase();
-    if (method !== "POST" || !SESSION_EVENTS_PATH.test(url)) return refused;
+    if (method !== "POST") return refused;
+    const create = SESSION_CREATE_PATH.test(url);
+    if (!create && !SESSION_EVENTS_PATH.test(url)) return refused;
     if ((await _wrongReplicaResendKey(refused)) !== hostId) return refused;
     let res = refused;
     /* oxlint-disable no-await-in-loop -- each resend waits on the previous refusal */
     for (const waitMs of HOST_TUNNEL_SETTLE_WAITS_MS) {
-      if (!(await _isWrongReplica(res))) return res;
+      const refusal = await _wrongReplicaError(res);
+      if (refusal === null) return res;
+      if (create && refusal.replay_safe !== true) return res;
       // A keyed refusal names no key; one naming another host means the session moved.
       const named = await _wrongReplicaResendKey(res);
       if (named !== null && named !== hostId) return res;

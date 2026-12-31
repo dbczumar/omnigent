@@ -38,8 +38,10 @@ from omnigent.native.native_coding_agents import (
 from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
 from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_ASK_MESSAGE,
     INLINE_JOB_MESSAGE,
     allow_window,
+    asks_after_refusal,
     inline_job_check,
     record_inline_job_verdict,
     writes_files,
@@ -138,6 +140,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _spawn_native_blocked_notice_forward,
     _spawn_routing_backing,
 )
+from omnigent.server.scheduled.task_policies import mark_cost_budget_denied
 from omnigent.server.schemas import (
     ElicitationRequestParams,
 )
@@ -1539,6 +1542,19 @@ def register_hooks_routes(
                     ),
                     media_type="application/json",
                 )
+        if (
+            phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and await asyncio.to_thread(
+                asks_after_refusal, conversation_store, session_id, data.get("name")
+            )
+        ):
+            return Response(
+                content=json.dumps(
+                    {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_ASK_MESSAGE}
+                ),
+                media_type="application/json",
+            )
         shipping_factory = getattr(request.app.state, "factory", None)
         command = (
             data.get("arguments", {}).get("command")
@@ -1958,6 +1974,11 @@ def register_hooks_routes(
         # not gated on write access.
         if result.action == PolicyAction.DENY and phase == Phase.TOOL_CALL:
             _publish_policy_denied(session_id, result.denial_reason, phase.value)
+        # An automation's run is recorded as stopped at its budget by this mark, since
+        # the agent words the stop in its own way. Gated on write access, like the
+        # marker below.
+        if not is_read_only:
+            await mark_cost_budget_denied(conversation_store, session_id, phase, result)
         # An LLM_RESPONSE DENY reaches the harness only after the assistant
         # text already streamed through the runner relay, whose terminal
         # flush would persist it as a normal assistant message. Mark the

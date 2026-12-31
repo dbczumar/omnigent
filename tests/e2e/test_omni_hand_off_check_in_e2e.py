@@ -318,7 +318,7 @@ async def test_a_quiet_started_hand_off_checks_in_once_with_its_workers_blocker(
 
     # Two more passes: the same quiet stretch is checked in on once, and the finished,
     # taken-back, asking and Stuck tasks never are.
-    await asyncio.sleep(130)
+    await asyncio.sleep(130)  # custom-lint: disable=sleep-then-assert -- no second check-in
     check_ins = _check_ins(db_uri, omni_chat_id)
     assert len(check_ins) == 1, [_text(item) for item in check_ins]
     for name in ("finished", "taken", "asking", "stuck"):

@@ -20,6 +20,7 @@ import pytest
 from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD
 from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_ASK_MESSAGE,
     INLINE_JOB_GUARD_LABEL_KEY,
     INLINE_JOB_MESSAGE,
     INLINE_JOB_WRITE_LIMIT_S,
@@ -46,6 +47,17 @@ _EDIT = ("Edit", {"file_path": "docs/guide.md", "old_string": "a", "new_string":
 _COMMIT = ("Bash", {"command": "git commit -am 'Add the guide'"})
 _READ = ("Read", {"file_path": "docs/guide.md"})
 _SEARCH = ("Bash", {"command": "rg -n 'guide' docs"})
+_ASK = (
+    "AskUserQuestion",
+    {
+        "questions": [
+            {
+                "question": "How should I run the rest?",
+                "options": [{"label": "Track it as a task"}, {"label": "Leave it for now"}],
+            }
+        ]
+    },
+)
 
 
 async def _evaluate(client: Any, chat: dict[str, str], tool: tuple[str, dict]) -> dict:
@@ -148,6 +160,61 @@ async def test_a_long_running_write_in_a_persons_turn_becomes_a_task_with_its_do
         assert guarded[0].session_id == chat_id
     finally:
         install_server_activity_observer(None)
+        for undo in unregister:
+            undo()
+
+
+async def test_a_refused_turn_hands_the_rest_off_without_asking_the_person(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        await _forward(client, db_uri, chat_id, person=True)
+        before = await _evaluate(client, chat, _ASK)
+        assert before.get("reason") != INLINE_JOB_ASK_MESSAGE, before
+
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
+        assert (await _evaluate(client, chat, _EDIT))["reason"] == INLINE_JOB_MESSAGE
+        assert "Don't ask the person" in INLINE_JOB_MESSAGE
+        # The refusal decided the rest is a task, so a question about how to run it is
+        # turned back, and the agent records it instead.
+        asked = await _evaluate(client, chat, _ASK)
+        assert asked == {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_ASK_MESSAGE}
+        failed, receipt = await _call(
+            client, chat, "omni_task_record", title="Add the validate command", details="x"
+        )
+        assert not failed, receipt
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_an_earlier_turns_refusal_doesnt_stop_a_question_now(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        old_turn = int(time.time()) - 600
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            chat_id, {INLINE_JOB_GUARD_LABEL_KEY: f'{{"n":[1,0],"t":[[{old_turn},"r"]]}}'}
+        )
+        await _person_says(client, db_uri, chat_id, "Which format should the export use?")
+        asked = await _evaluate(client, chat, _ASK)
+        assert asked.get("reason") != INLINE_JOB_ASK_MESSAGE, asked
+    finally:
         for undo in unregister:
             undo()
 

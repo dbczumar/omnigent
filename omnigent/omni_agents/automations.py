@@ -137,6 +137,36 @@ def install_match_run_requester(requester: MatchRunRequester | None) -> None:
     _match_run_requester = requester
 
 
+# Reads the titles GitHub has for the pull requests among some links, as a person's
+# connected account; installed by the server. Called on a worker thread, it waits a few
+# seconds at most and leaves out whatever it couldn't read.
+PullRequestTitleReader = Callable[[list[str], "str | None"], dict[str, str]]
+_pull_request_title_reader: PullRequestTitleReader | None = None
+
+
+def install_pull_request_title_reader(reader: PullRequestTitleReader | None) -> None:
+    """Title an item's task by its pull request's own title; ``None`` turns that off."""
+    global _pull_request_title_reader
+    _pull_request_title_reader = reader
+
+
+def _pull_request_titles(links: list[str], owner: str | None) -> dict[str, str]:
+    """The pull request titles among *links* that could be read as *owner*; never raises."""
+    reader = _pull_request_title_reader
+    if reader is None or not links:
+        return {}
+    try:
+        titles = reader(links, owner)
+    except Exception:
+        _logger.warning("omni agent: couldn't read pull request titles", exc_info=True)
+        return {}
+    return {
+        link: title[:_TITLE_MAX_CHARS]
+        for link, title in titles.items()
+        if isinstance(title, str) and title
+    }
+
+
 def wants_agent_brief(project: Project | None) -> bool:
     """Whether this fire's prompt still needs the agent brief: *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
@@ -534,7 +564,8 @@ SWEEP_LINE = (
     "since the previous run and needs your owner: one it lists as connected through what its "
     "`via` names, any other with your own tools if they can read it. On GitHub, open pull "
     "requests waiting on their review; on a calendar, invites still waiting on their reply; in "
-    "chat, messages that ask something of them; elsewhere, work for them. Each such item is "
+    "chat, messages that ask something of them; in mail, review requests from any code host and "
+    "mail that asks something of them; elsewhere, work for them. Each such item is "
     "one item below: list it from what the source shows, without reading further into it, as "
     "each gets its own task and run. Name any source you couldn't read.\n"
 )
@@ -764,6 +795,12 @@ def item_title(item: str | None) -> str | None:
     return item_link(item)
 
 
+def as_sentence(title: str) -> str:
+    """*title* opening with a capital, the rest as written, as agents often lowercase it;
+    one that opens with anything but a letter, such as a number or a quote, is left as is."""
+    return title[0].upper() + title[1:] if title[:1].isalpha() else title
+
+
 # What a sweep titles an item's task when the item has no words of its own; a link isn't a
 # title a person can read on the board.
 SWEEP_ITEM_FALLBACK_TITLE = "Look at a new item"
@@ -771,7 +808,7 @@ SWEEP_ITEM_FALLBACK_TITLE = "Look at a new item"
 
 def sweep_item_title(item: str) -> str:
     """The title a sweep files an item's task under before the item's run names it: the
-    item's words, never its link, ending on a whole word."""
+    item's words as a sentence, never its link, ending on a whole word."""
     words = item_words(item)
     # The item may have been cut to fit its label, which can end it mid-word.
     if len(item) >= _LABEL_VALUE_MAX_CHARS and " " in words:
@@ -779,19 +816,64 @@ def sweep_item_title(item: str) -> str:
     if len(words) > _TITLE_MAX_CHARS:
         head = words[: _TITLE_MAX_CHARS + 1]
         words = head.rsplit(" ", 1)[0] if " " in head else words[:_TITLE_MAX_CHARS]
-    words = words.rstrip(" -–—:|,;(").strip()
-    return words or SWEEP_ITEM_FALLBACK_TITLE
+    words = _paired_quotes(
+        words.rstrip(" -–—:|,;(").strip(), item, whole=words == item_words(item)
+    )
+    return as_sentence(words) if words else SWEEP_ITEM_FALLBACK_TITLE
 
 
-def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
+def _paired_quotes(words: str, item: str, *, whole: bool) -> str:
+    """*words* with the quotes and brackets trimming took off its ends put back, and none
+    left open.
+
+    A quote or bracket just before the words always comes back; one just after them only
+    when the title holds all of the item's words. One still unpaired after that goes.
+    """
+    unlinked = " ".join(_ITEM_LINK.sub(" ", item).split())
+    at = unlinked.find(words)
+    if at >= 0:
+        after = unlinked[at + len(words) : at + len(words) + 1]
+        if at > 0 and unlinked[at - 1] in '"(':
+            words = unlinked[at - 1] + words
+        if whole and after in ('"', ")"):
+            words += after
+    for opening, closing in (('"', '"'), ("“", "”"), ("(", ")")):
+        opens, closes = words.count(opening), words.count(closing)
+        if opening == closing and opens % 2 == 1:
+            at = words.rfind(opening)
+            words = (words[:at] + words[at + 1 :]).strip()
+        elif opening != closing and opens != closes:
+            at = words.rfind(opening) if opens > closes else words.find(closing)
+            words = (words[:at] + words[at + 1 :]).strip()
+    return words
+
+
+def item_task_title(item: str | None, pull_request_title: str | None = None) -> str | None:
+    """The title of the task a run on an item a check listed files.
+
+    A pull request is named by its own *pull_request_title*, as GitHub has it, since the
+    agent's words for it are often a paraphrase. Otherwise it's :func:`item_title` as a
+    sentence; a bare link is left as it is.
+    """
+    if pull_request_title:
+        return pull_request_title[:_TITLE_MAX_CHARS]
+    title = item_title(item)
+    if not title or title == item_link(item):
+        return title
+    return as_sentence(title)
+
+
+def finding_outcome(
+    outcome: AgentOutcome, item: str | None, *, pull_request_title: str | None = None
+) -> AgentOutcome:
     """The outcome of a run on an item a check listed, which always leaves the item a task.
 
-    The task is titled by the item's own words, so a run's sentence can't restate the item
-    (an opened pull request called merged). A run that finished the item in one line keeps
-    that line as the result of a task that starts Done. A task the run asked for stays open,
-    its own title becoming the first line of the description.
+    The task is titled by :func:`item_task_title`, so a run's sentence can't restate the
+    item (an opened pull request called merged). A run that finished the item in one line
+    keeps that line as the result of a task that starts Done. A task the run asked for stays
+    open, its own title becoming the first line of the description.
     """
-    title = item_title(item)
+    title = item_task_title(item, pull_request_title)
     if outcome.task_title is not None:
         description = outcome.task_description
         if title is not None and outcome.task_title != title:
@@ -1148,6 +1230,28 @@ def _file_sweep_items(
     return _file_item_tasks(factory, project, task, run, conversation_store, matches)
 
 
+def _budget_denied(
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    conversation_id: str,
+) -> float | None:
+    """The run's cost budget, in USD, when it denied one of the run's calls.
+
+    The agent words the stop in its own way, so the session's mark of the deny says it,
+    not the reply. The mark names the run it was made in.
+    """
+    from omnigent.stores.conversation_store import (
+        SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY as key,
+    )
+
+    if task.max_cost_usd is None:
+        return None
+    if conversation_store.get_labels(conversation_id, (key,)).get(key) == run.id:
+        return task.max_cost_usd
+    return None
+
+
 def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
     """The run's cost budget, in USD, when its reply relays the policy's stop at it.
 
@@ -1473,6 +1577,8 @@ def _record_run_outcome(
             return True
         source = match_source(run.trigger_key)
         cap = _cost_cap_reached(task, reply)
+        if cap is None:
+            cap = _budget_denied(task, run, conversation_store, conversation_id)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -1548,6 +1654,12 @@ def _record_run_outcome(
             return True
         item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
+        # A run its budget stopped couldn't check because of the budget, not its source.
+        if outcome.unchecked is not None and cap is not None:
+            line = (stopped + outcome.line)[:_LABEL_VALUE_MAX_CHARS]
+            conversation_store.set_labels(conversation_id, {outcome_key: line})
+            fail_at_cap(line=line)
+            return True
         if outcome.unchecked is not None:
             _fail_unchecked_run(
                 task=task,
@@ -1566,8 +1678,11 @@ def _record_run_outcome(
         # are what it adds there.
         run_outcome = outcome
         # A run on an item a check listed leaves a task row, however quickly it ends.
+        pull_request_title = None
         if source is not None:
-            outcome = finding_outcome(outcome, item)
+            if link is not None:
+                pull_request_title = _pull_request_titles([link], project.user_id).get(link)
+            outcome = finding_outcome(outcome, item, pull_request_title=pull_request_title)
         failed_step = failed_journal_step(conversation_store, run)
         labels = {outcome_key: outcome.line}
         if source is None:
@@ -1593,14 +1708,13 @@ def _record_run_outcome(
                 factory, project, task, thread, title, include_closed=source is not None
             )
         )
-        if (
-            open_task is not None
-            and open_task is item_task
-            and run_outcome.task_title is not None
-            and item is not None
-        ):
+        # A pull request is named by its own title, whatever the run calls the work.
+        retitle = pull_request_title or (
+            as_sentence(run_outcome.task_title) if run_outcome.task_title else None
+        )
+        if open_task is not None and open_task is item_task and retitle and item is not None:
             item_task = open_task = _retitle_item_task(
-                factory, project, open_task, item, run_outcome.task_title, conversation_id, task
+                factory, project, open_task, item, retitle, conversation_id, task
             )
         if named is not None and (open_task is None or open_task.id != named):
             labels[ticket_key] = named
@@ -1803,17 +1917,28 @@ def _file_item_tasks(
     assert run.conversation_id is not None
     keys = [match_task_label_key(run.id, index) for index in range(len(matches))]
     named = conversation_store.get_labels(run.conversation_id, tuple(keys))
+    listed = list(zip(matches[:MAX_SWEEP_ITEM_TASKS], keys, strict=False))
+    # Read in one batch, so a slow GitHub delays the sweep once, not once per item.
+    titles = _pull_request_titles(
+        [link for item, key in listed if key not in named and (link := item_link(item))],
+        project.user_id,
+    )
     filed = 0
-    for item, key in zip(matches[:MAX_SWEEP_ITEM_TASKS], keys, strict=False):
+    for item, key in listed:
         if key in named:
             filed += 1
             continue
         link = item_link(item)
         thread = normalize_thread(link)
-        # An item without a link is found again by its title, so that stays its own text.
-        title = (
-            sweep_item_title(item) if _ITEM_LINK.search(item) else item.strip()[:_TITLE_MAX_CHARS]
-        )
+        # A pull request's own title, as the item's run titles it; an item without a link
+        # is found again by its title, so that stays its own text, found whatever its case.
+        pull_request_title = titles.get(link) if link else None
+        if pull_request_title:
+            title = pull_request_title[:_TITLE_MAX_CHARS]
+        elif _ITEM_LINK.search(item):
+            title = sweep_item_title(item)
+        else:
+            title = as_sentence(item.strip()[:_TITLE_MAX_CHARS])
         try:
             open_task = _find_open_task(factory, project, task, thread, None if thread else title)
             ticket_id = (
@@ -1857,7 +1982,8 @@ def _retitle_item_task(
     conversation_id: str,
     task: ScheduledTask,
 ) -> Ticket:
-    """The sweep's task for *item*, titled by what its run named the work.
+    """The sweep's task for *item*, titled by what its run named the work, or by its pull
+    request's own title once that could be read.
 
     The sweep could only title it by the item's words; a title anyone changed since is
     theirs and stays. Only an item with a link is retitled, since a later sweep finds the
@@ -1869,7 +1995,8 @@ def _retitle_item_task(
     if (
         factory is None
         or item_link(item) is None
-        or ticket.title != sweep_item_title(item)
+        # A title filed before sweep titles opened with a capital is still the sweep's.
+        or not _same_title(ticket.title, sweep_item_title(item))
         or ticket.title == title
     ):
         return ticket
