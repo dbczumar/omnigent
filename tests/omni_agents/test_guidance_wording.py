@@ -648,8 +648,8 @@ def test_a_sweep_is_announced_with_its_real_sources_and_how_to_stop_it() -> None
     # A step line guessed "email and calendar" before the check, and the sweep also read
     # Slack; the reply never said how to turn it off.
     for skill in ("skill:omni-standing-jobs", "skill:omni-new-agent"):
-        assert_lives_in(skill, "the sweep will read")
-        assert_lives_in(skill, "on its chip or tell me")
+        assert_lives_in(skill, "no source beyond the ones the person named")
+        assert_lives_in(skill, "with Edit on its chip")
     assert_lives_in(
         "skill:omni-standing-jobs",
         "names every source the automations read, how often the sweep runs, and how to turn "

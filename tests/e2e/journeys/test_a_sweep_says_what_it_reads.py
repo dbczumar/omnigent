@@ -41,8 +41,8 @@ _SOURCE_WORDS = {
 }
 _INTERVAL = re.compile(r"\b15[- ]?min|\bevery 15\b|\bquarter[- ]hour", re.IGNORECASE)
 _OFF_SWITCH = re.compile(
-    r"\bturn (?:it|this|that|them|these|the \w+) off\b|\bturn off\b|\bswitch (?:it|this) off\b"
-    r"|\bpause\b|\bstop\b",
+    r"\bto (?:stop|turn (?:it|this|that|them|these) off|switch (?:it|this) off)\b"
+    r"|\bpause (?:it|them|this|that|one|the \w+)\b|\btell me to stop\b|\bsay \W?stop",
     re.IGNORECASE,
 )
 
@@ -115,6 +115,8 @@ def test_a_new_agents_sweep_names_its_real_sources_and_how_to_stop_it(
         assert sweeps, f"no sweep was started; automations: {_automations(stack)}"
         reads = set(sweeps[0].get("mcp_services") or []) & set(_SOURCE_WORDS)
         print(f"[journey] sweep reads: {sorted(reads)}", flush=True)
+        # All three are connected, and a sweep reads every connected source.
+        assert reads == set(_SOURCE_WORDS), f"the sweep reads only {sorted(reads)}: {sweeps[0]}"
 
         # Everything the chat says it will check is something the sweep really reads.
         claimed = _named(said)
