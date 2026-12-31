@@ -314,34 +314,29 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         restoreFocus={restoreTitleFocus}
         factory={factoryProjectId !== null}
       />
-      {factoryProjectId !== null ? (
-        <>
-          {/* Shrinks far ahead of the title, so the chips and spend truncate first; clipped, so
-              chips at their narrowest never draw over the actions. Once a narrow row has folded the
-              team and spend, the title gives way first instead. The padding keeps focus rings. */}
-          <div
-            data-testid="project-header-meta"
-            className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3 @max-3xl/project-title:shrink"
-          >
-            <ProjectHeaderChips
-              targetDate={config?.target_date ?? sharedConfig?.target_date}
-              leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
-            />
-            <ProjectTeamChips
-              projectId={factoryProjectId}
-              canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
-            />
-            {betaAvailable && <FactoryProjectSpend projectId={factoryProjectId} />}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <ProjectHomeActions projectName={projectName} />
-          </div>
-        </>
-      ) : (
-        <div className="flex shrink-0 items-center gap-2">
-          <ProjectHomeActions projectName={projectName} />
+      {/* Shrinks far ahead of the title, so the chips and spend truncate first; clipped, so chips
+          at their narrowest never draw over the actions. Once a narrow row has folded the team and
+          spend, the title gives way first instead. The padding keeps focus rings. */}
+      {factoryProjectId !== null && (
+        <div
+          data-testid="project-header-meta"
+          className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3 @max-3xl/project-title:shrink"
+        >
+          <ProjectHeaderChips
+            targetDate={config?.target_date ?? sharedConfig?.target_date}
+            leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
+          />
+          <ProjectTeamChips
+            projectId={factoryProjectId}
+            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+          />
+          {betaAvailable && <FactoryProjectSpend projectId={factoryProjectId} />}
         </div>
       )}
+      {/* Outside the Factory branch, so an open menu or dialog survives the Factory lookup. */}
+      <div className="flex shrink-0 items-center gap-2">
+        <ProjectHomeActions projectName={projectName} />
+      </div>
     </div>
   );
 }

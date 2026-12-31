@@ -130,7 +130,7 @@ from omnigent.omni_agents.hand_offs import (
 )
 from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fallback
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
-from omnigent.omni_agents.task_outcomes import post_paused
+from omnigent.omni_agents.task_outcomes import post_paused, task_chat_or
 from omnigent.omni_agents.wakes import is_urgent_ticket
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
@@ -2347,6 +2347,7 @@ class FailureWatch:
         chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
         if chat is None:
             return
+        chat = await asyncio.to_thread(task_chat_or, self._factory, project, ticket.id, chat)
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
         text = notice.replace("{details}", fenced_data("HANDED_OFF_TASK", "Task title", title))
         try:

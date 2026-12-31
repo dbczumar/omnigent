@@ -11225,11 +11225,13 @@ def _is_person_agent_chat(
 ) -> bool:
     """Whether *conv* is a person's own top-level chat with Omni or an agent they made.
 
+    The thread and the person's chats about its tasks both count.
+
     Decided from labels: every forward asks this, so it must not read the project.
     A chat with an agent carries the agent's id, which is its project's id.
     """
     from omnigent.omni_agents.scope import is_team_session
-    from omnigent.server.omni_agents import THREAD_LABEL_KEY
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
     from omnigent.server.scheduled.harness_settings import (
         REVIEW_SELECTION_LABEL_KEYS,
         started_by_an_agent,
@@ -11238,12 +11240,22 @@ def _is_person_agent_chat(
 
     try:
         labels = conversation_store.get_labels(
-            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY, THREAD_LABEL_KEY)
+            conv.id,
+            (
+                *REVIEW_SELECTION_LABEL_KEYS,
+                PROJECT_IDENTITY_LABEL_KEY,
+                THREAD_LABEL_KEY,
+                TASK_CHAT_LABEL_KEY,
+            ),
         )
         row = replace(conv, labels={**(conv.labels or {}), **labels})
+        # Only the server labels a task chat, and only one on the agent's own project.
+        agent_chat = row.labels.get(THREAD_LABEL_KEY) == row.project_id or bool(
+            row.labels.get(TASK_CHAT_LABEL_KEY)
+        )
         if (
             row.project_id is None
-            or row.labels.get(THREAD_LABEL_KEY) != row.project_id
+            or not agent_chat
             or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
             or started_by_an_agent(row)
         ):

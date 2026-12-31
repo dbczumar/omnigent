@@ -167,7 +167,7 @@ function renderPanel(
         status: 200,
       });
     }
-    const thread = /^\/v1\/omni-agents\/([^/]+)\/thread$/.exec(url);
+    const thread = /^\/v1\/omni-agents\/([^/]+)\/(?:thread|tasks\/[^/]+\/chat)$/.exec(url);
     if (thread) {
       const chat = threads[thread[1]!];
       // An agent the viewer can't chat with reads as missing.
@@ -227,8 +227,9 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
-// The viewer's thread with each agent: its chat id, null before its first message, or
-// "forbidden" when the viewer can't chat with the agent.
+// The viewer's chat with each agent, read for its thread and for its chat about any task:
+// the chat's id, null before there is one, or "forbidden" when the viewer can't chat with
+// the agent.
 let threads: Record<string, string | null | "forbidden"> = { "p-agent": "conv_1" };
 
 afterEach(() => {
