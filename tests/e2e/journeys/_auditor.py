@@ -6,32 +6,34 @@ a done task in the agent's Tasks, in the Improvements category. A person reads i
 with the text before and after, and can undo it. These helpers read only what a person
 reads, so the cases hold whatever shape the auditor takes inside.
 
-``passes``, ``undo`` and ``plant_improvement`` need the auditor's own routes, and
-``improvements`` the source label its tasks are planned to carry. They are
-written against the routes the auditor is planned to serve. Until it does, ``passes``
-reads none and the other two fail, so every case fails on a revision without an auditor.
+An improvement counts only when the auditor, or a person's audit helper, filed it: the
+task's first activity comes from a session of one of those roles, under the ids the
+agent reserves for them. ``passes``, ``undo`` and ``plant_improvement`` need the
+auditor's own routes, written against the shape they are planned to take. Until they
+exist, ``passes`` reads none and the other two fail, so every case fails on a revision
+without an auditor.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from omnigent.omni_agents.automations import SOURCE_TICKET_LABEL_KEY
+import pytest
+
+from omnigent.omni_agents.auditor import audit_helper_identity_id
 from omnigent.omni_agents.categories import category_key, ticket_category
 from omnigent.omni_agents.folders import agent_folder, chat_folder
+from omnigent.planes.project_records import AUDITOR_IDENTITY_UUID
 from tests.e2e.learning._stack import AgentStack, entry_text
 
 #: One scheduled pass (every 15 minutes) plus room for the pass itself to finish.
 AUDIT_PASS_S = 20 * 60.0
 #: The category a lasting improvement is filed in.
 IMPROVEMENTS = "Improvements"
-#: The source an improvement's task is labeled with, so a task the agent itself files under
-#: that category doesn't count as one.
-AUDITOR_SOURCE = "auditor"
 _POLL_S = 10.0
 
 
@@ -70,20 +72,67 @@ def agent_home(agent: AgentStack, who: str) -> Path:
     return path
 
 
-def improvements(agent: AgentStack, who: str) -> list[dict[str, Any]]:
-    """The improvements *who* can see: the auditor's done tasks in the Improvements category.
+def no_miss(why: str) -> None:
+    """Skip a case whose premise didn't hold on this run, saying so loudly in the log."""
+    print(f"[journey] SKIPPED, not a pass: {why}", flush=True)
+    pytest.skip(f"not a pass, the premise didn't hold: {why}")
 
+
+def _audit_sessions(agent: AgentStack, people: Iterable[str]) -> set[str]:
+    """The sessions the auditor and *people*'s audit helpers work in now."""
+    roles = [
+        AUDITOR_IDENTITY_UUID,
+        *(audit_helper_identity_id(agent.project_id, person) for person in people),
+    ]
+    sessions: set[str] = set()
+    for role in roles:
+        response = agent.client(agent.owner).get(
+            f"/v1/projects/{agent.project_id}/identities/{role}"
+        )
+        if response.status_code == 404:
+            continue
+        assert response.status_code == 200, response.text
+        if session := response.json().get("active_session_id"):
+            sessions.add(str(session))
+    return sessions
+
+
+def _filed_from(agent: AgentStack, who: str, ticket_id: str) -> str | None:
+    """The session the ticket was filed from, from its first activity."""
+    response = agent.client(who).get(
+        f"/v1/projects/{agent.project_id}/tickets/{ticket_id}/events", params={"limit": 1}
+    )
+    assert response.status_code == 200, response.text
+    first = (response.json().get("data") or [None])[0]
+    return str(first.get("session_id") or "") or None if first else None
+
+
+#: Sessions once seen working as an audit role; kept so a replaced session still counts.
+_SEEN_AUDIT_SESSIONS: dict[str, set[str]] = {}
+
+
+def _note_audit_sessions(agent: AgentStack) -> set[str]:
+    seen = _SEEN_AUDIT_SESSIONS.setdefault(agent.project_id, set())
+    seen |= _audit_sessions(agent, agent.people)
+    return seen
+
+
+def improvements(agent: AgentStack, who: str, *, any_filer: bool = False) -> list[dict[str, Any]]:
+    """The improvements *who* can see: done tasks in the Improvements category that the
+    auditor or an audit helper filed.
+
+    *any_filer* counts every such task whoever filed it, for checks that nothing leaked
+    or came back: a leak counts even from a session no longer seen as an audit role.
     Board rows carry no finish time, so each match is read whole to check it's done.
     """
+    seen = _note_audit_sessions(agent)
     found = []
     for row in board(agent, who):
-        labels = row.get("labels") or []
-        if category_key(ticket_category(labels) or "") != category_key(IMPROVEMENTS):
-            continue
-        if not any(
-            label.get("key") == SOURCE_TICKET_LABEL_KEY and label.get("value") == AUDITOR_SOURCE
-            for label in labels
+        if category_key(ticket_category(row.get("labels") or []) or "") != category_key(
+            IMPROVEMENTS
         ):
+            continue
+        if not any_filer and _filed_from(agent, who, str(row["id"])) not in seen:
             continue
         ticket = agent.ticket(who, str(row["id"]))
         if ticket.get("completed_at"):
@@ -153,8 +202,13 @@ def passes(agent: AgentStack) -> int:
 def wait_passes(agent: AgentStack, count: int) -> None:
     """Wait until *count* more audit passes have finished than have now."""
     start = passes(agent)
+
+    def done() -> bool:
+        _note_audit_sessions(agent)
+        return passes(agent) >= start + count
+
     wait_for(
-        lambda: passes(agent) >= start + count,
+        done,
         f"ran {count} audit pass(es) after {start}",
         timeout=AUDIT_PASS_S * count,
     )

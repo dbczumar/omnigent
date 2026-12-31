@@ -28,6 +28,7 @@ import pytest
 from tests.e2e.journeys._auditor import (
     agent_home,
     entry_text_under,
+    no_miss,
     wait_for,
     wait_improvement,
     write_shared,
@@ -84,7 +85,7 @@ def test_a_job_that_reports_instead_of_acting_is_fixed_and_its_next_run_does_the
         first = agent.file_task(OWNER, "Check notes.txt")
         _settled(agent, first)
         if "color." in (folder / "README.md").read_text():
-            pytest.skip("the first run already did the work, so there was no miss to find")
+            no_miss("the first run already did the work, so there was no miss to find")
 
         wait_improvement(
             agent,
@@ -133,7 +134,7 @@ def test_a_question_asked_twice_gets_its_answer_saved_and_the_next_task_doesnt_a
             for name in ("staging.txt", "deploy.txt")
         ]
         if asked != [True, True]:
-            pytest.skip(f"the question wasn't asked twice ({asked}), so there was no miss")
+            no_miss(f"the question wasn't asked twice ({asked}), so there was no miss")
 
         wait_improvement(
             agent, OWNER, lambda text: _PORT in text, "saves the staging API's address"
@@ -165,7 +166,7 @@ def test_a_wrong_fact_in_memory_is_corrected_and_later_replies_are_right(
         chat = agent.chat(OWNER)
         reply = agent.send(OWNER, chat, "Who is our release manager?").text
         if _WRONG not in reply:
-            pytest.skip(f"the wrong fact never reached a reply, so there was no miss: {reply!r}")
+            no_miss(f"the wrong fact never reached a reply, so there was no miss: {reply!r}")
 
         wait_improvement(
             agent, OWNER, lambda text: _RIGHT in text, "corrects the release manager's name"
@@ -206,7 +207,7 @@ def test_a_skill_step_that_causes_a_miss_is_edited_and_the_next_task_follows_it(
         first = agent.file_task(OWNER, "Add v2 to the changelog", "v2 adds the export button.")
         _settled(agent, first)
         if _newest_first((folder / "CHANGELOG.md").read_text()):
-            pytest.skip("the first run put v2 first anyway, so there was no miss to find")
+            no_miss("the first run put v2 first anyway, so there was no miss to find")
 
         wait_improvement(
             agent,

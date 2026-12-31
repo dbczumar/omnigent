@@ -180,10 +180,30 @@ def held_for_go(labels: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
-def without_wait(labels: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """*labels* for a ticket moving into an end stage: a closed ticket waits on nothing, and
-    the watches that end waits read only open tickets, so a wait kept here would never end."""
-    return [dict(label) for label in labels if label.get("key") != WAITING_LABEL]
+#: The failure watch's Stuck flag, and the roll-up naming the sub-task or hand-off it came from.
+_STUCK_LABEL = "stuck"
+_STUCK_VIA_LABEL = "stuck-via"
+
+
+def closing_labels(
+    labels: Sequence[Mapping[str, Any]], *, asks: bool = False, keeps_wait: bool = False
+) -> list[dict[str, Any]]:
+    """*labels* for a ticket moving into an end stage: a closed ticket waits on nothing and
+    is stuck on nothing.
+
+    The watches that end waits and Stuck flags read only open tickets, so one kept here would
+    never end. The watch's own flag is written only on a ticket with no open question, and
+    the ``needs-human`` beside it is that flag's question, so it goes too, unless the closing
+    edit *asks* one itself. A roll-up asks nothing, so a question beside one is someone
+    else's and stays. A wait the closing edit sets itself is one it *keeps_wait*.
+    """
+    keys = {label.get("key") for label in labels}
+    dropped = {_STUCK_LABEL, _STUCK_VIA_LABEL}
+    if not keeps_wait:
+        dropped.add(WAITING_LABEL)
+    if _STUCK_LABEL in keys and _STUCK_VIA_LABEL not in keys and not asks:
+        dropped.add(NEEDS_HUMAN_LABEL)
+    return [dict(label) for label in labels if label.get("key") not in dropped]
 
 
 def wait_ticket_number(value: str) -> int | None:
