@@ -83,6 +83,7 @@ _FLAGGED_STUCK = "Flagged Stuck: "
 _FLAG_MARKERS = {
     "stuck": "stuck",
     "hand_off_stalled": "hand_off_not_started",
+    "hand_off_still_stalled": "hand_off_not_started",
     "hand_off_failed": "hand_off_failed",
     "own_work_stalled": "stalled",
     "urgent_asked": "urgent_asked",

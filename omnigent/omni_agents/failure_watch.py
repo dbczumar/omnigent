@@ -107,12 +107,14 @@ from omnigent.omni_agents.hand_offs import (
     OWN_WORK_QUIET_SECONDS,
     OWN_WORK_RETRY_SECONDS,
     STUCK_VIA_LABEL,
+    TAKEN_OVER_AT_LABEL,
     URGENT_ASK_LABEL,
     hand_off_failure_reason,
     hand_off_held,
     hand_off_progress,
     hand_off_sent_at,
     hand_off_stall_reason,
+    hand_off_still_stalled_reason,
     own_work_quiet_reason,
     own_work_stall_reason,
     worker_last_active,
@@ -1215,9 +1217,10 @@ class FailureWatch:
             await self._roll_up(project, ticket, None, f"{agent} is handling it.")
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        still_prefix = hand_off_still_stalled_reason(agent, 0).rsplit(" after ", 1)[0]
         failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
         stuck = label_value(ticket, STUCK_LABEL)
-        ours = stuck is not None and stuck.startswith((flag_prefix, failed_prefix))
+        ours = stuck is not None and stuck.startswith((flag_prefix, still_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
         if started is True and not ours:
@@ -1241,8 +1244,8 @@ class FailureWatch:
             # Sending it again meets the same error: say what it is now, not after the wait.
             await self._flag_hand_off_failed(workspace, project, ticket, agent, cause, applies)
             return
-        # Once flagged Stuck, the person decides whether to send it again. An unreadable
-        # thread isn't sent again every few seconds; the regular pass tries it.
+        # Once flagged Stuck, the chat that handed it off decides whether to send it again.
+        # An unreadable thread isn't sent again every few seconds; the regular pass tries it.
         if started is not True and not ours and self._resume_inputs is not None:
             if started is False:
                 # Until it starts, this project is looked at every few seconds.
@@ -1263,7 +1266,7 @@ class FailureWatch:
                 ticket,
                 agent=held[0],
                 budget=held[1],
-                flag_prefix=(flag_prefix, failed_prefix),
+                flag_prefix=(flag_prefix, still_prefix, failed_prefix),
                 applies=applies,
             )
             return
@@ -1271,6 +1274,39 @@ class FailureWatch:
             return
         if started is None:
             # The thread can't be read: never a false flag.
+            return
+        if (
+            started is False
+            and stuck is not None
+            and stuck.startswith(flag_prefix)
+            and waited >= 2 * HAND_OFF_STALL_SECONDS
+        ):
+            # Sent again or not, it still hasn't started: the chat hears once more, so the
+            # hand-off doesn't sit flagged with nobody acting on it.
+            await self._start_flag(
+                workspace,
+                project,
+                ticket,
+                started=False,
+                flag_prefix=still_prefix,
+                reason=hand_off_still_stalled_reason(agent, waited),
+                replaces=(flag_prefix,),
+                applies=applies,
+                started_text=f"{agent} has started it.",
+                marker=("hand_off_started", "hand_off_still_stalled"),
+                notice=(
+                    f"{watch_notice_header('Hand-off not started', waited)}\n"
+                    f"{agent} still hasn't started {reference} {_minutes(waited)} min after "
+                    "this chat handed it over.\n\n{details}\n\nDon't send it again. If it needs "
+                    f"no access only {agent} has, take it on with `omni_task_record` and "
+                    f"`take_over` {ticket.id}, tell {agent}'s thread {thread_id} with "
+                    "`sys_session_message` that it's no longer needed, and tell the person in "
+                    f"one line, such as \"{agent} still hadn't started it, so I've taken it on.\" "
+                    f"Otherwise tell them in one line that it's waiting on {agent}. Ask only if "
+                    "every option needs something only they can give."
+                ),
+                seed="omni-hand-off-still-stalled",
+            )
             return
         # Flag a hand-off that hasn't started, clear our flag once it has; else nothing changed.
         if started != ours:
@@ -1282,7 +1318,7 @@ class FailureWatch:
             started=started,
             flag_prefix=flag_prefix,
             reason=hand_off_stall_reason(agent, waited),
-            replaces=(failed_prefix,) if started else (),
+            replaces=(failed_prefix, still_prefix) if started else (),
             applies=applies,
             started_text=f"{agent} has started it.",
             marker=("hand_off_started", "hand_off_stalled"),
@@ -1290,8 +1326,15 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off not started', waited)}\n"
                 f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
                 "handed it over, so it's flagged Stuck.\n\n{details}\n\nThe chat already shows "
-                f"the person that {reference} is stuck and why, so don't say it again: ask "
-                f"them in one line whether to send it to {agent} again or have you do it."
+                f"the person that {reference} is stuck and why. Don't ask them what to do. "
+                f"Either send it once more to {agent}'s thread {thread_id} with "
+                f"`sys_session_message`, naming {reference} and hand-off reference "
+                f"{project.id}:{ticket.id}, or, if it needs no access only {agent} has, take it "
+                f"on with `omni_task_record` and `take_over` {ticket.id}, then tell that thread "
+                "it's no longer needed. Then tell the person in one line what you did, such as "
+                f"\"{agent} hadn't started it, so I've sent it again.\" or \"{agent} didn't "
+                "start it, so I've taken it on.\" Ask only if every option needs something "
+                "only they can give."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -1307,8 +1350,10 @@ class FailureWatch:
     ) -> None:
         """Flag hand-off *ticket* Stuck as ours, as *agent* can't take it, and tell its chat."""
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        still_prefix = hand_off_still_stalled_reason(agent, 0).rsplit(" after ", 1)[0]
         failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
         reference = _reference(ticket)
+        thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
         await self._start_flag(
             workspace,
             project,
@@ -1316,7 +1361,7 @@ class FailureWatch:
             started=False,
             flag_prefix=failed_prefix,
             reason=hand_off_failure_reason(agent, cause),
-            replaces=(flag_prefix, failed_prefix),
+            replaces=(flag_prefix, still_prefix, failed_prefix),
             applies=applies,
             started_text=f"{agent} has started it.",
             marker=("hand_off_started", "hand_off_failed"),
@@ -1324,8 +1369,13 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off failed')}\n"
                 f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
                 "{details}\n\nThe chat already shows the person that "
-                f"{reference} is stuck and why, so don't say it again: ask them in one "
-                f"line whether to wait until {agent} can run again or have you do it."
+                f"{reference} is stuck and why. Don't ask them what to do: if it needs no access "
+                f"only {agent} has, take it on with `omni_task_record` and `take_over` "
+                f"{ticket.id}, and tell {agent}'s thread {thread_id} with `sys_session_message` "
+                "that it's no longer needed, if it can be reached. Then tell them in one line, "
+                f"such as \"{agent} can't run it, so I've taken it on.\" If it does need such "
+                f"access, tell them in one line that it's waiting until {agent} can run again, "
+                "and why. Ask only if every option needs something only they can give."
             ),
             seed="omni-hand-off-failed",
         )
@@ -1586,7 +1636,12 @@ class FailureWatch:
         budget: Budget | None,
     ) -> None:
         """Start, flag or clear a task the chat kept for this agent's own workers."""
-        waited = self._clock() - ticket.created_at
+        since = ticket.created_at
+        taken_over_at = label_value(ticket, TAKEN_OVER_AT_LABEL)
+        if taken_over_at is not None and taken_over_at.isdigit():
+            # A hand-off taken over is new to its workers from then, not from when it was filed.
+            since = max(since, int(taken_over_at))
+        waited = self._clock() - since
         # Not started because the person said not to start it yet.
         if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
             return
@@ -1687,10 +1742,16 @@ class FailureWatch:
             what = (
                 f"Work on {reference} stopped {_minutes(quiet)} min ago and the task hasn't moved"
             )
+            done = (
+                "The app hasn't restarted it. A comment on it with "
+                "`omnigent_factory__ticket_comment` wakes its worker: add one naming the next "
+                "step, so its worker picks it up."
+            )
         elif hostless:
             header = watch_notice_header("Task not started", waited)
             reason = OWN_WORK_NO_HOST_REASON
             what = f"Work on {reference} can't start: no host is available to run it"
+            done = "It starts once one of the person's hosts connects."
         else:
             header = watch_notice_header("Task not started", waited)
             reason = own_work_stall_reason(waited)
@@ -1698,6 +1759,7 @@ class FailureWatch:
                 f"Work on {reference} hasn't started {_minutes(waited)} min after you "
                 "recorded it here"
             )
+            done = "The app has tried to start it again."
         await self._start_flag(
             workspace,
             project,
@@ -1718,9 +1780,9 @@ class FailureWatch:
             marker=("own_work_started", "own_work_stalled"),
             notice=(
                 f"{header}\n"
-                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nTell the person now, "
-                "warmly and in a line or two, and ask whether to try the task again or have you "
-                "do it here instead. "
+                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\n{done} Don't ask the "
+                "person what to do, don't do it here as well, and never record it again while "
+                "it's open. Tell them now, warmly and in one line, what's happening. "
                 "Call it a task; don't mention workers, sessions or the back office."
             ),
             seed="omni-own-work-stalled",

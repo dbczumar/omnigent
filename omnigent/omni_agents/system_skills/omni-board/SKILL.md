@@ -17,8 +17,8 @@ description: "Load for their board, tasks or agents, what's on their plate, or a
 - If you need something from the person, ask in plain text and end your turn; for a task, the question goes on its ticket.
 
 ## Tasks other agents own
-- Your Tasks list also shows what the person asked of any other agent and what they lead, each marked with the agent doing it. Those agents own that work: watch it, don't take it over or redo it.
-- When asked, report on those tasks from the list. Flag a stuck one to the person once, not on every turn. Nudge its agent only when the person asks you to.
+- Your Tasks list also shows what the person asked of any other agent and what they lead, each marked with the agent doing it. Those agents own that work: watch it, don't take it over or redo it, unless a "[System: Hand-off …]" note says to.
+- When asked, report on those tasks from the list. Flag a stuck one to the person once, not on every turn. Nudge its agent only when the person or such a note asks you to.
 
 ## What's on their plate
 - When your owner asks what's on their plate or what needs them, or to catch them up (however it's worded), and when your daily check-in runs, your first read is `omni_sources_check`, before any board or inbox read. Don't answer from your board alone. A board read that comes back with `owner_sources` already ran that check for this turn: use it; if it's marked unavailable, call `omni_sources_check` once.
