@@ -49,6 +49,8 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_projects import linked_task, task_project_id
+from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
 
@@ -77,6 +79,8 @@ class SubTask:
         task's project or one of the agents that project created.
     :param hidden: Whether the reader can't see it: it's on another agent's board they
         can't read, so only its status shows.
+    :param realized: Whether it's on the project the task scaled up into, which the same
+        person owns; a step moved there keeps its title.
     """
 
     ref: TicketRef
@@ -87,6 +91,13 @@ class SubTask:
     editable: bool
     project: Project | None = None
     hidden: bool = False
+    realized: bool = False
+
+    @property
+    def named(self) -> bool:
+        """Whether its title may be shown: on the task's own boards or the project it
+        realized, never another agent's board."""
+        return self.editable or self.realized
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -216,6 +227,16 @@ def read_sub_tasks(
                 settings=settings,
             )
             found[TicketRef(project.id, ticket.id)] = (ticket, stages, project, ask)
+    task_links: dict[str, str | None] = {}
+
+    def names_project(task_id: str, project: Project) -> bool:
+        # Both ends must name each other, as elsewhere: the project's config alone
+        # could be set to point at any task.
+        if task_id not in task_links:
+            task = factory.tickets.get_tickets(task_project.id, [task_id]).get(task_id)
+            task_links[task_id] = task_project_id(task) if task is not None else None
+        return task_links[task_id] == project.id
+
     sub_tasks: dict[str, list[SubTask]] = {}
     for task_id, family in families.items():
         rows = []
@@ -226,6 +247,12 @@ def read_sub_tasks(
                 continue
             ticket, stages, project, ask = entry
             internal = _internal(task_project, project)
+            realized = (
+                project.id != task_project.id
+                and project.user_id == task_project.user_id
+                and linked_task(project) == (task_project.id, task_id)
+                and names_project(task_id, project)
+            )
             rows.append(
                 SubTask(
                     ref,
@@ -236,6 +263,7 @@ def read_sub_tasks(
                     internal,
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
+                    realized=realized,
                 )
             )
         sub_tasks[task_id] = rows
@@ -303,29 +331,43 @@ def legacy_done_briefs(done: int, total: int) -> frozenset[str]:
     )
 
 
+def _title(sub_task: SubTask) -> str:
+    assert sub_task.ticket is not None
+    # Everyone reading the task reads its brief; another agent's ticket isn't theirs
+    # to name.
+    if not sub_task.named:
+        return "a sub-task on another board"
+    return f"“{sub_task.ticket.title}”"
+
+
+def result_brief(progress: TaskProgress, result: str) -> str:
+    """The brief once a sub-task finished: what it delivered, *result*, then what's next.
+
+    It stands in for the count, which tells the person nothing they can act on. A task
+    still waiting or stuck says so after it; a done task gets its close instead.
+    """
+    result = result.rstrip(" .")
+    if progress.state in ("waiting", "stuck"):
+        return f"{result}. {brief(progress)}"
+    if progress.next_up is not None:
+        return f"{result}. Next: {_title(progress.next_up)}."
+    return f"{result}."
+
+
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
-
-    def title(sub_task: SubTask) -> str:
-        assert sub_task.ticket is not None
-        # Everyone reading the task reads its brief; another agent's ticket isn't theirs
-        # to name.
-        if not sub_task.editable:
-            return "a sub-task on another board"
-        return f"“{sub_task.ticket.title}”"
-
     count = f"{progress.done} of {_sub_tasks(progress.total)} done"
     if progress.state == "done":
         return done_brief(progress.done, progress.total)
     if progress.state == "waiting" and progress.question is not None:
         # Everyone reading the task sees its brief, so it names the question, not who.
-        where = f"Question on {title(progress.waiting_on)}" if progress.waiting_on else "Question"
+        where = f"Question on {_title(progress.waiting_on)}" if progress.waiting_on else "Question"
         question = (progress.question.question or "waiting for an answer").strip()
         return f"{where}: {question}"[:500]
     if progress.state == "stuck" and progress.stuck_on is not None:
-        return f"Stuck on {title(progress.stuck_on)}. {count}."
+        return f"Stuck on {_title(progress.stuck_on)}. {count}."
     if progress.next_up is not None:
-        return f"{count}. Next: {title(progress.next_up)}."
+        return f"{count}. Next: {_title(progress.next_up)}."
     return f"{count}."
 
 
@@ -425,6 +467,20 @@ def task_progress(
     return derived, sub_tasks
 
 
+def readable_level(factory: FactoryRuntime, caller: FactoryCaller, project_id: str) -> int | None:
+    """The caller's level on another board a task links to, or ``None`` when they can't read it.
+
+    This is the predicate the task panel reads a linked board with: the board's own gates and
+    the caller's reach there, through its authority principal.
+    """
+    try:
+        there = tickets.caller_on(factory, caller, project_id)
+        require_level(there, LEVEL_READ)
+    except OmnigentError:
+        return None
+    return there.level
+
+
 def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> dict[str, Any]:
     """A task's sub-tasks in order, with its progress and derived state."""
     require_level(caller, LEVEL_READ)
@@ -433,12 +489,7 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
 
     def level_on(project_id: str) -> int | None:
         if project_id not in levels:
-            try:
-                there = tickets.caller_on(factory, caller, project_id)
-                require_level(there, LEVEL_READ)
-                levels[project_id] = there.level
-            except OmnigentError:
-                levels[project_id] = None
+            levels[project_id] = readable_level(factory, caller, project_id)
         return levels[project_id]
 
     derived, sub_tasks = task_progress(
@@ -623,8 +674,11 @@ def add_sub_task(
     It's related to the task too, so a person's chat with the agent reads it as theirs;
     the agent's team decides who does it.
     """
+    from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
     _person(caller)
     task = _task(factory, caller, task_id)
+    refuse_agent_board_sub_task(factory, caller.project, task.id)
     date = _valid_date(target_date)
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is not None and len(family.children) >= CHILDREN_MAX:
@@ -638,7 +692,10 @@ def add_sub_task(
         caller,
         title=title,
         description=f"A sub-task of {reference}, “{task.title}”, added from the task.",
-        labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
+        labels=[
+            *([{"key": TARGET_DATE_LABEL, "value": date}] if date else ()),
+            *inherited_source_labels(task.labels),
+        ],
         related_ids=[task.id],
     )
     tickets.place_child(factory, caller, task.id, created["id"], position=position)

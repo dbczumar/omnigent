@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from omnigent.entities import Project
 
 _logger = logging.getLogger(__name__)
+# Lead briefs a share started; held so they run to the end.
+_BRIEF_TASKS: set[asyncio.Task[None]] = set()
 
 
 class TaskShare(BaseModel):
@@ -118,10 +120,20 @@ def create_omni_activation_router(auth_provider: AuthProvider | None) -> APIRout
             if made:
                 announce_projects_changed(user_id)
         if made and scaled is not None:
-            try:
-                await brief_project_lead(request.app, factory, scaled, handoff=None, made=True)
-            except Exception:
-                _logger.warning("Couldn't brief the lead of %s", scaled.id, exc_info=True)
+            # Briefing may wait for a host; the share is done, so it doesn't hold the reply.
+            project = scaled
+
+            async def brief() -> None:
+                try:
+                    await brief_project_lead(
+                        request.app, factory, project, handoff=None, made=True
+                    )
+                except Exception:
+                    _logger.warning("Couldn't brief the lead of %s", project.id, exc_info=True)
+
+            task = asyncio.get_running_loop().create_task(brief())
+            _BRIEF_TASKS.add(task)
+            task.add_done_callback(_BRIEF_TASKS.discard)
         return shared
 
     return router

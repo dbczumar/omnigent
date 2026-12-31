@@ -24,6 +24,8 @@ from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests.e2e.test_omni_hand_off_delivery_e2e import _call, _omni_chat
 
+# The test host gets Claude auth aimed at the mock LLM (_mock_claude_env), so it's ready without
+# a real sign-in; checking this machine's own sign-in would skip it everywhere CI runs.
 pytestmark = pytest.mark.skipif(
     shutil.which("claude") is None or shutil.which("tmux") is None,
     reason="requires the claude CLI and tmux on PATH",

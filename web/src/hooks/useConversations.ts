@@ -2841,6 +2841,9 @@ export interface ProjectSummary {
   muted?: boolean;
   /** Set when the project belongs to an agent; the sidebar lists it under Agents. */
   omni_agent_id?: string | null;
+  /** True while the project's Share alone gives its sessions' access, so they refuse their
+      own shares; absent otherwise and from older servers. */
+  sessions_follow_project_acl?: boolean;
 }
 
 /** Fetch the caller's first-class projects, including empty folders. */
@@ -3230,6 +3233,10 @@ export function useMoveToProject() {
       if (previous !== undefined) {
         previous.move.projectId = confirmedId ?? null;
       }
+      // The open session's snapshot, which its Share reads, takes the confirmed project too.
+      queryClient.setQueryData<Session>(["session", id], (session) =>
+        session ? { ...session, projectId: confirmedId ?? null } : session,
+      );
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ["conversations"] }),
         // Moving into/out of a project changes both folders' paginated lists.
@@ -3646,7 +3653,9 @@ export function useUpdateProjectConfig() {
       // cached value during the 30s staleTime window while a refetch is still
       // in flight.
       queryClient.setQueryData<ProjectConfig>(["project-config", project.id], project.config ?? {});
-      // Keep cached project icons and mute settings current immediately.
+      // Keep cached project icons and mute settings current immediately. The rest of a
+      // listed summary stays: without its agent or Factory marks, an agent's project
+      // would list as a folder and a board would leave Projects until the refetch.
       queryClient.setQueryData<ProjectSummary[]>(["projects"], (prev) => {
         if (!prev) return prev;
         const summary = {
@@ -3654,9 +3663,10 @@ export function useUpdateProjectConfig() {
           name: project.name,
           icon: project.config?.icon,
           muted: project.config?.muted === true,
+          factory_enabled: project.config?.factory?.enabled === true,
         };
         return prev.some((p) => p.name === project.name)
-          ? prev.map((p) => (p.name === project.name ? summary : p))
+          ? prev.map((p) => (p.name === project.name ? { ...p, ...summary } : p))
           : [...prev, summary];
       });
       void queryClient.invalidateQueries({ queryKey: ["project-config"] });

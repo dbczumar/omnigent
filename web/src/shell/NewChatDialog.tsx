@@ -15,8 +15,10 @@ import {
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
+  type OmniAgent,
   updateOmniAgent,
 } from "@/lib/omniAgentsApi";
+import { recordLaunchedHarness } from "@/lib/launchedHarness";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import {
@@ -381,6 +383,7 @@ import { cn } from "@/lib/utils";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import {
+  isNamedAgentOnNativeHarness,
   isNativeCodingAgent,
   nativeAgentHasCapability,
   nativeAgentHasModelSettings,
@@ -558,6 +561,7 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
 /** Start's reason while the draft is empty, which needs no note below the composer. */
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
+export const SLOW_START_REASON_MS = 10_000;
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -1671,10 +1675,20 @@ export function AgentHarnessPicker({
   const triggerSecondaryText = triggerSdk
     ? compactModelTriggerLabel(triggerSdk.value)
     : visibleEffortText;
+  // An agent on a harness would otherwise read as the bare harness (its glyph
+  // plus the model), so name the agent ahead of the model.
+  const selectedIsAgent =
+    !autoHarnessActive &&
+    (agentEntries.some((agent) => agent.id === effectiveAgentId) ||
+      isNamedAgentOnNativeHarness(selectedEntry) ||
+      (pendingAgent != null && effectiveAgentId === pendingAgentId));
+  const triggerAgentText =
+    selectedIsAgent && hasAgents && triggerText !== agentLabel ? agentLabel : undefined;
   const previewOnly = loading && !interactiveWhileLoading;
   const cachedPreview = previewOnly ? readNewChatPickerCache(cacheKey) : null;
   const visibleCachedPreview =
     selectedUnavailable || modelCatalogUnavailable ? null : cachedPreview;
+  const visibleAgentText = visibleCachedPreview ? visibleCachedPreview.agentName : triggerAgentText;
   const resolvedPreview = useMemo<NewChatPickerPreview | null>(
     () =>
       selectedEntry &&
@@ -1685,6 +1699,7 @@ export function AgentHarnessPicker({
         ? {
             agent: { name: selectedEntry.name, harness: selectedEntry.harness },
             label: triggerAccessibleName,
+            agentName: triggerAgentText,
             model: triggerText,
             effort: triggerSecondaryText,
             smartRouting: autoHarnessActive,
@@ -1696,6 +1711,7 @@ export function AgentHarnessPicker({
       selectedUnavailable,
       modelCatalogAvailability,
       triggerAccessibleName,
+      triggerAgentText,
       triggerText,
       triggerSecondaryText,
       autoHarnessActive,
@@ -2078,6 +2094,7 @@ export function AgentHarnessPicker({
         disabled: triggerDisabled,
         "aria-busy": loading || undefined,
         label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
+        agent: disabledLabel === undefined ? visibleAgentText : undefined,
         model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
         effort:
           disabledLabel === undefined
@@ -2429,16 +2446,23 @@ export interface LandingDraftState {
 
 /** A pending new-agent send is honored only this soon after its agent was created. */
 const PENDING_NEW_AGENT_SEND_MS = 120_000;
+// How long a new agent's first send waits for the chat list before opening its chat.
+const FIRST_FRAME_LIST_WAIT_MS = 1_000;
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
   state.revision += 1;
 }
 
+// The onboarding runner is applied (or given up on) once per page: a project switch
+// remounts the composer for that project's draft, and must keep the user's later pick.
+let onboardingHostSettled = false;
+
 // Test-only: clears the preserved landing draft so each case starts from a
 // clean module state (the draft is module-scoped and survives unmount by
 // design, which would otherwise leak between tests).
 export function resetLandingDraft(): void {
+  onboardingHostSettled = false;
   landingDrafts.clear();
   submittedKeptPromptIds.clear();
   waitingDraftStores.clear();
@@ -3451,8 +3475,6 @@ function NewChatLandingContent({
   const [desktopHostAnswered, setDesktopHostAnswered] = useState(false);
   // The runner picked during desktop onboarding, preselected once it's online.
   const onboardingHost = useOnboardingRunnerHost(hosts);
-  // Applied (or given up) once, after the first prefill; later resets use the usual defaults.
-  const onboardingHostSettled = useRef(false);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
   // When the automatic pick first started waiting for a host on the server's build.
@@ -4051,9 +4073,9 @@ function NewChatLandingContent({
     if (!prefillSettled) return;
     // The panel waits to learn which host is this Mac before it picks any place.
     if (floating && panel.pending) return;
-    if (!onboardingHostSettled.current) {
+    if (!onboardingHostSettled) {
       if (onboardingHost.pending) return;
-      onboardingHostSettled.current = true;
+      onboardingHostSettled = true;
       const onboardingTarget = (hosts ?? []).find((h) => h.host_id === onboardingHost.hostId);
       if (
         onboardingHost.hostId &&
@@ -7100,6 +7122,11 @@ function NewChatLandingContent({
     }
     if (floating && panel.pending)
       return { field: "other", message: "Finding where this can run…" };
+    // The previous host stays selected until this machine connects and is
+    // selected, so sending now would start the session on the host the user left.
+    if (connectingThisMachine) {
+      return { field: "other", message: "Connecting to this machine…" };
+    }
     if (sandboxSelected) {
       if (sandboxRepoOverCap) {
         return {
@@ -7183,7 +7210,18 @@ function NewChatLandingContent({
         };
       }
     }
-    if (selectedAgent == null || creating) return { field: "other", message: null };
+    if (creating) return { field: "other", message: null };
+    if (selectedAgent == null) {
+      return {
+        field: "other",
+        message:
+          agentsLoading || agentsArePlaceholder
+            ? "Loading agents…"
+            : agentsError
+              ? "Agents could not be loaded. Check your connection and try again."
+              : "Choose an agent to start.",
+      };
+    }
     return null;
   })();
   const canSubmit = submitBlocker === null;
@@ -7200,15 +7238,41 @@ function NewChatLandingContent({
       ? null
       : (homeProject.error?.message ?? projectProfileIssue ?? projectLeadIssue),
   ];
-  const submitReasonNotice =
+  // A load usually clears on its own, so it stays in the tooltip, but one that doesn't
+  // would leave Start disabled with nothing said.
+  // Sign-in and connecting wait on the user, so reloading would only interrupt them.
+  const loadingReason =
     submitDisabledReason !== null &&
     !creating &&
-    submitBlocker?.field !== "sandboxRepo" &&
-    submitDisabledReason !== EMPTY_DRAFT_REASON &&
-    !submitDisabledReason.endsWith("…") &&
-    !reasonsShownNearby.includes(submitDisabledReason)
+    !mcpAuthorizing &&
+    !connectingThisMachine &&
+    submitDisabledReason.endsWith("…")
       ? submitDisabledReason
       : null;
+  const [slowLoadingReason, setSlowLoadingReason] = useState<string | null>(null);
+  useEffect(() => {
+    if (loadingReason === null) return;
+    const timer = window.setTimeout(
+      () => setSlowLoadingReason(loadingReason),
+      SLOW_START_REASON_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      setSlowLoadingReason(null);
+    };
+  }, [loadingReason]);
+  const submitReasonNotice =
+    loadingReason !== null
+      ? slowLoadingReason === loadingReason
+        ? `${loadingReason.slice(0, -1)}. This is taking longer than usual; reload the page if Start stays off.`
+        : null
+      : submitDisabledReason !== null &&
+          !creating &&
+          submitBlocker?.field !== "sandboxRepo" &&
+          submitDisabledReason !== EMPTY_DRAFT_REASON &&
+          !reasonsShownNearby.includes(submitDisabledReason)
+        ? submitDisabledReason
+        : null;
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7318,12 +7382,26 @@ function NewChatLandingContent({
       : configuredAgentUnavailable
         ? "Agent unavailable"
         : "Select agent";
-  // Rows for the trigger's hover tooltip: the pick itself plus its model /
-  // effort / connection summary — the same union the session composer's pill
-  // tooltip shows. Rows only render for native-harness picks (a Model/Effort
-  // detail exists), where the agent label names the harness.
+  // Tooltip rows, as in the session composer's pill: the pick, the harness a
+  // named agent runs on, then model/effort/connection (native-harness picks only).
+  const selectedAgentHarnessName =
+    !smartRoutingHarnessSelected &&
+    selectedAgent != null &&
+    (agentEntries.some((agent) => agent.id === selectedAgent.id) ||
+      isNamedAgentOnNativeHarness(selectedAgent))
+      ? nativeCodingAgentForAvailableAgent(selectedAgent)?.displayName
+      : undefined;
   const harnessTriggerTooltipRows = [
-    { label: selectedAgentHasAdvancedSettings ? "Agent" : "Harness", value: agentLabel },
+    {
+      label:
+        selectedAgentHasAdvancedSettings || selectedAgentHarnessName !== undefined
+          ? "Agent"
+          : "Harness",
+      value: agentLabel,
+    },
+    ...(selectedAgentHarnessName === undefined
+      ? []
+      : [{ label: "Harness", value: selectedAgentHarnessName }]),
     ...harnessTriggerDetails,
     ...configSummary.filter((detail) => detail.label === "Connection"),
   ];
@@ -7702,16 +7780,29 @@ function NewChatLandingContent({
     };
   };
 
+  /** Puts *agent* in the cached agent list as the server now has it, listed. */
+  function showListedAgent(agent: OmniAgent) {
+    queryClient.setQueryData<OmniAgent[]>(OMNI_AGENTS_QUERY_KEY, (cached) => {
+      const listed = { ...agent, warm: false };
+      if (cached === undefined) return cached;
+      return cached.some((entry) => entry.id === agent.id)
+        ? cached.map((entry) => (entry.id === agent.id ? listed : entry))
+        : [...cached, listed];
+    });
+  }
+
   /**
    * A first send into the session started while the person typed: it already runs, so the
    * message goes straight to its chat, which delivers it as any first message.
    */
   async function sendToWarmAgent(
     warmed: WarmStart,
+    launch: WarmLaunch,
     createLocation: string,
   ): Promise<"sent" | "left" | "cold"> {
     const left = () => !onScreenRef.current || window.location.href !== createLocation;
     const giveBack = () => void discardWarmOmniAgent(warmed.agentId).catch(() => {});
+    let claimed: OmniAgent;
     try {
       // Picked before sending, so the agent's introduction keeps them.
       if (newAgentName || newAgentIcon) {
@@ -7726,14 +7817,31 @@ function NewChatLandingContent({
       }
       // The message goes only into a claimed agent: the server refuses the claim once
       // a discard has begun, and a discard leaves a claimed agent alone.
-      await claimWarmOmniAgent(warmed.agentId);
+      claimed = await claimWarmOmniAgent(warmed.agentId);
     } catch {
       giveBack();
       return "cold";
     }
+    // A list read from before the claim would bring the placeholder back.
+    await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+    // The chat opens on what was picked here, not the warm start's placeholder, and its
+    // badge on the harness it was launched on before its session loads.
+    showListedAgent(claimed);
+    const harness =
+      launch.harness ??
+      nativeCodingAgentForAvailableAgent(agentList.find((entry) => entry.id === launch.agentId))
+        ?.harness;
+    if (harness) recordLaunchedHarness(warmed.sessionId, harness);
     void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    void queryClient.refetchQueries({ queryKey: ["conversations"] });
+    // Briefly awaited so the chat's first frame already knows whose thread it is; a slow
+    // list doesn't hold the chat back.
+    await Promise.race([
+      queryClient.refetchQueries({ queryKey: ["conversations"], type: "active" }),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, FIRST_FRAME_LIST_WAIT_MS);
+      }),
+    ]);
     const prompt = outgoingPrompt();
     recordOptimisticTitle(warmed.sessionId, prompt);
     setPendingInitialPrompt(warmed.sessionId, { text: prompt, skill: null, files: [] });
@@ -7762,11 +7870,18 @@ function NewChatLandingContent({
     try {
       const launch = warmLaunch();
       const warmed = launch === null ? null : await warmNewAgent.take(launch);
-      if (warmed !== null && (await sendToWarmAgent(warmed, createLocation)) !== "cold") return;
+      if (
+        warmed !== null &&
+        launch !== null &&
+        (await sendToWarmAgent(warmed, launch, createLocation)) !== "cold"
+      )
+        return;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
       });
+      await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+      showListedAgent(agent);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.
@@ -7827,6 +7942,7 @@ function NewChatLandingContent({
       void homeProject.submit(homeProjectRequest());
       return;
     }
+    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     if (createAttemptRef.current !== null) return;
     const createAttempt = Symbol();
     createAttemptRef.current = createAttempt;
@@ -7835,7 +7951,6 @@ function NewChatLandingContent({
     // after the user has navigated elsewhere while this component is still
     // mounted in the outgoing transition tree.
     const createLocation = window.location.href;
-    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     const returnToCanvas = searchParams.has(CANVAS_QUERY_PARAM) && isFeatureEnabled(info, "canvas");
     let createdCanvasId = selectedProject ? (configProjectId ?? MAIN_CANVAS_ID) : MAIN_CANVAS_ID;
     const sessionLocation = (sessionId: string) =>

@@ -20,6 +20,12 @@ export const SCHEDULED_TASK_CREATE_NAMES = new Set([
   "mcp__omnigent__sys_scheduled_task_create",
 ]);
 
+/** The tool an agent calls to change an automation, under each harness's naming. */
+export const SCHEDULED_TASK_UPDATE_NAMES = new Set([
+  "sys_scheduled_task_update",
+  "mcp__omnigent__sys_scheduled_task_update",
+]);
+
 export interface CreatedAutomation {
   id: string;
   name: string;
@@ -82,10 +88,20 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
   };
 }
 
-/** One line in an agent's reply for the automation it just made, with an undo. */
-export function AutomationChip({ automation }: { automation: CreatedAutomation }) {
+/**
+ * One line in an agent's reply for the automation it just made, with an undo, or that it
+ * just changed. It keeps what its own turn did, so a later change shows on that turn's chip.
+ */
+export function AutomationChip({
+  automation,
+  updated = false,
+}: {
+  automation: CreatedAutomation;
+  /** The turn changed an existing automation; undoing that isn't deleting it. */
+  updated?: boolean;
+}) {
   const remove = useDeleteScheduledTask();
-  // The chip shows the automation as it is now, not as the create call left it.
+  // Read only to tell when the automation is gone.
   const live = useLiveScheduledTask(automation.id, CHIP_REFRESH_MS);
   const removed = remove.isSuccess;
   // The server 404s a task the viewer doesn't own as well as one already deleted,
@@ -100,8 +116,8 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
     automation.ownerUserId !== undefined &&
     viewerId !== null &&
     automation.ownerUserId !== viewerId;
-  const name = live.data?.name ?? automation.name;
-  const schedule = gone ? "" : live.data ? scheduleWords(live.data) : automation.schedule;
+  const name = automation.name;
+  const schedule = gone ? "" : automation.schedule;
   const outcome = removed
     ? "Removed"
     : gone
@@ -115,22 +131,17 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
           : "";
   return (
     <div
-      className="my-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border bg-muted/40 px-3 py-1 text-sm sm:inline-flex sm:flex-nowrap sm:rounded-full"
+      className="my-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border bg-muted/40 px-3 py-1 text-sm sm:inline-flex"
       data-testid="automation-chip"
     >
       <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span className="text-muted-foreground">Automation</span>
+      <span className="text-muted-foreground">{updated ? "Updated" : "Automation"}</span>
       <span
-        className={cn(
-          "min-w-0 font-medium sm:truncate",
-          (removed || (gone && !notYours)) && "line-through",
-        )}
+        className={cn("min-w-0 font-medium", (removed || (gone && !notYours)) && "line-through")}
       >
         {name}
       </span>
-      {schedule ? (
-        <span className="min-w-0 text-muted-foreground sm:truncate">· {schedule}</span>
-      ) : null}
+      {schedule ? <span className="min-w-0 text-muted-foreground">· {schedule}</span> : null}
       {removed || missing || gone ? null : (
         // On a phone each is a full-size tap target, apart, since Undo deletes at once.
         <span className="flex shrink-0 items-center gap-2">
@@ -140,15 +151,17 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
           >
             Edit
           </Link>
-          <button
-            type="button"
-            className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline disabled:opacity-50"
-            disabled={remove.isPending}
-            aria-label={`Undo automation ${name}`}
-            onClick={() => remove.mutate(automation.id)}
-          >
-            {remove.isPending ? "Undoing…" : "Undo"}
-          </button>
+          {updated ? null : (
+            <button
+              type="button"
+              className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline disabled:opacity-50"
+              disabled={remove.isPending}
+              aria-label={`Undo automation ${name}`}
+              onClick={() => remove.mutate(automation.id)}
+            >
+              {remove.isPending ? "Undoing…" : "Undo"}
+            </button>
+          )}
         </span>
       )}
       {/* Mounted from the start so screen readers announce the outcome. */}

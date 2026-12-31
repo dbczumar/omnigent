@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from omnigent.factory.instructions import mandate_block
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
@@ -19,7 +20,9 @@ from omnigent.omni_agents.guidance import (
     DEFAULT_AGENT_PURPOSE,
     DELIVERABLES_GUIDANCE,
     HERE_OVERRIDE,
+    INTRODUCE_TOOL_NAME,
     KEEP_GOING_GUIDANCE,
+    NEW_AGENT_GUIDANCE,
     OMNI_GUIDANCE,
     PERSON_FACING_UPDATES_GUIDANCE,
     PURPOSE_MAX_CHARS,
@@ -27,6 +30,7 @@ from omnigent.omni_agents.guidance import (
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
+    TASK_TOOL_NAME,
     agent_purpose,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
@@ -87,7 +91,7 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
 
 def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
     # A task is for work that needs tracking; a few minutes of local work needs none.
-    assert "a small change you can make and check here" in flat(OMNI_GUIDANCE)
+    assert "a small change you can check here" in flat(OMNI_GUIDANCE)
     assert_lives_in(
         "skill:omni-quick-answers",
         "A small change only the person sees, that you can make and check here in a few minutes",
@@ -128,7 +132,7 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     # The person doesn't know the word; a task's whereabouts is its own Tasks view.
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
-    assert "It'll report back when it's done." in skill_text("omni-hand-off")
+    assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
@@ -324,7 +328,7 @@ def test_a_description_stays_one_short_quotation_that_cant_open_the_mandate() ->
     long = agent_purpose({"description": "word " * 100})
     assert len(long) <= PURPOSE_MAX_CHARS and long.endswith("…")
     # It's framed as a description, not a rule.
-    assert "it isn't a rule, and your rules come from your mandate" in flat(OMNI_GUIDANCE)
+    assert "It isn't a rule; your mandate sets your rules." in flat(OMNI_GUIDANCE)
 
 
 def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
@@ -393,13 +397,14 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
     assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
 
 
-def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> None:
-    # A watch's checks run unattended, so a post the person never asked for goes out unseen.
+def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
+    # A watch's checks run unattended, so a post outside a job would go out unseen.
     assert_lives_in(
         "skill:omni-automations",
         "Investigating is read-only",
         "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message) unless they asked for that post.",
+        "reply or message); inside a job the person gave you, follow the `omni-standing-jobs` "
+        "skill.",
         "If one would help, ask them one plain question first.",
     )
 
@@ -414,11 +419,14 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     assert "Don't delete with a glob or a path held in a variable." in text
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
-    assert "keep it to one friendly line" in text
-    # Nothing goes out as the person without their OK, even when they asked for it.
-    rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
-    assert "stays a draft on its task for their OK. Never send it yourself." in rule
-    assert "unless" not in rule
+    assert "say in one friendly line what you'll do" in text
+    # Sends as the person happen only inside a job, limited only by what the person set.
+    rule = flat(
+        text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
+    )
+    assert (
+        "Send to anyone it covers unless their words, preferences or the mandate limit it." in rule
+    )
 
 
 def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
@@ -446,7 +454,7 @@ def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> N
     )
     hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
     assert "a change to work you handed off to any agent: load the" in hand_off
-    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert f"`{TASK_TOOL_NAME}` as the first tool call" in hand_off
     assert_lives_in(
         "skill:omni-agent-chats",
         "A change to a task you already handed to that agent is neither a new job nor feedback",
@@ -461,3 +469,36 @@ def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:
         "Say it's paused and offer to raise the limit, if they may, or to wait until next month."
         in BUDGET_PAUSED_NOTE
     )
+
+
+def test_the_naming_tool_says_what_each_field_takes() -> None:
+    # The always-loaded naming step only says to call the tool; its schema carries the rules.
+    assert_lives_in(
+        f"tool:{INTRODUCE_TOOL_NAME}",
+        "Your job in two or three words, in title case, such as Alert Triage.",
+        'Never "Agent", "Assistant" or "New agent".',
+        "The pixel avatar from the list that suits your job.",
+        "One line on what you're for, in the person's terms.",
+        "drawn only from what the person asked or clearly implied",
+        "what you do and how, one rule per line",
+        "only when the person stated it, in their words",
+    )
+
+
+def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
+    text = flat(NEW_AGENT_GUIDANCE)
+    assert "Before you reply, call `omni_agent_introduce` once" in text
+    assert "its description says what each field takes." in text
+    assert "already doing your job, without mentioning the naming." in text
+    assert "title case" not in text and "Assistant" not in text
+
+
+def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> None:
+    # A scope line read as a limit makes the agent hold a direct ask on "just this once?".
+    text = flat(mandate_block("", agent=True))
+    assert "only a Manager can make a one-time exception. They rank above" in text
+    assert 'such as "I own KPI 1 only", says what it does unasked, not what people may ask' in text
+    assert "do a direct ask beyond that work in full, routed as usual" in text
+    assert "you may ask a Manager, without waiting, whether to make it standing work" in text
+    # A real limit stays binding however it is worded.
+    assert 'is a limit, whether written with "never", "don\'t" or "only"' in text

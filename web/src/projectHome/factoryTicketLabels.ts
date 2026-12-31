@@ -32,6 +32,21 @@ export const SLACK_THREAD_LABEL = "omni-slack-thread";
 export const STUCK_LABEL = "stuck";
 /** On a task realized through a project: the project's id. */
 export const TASK_PROJECT_LABEL = "project";
+/** On a sub-task moved to a task's project, the id of the agent-board sub-task it replaces. */
+export const MOVED_FROM_LABEL = "moved-from";
+/** On that agent-board sub-task, the id of its moved copy. */
+export const MOVED_TO_LABEL = "moved-to";
+/** Where a task came from, recorded when it was filed; its detail shows it as a Source row. */
+export const TASK_SOURCE_LABEL = "task-source";
+export const TASK_SOURCE_META_LABEL = "task-source-meta";
+export const TASK_SOURCE_URL_LABEL = "task-source-url";
+export const TASK_SOURCE_QUOTE_LABEL = "task-source-quote";
+export const TASK_SOURCE_LABELS: ReadonlySet<string> = new Set([
+  TASK_SOURCE_LABEL,
+  TASK_SOURCE_META_LABEL,
+  TASK_SOURCE_URL_LABEL,
+  TASK_SOURCE_QUOTE_LABEL,
+]);
 /**
  * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
  * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
@@ -53,6 +68,9 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   SLACK_THREAD_LABEL,
   STUCK_LABEL,
   BUDGET_LABEL,
+  MOVED_FROM_LABEL,
+  MOVED_TO_LABEL,
+  ...TASK_SOURCE_LABELS,
 ]);
 
 /** The server's hold on Done until the app runs a merge: "… of owner/repo@sha (#817)". */

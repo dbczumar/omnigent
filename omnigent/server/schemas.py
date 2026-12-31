@@ -32,6 +32,7 @@ from pydantic.json_schema import JsonValue, SkipJsonSchema
 from omnigent.entities import (
     DEFAULT_GENERATED_TITLE_MAX_CHARS,
     USER_SESSION_TITLE_MAX_CHARS,
+    ApprovalVerdictData,
     CompactionData,
     ConversationItem,
     ErrorData,
@@ -4491,6 +4492,12 @@ class SessionTerminalCommandItem(_SessionItemCommon, TerminalCommandData):
     type: Literal["terminal_command"]
 
 
+class SessionApprovalVerdictItem(_SessionItemCommon, ApprovalVerdictData):
+    """``approval_verdict`` item: common fields plus ``ApprovalVerdictData``."""
+
+    type: Literal["approval_verdict"]
+
+
 class SessionItem(
     RootModel[
         Annotated[
@@ -4504,7 +4511,8 @@ class SessionItem(
             | SessionResourceEventItem
             | SessionRoutingDecisionItem
             | SessionSlashCommandItem
-            | SessionTerminalCommandItem,
+            | SessionTerminalCommandItem
+            | SessionApprovalVerdictItem,
             Field(discriminator="type"),
         ]
     ]
@@ -6904,6 +6912,8 @@ class SessionProjectSummary(BaseModel):
     :param factory_enabled: Whether the project's config enables Factory.
     :param omni_agent_id: The Omni Agent the project backs, or ``None`` for a plain
         project. Agent projects are hidden from the Projects list.
+    :param sessions_follow_project_acl: Whether the project's Share alone gives its sessions'
+        access now, so they refuse their own shares. Sent only when true.
     """
 
     id: str
@@ -6912,6 +6922,7 @@ class SessionProjectSummary(BaseModel):
     muted: bool = False
     factory_enabled: bool = False
     omni_agent_id: str | None = None
+    sessions_follow_project_acl: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 _BARE_ID_NAME = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)

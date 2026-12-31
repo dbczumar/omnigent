@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
+from omnigent.omni_agents.scope import FINISHED_HAND_OFF_REOPEN
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -399,29 +400,13 @@ async def test_a_finished_tasks_whole_result_reaches_its_chat_and_its_final_upda
             assert final["state"] == "present", final
             assert final["result"]["text"] == _REPORT, final
 
-            # Reopened and finished again: the new result, not the first one, is reported.
+            # A finished hand-off is not reopened: no worker is left to pick it up, so the
+            # first result stands and a later change is recorded as new work.
             reopened = await _call(
                 client, chat, "ticket_update", ticket_id=task["id"], stage_id="in_progress"
             )
-            assert not reopened[0], reopened[1]
-            again = _REPORT.replace("200 times", "500 times").replace("## What", "## Then what")
-            commented = await _call(
-                client, chat, "ticket_comment", ticket_id=task["id"], text=again
-            )
-            assert not commented[0], commented[1]
-            closed = await _call(
-                client, chat, "ticket_update", ticket_id=task["id"], stage_id="done"
-            )
-            assert not closed[0], closed[1]
-
-            def final_text() -> str | None:
-                with httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner:
-                    found = owner.get(
-                        f"/v1/projects/{omni['id']}/tickets/{task['id']}/final-result"
-                    ).json()
-                return (found.get("result") or {}).get("text")
-
-            poll_until(lambda: final_text() == again, timeout_s=120)
+            assert reopened[0] and reopened[1] == FINISHED_HAND_OFF_REOPEN, reopened
+            assert (await final_of(task))["result"]["text"] == _REPORT
 
             # A worker that writes its own final update keeps it; the line carries it whole.
             second = await record("Rotate the staging certificate")

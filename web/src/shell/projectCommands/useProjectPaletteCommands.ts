@@ -103,19 +103,18 @@ export function projectPaletteCommands(
   view: CommandView,
   ordering: ProjectOrdering | null = null,
 ): PaletteCommand[] {
-  const index = ordering ? ordering.names.indexOf(project.name) : -1;
+  const peers = ordering ? (ordering.peerNames?.(project.name) ?? ordering.names) : [];
+  const index = peers.indexOf(project.name);
   const moves: PaletteCommand[] =
     ordering && index >= 0
-      ? projectMoveCommands(project.name, index, ordering.names.length, ordering.facts).map(
-          (move) => ({
-            id: `project.move-${move.destination}:${project.name}`,
-            label: move.label,
-            icon: ArrowUpDownIcon,
-            keywords: [...move.keywords],
-            availability: move.availability,
-            run: () => ordering.move(project.name, move.destination),
-          }),
-        )
+      ? projectMoveCommands(project.name, index, peers.length, ordering.facts).map((move) => ({
+          id: `project.move-${move.destination}:${project.name}`,
+          label: move.label,
+          icon: ArrowUpDownIcon,
+          keywords: [...move.keywords],
+          availability: move.availability,
+          run: () => ordering.move(project.name, move.destination),
+        }))
       : [];
   return [
     ...COMMANDS

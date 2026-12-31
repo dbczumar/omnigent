@@ -37,6 +37,7 @@ a front lead whose owner can't be read sees nothing.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -139,6 +140,19 @@ def is_team_session(factory: FactoryRuntime, conversation: Conversation) -> bool
         return True
     root = _root(factory, conversation)
     return root is not None and _is_role(root)
+
+
+def serves_scaled_up_skills(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* on a project scaled up from a task uses the agent's skills.
+
+    Role sessions, their helpers and the task's workers do; a person's chat there doesn't,
+    since the people the project is shared with can open it.
+    """
+    if conversation.project_id is None:
+        return False
+    return is_team_session(factory, conversation) or is_task_worker(
+        factory, conversation.project_id, conversation
+    )
 
 
 def front_lead_scope(factory: FactoryRuntime, conversation: Conversation) -> PersonScope | None:
@@ -491,6 +505,36 @@ def _linked_requesters(
         after = linked[-1]
     # Too many links to read them all: another person's task may be among the rest.
     return None
+
+
+#: A ticket cited by its number, with or without the ``T-`` prefix.
+_TICKET_NUMBER_REF = re.compile(r"(?:T-)?([0-9]{1,9})", re.IGNORECASE)
+
+
+def cited_task_requester(factory: FactoryRuntime, project_id: str, ref: str) -> str | None:
+    """The one person whose task the ticket *ref* names is, or is a step of, else ``None``.
+
+    *ref* names the ticket by its id or its number.
+    """
+    from omnigent.util.uuid import parse_uuid as parse_id
+
+    ref = ref.strip()
+    number = _TICKET_NUMBER_REF.fullmatch(ref)
+    if number is not None:
+        ticket = factory.tickets.get_ticket_by_number(project_id, int(number[1]))
+    elif (ticket_id := parse_id(ref)) is not None:
+        ticket = factory.tickets.get_ticket(project_id, ticket_id)
+    else:
+        return None
+    if ticket is None:
+        return None
+    tasks = [ticket] if is_task(ticket) else _read_related(factory, project_id, [ticket]).values()
+    people = {
+        person
+        for task in tasks
+        if is_task(task) and isinstance(person := _field(task, "requested_by"), str)
+    }
+    return next(iter(people)) if len(people) == 1 else None
 
 
 def task_requester(

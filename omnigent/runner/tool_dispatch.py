@@ -109,6 +109,7 @@ from omnigent.tools.builtins.async_inbox import (
     SysReadInboxTool,
 )
 from omnigent.tools.builtins.browser import BROWSER_TOOL_NAMES
+from omnigent.tools.builtins.databricks_sign_in import SysDatabricksSignInTool
 from omnigent.tools.builtins.download_file import DownloadFileTool
 from omnigent.tools.builtins.list_comments import ListCommentsTool
 from omnigent.tools.builtins.list_files import ListFilesTool
@@ -429,6 +430,8 @@ _PROJECT_TOOLS = frozenset(
     }
 )
 _UI_TOOLS = frozenset({UiOpenFileTool.name()})
+# A workspace sign-in check, run on this host for the session's own work.
+_SIGN_IN_TOOLS = frozenset({SysDatabricksSignInTool.name()})
 
 # The title bound the rename tool advertises to the LLM — read once from the
 # tool schema so the dispatcher can never drift from the published contract.
@@ -544,6 +547,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
     }
@@ -557,7 +561,9 @@ _JOURNAL_TOOLS = JOURNAL_TOOL_NAMES
 _SPACE_TOOLS = SPACE_TOOL_NAMES
 # Priority 5l.2: Owner Inbox — the runner proxies /v1/inbox/items. Registered
 # only for agents that opt into ``tool_groups.user_inbox``.
-_USER_INBOX_TOOLS = frozenset({"sys_user_inbox_post", "sys_user_inbox_list"})
+_USER_INBOX_TOOLS = frozenset(
+    {"sys_user_inbox_post", "sys_user_inbox_list", "sys_user_inbox_withdraw"}
+)
 
 # Priority 5l.3: Long-term memory — proxied to the server's /v1/memory routes, which
 # decide whose memory it is. Proxy them only for memory-enabled specs; otherwise
@@ -618,6 +624,7 @@ _NATIVE_RELAY_BUILTIN_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _ASYNC_INBOX_TOOLS
     | _SUBAGENT_TOOLS
     | _LIST_MODELS_TOOLS
@@ -1218,6 +1225,7 @@ _ALL_LOCAL_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _WEB_FETCH_TOOLS
     | _WEB_SEARCH_TOOLS
     | _WEB_READ_TOOLS
@@ -6556,6 +6564,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6677,6 +6686,20 @@ async def _execute_scheduled_task_tool(
                 headers=mutation_headers,
                 timeout=30.0,
             )
+        elif tool_name == "sys_scheduled_task_run":
+            task_id = args.get("scheduled_task_id")
+            task_url = _scheduled_task_url(task_id) if task_id else None
+            if task_url is None:
+                return json.dumps(
+                    {
+                        "error": f"{tool_name} requires a scheduled_task_id "
+                        "from sys_scheduled_task_list"
+                    }
+                )
+            run_url = task_url
+            resp = await server_client.post(
+                f"{task_url}/run", headers=mutation_headers, timeout=30.0
+            )
         elif tool_name in ("sys_scheduled_task_update", "sys_scheduled_task_delete"):
             task_id = args.get("scheduled_task_id")
             if not task_id:
@@ -6721,12 +6744,84 @@ async def _execute_scheduled_task_tool(
         return json.dumps({"error": f"{tool_name} failed: {exc}"})
 
     if resp.status_code >= 400:
+        if tool_name == "sys_scheduled_task_run":
+            message = _server_error_message(resp)
+            if message:
+                return json.dumps({"error": message})
         return json.dumps(
             {"error": f"server returned {resp.status_code}", "details": resp.text[:1000]}
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, run_url, started))
+    if tool_name in ("sys_scheduled_task_create", "sys_scheduled_task_update"):
+        return json.dumps(_with_host_mcp_note(args, resp.json()))
     return json.dumps(resp.json())
+
+
+def _with_host_mcp_note(args: dict[str, object], task: object) -> object:
+    """*task*, saying why MCP services it was given aren't saved on a host task.
+
+    A host's own MCP servers start with every run there, so the server keeps no names
+    for them. Without this, an agent reading back an empty list tells the person the
+    run won't have them.
+    """
+    asked = args.get("mcp_services")
+    if not (
+        isinstance(task, dict)
+        and isinstance(asked, list)
+        and asked
+        and task.get("execution_target") == "connected_host"
+        and not task.get("mcp_services")
+    ):
+        return task
+    names = ", ".join(str(name) for name in asked)
+    return {
+        **task,
+        "mcp_services_note": (
+            f"Not saved, and not needed: {names}. A run on this host starts with every MCP "
+            "server the host itself has, so it has any of these the host has."
+        ),
+    }
+
+
+def _server_error_message(resp: httpx.Response) -> str | None:
+    """The ``error.message`` of an OmnigentError reply, or ``None`` when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else None
+
+
+async def _run_started_result(
+    server_client: httpx.AsyncClient, task_url: str, started: object
+) -> dict[str, object]:
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
+    body = started if isinstance(started, dict) else {}
+    name: str | None = None
+    try:
+        task = await server_client.get(task_url, timeout=30.0)
+        if task.status_code < 400 and isinstance(task.json(), dict):
+            name = task.json().get("name")
+    except (httpx.HTTPError, ValueError):
+        name = None
+    return {
+        "started": True,
+        "scheduled_task_id": body.get("id"),
+        "automation": name,
+        "run_id": body.get("run_id"),
+    }
 
 
 def _with_prompt_previews(listing: object) -> object:
@@ -6811,13 +6906,13 @@ async def _execute_user_inbox_tool(
     conversation_id: str | None,
 ) -> str:
     """
-    Runner-local handler for ``sys_user_inbox_post`` and ``sys_user_inbox_list``.
+    Runner-local handler for the owner-Inbox tools.
 
-    Proxies the server's ``/v1/inbox/items`` endpoints. Posts carry the
+    Proxies the server's ``/v1/inbox/items`` endpoints. Writes carry the
     session as the orchestration source, which the server requires and
     checks against this runner.
 
-    :param tool_name: ``"sys_user_inbox_post"`` or ``"sys_user_inbox_list"``.
+    :param tool_name: The owner-Inbox tool to dispatch.
     :param arguments: JSON-encoded arguments string from the LLM.
     :param server_client: HTTP client pointed at the Omnigent server; ``None``
         returns an error string.
@@ -6836,11 +6931,13 @@ async def _execute_user_inbox_tool(
         return json.dumps({"error": f"{tool_name}: arguments must be an object"})
 
     def _server_error(resp: httpx.Response) -> str:
-        if resp.status_code == 404:
+        if message := _omnigent_error_message(resp):
+            return json.dumps({"error": message})
+        if resp.status_code in (404, 405):
             return json.dumps(
                 {
-                    "error": f"{tool_name}: this server does not support Inbox items "
-                    "(the proactive_agent feature is off or the server is older)"
+                    "error": f"{tool_name}: this server does not support this Inbox operation "
+                    "(the user_inbox feature is off or the server is older)"
                 }
             )
         return json.dumps(
@@ -6848,10 +6945,20 @@ async def _execute_user_inbox_tool(
         )
 
     try:
-        if tool_name == "sys_user_inbox_post":
+        if tool_name in ("sys_user_inbox_post", "sys_user_inbox_withdraw"):
             if conversation_id is None:
                 return json.dumps({"error": f"{tool_name} requires a session"})
             post_headers = {ORCHESTRATION_SOURCE_HEADER: conversation_id}
+            if tool_name == "sys_user_inbox_withdraw":
+                item_id = args.get("item_id")
+                if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{32}", item_id):
+                    return json.dumps({"error": "item_id must be a 32-character lowercase hex ID"})
+                resp = await wait_out_rate_limits(
+                    lambda: server_client.post(
+                        f"/v1/inbox/items/{item_id}/withdraw", headers=post_headers, timeout=30.0
+                    )
+                )
+                return _server_error(resp) if resp.status_code >= 400 else json.dumps(resp.json())
             resp = await wait_out_rate_limits(
                 lambda: server_client.post(
                     "/v1/inbox/items", json=args, headers=post_headers, timeout=30.0
@@ -7004,10 +7111,12 @@ async def _execute_memory_tool(
             )
         elif tool_name == "memory_list":
             params: dict[str, str] = {}
-            for arg, param in (("path_prefix", "prefix"), ("page_token", "page_token")):
-                value = args.get(arg)
-                if isinstance(value, str):
-                    params[param] = value
+            prefix = args.get("path_prefix")
+            if isinstance(prefix, str):
+                params["prefix"] = prefix
+            page_token = args.get("page_token")
+            if isinstance(page_token, str) and page_token:
+                params["page_token"] = page_token
             resp = await server_client.get(
                 "/v1/memory/entries", params=params or None, headers=headers, timeout=30.0
             )
@@ -7469,6 +7578,72 @@ def _session_usage_projection(snap: _JsonObject) -> _JsonObject | None:
     }
 
 
+def _session_lifecycle_projection(
+    snap: _JsonObject,
+    pending: list[object],
+    runner_online: bool | None,
+) -> _JsonObject:
+    """
+    Project a session snapshot into ``sys_session_get_info``'s ``lifecycle``.
+
+    An orchestrator can branch on two coarse states instead of deriving them
+    from ``status``, ``waiting`` and the outstanding prompts:
+
+    - ``turn_state``: ``idle`` (no turn), ``running`` (a turn is executing),
+      ``waiting_on_input`` (a prompt is unanswered), ``waiting_on_background``
+      (the turn ended, but sub-agents or workers it started are still running),
+      ``failed`` (the last turn failed), or ``unknown`` (no recognizable
+      status, which is never read as ``idle``). ``failed`` outranks an
+      unanswered prompt, which outranks background work.
+    - ``runner_state``: ``connected``, ``disconnected``, ``unbound`` (no runner
+      is bound), or ``unknown`` (the connectivity lookup was inconclusive).
+
+    Queued inputs don't change ``turn_state``: they are messages to the
+    session, not questions from it, and ``pending_input_ids`` lists them.
+
+    This is a point-in-time observation, not a lease: another orchestrator can
+    act on the session at the same moment, and ``runner_state`` can lag a
+    cross-replica disconnect by up to the runner heartbeat TTL.
+
+    :param snap: ``GET /v1/sessions/{id}`` snapshot body.
+    :param pending: The snapshot's ``pending_elicitations``.
+    :param runner_online: The resolved runner connectivity.
+    :returns: ``{"turn_state", "runner_state", "observed_at"}``.
+    """
+    if not _optional_string(snap.get("runner_id")):
+        # An empty id can't be looked up, so it counts as unbound too.
+        runner_state = "unbound"
+    elif runner_online is True:
+        runner_state = "connected"
+    elif runner_online is False:
+        runner_state = "disconnected"
+    else:
+        runner_state = "unknown"
+    status = snap.get("status")
+    if status == "failed":
+        turn_state = "failed"
+    elif status == "running":
+        if pending:
+            turn_state = "waiting_on_input"
+        elif snap.get("waiting") is True:
+            turn_state = "waiting_on_background"
+        else:
+            turn_state = "running"
+    elif status == "waiting":
+        # A server may forward the raw status instead of collapsing it to
+        # ``running`` plus the ``waiting`` flag.
+        turn_state = "waiting_on_input" if pending else "waiting_on_background"
+    elif status == "idle":
+        turn_state = "waiting_on_input" if pending else "idle"
+    else:
+        turn_state = "unknown"
+    return {
+        "turn_state": turn_state,
+        "runner_state": runner_state,
+        "observed_at": int(time.time()),
+    }
+
+
 def _session_input_ids(value: object) -> tuple[list[str] | None, bool]:
     """Project receipt IDs without content; missing or malformed evidence stays unknown."""
     if not isinstance(value, list):
@@ -7513,6 +7688,9 @@ async def _session_get_info_via_rest(
     With ``include_usage`` the snapshot also carries the spawn-tree usage
     aggregate, projected as ``usage``; it is opt-in because the aggregate
     reads every descendant session.
+
+    ``lifecycle`` sums up the turn and runner state for orchestrators; see
+    :func:`_session_lifecycle_projection`.
 
     :param args: Parsed tool arguments; optional ``session_id`` and
         ``include_usage``.
@@ -7610,6 +7788,7 @@ async def _session_get_info_via_rest(
             # waiting on.
             "pending_elicitations": pending,
             "pending_elicitation_count": len(pending),
+            "lifecycle": _session_lifecycle_projection(snap, pending, runner_online),
             **usage,
         }
     )
@@ -9755,6 +9934,10 @@ async def execute_tool(
             )
         elif tool_name in _UI_TOOLS:
             output = await _open_file_via_rest(args, conversation_id, server_client)
+        elif tool_name in _SIGN_IN_TOOLS:
+            from omnigent.runner.databricks_sign_in import execute_databricks_sign_in
+
+            output = await execute_databricks_sign_in(args)
         elif tool_name == SysSessionCompactTool.name():
             if args:
                 output = json.dumps({"error": "sys_session_compact takes no arguments"})
@@ -11712,6 +11895,9 @@ async def _cleanup_drained_subagent_work(
         return
     from omnigent.runner import subagent_work as _subagent_work
 
+    # A refused turn's retry was never the child's dispatch: its receipt would erase one.
+    if _subagent_work.forget_refused_retry(work_id, payload.get("status")):
+        return
     entry = _subagent_work.get_subagent_work(child_id)
     if entry is not None and entry.work_id == work_id and entry.launch_timed_out:
         return

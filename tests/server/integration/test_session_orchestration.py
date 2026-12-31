@@ -37,6 +37,7 @@ from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissi
 from omnigent.stores.policy_store.sqlalchemy_store import SqlAlchemyPolicyStore
 from omnigent.tools.builtins.session_message import SESSION_MESSAGE_MAX_CHARS
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, CLOSED_LABEL_VALUE
+from tests._helpers.polling import poll_until_async
 from tests.debug_log_helpers import capture_debug_rows
 from tests.server.integration.conversation_helpers import set_created_at
 from tests.server.integration.test_managed_startup_inputs import _auth_app
@@ -202,14 +203,21 @@ async def test_shared_factory_project_messages_keep_the_turn_author(
         )
         assert initial.status_code == 202, initial.text
         if harness != "claude-sdk":
+            from omnigent.server.routes._sessions.orchestration import native_send_queue
             from tests._helpers.statements import is_write_statement, recorded_statements
 
+            # A cold Claude send answers before it is delivered.
+            def delivered() -> bool:
+                return not native_send_queue(app).busy(source_id)
+
+            await poll_until_async(delivered, timeout_s=5)
             with recorded_statements(db_uri) as statements:
                 repeated = await client.post(
                     f"/v1/sessions/{source_id}/events",
                     headers={"X-Forwarded-Email": actor},
                     json=_message("Please include the test results"),
                 )
+                await poll_until_async(delivered, timeout_s=5)
             assert repeated.status_code == 202, repeated.text
             assert (
                 sum(
@@ -609,12 +617,16 @@ async def test_delayed_native_input_refreshes_the_author_before_forwarding(
             json=_message("Please include the test results"),
         )
         assert intervening.status_code == 202, intervening.text
-        assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == {_TURN_ACTOR_LABEL: owner}
+        if harness == "codex-native":
+            assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == {_TURN_ACTOR_LABEL: owner}
     finally:
         resume.set()
         delivered = await asyncio.wait_for(delayed, 5)
     assert delivered.status_code == 202, delivered.text
-    assert forwarded_actors == [{_TURN_ACTOR_LABEL: owner}, {_TURN_ACTOR_LABEL: editor}]
+    await poll_until_async(lambda: len(forwarded_actors) == 2, timeout_s=5)
+    # Claude delivers in send order, so the later Owner input waits its turn.
+    expected_actors = [owner, editor] if harness == "codex-native" else [editor, owner]
+    assert forwarded_actors == [{_TURN_ACTOR_LABEL: actor} for actor in expected_actors]
     failed, result = await _call(
         client,
         headers,
@@ -638,6 +650,7 @@ async def test_native_factory_actor_io(
     from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
     from omnigent.server.routes import sessions as sessions_mod
     from omnigent.server.routes._sessions.common import _TURN_ACTOR_LABEL
+    from omnigent.server.routes._sessions.orchestration import native_send_queue
     from omnigent.server.schemas import SessionEventInput
     from tests._helpers.statements import is_write_statement, recorded_statements
     from tests.server.routes.test_factory_identity_sessions import HEADERS, _message
@@ -704,7 +717,9 @@ async def test_native_factory_actor_io(
             headers=HEADERS,
             json=message,
         )
-    assert response.status_code == 202, response.text
+        assert response.status_code == 202, response.text
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(lambda: not native_send_queue(app).busy(source_id), timeout_s=5)
     assert store.get_labels(source_id, (_TURN_ACTOR_LABEL,)) == (
         {_TURN_ACTOR_LABEL: "alice@example.com"} if scope == "active" else {}
     )
@@ -1493,6 +1508,42 @@ async def test_codex_side_chat_messages_its_main_chat_as_itself(auth_client, pee
     delivered = await _send(auth_client, side_chat, source, "Side chat summary")
     assert delivered.get("queued") is True, delivered
     assert f"[Message from session {side_chat['id']}]\\nSide chat summary" in json.dumps(captured)
+
+
+async def test_side_chat_summary_reaches_its_main_chat_without_a_turn(auth_client, peers, db_uri):
+    source, _target, captured = peers
+    response = await auth_client.post(
+        f"/v1/sessions/{source['id']}/fork", json={"side_chat": True}
+    )
+    assert response.status_code == 201, response.text
+    side = response.json()
+    _bind_runner(db_uri, side["id"])
+
+    delivered = await _send(auth_client, side, source, "Side chat summary")
+    assert delivered.get("queued") is False, delivered
+    assert delivered.get("delivered") is True, delivered
+    assert delivered.get("item_id"), delivered
+    # Nothing is forwarded to the main session's runner, so no turn starts there.
+    assert "Side chat summary" not in json.dumps(captured)
+    # The summary is stored in the main chat's history, where its row comes from.
+    items = await auth_client.get(f"/v1/sessions/{source['id']}/items")
+    assert f"[Message from session {side['id']}]\\nSide chat summary" in items.text
+
+
+async def test_side_chat_message_to_another_session_still_starts_a_turn(
+    auth_client, peers, db_uri
+):
+    source, target, captured = peers
+    response = await auth_client.post(
+        f"/v1/sessions/{source['id']}/fork", json={"side_chat": True}
+    )
+    assert response.status_code == 201, response.text
+    side = response.json()
+    _bind_runner(db_uri, side["id"])
+
+    delivered = await _send(auth_client, side, target, "Please check the PR")
+    assert delivered.get("queued") is True, delivered
+    assert f"[Message from session {side['id']}]\\nPlease check the PR" in json.dumps(captured)
 
 
 @pytest.mark.parametrize("descendant", ["side_chat", "nested_side_chat", "child"])
@@ -3004,7 +3055,7 @@ async def _codex_creator(
 @pytest.mark.parametrize(
     ("creator_mode", "placement", "requested_mode", "worker_config", "expected"),
     [
-        # Outside a Factory project a child on the creator's host keeps the creator's mode.
+        # Outside a Factory project a child on a host the user runs keeps the creator's mode.
         pytest.param(
             "full-access",
             "same_host",
@@ -3021,9 +3072,18 @@ async def _codex_creator(
             PERMISSION_LAUNCH_ARGS["codex-native"]["full-access"],
             id="explicit-own-host",
         ),
-        # Full Access was chosen for the run's host, not a new sandbox or another host.
+        pytest.param(
+            "full-access",
+            "other-host",
+            None,
+            None,
+            PERMISSION_LAUNCH_ARGS["codex-native"]["full-access"],
+            id="explicit-other-host",
+        ),
+        # Full Access was chosen for the user's hosts, not a sandbox the server runs.
         pytest.param("full-access", "managed", None, None, None, id="approval-skipping-off-host"),
-        pytest.param("full-access", "other-host", None, None, None, id="explicit-other-host"),
+        pytest.param("full-access", "from-sandbox", None, None, None, id="off-creators-sandbox"),
+        pytest.param("full-access", "onto-sandbox", None, None, None, id="onto-users-sandbox"),
         pytest.param(
             "approve-for-me",
             "managed",
@@ -3084,16 +3144,24 @@ async def test_nested_agent_starts_in_its_creators_permission_mode(
 
     monkeypatch.setattr(routes_core, "_run_managed_launch", launch)
     arguments = {"agent_id": agent_id, "placement": placement}
-    if placement in ("own-host", "other-host"):
+    if placement in ("own-host", "other-host", "from-sandbox", "onto-sandbox"):
         from tests.server.integration.test_sessions_permissions import _register_online_host
 
-        auth_app.state.feature_flags = resolve_feature_flags(
-            {FEATURES_ENV_VAR: "scripted_sessions"}
-        )
+        features = "scripted_sessions"
+        if placement == "onto-sandbox":
+            # Without nested agents nothing else refuses an explicit host that is a sandbox.
+            features += ",-sibling_sessions"
+        auth_app.state.feature_flags = resolve_feature_flags({FEATURES_ENV_VAR: features})
         host_id = creator["host_id"]
-        if placement == "other-host":
+        if placement != "own-host":
             host_id = uuid4().hex
             _register_online_host(auth_app, host_id, "alice")
+        if placement in ("from-sandbox", "onto-sandbox"):
+            assert auth_app.state.host_store.bind_sandbox(
+                creator["host_id"] if placement == "from-sandbox" else host_id,
+                provider="modal",
+                sandbox_id=uuid4().hex,
+            )
         arguments.update(placement="host", host_id=host_id, workspace="/tmp")
     if requested_mode is not None:
         arguments["permission_mode"] = requested_mode

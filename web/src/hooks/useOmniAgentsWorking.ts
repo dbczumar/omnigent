@@ -1,10 +1,11 @@
-// Which agents and tasks have a turn running, for the spinners on their rows. The server
-// answers for the agent's task workers and older chats; the sidebar's session lists carry
+// Which agents have a turn running or a task in hand, for the spinners on their rows. The
+// server answers for each agent's own board and older chats; the sidebar's session lists carry
 // the caller's own loaded chats live, so a chat that starts spins before the next poll.
 
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useTaskFiledUpdates } from "@/hooks/useTaskFiledUpdates";
 import { getSessionState } from "@/hooks/useSessionState";
 import { liveSessionsInCache, subscribeToSessionLists } from "@/lib/liveSessions";
 import { OMNI_AGENTS_WORKING_QUERY_KEY, getOmniAgentsWorking } from "@/lib/omniAgentsApi";
@@ -15,7 +16,13 @@ export const OMNI_AGENTS_WORKING_REFETCH_MS = 3_000;
 export interface OmniAgentsWorkingView {
   /** Whether the agent with this id has a turn running. */
   agentWorking: (agentId: string) => boolean;
+  /** Numbers of the agent's own tasks that wait on the viewer, oldest first. */
+  agentNeedsYou: (agentId: string) => readonly number[];
+  /** How many questions wait on the viewer across these agents, each counted once. */
+  questionsWaiting: (agentIds: readonly string[]) => number;
 }
+
+const NONE: readonly number[] = [];
 
 /** The projects of the cached sessions with a turn running, as a stable sorted string. */
 function runningProjectsInCache(queryClient: ReturnType<typeof useQueryClient>): string {
@@ -41,6 +48,13 @@ const workingQuery = {
 export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorkingView {
   const queryClient = useQueryClient();
   const { data } = useQuery({ ...workingQuery, enabled });
+  // A task filed or moved on an agent's board can start its spinner before the next poll.
+  useTaskFiledUpdates(() => {
+    void queryClient.invalidateQueries(
+      { queryKey: OMNI_AGENTS_WORKING_QUERY_KEY, exact: true },
+      { cancelRefetch: false },
+    );
+  });
   const subscribe = useCallback(
     (onChange: () => void) => subscribeToSessionLists(queryClient, onChange),
     [queryClient],
@@ -50,19 +64,20 @@ export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorking
   return useMemo(() => {
     const agents = new Set(data?.agents ?? []);
     for (const projectId of cached ? cached.split("\n") : []) agents.add(projectId);
-    return { agentWorking: (agentId) => agents.has(agentId) };
+    const needsYou = data?.needs_you ?? {};
+    const asks = data?.needs_you_asks ?? {};
+    return {
+      agentWorking: (agentId) => agents.has(agentId),
+      agentNeedsYou: (agentId) => needsYou[agentId] ?? NONE,
+      questionsWaiting: (agentIds) => {
+        const keys = new Set<string>();
+        let unkeyed = 0;
+        for (const id of agentIds) {
+          if (asks[id]) for (const key of asks[id]) keys.add(key);
+          else unkeyed += (needsYou[id] ?? NONE).length;
+        }
+        return keys.size + unkeyed;
+      },
+    };
   }, [data, cached]);
 }
-
-/** Whether a worker on a task has a turn running, by its board and ticket ids. */
-export function useWorkingTasks(): (projectId: string, ticketId: string) => boolean {
-  const { data } = useQuery(workingQuery);
-  return useMemo(() => {
-    const tasks = new Set(
-      (data?.tasks ?? []).map((task) => taskKey(task.project_id, task.ticket_id)),
-    );
-    return (projectId, ticketId) => tasks.has(taskKey(projectId, ticketId));
-  }, [data]);
-}
-
-const taskKey = (projectId: string, ticketId: string) => `${projectId}\u0000${ticketId}`;

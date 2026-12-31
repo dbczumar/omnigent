@@ -1,0 +1,62 @@
+"""The hand-off turn acknowledges first, records first, and only then replies."""
+
+from __future__ import annotations
+
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, guidance
+from omnigent.omni_agents.guidance import OMNI_GUIDANCE, TASK_TOOL_NAME, preloaded_factory_tools
+from tests._helpers.omni_guidance import flat, skill_text
+
+_MODES = flat(OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0])
+_HAND_OFF = _MODES.partition("**Hand off:**")[2].partition("- **")[0]
+
+
+def test_the_guidance_records_first_before_any_skill_load_or_lookup() -> None:
+    record = _HAND_OFF.index(f"`{TASK_TOOL_NAME}` as the first tool call")
+    assert "before any skill load or lookup" in _HAND_OFF[record:]
+    assert "load the `omni-hand-off` skill" in _HAND_OFF
+    assert "one plain sentence" not in _HAND_OFF
+
+
+def test_the_guidance_writes_a_line_before_the_record() -> None:
+    # The reply text comes out before the first tool call, so the person sees it at once.
+    line = _HAND_OFF.index("one short line on what you'll do, then")
+    record = _HAND_OFF.index(f"`{TASK_TOOL_NAME}` as the first tool call")
+    assert line < record
+
+
+def test_the_guidance_acknowledges_in_one_line_before_the_first_tool_call() -> None:
+    talk = flat(OMNI_GUIDANCE.partition("### How you talk")[2].partition("### Pick a mode")[0])
+    assert (
+        "Before work that takes more than a quick lookup, say in one friendly line what "
+        "you'll do, then a short line as each step starts or fails."
+    ) in talk
+
+
+def test_the_old_reply_gate_is_gone_from_the_guidance_and_the_skill() -> None:
+    assert "only once its number is back" not in flat(OMNI_GUIDANCE)
+    assert "only once its number is back" not in skill_text("omni-hand-off")
+    assert "load the `omni-hand-off` skill before you record it" not in flat(OMNI_GUIDANCE)
+
+
+def test_the_skill_orders_the_reply_after_the_record_and_keeps_the_no_number_rule() -> None:
+    hand_off = flat(skill_text("omni-hand-off"))
+    assert "The chat guidance has the order" in hand_off
+    assert "never say a task exists before its number is back" in hand_off
+
+
+def test_follow_ups_acknowledge_before_a_lookup() -> None:
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert follow_up.index("Acknowledge in one sentence first") < follow_up.index("ticket_get")
+
+
+def test_the_record_tool_is_always_loaded_for_an_agents_person_chat() -> None:
+    tools = [
+        {"name": TASK_TOOL_NAME, "description": "record"},
+        {"name": "ticket_get", "description": "get"},
+    ]
+    config = {OMNI_AGENT_CONFIG_KEY: {"v": 1, "name_chosen": True}}
+    loaded = {
+        tool["name"]: tool for tool in preloaded_factory_tools(tools, config, person_chat=True)
+    }
+    assert loaded[TASK_TOOL_NAME]["_meta"][guidance.ALWAYS_LOAD_META_KEY] is True
+    assert "_meta" not in loaded["ticket_get"]

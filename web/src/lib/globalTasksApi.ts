@@ -59,6 +59,8 @@ export interface GlobalTask {
   last_moved_at?: number | null;
   /** The kind of work, as the agents label it; null until they do. */
   category?: string | null;
+  /** Where the task came from; null for one filed before sources were recorded. */
+  source?: GlobalTaskSource | null;
   /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
@@ -91,6 +93,12 @@ export interface GlobalTask {
    * whose sub-task runs isn't itself running; read its `sub_tasks`. Older servers omit it.
    */
   running?: boolean;
+  /**
+   * Whether the task is in hand: in progress and assigned to an agent, neither waiting on a
+   * person nor stuck, with or without a live worker. A task spins while any of its sub-tasks
+   * does. Always false once it's done. Older servers omit it.
+   */
+  spinning?: boolean;
   /** What a running session says it's doing, from its own task list; null when it says nothing. */
   step?: string | null;
   /**
@@ -98,6 +106,37 @@ export interface GlobalTask {
    * the updates stream so the list hears them start, stop or move on. Empty once it's done.
    */
   worker_session_ids?: string[];
+}
+
+/** The kinds of place a task can come from. */
+export type TaskSourceKind =
+  | "slack"
+  | "gmail"
+  | "github"
+  | "pagerduty"
+  | "jira"
+  | "linear"
+  | "google_calendar"
+  | "chat"
+  | "agent"
+  | "person"
+  | "schedule";
+
+/** Where a task came from, as it was recorded when the task was filed. */
+export interface GlobalTaskSource {
+  kind: string;
+  /** e.g. "Slack", or the asking agent's name. */
+  name: string;
+  /** e.g. the channel or repo an automation watches. */
+  where: string | null;
+  who: string | null;
+  /** Epoch seconds. */
+  when: number | null;
+  url: string | null;
+  /** The item's opening words. */
+  quote: string | null;
+  /** The automation that filed it, when one did. */
+  automation: { id: string; name: string | null } | null;
 }
 
 /** The session stopped on a permission prompt for a task, and what the prompt asks. */
@@ -507,8 +546,14 @@ export function createGlobalTask(task: NewTask): Promise<Ticket> {
   });
 }
 
+/** What answering a task's open ask on its ticket reads of the task. */
+export type AnswerableTask = Pick<
+  GlobalTask,
+  "id" | "project_id" | "title" | "ask" | "needs_human"
+>;
+
 /** Reply to a task's open question; the comment answers it. */
-export function replyToTask(task: GlobalTask, text: string): Promise<unknown> {
+export function replyToTask(task: AnswerableTask, text: string): Promise<unknown> {
   return commentOnTicket(task.project_id, task.id, text);
 }
 
@@ -516,7 +561,7 @@ export function replyToTask(task: GlobalTask, text: string): Promise<unknown> {
  * Approve a task's open sign-off ask by recording the sign-off itself. A comment would
  * answer the ask without giving the sign-off, so one the caller can't give here fails.
  */
-export async function approveTask(task: GlobalTask): Promise<unknown> {
+export async function approveTask(task: AnswerableTask): Promise<unknown> {
   const reason = task.ask?.reason;
   if (!reason || reason === "question") throw new Error("Nothing here to approve.");
   const signOffs = await getTicketSignOffs(task.project_id, task.id);
@@ -535,7 +580,7 @@ export async function approveTask(task: GlobalTask): Promise<unknown> {
  * Hold a task's open ask: comment while restating its `needs-human` label, so the write
  * doesn't count as the answer and the ask stays open with you.
  */
-export async function holdTask(task: GlobalTask): Promise<unknown> {
+export async function holdTask(task: AnswerableTask): Promise<unknown> {
   const res = await authenticatedFetch(
     `/v1/projects/${encodeURIComponent(task.project_id)}/tickets/${encodeURIComponent(task.id)}`,
     {

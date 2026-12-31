@@ -74,7 +74,6 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BrowserPane } from "@/components/BrowserPane/BrowserPane";
-import { ChromeBrowserPane } from "@/components/ChromeBrowserPane/ChromeBrowserPane";
 import {
   CHROME_BROWSER_LABEL,
   type ChromeNewTabResult,
@@ -132,12 +131,17 @@ import {
 import { FilesPanel } from "./FilesPanel";
 import { resolveWorkspaceActiveView } from "./workspaceActiveView";
 import { ContentSearchPanel } from "./ContentSearchPanel";
-import { FileViewer } from "./FileViewer";
+import { ProjectFileTabViewer, useProjectFileTabTitles } from "@/projectHome/ProjectFileViewer";
+import { parseProjectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import { ResponsiveViewerSlot } from "./ResponsiveViewerSlot";
 import { AgentTasksPanel, useAgentTasksWaitingCount } from "./agentTasks/AgentTasksPanel";
 import { TasksPanel } from "./TasksPanel";
-import { SessionDescendantRuns } from "@/components/workflows/WorkflowRunRow";
-import { PullRequestPanel } from "./PullRequestPanel";
+import {
+  ChromeBrowserPane,
+  FileViewer,
+  PullRequestPanel,
+  SessionDescendantRuns,
+} from "./lazyWorkspaceViews";
 import type { ChangedSort } from "./FlatFileList";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { useTerminalStatuses } from "./useTerminalStatuses";
@@ -921,6 +925,7 @@ function CompactTabCloseButton({ label, onClose }: { label: string; onClose: () 
 
 function FileTabsStrip({
   openFiles,
+  projectFileTitles,
   activeFilePath,
   onFileSelect,
   onCloseFile,
@@ -928,6 +933,8 @@ function FileTabsStrip({
 }: {
   /** Ordered list of open file paths. */
   openFiles: string[];
+  /** The titles of open project files, by their tab path. */
+  projectFileTitles: ReadonlyMap<string, string>;
   /** Currently active file path, or null when a scope/other tab is active. */
   activeFilePath: string | null;
   /** Activate a tab by path. */
@@ -951,12 +958,17 @@ function FileTabsStrip({
   return (
     <div className="contents">
       {openFiles.map((path) => {
-        const name = path.split("/").pop() ?? path;
+        // A project file's tab names it by its title, as the tab's viewer does.
+        const project = parseProjectFileTabPath(path) !== null;
+        const name = project
+          ? (projectFileTitles.get(path) ?? "File")
+          : (path.split("/").pop() ?? path);
+        const fullLabel = project ? name : path;
         const active = path === activeFilePath;
         return (
           <OpenTabMenu
             key={path}
-            label={path}
+            label={fullLabel}
             actions={{ ...closeActionsFor(`file:${path}`), close: () => onCloseFile(path) }}
           >
             <div
@@ -965,7 +977,7 @@ function FileTabsStrip({
               tabIndex={0}
               aria-label={name}
               aria-current={active}
-              title={compact ? undefined : path}
+              title={compact ? undefined : fullLabel}
               onClick={() => onFileSelect(path)}
               onAuxClick={(e) => {
                 // Middle click (button 1) closes the tab, matching browser /
@@ -2283,6 +2295,10 @@ function WorkspacePanelImpl({
   const markPickerKeyboard = useCallback(() => {
     pickerInputRef.current = "keyboard";
   }, []);
+  // A project file's tab shows its title, and waits as "File" until the file loads.
+  const projectFileTitles = useProjectFileTabTitles(openFiles);
+  const fileTabLabel = (path: string) =>
+    parseProjectFileTabPath(path) ? (projectFileTitles.get(path) ?? "File") : path;
   const panelOptions = [
     ...[...visiblePermanentTabs, ...visibleOpenPanels].map((tab) => ({
       key: tab,
@@ -2298,7 +2314,7 @@ function WorkspacePanelImpl({
     })),
     ...openFiles.map((path) => ({
       key: `file:${path}`,
-      label: path,
+      label: fileTabLabel(path),
       active: selectedFilePath === path,
       select: () => openFileViewer(path),
       disabled: false,
@@ -2388,6 +2404,7 @@ function WorkspacePanelImpl({
   const scopeView = activeView.scope;
   const frontTerminalKey = activeView.terminalKey;
   const frontFilePath = activeView.filePath;
+  const frontProjectFile = frontFilePath === null ? null : parseProjectFileTabPath(frontFilePath);
   const fileViewerInFront = !pending && frontTerminalKey === null && frontFilePath !== null;
   // Stays mounted behind a file or shell to keep tree expansion, listing and scroll.
   const filesPanelMounted = showFilesPanel && !pending && scopeView === "files";
@@ -2802,6 +2819,7 @@ function WorkspacePanelImpl({
                 })}
                 <FileTabsStrip
                   openFiles={openFiles}
+                  projectFileTitles={projectFileTitles}
                   activeFilePath={selectedFilePath}
                   onFileSelect={openFileViewer}
                   onCloseFile={closeFile}
@@ -3094,26 +3112,34 @@ function WorkspacePanelImpl({
               />
             ) : frontFilePath !== null ? (
               <ResponsiveViewerSlot mobile={isMobile} mobileTarget={mobileFileTarget}>
-                <FileViewer
-                  syncUrl={!contained}
-                  agentId={agentId}
-                  mobileOverlay={isMobile}
-                  frameless
-                  open
-                  mediaActive={isMobile ? mobileFileTarget != null : open}
-                  conversationId={conversationId}
-                  path={frontFilePath}
-                  position={filePosition}
-                  onClose={isMobile && onMobileFileClose ? onMobileFileClose : onShowScopeView}
-                  onCloseTab={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
-                  onExitFullScreen={maximized && !isMobile ? onToggleMaximized : undefined}
-                  onNavigateTo={openFileViewer}
-                  permissionLevel={permissionLevel}
-                  onCommentsOpenChange={onCommentsOpenChange}
-                  onShare={onShareFile}
-                  shareDisabledReason={shareDisabledReason}
-                  sort={filesPanelSort}
-                />
+                {frontProjectFile ? (
+                  <ProjectFileTabViewer
+                    {...frontProjectFile}
+                    onClose={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
+                    mobileOverlay={isMobile}
+                  />
+                ) : (
+                  <FileViewer
+                    syncUrl={!contained}
+                    agentId={agentId}
+                    mobileOverlay={isMobile}
+                    frameless
+                    open
+                    mediaActive={isMobile ? mobileFileTarget != null : open}
+                    conversationId={conversationId}
+                    path={frontFilePath}
+                    position={filePosition}
+                    onClose={isMobile && onMobileFileClose ? onMobileFileClose : onShowScopeView}
+                    onCloseTab={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
+                    onExitFullScreen={maximized && !isMobile ? onToggleMaximized : undefined}
+                    onNavigateTo={openFileViewer}
+                    permissionLevel={permissionLevel}
+                    onCommentsOpenChange={onCommentsOpenChange}
+                    onShare={onShareFile}
+                    shareDisabledReason={shareDisabledReason}
+                    sort={filesPanelSort}
+                  />
+                )}
               </ResponsiveViewerSlot>
             ) : scopeView === "space" && spaceRail.selected !== null ? (
               // Phones show the space in its drawer; the hidden rail keeps only the

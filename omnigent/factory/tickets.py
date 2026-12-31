@@ -76,7 +76,13 @@ from omnigent.factory.assignees import (
     stored_assignee,
 )
 from omnigent.factory.board_scan import SYSTEM_ACTOR
-from omnigent.factory.decisions import RULE_CONFLICT_LABEL, record_rule_conflict_decision
+from omnigent.factory.decisions import (
+    RULE_CONFLICT_LABEL,
+    is_open_rule_conflict,
+    open_rule_conflicts,
+    record_rule_conflict_decision,
+    repeat_conflict_refusal,
+)
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
     effective_router,
@@ -158,8 +164,10 @@ from omnigent.factory.ticket_store import (
     ticket_cursor,
     ticket_filter,
 )
+from omnigent.factory.waits import release_waits_on_ticket
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -684,6 +692,7 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "stage_id": ticket.stage_id,
         "priority": ticket.priority,
         "labels": shown_labels(ticket.labels, roles),
+        "source": task_source(ticket.labels),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
@@ -886,12 +895,14 @@ def _with_ask(
     raised: TicketEvent | None = None,
     *,
     previous_stage_id: str | None = None,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     """*ticket* with its open ask, why, who it's routed to and its question, when it
     finished (see :func:`completed_at`), and its parent and ordered children.
 
     Reads the latest ``ask`` event, by index, only while ``needs-human`` is set, and its
-    stage moves only while it's in an end stage.
+    stage moves only while it's in an end stage. *receiving* also reads the receiving ticket
+    of a hand-off, which only a read of the ticket needs.
     """
     ask = None
     if needs_human(ticket.labels) is not None:
@@ -911,7 +922,7 @@ def _with_ask(
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket, receiving=receiving)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -1200,6 +1211,54 @@ def _keep_decision(
     )
 
 
+def _end_conflict_waits(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket: Ticket, *, answered: bool
+) -> None:
+    """Release the workers waiting on a rule-conflict question that just closed.
+
+    The write that closed it is already committed, so a failure here is logged, not raised.
+    """
+    outcome = "answered" if answered else "closed"
+    if ticket.number is None:
+        return
+    try:
+        release_waits_on_ticket(
+            factory,
+            caller.project,
+            _stages(caller.project),
+            ticket.number,
+            f"the rule-conflict question on T-{ticket.number} was {outcome}",
+        )
+    except Exception:
+        logger.warning("Couldn't end the waits on T-%s's question", ticket.number, exc_info=True)
+
+
+def _refuse_repeat_rule_conflict(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    before: Sequence[Mapping[str, Any]],
+    after: Sequence[Mapping[str, Any]],
+    ticket_id: str | None,
+) -> None:
+    """Refuse an agent's write that opens a rule-conflict ask while another one stands.
+
+    *before* and *after* are the ticket's labels around the write, so a rule-conflict
+    marker added to an open ask, or an ask raised on a marked ticket, counts too. The
+    refusal names the open asks; the agent decides whether its conflict is one of them.
+    """
+    if (
+        caller.source_session_id is None
+        or is_open_rule_conflict(before)
+        or not is_open_rule_conflict(after)
+    ):
+        return
+    open_asks = open_rule_conflicts(
+        factory, caller.project, _stages(caller.project), except_ticket_id=ticket_id
+    )
+    if open_asks:
+        raise _invalid(repeat_conflict_refusal(open_asks))
+
+
 def _ask_events(
     settled: _Settled, *, redacted: Sequence[dict[str, Any]] = ()
 ) -> tuple[tuple[str, dict[str, Any]], ...]:
@@ -1212,6 +1271,26 @@ def _ask_events(
 
 
 # ── Writes ──────────────────────────────────────────────────────────────────
+
+
+def _with_parent_source(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    labels: Sequence[Mapping[str, Any]],
+    parent_ticket_id: str | None,
+) -> Sequence[Mapping[str, Any]]:
+    """*labels* with the source of the ticket a follow-up or child is filed for, when they
+    name none and there's room."""
+    from omnigent.omni_agents.task_source import has_source, inherited_source_labels
+
+    parent_id = parse_id(parent_ticket_id) if parent_ticket_id is not None else None
+    if parent_id is None or has_source(labels):
+        return labels
+    parent = factory.tickets.get_ticket(caller.project.id, parent_id)
+    inherited = inherited_source_labels(parent.labels) if parent is not None else []
+    if not inherited or len(labels) + len(inherited) > LABELS_MAX:
+        return labels
+    return [*labels, *inherited]
 
 
 def create_ticket(
@@ -1268,8 +1347,10 @@ def create_ticket(
     if escalation.applies(caller.project):
         escalation.check_filing(factory, caller, labels)
         labels = escalation.with_defaults(caller.project, labels)
+    labels = _with_parent_source(factory, caller, labels, source_ticket_id or parent_ticket_id)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
+    _refuse_repeat_rule_conflict(factory, caller, [], stored, None)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
     if level:
         created["priority"] = level
@@ -1281,6 +1362,9 @@ def create_ticket(
         parent_id = parse_id(parent_ticket_id)
         if parent_id is None:
             raise _ticket_not_found()
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent_id)
     if follow_up_for not in (None, "source_owner", "caller"):
         raise _invalid("Choose source_owner or caller for follow-up attribution")
     if follow_up_for is not None and source_ticket_id is None:
@@ -1418,6 +1502,11 @@ def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
     return None if after == before else after or "reopened"
 
 
+def _check_position(ticket: Ticket, expected: int | None) -> None:
+    if expected is not None and ticket.next_event_position - 1 != expected:
+        raise OmnigentError("Ticket changed; reload before writing", code=ErrorCode.CONFLICT)
+
+
 def update_ticket(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -1426,6 +1515,8 @@ def update_ticket(
     title: str | None = None,
     description: str | None = None,
     stage_id: str | None = None,
+    priority: str | int | None = None,
+    expected_last_position: int | None = None,
     add_labels: Sequence[Mapping[str, Any]] = (),
     remove_labels: Sequence[str] = (),
     related_ids: Sequence[str] | None = None,
@@ -1434,7 +1525,6 @@ def update_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
-    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """Edit a ticket's fields, move it, change its labels, post a comment and add its
     outputs (the pull requests its work opened), at once.
@@ -1495,7 +1585,10 @@ def update_ticket(
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
     requested = (new_title, new_description, stage_id, new_priority, related, posted)
-    if all(value is None for value in requested) and not (added or removed or linked or options):
+    no_changes = all(value is None for value in requested) and not (
+        added or removed or linked or options
+    )
+    if no_changes and expected_last_position is None:
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
     current, current_reads = caller, reads
@@ -1519,10 +1612,18 @@ def update_ticket(
 
     # The rule-conflict answer this write settles, set by the edit that runs once.
     decided: list[Ask] = []
+    # Whether the ticket had an open rule-conflict ask before this write, set by that edit.
+    conflict_was_open = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
+        if no_changes:
+            return TicketChange()
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
+        after_labels = labels_after(ticket.labels, added, sorted(removed))
+        _refuse_repeat_rule_conflict(factory, caller, ticket.labels, after_labels, ticket_key)
+        conflict_was_open[0] = is_open_rule_conflict(ticket.labels)
         stages = _stages(project) if project is not None else None
         previous = stages.get(ticket.stage_id) if stages is not None else None
         target = _stage(stages, stage_id) if stages is not None and stage_id is not None else None
@@ -1639,6 +1740,8 @@ def update_ticket(
     if written is None:
         raise _ticket_not_found()
     ticket, events = written
+    if no_changes:
+        return _with_ask(factory, caller, ticket)
     asked = next((event for event in events if event.kind == ASK_EVENT), None)
     cascade = _agent_task_cancel_change(caller, events)
     if cascade is not None:
@@ -1659,6 +1762,8 @@ def update_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
+    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
     if any(event.kind == "updated" for event in events):
         changes = {
             {"stage_id": "stage", "related_ids": "related"}.get(field, field)
@@ -1735,6 +1840,7 @@ def comment_on_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
+    expected_last_position: int | None = None,
 ) -> dict[str, Any]:
     """Comment on a ticket (Editor), adding any *outputs* it reports; *final* posts its
     final update for the human.
@@ -1750,10 +1856,13 @@ def comment_on_ticket(
 
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
+    conflict_was_open = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))
+        conflict_was_open[0] = is_open_rule_conflict(ticket.labels)
         settled = _settle(
             caller,
             _Reads(),
@@ -1810,6 +1919,8 @@ def comment_on_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
+    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
     factory.queue_usage(
         "ticket.commented",
         project_id=caller.project.id,
@@ -2140,11 +2251,25 @@ def final_result(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str)
     return {**response, "state": "absent"}
 
 
+def get_ticket_url(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str
+) -> dict[str, Any]:
+    """Return authorized coordinates; only the connected client can supply a browser base."""
+    require_level(caller, LEVEL_READ)
+    ticket = _found(factory, caller, ticket_id)
+    return {
+        "ticket_url": None,
+        "workspace_id": current_workspace_id(),
+        "project_id": caller.project.id,
+        "number": ticket.number,
+    }
+
+
 def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -> dict[str, Any]:
     """A ticket, with its open ask and when it finished (see :func:`completed_at`)."""
     require_level(caller, LEVEL_READ)
     if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
-        return _with_ask(factory, caller, _found(factory, caller, ticket_id))
+        return _with_ask(factory, caller, _found(factory, caller, ticket_id), receiving=True)
     ticket, names, latest = factory.tickets.get_ticket_with_context(caller.project.id, ticket_id)
     if ticket is None:
         raise _ticket_not_found()
@@ -2170,16 +2295,30 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket, receiving=True)
 
 
 def _with_family(
-    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any]
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    view: dict[str, Any],
+    ticket: Ticket,
+    *,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     family = factory.tickets.get_family(caller.project.id, view["id"])
-    if family is None:
-        return {**view, "parent": None, "children": []}
-    return {**view, **family_view(factory, caller, family)}
+    shown = (
+        {**view, "parent": None, "children": []}
+        if family is None
+        else {**view, **family_view(factory, caller, family)}
+    )
+    if not receiving:
+        return shown
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import receiving_view
+
+    receiving_ticket = receiving_view(factory, caller, ticket)
+    return shown if receiving_ticket is None else {**shown, "receiving_ticket": receiving_ticket}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)
@@ -2836,13 +2975,19 @@ def _related_elsewhere(
 
 
 def caller_on(
-    factory: FactoryRuntime, caller: FactoryCaller, project_id: str, *, writing: bool = False
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    project_id: str,
+    *,
+    writing: bool = False,
+    filing: bool = False,
 ) -> FactoryCaller:
     """The same caller's authority on another project, for a link that crosses projects.
 
     A person needs their own access there. An agent session works from its home project
     (the one it's filed in): reading needs that project among the target's board
     readers, and writing needs what filing there needs, the home project's live Lead.
+    With *filing*, a link that completes a filing also admits whoever may file there.
 
     :raises OmnigentError: ``NOT_FOUND`` when the caller can't reach that project, or
         ``FORBIDDEN`` when an agent session other than the live Lead writes there.
@@ -2862,7 +3007,9 @@ def caller_on(
     if source.project_id != project.id:
         if writing:
             actor = {} if caller.level_cap is None else {"level_cap": str(caller.level_cap)}
-            board_reads.authorize_lead(factory, source, actor, project.id, reading=False)
+            board_reads.authorize_lead(
+                factory, source, actor, project.id, reading=False, filing=filing
+            )
         else:
             home = factory.project(source.project_id, refresh_gate=False)
             if home is None:
@@ -2968,6 +3115,47 @@ def ticket_family(
     return {"ticket_id": parse_id(ticket_id), **family_view(factory, caller, family)}
 
 
+def _back_office_placing(
+    factory: FactoryRuntime, caller: FactoryCaller, parent: Ticket, child: TicketRef
+) -> bool:
+    """Whether this placement finishes a back office's hand-off of its task: the parent is
+    the task its worker works on, and the child is a ticket it filed elsewhere for that task.
+
+    :raises OmnigentError: ``FORBIDDEN`` when a back office's worker places anything else
+        from another project.
+    """
+    from omnigent.factory import board_reads
+
+    if caller.source_session_id is None or child.project_id == caller.project.id:
+        return False
+    source = factory.session_conversation(caller.source_session_id)
+    task_id = (
+        board_reads.back_office_task(factory, caller.project, source)
+        if source is not None and source.project_id == caller.project.id
+        else None
+    )
+    if task_id is None:
+        return False
+    if parent.id != task_id or not _filed_for(factory, caller.project.id, task_id, child):
+        raise OmnigentError(
+            "A back office places only the tickets it filed for its task, under that task",
+            code=ErrorCode.FORBIDDEN,
+        )
+    return True
+
+
+def _filed_for(factory: FactoryRuntime, project_id: str, task_id: str, child: TicketRef) -> bool:
+    """Whether *child* was filed from *project_id* for its ticket *task_id*."""
+    first = factory.tickets.list_events(child.project_id, child.ticket_id, limit=1).items
+    source = first[0].payload.get("source") if first else None
+    return (
+        first[0].kind == "created"
+        and isinstance(source, dict)
+        and source.get("project_id") == project_id
+        and source.get("ticket_id") == task_id
+    )
+
+
 def place_child(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -2987,7 +3175,19 @@ def place_child(
     if parent is None:
         raise _ticket_not_found()
     child = _link_target(child_project_id, child_ticket_id, caller.project.id)
-    there = caller_on(factory, caller, child.project_id, writing=True)
+    family = factory.tickets.get_family(caller.project.id, parent.id)
+    if family is None or child not in family.children:
+        # Reordering is fine; a new child under a task that's a project isn't.
+        from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
+        refuse_agent_board_sub_task(factory, caller.project, parent.id)
+    there = caller_on(
+        factory,
+        caller,
+        child.project_id,
+        writing=True,
+        filing=_back_office_placing(factory, caller, parent, child),
+    )
     if there.level < LEVEL_EDIT:
         raise OmnigentError(
             "Adding a child needs Editor access to the child's project",

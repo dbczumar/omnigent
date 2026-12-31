@@ -49,7 +49,12 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 if TYPE_CHECKING:
     # Type-only import: the runner keeps codex deps out of its runtime import
     # graph (they are imported lazily inside the codex-native helpers).
-    from omnigent.harnesses.claude_native.forwarder import ServedClaudeModels, UnservedModelCheck
+    from omnigent.harnesses.claude_native.forwarder import (
+        ClaudeModelAnswer,
+        ServedClaudeModels,
+        UnservedModel,
+        UnservedModelCheck,
+    )
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.app_server import (
         CodexAppServerClient,
@@ -151,6 +156,7 @@ from omnigent.runner.session_instructions import (
     claim_instructions_publication,
     latest_session_instructions,
     latest_session_skills,
+    latest_session_update_instructions,
     remember_given_instructions,
 )
 from omnigent.runner.transports.ws_tunnel.event_delivery import RunnerEventDispatcher
@@ -500,7 +506,10 @@ async def _refresh_claude_permission_hook_auth(
     :param refresh_interval_s: Delay between snapshot refreshes.
     """
     from omnigent.cli_auth import databricks_request_headers
-    from omnigent.harnesses.claude_native.bridge import update_permission_hook_auth_headers
+    from omnigent.harnesses.claude_native.bridge import (
+        permission_hook_generation,
+        update_permission_hook_auth_headers,
+    )
 
     last_token: str | None = None
     while True:
@@ -509,7 +518,15 @@ async def _refresh_claude_permission_hook_auth(
             token = await asyncio.to_thread(auth_token_factory)
             if token and token != last_token:
                 headers = databricks_request_headers(server_url, bearer_token=token)
-                if update_permission_hook_auth_headers(bridge_dir, headers):
+                # Read on the loop before the worker starts: if this refresh is cancelled
+                # and its worker resumes after a relaunch, the newer write wins.
+                generation = permission_hook_generation(bridge_dir)
+                if await asyncio.to_thread(
+                    update_permission_hook_auth_headers,
+                    bridge_dir,
+                    headers,
+                    expected_generation=generation,
+                ):
                     last_token = token
         except asyncio.CancelledError:
             raise
@@ -9977,7 +9994,7 @@ def _publish_terminal_pending(
     )
 
 
-def _measured_prefix_bytes(transcript_path: Path) -> int | None:
+def _measured_prefix_bytes(transcript_path: Path, transcript_root: Path | None) -> int | None:
     """
     Measure a just-written resume transcript so the forwarder can skip exactly it.
 
@@ -9987,10 +10004,13 @@ def _measured_prefix_bytes(transcript_path: Path) -> int | None:
 
     :param transcript_path: Resume transcript this launch wrote, e.g.
         ``Path("~/.claude/projects/-Users-me-repo/<sid>.jsonl")``.
+    :param transcript_root: A sandboxed session's pinned transcript root, or ``None``.
     :returns: File size in bytes, or ``None`` when it cannot be measured.
     """
+    from omnigent.harnesses.claude_native.bridge import stat_transcript
+
     try:
-        return transcript_path.stat().st_size
+        return stat_transcript(transcript_path, transcript_root).st_size
     except OSError:
         _logger.warning(
             "Could not measure synthesized Claude resume transcript; "
@@ -10874,37 +10894,37 @@ def _silent_turn_model_check(
     claude_config: ServedClaudeModels | None,
     launch_model: str | None,
     rediscover: Callable[[], Awaitable[ServedClaudeModels | None]],
-    answers: Callable[[str], Awaitable[bool]],
-) -> UnservedModelCheck | None:
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
+) -> UnservedModelCheck:
     """
     The forwarder's check of a silent turn's model: still listed, and still answering.
 
-    A model can stay listed while the provider refuses or ignores it, so the check also
-    asks the model, and a served alternative (its own family's first), for a one-word
-    reply. Only the model failing while the alternative answers counts, so a provider
-    that is down for every model leaves the turn alone.
+    A model can stay listed while the provider refuses it, so the check also asks the
+    model, and a served alternative (its own family's first), for a one-word reply.
+
+    Without a served list (Claude's own login, or a route Claude Code's managed settings
+    own), only the answer probe runs, against another Claude family's alias, which that
+    login resolves itself.
 
     :param claude_config: The provider config the pane launched with, or ``None`` for
-        Claude's own login, which this check leaves alone.
+        Claude's own login.
     :param launch_model: The model the pane launched on, used until Claude Code
         reports one, e.g. ``"claude-opus-5-6"``.
     :param rediscover: Resolves the provider's config again with a fresh discovery
         of the models it serves.
-    :param answers: Whether a listed model id answers a one-word prompt in time,
-        through the pane's own auth.
-    :returns: The check, or ``None`` when the launch has no served list to compare.
+    :param answer: What one-word probe of a model id says, through the pane's own auth.
+    :returns: The check.
     """
     if claude_config is None or not claude_config.routable_models:
         _logger.info(
-            "Claude silent-turn model check off: %s",
+            "Claude silent-turn model check: answer probe only, %s",
             "no provider config" if claude_config is None else "no served model list",
         )
-        return None
+        return _unlisted_silent_turn_model_check(launch_model, answer)
     launch_config = claude_config
     from omnigent.harnesses.claude_native.forwarder import UnservedModel
     from omnigent.harnesses.claude_native.main import (
         claude_alternative_model,
-        claude_model_label,
         claude_model_left_service,
         claude_served_model_id,
     )
@@ -10924,26 +10944,7 @@ def _silent_turn_model_check(
         if alternative is None:
             _logger.info("Claude silent-turn model probe skipped: no alternative to %s", model_id)
             return None
-        try:
-            answered, alternative_answered = await asyncio.gather(
-                answers(model_id), answers(alternative)
-            )
-        except Exception:
-            # A probe that can't run says nothing about the model; the listed check stands.
-            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
-            return None
-        _logger.info(
-            "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
-            model_id,
-            answered,
-            alternative,
-            alternative_answered,
-        )
-        if answered or not alternative_answered:
-            return None
-        return UnservedModel(
-            claude_model_label(model_id), claude_model_label(alternative), model_id
-        )
+        return await _probe_model_against_alternative(model_id, alternative, answer)
 
     async def check(observed_model: str | None) -> UnservedModel | None:
         model = observed_model or launch_model
@@ -10955,6 +10956,69 @@ def _silent_turn_model_check(
         return left or refused
 
     return check
+
+
+def _unlisted_silent_turn_model_check(
+    launch_model: str | None,
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
+) -> UnservedModelCheck:
+    """
+    The silent-turn check for a pane with no served list: does only its model fail?
+
+    :param launch_model: The model the pane launched on, used until Claude Code
+        reports one.
+    :param answer: What one-word probe of a model id says, through the pane's auth.
+    :returns: The check.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    async def check(observed_model: str | None) -> UnservedModel | None:
+        model = observed_model or launch_model
+        if not model:
+            _logger.info("Claude silent-turn model check skipped: no model reported yet")
+            return None
+        # Another family, since this login may point the same family's alias at this model.
+        alternative = "sonnet" if "opus" in normalized_model_id(model).split("-") else "opus"
+        return await _probe_model_against_alternative(model, alternative, answer)
+
+    return check
+
+
+async def _probe_model_against_alternative(
+    model: str,
+    alternative: str,
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
+) -> UnservedModel | None:
+    """
+    Probe *model* and *alternative* once each; name *model* only if it alone is refused.
+
+    It must be refused as not served while *alternative* answers. A rate limit, an
+    overload or a timeout on either side, a provider down for every model, or an
+    alternative this route can't resolve all leave the turn alone.
+
+    :param model: The turn's model, as the probe should name it.
+    :param alternative: A model to offer instead, e.g. ``"sonnet"``.
+    :param answer: What one-word probe of a model id says, through the pane's auth.
+    :returns: The unserved model with *alternative* as the suggestion, or ``None``.
+    """
+    from omnigent.harnesses.claude_native.forwarder import UnservedModel
+    from omnigent.harnesses.claude_native.main import claude_model_label
+
+    try:
+        verdict, alternative_verdict = await asyncio.gather(answer(model), answer(alternative))
+    except Exception:
+        _logger.warning("Claude silent-turn model probe failed", exc_info=True)
+        return None
+    _logger.info(
+        "Claude silent-turn model probe: model=%s verdict=%s alternative=%s verdict=%s",
+        model,
+        verdict,
+        alternative,
+        alternative_verdict,
+    )
+    if verdict != "unserved" or alternative_verdict != "answered":
+        return None
+    return UnservedModel(claude_model_label(model), claude_model_label(alternative), model)
 
 
 async def _clear_session_model_override(
@@ -11243,8 +11307,8 @@ async def _auto_create_claude_terminal(
         build_native_claude_terminal_env,
         claude_config_with_launch_model_pinned,
         claude_config_with_routed_arms_pinned,
+        claude_model_answer,
         claude_model_answer_args,
-        claude_model_answers,
         claude_model_probe_invocation,
         resolve_claude_native_model_selection,
         resolve_native_claude_config,
@@ -11326,6 +11390,10 @@ async def _auto_create_claude_terminal(
     ) -> None:
         """Prepare history using a sandboxed launch's pinned folder when supplied."""
         nonlocal resume_external_session_id, resume_prefix_bytes
+        from omnigent.harnesses.claude_native.bridge import sandboxed_transcript_root
+
+        # A sandboxed launch pinned its root before this; measures stay under it.
+        transcript_root = sandboxed_transcript_root(bridge_dir)
         if server_client is not None and session_external_id is not None:
             from omnigent.harnesses.claude_native.main import (
                 _claude_resume_session_id,
@@ -11357,7 +11425,7 @@ async def _auto_create_claude_terminal(
                 )
                 if _transcript is not None:
                     resume_external_session_id = resume_session_id
-                    resume_prefix_bytes = _measured_prefix_bytes(_transcript)
+                    resume_prefix_bytes = _measured_prefix_bytes(_transcript, transcript_root)
             except Exception:  # best-effort; launch fresh on failure
                 _logger.warning(
                     "Could not synthesize Claude resume transcript for %s; "
@@ -11427,7 +11495,7 @@ async def _auto_create_claude_terminal(
                 resume_external_session_id = our_uuid
                 # Measured with the boundary already inside the clone, so the
                 # forwarder starts past it and never posts it back as a new item.
-                resume_prefix_bytes = _measured_prefix_bytes(_cloned)
+                resume_prefix_bytes = _measured_prefix_bytes(_cloned, transcript_root)
                 # Record the assigned id now so Omnigent reflects the clone's own
                 # Claude session immediately, and a later relaunch resumes it
                 # via the normal cold-resume path (this branch is gated on
@@ -11500,7 +11568,7 @@ async def _auto_create_claude_terminal(
             )
             if _built is not None:
                 resume_external_session_id = our_uuid
-                resume_prefix_bytes = _measured_prefix_bytes(_built)
+                resume_prefix_bytes = _measured_prefix_bytes(_built, transcript_root)
                 # Record the assigned id so Omnigent reflects the clone's own Claude
                 # session and a later relaunch resumes it via the cold-resume
                 # path above. Best-effort, mirroring the clone branch.
@@ -12127,6 +12195,8 @@ async def _auto_create_claude_terminal(
     # Crash recovery for a blocked-but-never-replayed prompt is not wired here:
     # the pending record on disk is the seam if it ever is, and the recovery's
     # default readiness probe waits on a codex bridge thread.
+    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
+
     # Only an auto-harness session's spawns can be re-routed across harness
     # families, so only it needs the routed-spawn note and the pre-approval for
     # the three Omnigent tools that carry out the re-route. A pinned session's
@@ -12235,13 +12305,14 @@ async def _auto_create_claude_terminal(
         agent_spec,
         server_client,
         session_id,
+        CLAUDE_PASTE_DELIVERY_NOTE,
         routed_spawn_note,
         claude_memory_import,
         workspace=workspace,
         memory_suppressed=memory_opted_out is not False,
         memory_guidance_task=memory_guidance_task,
     )
-    given_project_instructions = latest_session_instructions(session_id)
+    given_project_instructions = latest_session_update_instructions(session_id)
     # A project config that changed since the check above can still refuse the launch here.
     try:
         from omnigent.omni_agents.standing_approvals import claude_allow_rules
@@ -12646,7 +12717,7 @@ async def _auto_create_claude_terminal(
                         else _unwrap_resolved_spec(agent_spec),
                     ),
                     # The pane's own config, so the probe authenticates exactly as it does.
-                    lambda model: claude_model_answers(
+                    lambda model: claude_model_answer(
                         claude_model_probe_invocation(
                             claude_config,
                             claude_model_answer_args(model),
@@ -14117,7 +14188,16 @@ def _rewrap_like(previous: object, spec: AgentSpec, workdir: Path | None) -> Any
     ``None`` — and re-widening that to the runner workspace is the leak. A spec
     that never carried bundle information stays bare so it keeps the workspace
     fallback ordinary top-level sessions rely on.
+
+    An unchanged entry is returned as is: the tool relay compares entries by
+    identity, and a fresh wrapper would make every turn rebuild it.
     """
+    if (
+        isinstance(previous, ResolvedSpec)
+        and previous.spec is spec
+        and previous.workdir == workdir
+    ):
+        return previous
     return ResolvedSpec(spec=spec, workdir=workdir) if isinstance(previous, ResolvedSpec) else spec
 
 

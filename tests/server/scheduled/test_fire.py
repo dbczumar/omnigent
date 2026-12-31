@@ -2168,11 +2168,11 @@ async def test_failed_legacy_fire_stops_counting_its_session_as_the_run(
 
     if failure == "unexpected":
 
-        async def _budget_fails(*args: Any, **kwargs: Any) -> None:
+        def _announce_fails(user_id: Any, session_id: str) -> None:
             noted.append(harness_settings._UNRECORDED_LEGACY_RUN_SESSIONS.keys())
-            raise RuntimeError("budget store down")
+            raise RuntimeError("announce exploded")
 
-        monkeypatch.setattr(fire_mod, "_attach_cost_budget", _budget_fails)
+        monkeypatch.setattr(fire_mod, "_announce_session_added", _announce_fails)
 
     on_fire = build_on_fire(_deps(store), launch_dispatch=_dispatch)
     await on_fire(0, "task_1")
@@ -2415,14 +2415,16 @@ async def test_alias_row_decides_for_the_alias_even_when_a_newer_family_row_is_h
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The host lists the alias's own row over a spent concrete model; that row decides."""
+    # The fallback skips the newer Opus, which no default names, and goes to the listed Sonnet.
     spent_concrete, newer, working = (
         "gw.claude-opus-4-8",
         "gw.claude-opus-5-5",
-        "gw.claude-opus-5-5",
+        "gw.claude-sonnet-5-5",
     )
     rows = [
         {"id": "opus", "model": spent_concrete, "isDefault": True},
         {"id": newer, "model": newer},
+        {"id": working, "model": working},
     ]
     writes, _calls, _runs = await _fire_unpinned_run(
         monkeypatch, noted=[spent_concrete], spec_model="opus", rows=rows
@@ -2829,6 +2831,76 @@ async def test_resolve_default_workspace_returns_canonical_path(
     assert result == "/home/alice"
     # The server sends the tilde; the host expands it (server never expands ~).
     assert captured["path"] == "~"
+
+
+class _Projects:
+    """Hands back one project by id, as the fire's project store does."""
+
+    def __init__(self, project: Any) -> None:
+        self.project = project
+
+    def get(self, project_id: str, *, user_id: str | None = None) -> Any:
+        return self.project if project_id == self.project.id else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_agent", [True, False])
+async def test_an_agents_run_starts_in_its_folder_not_the_hosts_home(
+    monkeypatch: pytest.MonkeyPatch, is_agent: bool
+) -> None:
+    """Its chats run in that folder, so its runs read the same files there."""
+    import omnigent.omni_agents.folders as folders
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    made: list[str] = []
+
+    async def _make(*, host_registry: Any, host_conn: Any, folder: str) -> str:
+        made.append(folder)
+        return "/home/alice/" + folder.removeprefix("~/")
+
+    async def _home(deps: Any, host_id: str) -> str:
+        return "/home/alice"
+
+    monkeypatch.setattr(folders, "materialize_agent_folder", _make)
+
+    async def _owned(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(fire_mod, "_resolve_default_workspace", _home)
+    # Host ownership has its own tests; this one is about the folder.
+    monkeypatch.setattr(fire_mod, "_authorize_pinned_host", _owned)
+    config = {OMNI_AGENT_CONFIG_KEY: {}} if is_agent else {}
+    project = SimpleNamespace(id="5ca1ab1e9f", name="Counter", config=config)
+    deps = _deps(
+        FakeScheduledTaskStore(),
+        host_registry=FakeHostRegistry(online={"host_1"}),
+        project_store=_Projects(project),
+    )
+    task = _task(workspace=None, project_id=project.id)
+    effective = await fire_mod._resolve_effective_task(deps, task)
+    if is_agent:
+        assert made == ["~/omni-agents/counter-5ca1ab1e"]
+        assert effective.workspace == "/home/alice/omni-agents/counter-5ca1ab1e"
+    else:
+        assert (made, effective.workspace) == ([], "/home/alice")
+
+
+@pytest.mark.asyncio
+async def test_a_shared_agent_the_owner_cant_manage_runs_in_the_hosts_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.omni_agents import automations
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    project = SimpleNamespace(id="5ca1ab1e9f", name="Counter", config={OMNI_AGENT_CONFIG_KEY: {}})
+    # The owner's own store doesn't have someone else's agent; the shared read does.
+    monkeypatch.setattr(automations, "read_agent_project", lambda *_a, **_k: project)
+    monkeypatch.setattr(automations, "can_manage_agent", lambda *_a: False)
+    deps = _deps(FakeScheduledTaskStore(), project_store=_Projects(SimpleNamespace(id="other")))
+    assert await fire_mod._agent_folder(deps, _task(workspace=None, project_id=project.id)) is None
+    monkeypatch.setattr(automations, "can_manage_agent", lambda *_a: True)
+    folder = await fire_mod._agent_folder(deps, _task(workspace=None, project_id=project.id))
+    assert folder == "~/omni-agents/counter-5ca1ab1e"
 
 
 @pytest.mark.asyncio
@@ -3674,12 +3746,26 @@ async def test_an_automation_that_dropped_its_policies_runs_while_the_feature_is
 
 
 @pytest.mark.asyncio
-async def test_max_cost_usd_attaches_cost_budget_policy() -> None:
-    """When a task has max_cost_usd set, a cost_budget policy is attached to the
-    spawned session."""
+@pytest.mark.parametrize("session_mode", ["new", "continue"])
+async def test_max_cost_usd_attaches_cost_budget_policy(
+    monkeypatch: pytest.MonkeyPatch, session_mode: str
+) -> None:
+    """The session has its budget before it can be bound for later runs."""
     policy_store = FakePolicyStore()
     conv_store = FakeConversationStore()
-    store = FakeScheduledTaskStore(rows={"task_1": _task(max_cost_usd=5.0)})
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(max_cost_usd=5.0, session_mode=session_mode)}
+    )
+    keep_first_session = fire_mod._keep_first_session
+    caps_before_binding: list[list[str]] = []
+
+    async def _keep_with_budget(
+        deps: FireDeps, task: ScheduledTask, session_id: str, *, host_id: str | None
+    ) -> bool:
+        caps_before_binding.append([p.id for p in policy_store._live(session_id)])
+        return await keep_first_session(deps, task, session_id, host_id=host_id)
+
+    monkeypatch.setattr(fire_mod, "_keep_first_session", _keep_with_budget)
 
     async def _launch(conv: Any, task: Any) -> None:
         return None
@@ -3698,6 +3784,8 @@ async def test_max_cost_usd_attaches_cost_budget_policy() -> None:
     assert pol["handler"] == "omnigent.policies.builtins.cost.cost_budget"
     assert pol["factory_params"] == {"max_cost_usd": 5.0}
     assert pol["enabled"] is True
+    assert caps_before_binding == [[pol["policy_id"]]]
+    assert store.adopted == ([("task_1", "conv_1")] if session_mode == "continue" else [])
     assert store.runs[0]["status"] == "running"
 
 
@@ -3724,46 +3812,66 @@ async def test_no_max_cost_usd_skips_policy_attachment() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_policy_store_skips_attachment() -> None:
-    """When policy_store is None, cost budget attachment is silently skipped."""
+@pytest.mark.parametrize("session_mode", ["new", "continue"])
+async def test_no_policy_store_fails_the_capped_fire_closed(session_mode: str) -> None:
+    """A capped fire with no policy store fails closed; it never runs uncapped."""
     conv_store = FakeConversationStore()
-    store = FakeScheduledTaskStore(rows={"task_1": _task(max_cost_usd=5.0)})
-
-    async def _launch(conv: Any, task: Any) -> None:
-        return None
-
-    on_fire = build_on_fire(
-        _deps(store, conversation_store=conv_store, policy_store=None),
-        launch_dispatch=_launch,
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(max_cost_usd=5.0, session_mode=session_mode)}
     )
-    await on_fire(0, "task_1")
-    await _drain()
+
+    launched = await _fire_once(_deps(store, conversation_store=conv_store, policy_store=None))
 
     assert len(conv_store.created) == 1
-    assert store.runs[0]["status"] == "running"
+    assert launched == []
+    assert conv_store.deleted == ["conv_1"]
+    assert store.adopted == []
+    stored = store.get("task_1")
+    assert stored is not None and stored.session_id is None
+    [run] = store.runs
+    assert (run["status"], run["error_code"]) == ("failed", "cost_budget_failed")
+    assert run["conversation_id"] is None
 
 
 @pytest.mark.asyncio
-async def test_policy_create_failure_does_not_fail_fire() -> None:
-    """A policy store failure is non-fatal: the session proceeds without a cap."""
+@pytest.mark.parametrize("session_mode", ["new", "continue"])
+async def test_policy_create_failure_fails_the_capped_fire_closed(session_mode: str) -> None:
+    """A capped fire whose budget write fails closes; it never runs uncapped."""
     policy_store = FakePolicyStore(fail_create=True)
     conv_store = FakeConversationStore()
-    store = FakeScheduledTaskStore(rows={"task_1": _task(max_cost_usd=5.0)})
-    launched: list[Any] = []
-
-    async def _launch(conv: Any, task: Any) -> None:
-        launched.append(conv)
-
-    on_fire = build_on_fire(
-        _deps(store, conversation_store=conv_store, policy_store=policy_store),
-        launch_dispatch=_launch,
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(max_cost_usd=5.0, session_mode=session_mode)}
     )
-    await on_fire(0, "task_1")
-    await _drain()
+
+    launched = await _fire_once(
+        _deps(store, conversation_store=conv_store, policy_store=policy_store)
+    )
 
     assert len(conv_store.created) == 1
-    assert len(launched) == 1
-    assert store.runs[0]["status"] == "running"
+    assert launched == []
+    assert conv_store.deleted == ["conv_1"]
+    assert store.adopted == []
+    stored = store.get("task_1")
+    assert stored is not None and stored.session_id is None
+    [run] = store.runs
+    assert (run["status"], run["error_code"]) == ("failed", "cost_budget_failed")
+    assert run["conversation_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_budget", [False, True])
+@pytest.mark.parametrize("max_cost_usd", [None, 5.0])
+async def test_attach_cost_budget_without_a_policy_store(
+    replace_budget: bool, max_cost_usd: float | None
+) -> None:
+    deps = _deps(FakeScheduledTaskStore(), policy_store=None)
+    task = _task(max_cost_usd=max_cost_usd)
+
+    if max_cost_usd is not None:
+        with pytest.raises(fire_mod._BudgetNotSet, match="policy store is unavailable"):
+            await fire_mod._attach_cost_budget(deps, task, "conv_1", replace=replace_budget)
+    else:
+        await fire_mod._attach_cost_budget(deps, task, "conv_1", replace=replace_budget)
 
 
 class _DefaultPublicState:
@@ -5285,6 +5393,21 @@ async def test_continue_fails_when_its_cost_cap_cannot_be_set() -> None:
 
 
 @pytest.mark.asyncio
+async def test_continue_without_a_policy_store_fails_the_capped_fire_closed() -> None:
+    conv_store = _ExistingConversationStore(_continued_session())
+    store = FakeScheduledTaskStore(rows={"task_1": _continuing_task(max_cost_usd=2.0)})
+
+    launched = await _fire_once(_deps(store, conversation_store=conv_store, policy_store=None))
+
+    assert launched == []
+    [run] = store.runs
+    assert (run["status"], run["error_code"]) == ("failed", "continued_session_budget_failed")
+    assert run["conversation_id"] == "conv_prev"
+    assert conv_store.created == []
+    assert conv_store.deleted == []
+
+
+@pytest.mark.asyncio
 async def test_continue_runs_when_another_run_just_set_the_cap() -> None:
     conv_store = _ExistingConversationStore(_continued_session())
     policy_store = _RacingPolicyStore()
@@ -6371,6 +6494,79 @@ def test_unattended_run_note_opens_with_the_run_time_in_utc(scheduled: bool, lab
     )
 
 
+REPLY_LENGTH_PROMPT = (
+    "Each run, reply with one line saying what is in your scratch folder. Do not change anything."
+)
+
+
+def test_a_scheduled_prompt_sends_its_reply_format_ahead_of_the_run_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note after a prompt yields to the format the prompt asks for.
+
+    The note is the last thing the model reads, so a fixed "then summarize" order there
+    would outrank a request for one line.
+    """
+    monkeypatch.setattr(fire_mod.time, "time", lambda: 1_794_895_414.9)
+    text = fire_mod._task_event(_task(prompt=REPLY_LENGTH_PROMPT)).data["content"][0]["text"]
+
+    assert text.startswith(REPLY_LENGTH_PROMPT + "\n\n<omnigent-automation-context>\n")
+    note = text[len(REPLY_LENGTH_PROMPT) :]
+    assert "your final reply follows that" in note
+    summary = "then summarize what you did"
+    assert note.count(summary) == 1
+    # The summary order is the fallback, only once the goal asks for no set length or format.
+    assert note.index("set length or format") < note.index("Otherwise, lead your final reply")
+    assert note.index("Otherwise, lead your final reply") < note.index(summary)
+
+
+def test_the_web_hides_the_run_note_the_server_sends() -> None:
+    """The browser hides the note by exact text, so its copy must match the server's."""
+    web_source = re.sub(
+        r'"\s*\+\s*"',
+        "",
+        (Path(__file__).resolve().parents[3] / "web/src/lib/systemMessage.ts").read_text(),
+    )
+    assert fire_mod.UNATTENDED_RUN_NOTE.replace("\n", "\\n") in web_source
+
+
+def test_trigger_note_is_the_note_the_web_hides() -> None:
+    """The chat hides the trigger check's note only by this exact text."""
+    web_note = Path(__file__).resolve().parents[3] / "web/src/lib/systemMessage.ts"
+    if not web_note.exists():
+        pytest.skip("web/src is not in this checkout")
+    source = web_note.read_text()
+    earlier = re.search(
+        r"EARLIER_AUTOMATION_CONTEXT_NOTES: readonly string\[\] = \[\n  \"(.*)\",\n",
+        source,
+    ).group(1)
+    earlier = earlier.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+    assert earlier == fire_mod.TRIGGER_UNATTENDED_RUN_NOTE
+
+    current = re.search(r"export const AUTOMATION_CONTEXT_NOTE =\n  \"(.*)\";\n", source).group(1)
+    current = current.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+    assert current == fire_mod.UNATTENDED_RUN_NOTE
+
+
+@pytest.mark.parametrize("trigger", [False, True])
+def test_task_event_note_by_automation_kind(
+    monkeypatch: pytest.MonkeyPatch, trigger: bool
+) -> None:
+    """A trigger check's message carries the note without the journal steps."""
+    monkeypatch.setattr(fire_mod.time, "time", lambda: 1_794_895_414.9)
+    trigger_body = "This automation watches Jira and starts one Omnigent session"
+    task = _task(
+        prompt=(TRIGGER_HEADER + trigger_body) if trigger else "do the thing",
+        session_mode="continue",
+    )
+
+    [block] = fire_mod._task_event(task).data["content"]
+
+    expected_note = fire_mod.unattended_run_note(1_794_895_414, trigger_check=trigger)
+    assert block["text"] == f"{trigger_body if trigger else 'do the thing'}\n\n{expected_note}"
+    assert ("sys_journal_read" in block["text"]) is not trigger
+
+
 def test_new_session_run_titles_carry_the_fire_time_in_the_task_timezone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6424,15 +6620,17 @@ async def test_a_run_title_shows_the_time_its_row_records(
 
 
 def test_a_factory_slack_manager_run_sends_the_sender_note_with_its_saved_prompt() -> None:
-    """Sender facts reach a Slack manager at run time, so its saved prompt never changes."""
+    """Sender facts and the forward rules reach a Slack manager at run time, so its saved
+    prompt never changes."""
     from omnigent.factory.beta.slack_manager import manager_configuration
-    from omnigent.factory.slack_trigger import MANAGER_SENDER_FACTS_NOTE
+    from omnigent.factory.slack_trigger import MANAGER_FORWARD_NOTE, MANAGER_SENDER_FACTS_NOTE
 
     saved = manager_configuration("1" * 32, "2" * 32, "C0FORWARD")["prompt"]
     text = fire_mod._task_event(_task(prompt=saved)).data["content"][0]["text"]
     assert "omnigent-trigger" not in text
     assert text.startswith("This automation watches Slack")
     assert text.index(MANAGER_SENDER_FACTS_NOTE) < text.index("<omnigent-automation-context>")
+    assert text.index(MANAGER_FORWARD_NOTE) < text.index("<omnigent-automation-context>")
 
 
 def test_a_run_from_a_session_sends_its_instructions_or_the_opener_when_empty() -> None:

@@ -60,6 +60,7 @@ import {
   managerActsOn,
   OWNER_ONLY_REASONS,
 } from "@/components/scheduled/ownerOnlyActions";
+import { taskMachineLabel } from "@/components/scheduled/taskMachineLabel";
 import {
   FactoryWatcherAction,
   FactoryWatcherLink,
@@ -364,16 +365,10 @@ function TaskDetailContent({
   const aimedAgent = task?.omniAgent ?? null;
   const agentHarness = nativeCodingAgentForAvailableAgent(agent)?.harness ?? agent?.harness;
   const harness = agentHarness ? canonicalNativeHarness(agentHarness) : null;
-  const hostLabel = useMemo(() => {
-    if (!task) return "";
-    if (task.executionTarget === "managed_sandbox") return sandboxLabel;
-    // Null hostId = the server picks the owner's live host when the task fires.
-    // Same wording as the edit dialog's host picker.
-    if (task.hostId == null) return "Most recently active host";
-    const name = hosts?.find((h) => h.host_id === task.hostId)?.name;
-    // A viewer can't see the owner's hosts.
-    return name ?? (isSharedWithViewer(task) ? "The owner's host" : task.hostId);
-  }, [hosts, sandboxLabel, task]);
+  const hostLabel = useMemo(
+    () => (task ? taskMachineLabel(task, hosts, sandboxLabel) : ""),
+    [hosts, sandboxLabel, task],
+  );
 
   if (isLoading) {
     return (
@@ -1300,7 +1295,7 @@ function RunRow({
   const showSessionActivity = steps === undefined || steps.isCurrent;
   const inFlightLabel =
     IN_FLIGHT_RUN_LABELS[run.status] ??
-    (showSessionActivity && isSessionStillRunning(run) ? "Session running" : undefined);
+    (showSessionActivity && isSessionStillRunning(run) ? "Still working" : undefined);
 
   const body = (
     <>
@@ -1532,7 +1527,7 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
  *   1. failed / incomplete → amber warning triangle, tooltip = "Failed".
  *   2. skipped             → muted calendar-off icon, tooltip = "Skipped".
  *   3. starting / running  → spinning loader icon, tooltip = the status.
- *      succeeded, session still running → the same spinner, tooltip "Session still running".
+ *      succeeded, session still running → the same spinner, tooltip "Still working".
  *   4. succeeded + UNREAD  → blue filled dot, tooltip = "Unread".
  *   5. succeeded + READ / no conversation → muted grey dot, tooltip = "Completed".
  *   6. scheduled           → muted grey dot, no tooltip (not started yet).
@@ -1586,7 +1581,7 @@ function RunStatusIcon({
   }
   if (showSessionActivity && isSessionStillRunning(run)) {
     return (
-      <IndicatorWithTooltip tooltip="Session still running" announce={false}>
+      <IndicatorWithTooltip tooltip="Still working" announce={false}>
         <Loader2Icon
           data-testid="run-status-icon"
           data-run-icon="session-running"

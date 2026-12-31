@@ -23,7 +23,10 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
+from omnigent.native.permission_modes import (
+    APPROVAL_SKIPPING_PERMISSION_MODES,
+    PERMISSION_LAUNCH_ARGS,
+)
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,22 @@ def codex_permission_preset_from_launch_args(args: Sequence[str] | None) -> str 
         ),
         None,
     )
+
+
+def codex_create_mode_label(supplied: str | None, launch_preset: str) -> str:
+    """
+    The approval-mode label a new Codex session starts with.
+
+    A mode the creator labels the session with wins over its launch args', as Codex's own
+    report does later, except one that skips approval: anyone who can edit a session can
+    write the label, so only the launch args can start it that loose.
+
+    :param supplied: The label the create request carries, if any, e.g. ``"read-only"``.
+    :param launch_preset: :func:`codex_permission_preset_from_launch_args` for the session.
+    """
+    if supplied and supplied not in APPROVAL_SKIPPING_PERMISSION_MODES:
+        return supplied
+    return launch_preset
 
 
 def codex_permission_preset(value: str) -> CodexPermissionPreset | None:

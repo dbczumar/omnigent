@@ -8,7 +8,9 @@ import {
   type ScheduledTaskRun,
 } from "@/lib/scheduledTasksApi";
 import {
-  watchesOfAgent,
+  automationsOfAgent,
+  isSourceWatch,
+  watchCheckedAt,
   watchFiledTasksOf,
   type WatchFiledTask,
 } from "@/shell/agentTasks/agentActivity";
@@ -23,35 +25,45 @@ function runsOf(results: readonly UseQueryResult<ScheduledTaskRun[]>[]): Schedul
   return results.map((result) => result.data ?? NO_RUNS);
 }
 
-/** The watches an agent's board files. Memoized so the queries built from them stay stable. */
-function useAgentWatches(boardId: string | null): ScheduledTask[] {
+/** The automations an agent's board has. Memoized so the queries built from them stay stable. */
+function useAgentAutomations(boardId: string | null): ScheduledTask[] {
   const automations = useFiledAutomations(boardId).tasks;
   return useMemo(
-    () => (boardId === null ? [] : watchesOfAgent(boardId, automations)),
+    () => (boardId === null ? [] : automationsOfAgent(boardId, automations)),
     [boardId, automations],
   );
 }
 
 /**
- * The watches an agent's board files, each with its recent runs, for the chat's tray. A chat
- * that isn't an agent's thread has no board, so it reads nothing.
+ * The automations an agent's board has, and the recent runs of its watches, for the chat's tray.
+ * A chat that isn't an agent's thread has no board, so it reads nothing.
  */
 export function useAgentWatchRuns(boardId: string | null): {
+  /** Every automation the board has: a chip each in the tray. */
+  automations: ScheduledTask[];
+  /** The automations that read a source, which the tray's filed tasks come from. */
   watches: ScheduledTask[];
   /** Each watch's runs, in the order of `watches`. */
   runsByWatch: ScheduledTaskRun[][];
 } {
-  const watches = useAgentWatches(boardId);
+  const automations = useAgentAutomations(boardId);
+  const watches = useMemo(() => automations.filter(isSourceWatch), [automations]);
   // `combine` keeps the same array while no watch's runs change, so callers can memoize on it.
   const runsByWatch = useQueries({
     queries: watches.map((watch) => ({
-      // A check that finished since the last read changes lastCheckedAt, which re-reads the runs.
-      queryKey: ["agent-activity-runs", watch.id, watch.lastCheckedAt ?? null],
+      // A check that finished since the last read changes when it was last checked, or a
+      // scheduled run's status, which re-reads the runs.
+      queryKey: [
+        "agent-activity-runs",
+        watch.id,
+        watchCheckedAt(watch),
+        watch.lastRunStatus ?? null,
+      ],
       queryFn: () => listScheduledTaskRuns(watch.id),
     })),
     combine: runsOf,
   });
-  return { watches, runsByWatch };
+  return { automations, watches, runsByWatch };
 }
 
 /**
@@ -94,10 +106,17 @@ export function useAgentFiledTasks(
   boardId: string | null,
   sinceS: number | null,
 ): WatchFiledTask[] {
-  const watches = useAgentWatches(boardId);
+  const automations = useAgentAutomations(boardId);
+  const watches = useMemo(() => automations.filter(isSourceWatch), [automations]);
   const runsByWatch = useQueries({
     queries: watches.map((watch) => ({
-      queryKey: ["agent-filed-runs", watch.id, watch.lastCheckedAt ?? null, sinceS],
+      queryKey: [
+        "agent-filed-runs",
+        watch.id,
+        watchCheckedAt(watch),
+        watch.lastRunStatus ?? null,
+        sinceS,
+      ],
       queryFn: () =>
         readWatchRunsSince(
           (after) => listScheduledTaskRunsPage(watch.id, { after, limit: FILED_RUN_PAGE_SIZE }),

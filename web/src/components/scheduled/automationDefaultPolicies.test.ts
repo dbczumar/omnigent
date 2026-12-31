@@ -173,9 +173,12 @@ describe("slackTriggerChannels", () => {
     expect(slackTriggerChannels({ ...slack, scope: "" })).toEqual([]);
   });
 
-  it.each(["dm", "group_dm"])("gives none for a %s trigger, which watches people", (event) => {
-    expect(slackTriggerChannels({ ...slack, event, scope: "alice" })).toBeNull();
-  });
+  it.each(["dm", "group_dm", "dm_to_me", "mention"])(
+    "gives none for a %s trigger, which watches people",
+    (event) => {
+      expect(slackTriggerChannels({ ...slack, event, scope: "" })).toBeNull();
+    },
+  );
 
   it("gives none for another source", () => {
     expect(

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -54,6 +55,7 @@ from omnigent.debug_logging import debug_event, runner_log_scope
 from omnigent.entities import (
     USER_SESSION_TITLE_MAX_CHARS,
     Agent,
+    ApprovalVerdictData,
     Conversation,
     ConversationItem,
     ErrorData,
@@ -308,6 +310,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
+    SERVER_WRITTEN_ITEM_TYPES,
     SUBAGENT_ROUTING_OVERRIDE_VALUES,
     _catalog_prefetch_tasks,
     _ErrorLabelWriteLock,
@@ -900,6 +903,25 @@ def announce_projects_changed(user_id: str | None) -> None:
         single-user mode.
     """
     user_session_stream.publish(_discovery_key(user_id), {"type": "projects_changed"})
+
+
+def announce_tasks_changed(user_id: str | None, project_id: str, ticket_id: str) -> None:
+    """
+    Push a ``tasks_changed`` event to one reader's session-updates streams.
+
+    Called once per reader of a board when a task is filed or moves stage, so an open
+    Tasks list, tray or sidebar re-reads its busy state without waiting for its poll. It
+    carries ids only; the reader's own read decides what they see. A no-op when the
+    reader has no stream connected.
+
+    :param user_id: The reader, or ``None`` in single-user mode.
+    :param project_id: The board the task is on.
+    :param ticket_id: The task that was filed or moved.
+    """
+    user_session_stream.publish(
+        _discovery_key(user_id),
+        {"type": "tasks_changed", "project_id": project_id, "ticket_id": ticket_id},
+    )
 
 
 def _native_ask_gate_lock(conversation_id: str, deciding_policy: str) -> asyncio.Lock:
@@ -4053,6 +4075,69 @@ async def _save_card_standing_approval(
         )
 
 
+async def _save_card_verdict(
+    session_id: str,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+    conversation_store: ConversationStore,
+) -> None:
+    """Keep an approved or declined card in the chat, so a reload still shows it.
+
+    The card rode an elicitation, which is never persisted. Answering the same
+    card twice writes one item: its id is derived from the session and the card
+    as published, since a harness can reuse an elicitation id for a later card
+    (Codex ids hash a JSON-RPC request id that restarts with its app-server).
+    Question and plan cards are rebuilt from their tool items, so they are
+    skipped.
+
+    :param session_id: The answered session.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept"}``.
+    :param user_id: The authenticated person who answered.
+    :param conversation_store: Store the verdict item is appended to.
+    """
+    action = data.get("action")
+    if action not in ("accept", "decline") or not pending_event:
+        return
+    elicitation_id = pending_event.get("elicitation_id")
+    if pending_event.get("type") != "response.elicitation_request" or not isinstance(
+        elicitation_id, str
+    ):
+        return
+    params = pending_event.get("params")
+    if isinstance(params, Mapping) and (
+        params.get("ask_user_question") or params.get("exit_plan_mode")
+    ):
+        return
+    request = dict(pending_event)
+    if isinstance(params, Mapping):
+        # Delivery state is for the live runner, not the saved card.
+        request["params"] = {k: v for k, v in params.items() if k != "native_delivery"}
+    card_digest = hashlib.sha256(
+        json.dumps(request, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    content = data.get("content")
+    item = NewConversationItem(
+        type="approval_verdict",
+        response_id=f"elicit_{elicitation_id}",
+        data=ApprovalVerdictData(
+            elicitation_id=elicitation_id,
+            action=action,
+            request=request,
+            content=dict(content) if isinstance(content, Mapping) else None,
+        ),
+        created_by=user_id,
+        stable_id=hashlib.sha256(f"{session_id}:{card_digest}".encode()).hexdigest()[:32],
+    )
+    try:
+        await asyncio.to_thread(conversation_store.append, session_id, [item])
+    except Exception:  # noqa: BLE001
+        # The answer is delivered; only the reloaded chat loses the card.
+        _logger.warning("Could not save the card verdict for %s", session_id, exc_info=True)
+
+
 async def _store_owner_card_permission_mode(
     session_id: str,
     mode: str,
@@ -4868,7 +4953,11 @@ def _parse_external_conversation_item(
         malformed.
     """
     item_type = body.data.get("item_type")
-    if not isinstance(item_type, str) or item_type not in ITEM_TYPE_TO_DATA_CLS:
+    if (
+        not isinstance(item_type, str)
+        or item_type not in ITEM_TYPE_TO_DATA_CLS
+        or item_type in SERVER_WRITTEN_ITEM_TYPES
+    ):
         raise OmnigentError(
             "external_conversation_item requires known data.item_type",
             code=ErrorCode.INVALID_INPUT,
@@ -8589,11 +8678,20 @@ def _budget_failed_model(conv: Conversation) -> str | None:
     """The model a session's budget error is from.
 
     A moved session keeps showing the error from the model it left until its
-    next turn, so the error doesn't mark the model it moved to.
+    next turn, so the error doesn't mark the model it moved to. A refusal that
+    named its model says which one for certain, as when the model it moved to
+    ran out too.
     """
-    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_MOVED_FROM_LABEL_KEY,
+        BUDGET_SPENT_MODEL_LABEL_KEY,
+    )
 
-    return conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY) or conv.model_override
+    return (
+        conv.labels.get(BUDGET_SPENT_MODEL_LABEL_KEY)
+        or conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY)
+        or conv.model_override
+    )
 
 
 def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:
@@ -13886,6 +13984,7 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_WORKTREE_SOURCE_LABEL_KEY,
         SIDE_CHAT_SOURCE_LABEL_KEY,
         SIDE_CHAT_SOURCE_RESPONSE_LABEL_KEY,
+        TIMER_WAKE_FAILURE_LABEL_PREFIX,
     )
 
     if any(key.startswith(FAMILY_PIN_LABEL_PREFIX) for key in labels):
@@ -13943,12 +14042,14 @@ def _reject_server_reserved_label_seed(
         # Clients copy a snapshot's labels on /clear; the server sets the window itself.
         del labels[AUTO_COMPACT_WINDOW_LABEL_KEY]
     for key in list(labels):
-        if key.startswith(LOOP_TIMER_LABEL_PREFIX):
+        if key.startswith(LOOP_TIMER_LABEL_PREFIX) or key.casefold().startswith(
+            TIMER_WAKE_FAILURE_LABEL_PREFIX
+        ):
             if not at_creation:
                 raise OmnigentError(
-                    "Loop labels are server-internal", code=ErrorCode.INVALID_INPUT
+                    "Timer labels are server-internal", code=ErrorCode.INVALID_INPUT
                 )
-            # Native /clear may copy loop labels exposed by an older server.
+            # Native /clear may copy timer labels exposed by an older server.
             del labels[key]
     if any(key.startswith(SCHEDULED_TASK_PENDING_RUN_LABEL_PREFIX) for key in labels):
         raise OmnigentError(
@@ -14354,17 +14455,27 @@ _MAX_OWNER_LINEAGE_DEPTH = 32
 
 
 def _lineage_session_owner(
-    conversation_store: ConversationStore, conv: Conversation
+    conversation_store: ConversationStore,
+    conv: Conversation,
+    *,
+    ancestry: Mapping[str, Conversation | None] | None = None,
 ) -> str | None:
-    """Return the nearest owner grant in the session lineage, if known."""
+    """Return the nearest owner grant in the session lineage, if known.
+
+    :param ancestry: Ancestor rows the caller already read, by id; only the others are read.
+    """
     current = conv
     for _ in range(_MAX_OWNER_LINEAGE_DEPTH):
         owner = conversation_store.get_session_owner(current.id, owner_only=True)
         if owner is not None:
             return owner
-        if current.parent_conversation_id is None:
+        parent_id = current.parent_conversation_id
+        if parent_id is None:
             return None
-        parent = conversation_store.get_conversation(current.parent_conversation_id)
+        if ancestry is not None and parent_id in ancestry:
+            parent = ancestry[parent_id]
+        else:
+            parent = conversation_store.get_conversation(parent_id, label_keys=())
         if parent is None:
             return None
         current = parent
@@ -16164,6 +16275,7 @@ __all__ = [
     "_same_provider_family",
     "_same_provider_family_impl",
     "_save_card_standing_approval",
+    "_save_card_verdict",
     "_scope_muted_label_seed",
     "_seed_missing_title",
     "_seed_missing_title_from_user_message",

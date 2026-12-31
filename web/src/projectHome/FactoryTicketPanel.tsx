@@ -82,6 +82,7 @@ import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 import { Link, useNavigate, useSearchParams } from "@/lib/routing";
 import { getProject, projectByIdKey } from "@/lib/projectsApi";
 import { projectHomePath, projectTicketPanelSearch } from "./projectHomeNavigation";
+import { useTicketDetailLive } from "./useTicketDetailLive";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
@@ -108,9 +109,15 @@ import { FactoryTicketDecision, STORED_QUESTION_LIMIT } from "./FactoryTicketDec
 import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
-import { factoryTicketActivityOptions, useLoadedTicketEvents } from "./useFactoryTicketActivity";
+import {
+  factoryTicketActivityOptions,
+  getTrustedTicketActivityEvents,
+  useLoadedTicketEvents,
+} from "./useFactoryTicketActivity";
+import type { ActivityData } from "./ticketActivityPages";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
+import { sourceFromLabels, TaskSourceDetail } from "@/pages/globalTasks/TaskSourceMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import {
   getTaskSubtasks,
@@ -299,9 +306,11 @@ function FactoryTicketPanelBody({
     else if (subtask.project_id === projectId)
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
+    else
+      navigate(
+        `/projects/${encodeURIComponent(subtask.project_id)}${projectTicketPanelSearch(subtask.ticket_id)}`,
+      );
   };
-  const canOpenSubtask = (subtask: AskingTicket) =>
-    Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
   const wasPaused = useRef(activityPaused);
@@ -440,6 +449,12 @@ function FactoryTicketPanelBody({
   const loadsOlder = info !== "loading" && info.factory_ticket_events_newest_first === true;
   const incremental = info !== "loading" && info.ticket_activity_push === true;
   const activityReady = info !== "loading" && !activityPaused && activityTarget === null;
+  useTicketDetailLive(
+    projectId,
+    ticketId,
+    ticketQuery.data?.last_position,
+    incremental && !unavailable,
+  );
   useEffect(() => {
     if (!ticketId || !ticketQuery.isPending || unavailable || !activityReady) return;
     void client.prefetchInfiniteQuery(
@@ -575,6 +590,8 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
+  // The server's source object when it sends one; a ticket's labels record it otherwise.
+  const source = ticket.source ?? sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||
@@ -888,6 +905,7 @@ function FactoryTicketPanelBody({
             </dd>
           </div>
           <FactoryTaskCost projectId={projectId} ticketId={ticket.id} labels={ticket.labels} />
+          {source && <TaskSourceDetail source={source} viewerId={viewerId} />}
           {/* Labels are the board's workings, so a task in its agent's chat only shows any it has. */}
           {(rowLabels.length > 0 || (canEdit && !agent)) && (
             <div className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents">
@@ -933,7 +951,6 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           canEdit={canEdit}
           onOpen={openSubtask}
-          canOpen={canOpenSubtask}
         />
       </div>
       <div className="w-full empty:hidden">
@@ -966,6 +983,7 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           relatedIds={ticket.related_ids ?? NO_RELATED}
           stages={stages}
+          onOpen={openSubtask}
         />
       </div>
     </>
@@ -1070,7 +1088,6 @@ function FactoryTicketPanelBody({
                 ticketId={ticketId}
                 viewerId={viewerId}
                 onOpen={openSubtask}
-                canOpen={canOpenSubtask}
               />
             )}
             <FactoryTicketSignOffs
@@ -1268,7 +1285,6 @@ function SubtaskAskDecision({
   ticketId: string;
   viewerId: string | null;
   onOpen: (subtask: AskingTicket) => void;
-  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const client = useQueryClient();
   // The Sub-tasks section reads the same list, so this adds no request.
@@ -1325,14 +1341,12 @@ function SubtaskAsk({
   ask,
   viewerId,
   onOpen,
-  canOpen,
 }: {
   subtask: AskingTicket;
   askedOn: string;
   ask: TicketAsk;
   viewerId: string | null;
   onOpen: (subtask: AskingTicket) => void;
-  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
   // Answering is a comment on the sub-task's board, which needs Editor there.
@@ -1365,7 +1379,7 @@ function SubtaskAsk({
   );
   // Until the access is known, its answer controls would flash the wrong way.
   if (!settings.data) return null;
-  const open = canOpen(subtask) ? () => onOpen(subtask) : undefined;
+  const open = () => onOpen(subtask);
   return (
     <FactoryTicketDecision
       ask={ask}
@@ -1778,20 +1792,38 @@ function TicketComment({
   // made twice.
   const mutationKey = [...factoryKeys.ticket(projectId, ticketId), "comment"];
   const posting = useIsMutating({ mutationKey }) > 0;
-  const comment = useTicketWrite(
-    projectId,
-    ticketId,
-    ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
+  const comment = useMutation({
+    mutationKey,
+    mutationFn: ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
       commentOnTicket(projectId, ticketId, sent.trim()),
-    {
-      mutationKey,
-      onDone: ({ sent, sender }) => {
-        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
-        // Still in the box, someone may write another, so it rests only once they've left.
-        if (!form.current?.contains(document.activeElement)) setOpened(false);
-      },
+    onSuccess: async ({ ticket }, { sent, sender }) => {
+      const queryKey = factoryKeys.ticket(projectId, ticketId);
+      // The response has the detail GET's fields; an older in-flight read must not replace it.
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      const applied = queryClient.setQueryData<Ticket>(queryKey, (current) =>
+        !current || current.last_position > ticket.last_position ? current : ticket,
+      );
+      // Activity may still be ahead even after a catch-up read exhausted its retries.
+      const activityAhead =
+        applied !== undefined &&
+        queryClient
+          .getQueriesData<ActivityData>({ queryKey: [...queryKey, "events"] })
+          .some(([, data]) =>
+            getTrustedTicketActivityEvents(data).some(
+              (event) => event.position > applied.last_position,
+            ),
+          );
+      if (applied === undefined || activityAhead)
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      // A comment can also settle labels, so read all new events to preserve contiguous history.
+      void queryClient.invalidateQueries({ queryKey: [...queryKey, "events"] });
+      // Board pages add viewer-specific status and filter membership absent from the response.
+      void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) });
+      clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
+      // Still in the box, someone may write another, so it rests only once they've left.
+      if (!form.current?.contains(document.activeElement)) setOpened(false);
     },
-  );
+  });
   function post(event: FormEvent) {
     event.preventDefault();
     // Keyboard submits can arrive while the button is disabled.

@@ -9,6 +9,7 @@ import { formatSessionCostUsd } from "./formatCost";
 import { grantCovers, LEVEL_EDIT, LEVEL_MANAGE } from "./permissionsApi";
 import { ApiError, apiErrorFromResponse } from "./sessionsApi";
 import type { Comment } from "@/hooks/useComments";
+import type { GlobalTaskSource } from "@/lib/globalTasksApi";
 import { observeFactoryRoleResource } from "./factoryRoleAccess";
 import { partitionProposals } from "./mandateProposals";
 
@@ -370,6 +371,11 @@ export interface Ticket {
   description: string;
   stage_id: string;
   labels: TicketLabel[];
+  /**
+   * Where the ticket came from, when the server sends it as an object; otherwise the source
+   * is read from `labels`.
+   */
+  source?: GlobalTaskSource | null;
   latest_update: string | null;
   requested_by: string | null;
   /** Recorded responsibility, independent of requester; older servers omit it. */
@@ -2173,7 +2179,13 @@ export function setFactoryReviewers(
 export const TICKET_LABELS_MAX = 20;
 
 /** A related ticket; one on another board the caller can read names that board and its stage. */
-export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+export type RelatedTicket = Ticket & {
+  project_id?: string;
+  stage_name?: string | null;
+  /** Sent for a ticket on another board, whose stages this board doesn't know. */
+  is_complete?: boolean;
+  outcome?: StageOutcome | null;
+};
 
 /** One page of the existing tickets *ticketId* lists as related, by id. */
 export function listRelatedTickets(

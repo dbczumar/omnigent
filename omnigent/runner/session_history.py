@@ -12,7 +12,7 @@ from typing import Any, Protocol, cast
 import httpx
 
 from omnigent.debug_logging import runner_primary_session_id
-from omnigent.entities.conversation import COMPACTION_SUMMARY_REPLAY_PROMPT
+from omnigent.entities.conversation import COMPACTION_SUMMARY_REPLAY_PROMPT, SIDE_CHAT_INFO_ORIGIN
 from omnigent.inner.executor import INTERRUPTION_MARKER_TEXT
 from omnigent.runner.app_support import (
     _resolve_forwarded_message_content,
@@ -20,6 +20,7 @@ from omnigent.runner.app_support import (
 )
 from omnigent.runner.native import _unwrap_resolved_spec
 from omnigent.runtime.prompt import agent_message_content
+from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
 
 _logger = logging.getLogger("omnigent.runner.app")
@@ -45,6 +46,79 @@ class SessionHistory:
 
 # The user-role item Stop appends; it closes the turn rather than asking for one.
 CANCELLATION_MARKER_TEXT = INTERRUPTION_MARKER_TEXT
+
+# Per session: ids of side-chat summaries seen, and how far the summary scan has read.
+# A summary joins the history as information, so it must never look like a pending input.
+_side_chat_info_item_ids: dict[str, set[str]] = {}
+_side_chat_info_scan_cursor: dict[str, str] = {}
+
+
+def note_side_chat_info_items(session_id: str, raw_items: list[_JsonObject]) -> None:
+    """Remember which stored items are side-chat summaries, by id."""
+    for item in raw_items:
+        item_id = item.get("id")
+        if item.get("origin") == SIDE_CHAT_INFO_ORIGIN and isinstance(item_id, str):
+            _side_chat_info_item_ids.setdefault(session_id, set()).add(item_id)
+
+
+def turn_trigger_items(session_id: str, items: list[_JsonObject]) -> list[_JsonObject]:
+    """Return the items that can start a turn: every item except side-chat summaries."""
+    info_ids = _side_chat_info_item_ids.get(session_id)
+    if not info_ids:
+        return items
+    return [item for item in items if item.get("id") not in info_ids]
+
+
+async def append_unseen_side_chat_info(
+    server_client: httpx.AsyncClient | None,
+    session_id: str,
+    cache: list[_JsonObject],
+    convert: Callable[[list[_JsonObject]], list[_JsonObject]],
+    last_server_item_id: str | None,
+) -> None:
+    """
+    Add side-chat summaries stored since the last scan to a warm history, starting no turn.
+
+    A summary is stored without reaching the runner, so a history built earlier never
+    holds it. Each stored item is read once: the scan cursor only moves forward, and
+    items already in the cache are skipped.
+    """
+    cursor = _side_chat_info_scan_cursor.get(session_id) or last_server_item_id
+    if server_client is None or cursor is None:
+        return
+    raw_new: list[_JsonObject] = []
+    try:
+        while True:
+            resp = await wait_out_rate_limits(
+                lambda after=cursor: server_client.get(
+                    f"/v1/sessions/{session_id}/items",
+                    params={"limit": "100", "order": "asc", "after": after},
+                    timeout=10.0,
+                ),
+                # The scan runs before a warm history is used; a long wait would stall it.
+                budget_s=10.0,
+            )
+            if resp.status_code != 200:
+                return
+            page = resp.json()
+            page_items = page.get("data", [])
+            if not page_items:
+                break
+            raw_new.extend(page_items)
+            cursor = page_items[-1].get("id") or cursor
+            if not page.get("has_more", False):
+                break
+    except httpx.HTTPError:
+        _logger.warning("Side chat summary scan failed for %s", session_id, exc_info=True)
+        return
+    _side_chat_info_scan_cursor[session_id] = cursor
+    note_side_chat_info_items(session_id, raw_new)
+    known = {item.get("id") for item in cache}
+    for raw in raw_new:
+        item_id = raw.get("id")
+        if item_id in _side_chat_info_item_ids.get(session_id, set()) and item_id not in known:
+            cache.extend(convert([raw]))
+            known.add(item_id)
 
 
 def is_cancellation_marker(item: dict[str, object]) -> bool:
@@ -171,6 +245,7 @@ def build_session_history(
 
         if drop_item_id is not None:
             all_items = [it for it in all_items if it.get("id") != drop_item_id]
+        note_side_chat_info_items(session_id, all_items)
 
         converted = _convert_raw_items_to_input(all_items)
         # Items are persisted pre-resolution, so reloaded history can still

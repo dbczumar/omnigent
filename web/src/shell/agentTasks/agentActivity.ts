@@ -5,6 +5,7 @@ import type { GlobalTask } from "@/lib/globalTasksApi";
 import type { Bubble } from "@/lib/renderItems";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { relativeTime } from "@/lib/relativeTime";
+import { normalizeRuleText } from "@/lib/scheduleBuilder";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
   decodeTriggerPrompt,
@@ -12,6 +13,7 @@ import {
   slackChannels,
   slackTriggerChannels,
   TRIGGER_TEMPLATES,
+  type TriggerSource,
   triggerPromptSource,
   triggerServiceName,
 } from "@/components/scheduled/triggerTemplates";
@@ -44,19 +46,121 @@ export function isWatchAutomation(task: ScheduledTask): boolean {
   return task.sessionMode === "continue" && isTriggerPrompt(task.prompt);
 }
 
-/** The watches an agent's board files, from automations that may be the agent's or not. */
+/** Words that say an automation reads a source, rather than posts to it. */
+const READ_VERBS =
+  "check|checks|checking|watch|watches|watching|monitor|monitors|monitoring|scan|scans|" +
+  "triage|triages|read|reads|review|reviews|sweep|look (?:through|at|over)|go through";
+/** Words that follow a source in a watch's name, as in "Slack watch". */
+const WATCH_NOUNS = "watch|watcher|monitor|check|triage|sweep|scan";
+
+/**
+ * Each source, with what finds where a text reads it: "check my Slack", or "Slack watch". A
+ * text that only posts to a service, as in "post the summary to Slack", doesn't read it.
+ */
+const SOURCE_READS: readonly [TriggerSource, RegExp][] = (
+  Object.keys(TRIGGER_TEMPLATES) as TriggerSource[]
+).map((source) => {
+  const name = triggerServiceName(source).replace(" ", "\\s+");
+  return [
+    source,
+    new RegExp(
+      `\\b(?:${READ_VERBS})\\b[^.\\n]{0,40}?\\b${name}\\b|\\b${name}\\s+(?:${WATCH_NOUNS})\\b`,
+      "i",
+    ),
+  ];
+});
+
+/** Whether a rule repeats, unlike a one-time COUNT=1 run. */
+function isRecurringRule(rrule: string | null | undefined): boolean {
+  if (rrule == null) return false;
+  return !/(^|;)COUNT=1(;|$)/.test(normalizeRuleText(rrule));
+}
+
+/**
+ * The source a scheduled watch checks: a recurring automation that isn't a trigger, is armed or
+ * running, and reads a source service, by its name first and then its prompt. Checking Slack on
+ * a schedule is watching it, as a trigger is. Null for any other automation.
+ */
+export function scheduledWatchSource(task: ScheduledTask): TriggerSource | null {
+  if (isTriggerPrompt(task.prompt) || !isRecurringRule(task.rrule)) return null;
+  // A paused or finished schedule checks nothing any more.
+  if (task.nextRunAt == null && !isScheduledRunRunning(task)) return null;
+  for (const text of [task.name, task.prompt]) {
+    let first: { source: TriggerSource; at: number } | null = null;
+    for (const [source, reads] of SOURCE_READS) {
+      const at = text.search(reads);
+      if (at >= 0 && (first === null || at < first.at)) first = { source, at };
+    }
+    if (first !== null) return first.source;
+  }
+  return null;
+}
+
+/**
+ * How many sources a scheduled watch reads, across its name and prompt: a sweep of several
+ * reads more than one. Zero for an automation that isn't a scheduled watch.
+ */
+export function scheduledWatchSourceCount(task: ScheduledTask): number {
+  if (scheduledWatchSource(task) === null) return 0;
+  const text = `${task.name}\n${task.prompt}`;
+  return SOURCE_READS.filter(([, reads]) => reads.test(text)).length;
+}
+
+function isScheduledRunRunning(task: ScheduledTask): boolean {
+  return task.lastRunStatus === "running" || task.lastRunStatus === "starting";
+}
+
+/** Whether an automation reads a source for its agent: a watch, trigger or scheduled. */
+export function isSourceWatch(task: ScheduledTask): boolean {
+  return isWatchAutomation(task) || scheduledWatchSource(task) !== null;
+}
+
+/**
+ * The automations an agent's board has, from the caller's list: its trigger automations, and the
+ * scheduled ones on its board that are armed or running, whether they watch a source or not.
+ */
+export function automationsOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
+  return automations.filter((task) => {
+    if (isWatchAutomation(task)) return task.omniAgentId === boardId;
+    // A paused, finished or unscheduled one does nothing now, so it gets no chip.
+    if (task.nextRunAt == null && !isScheduledRunRunning(task)) return false;
+    return task.omniAgentId == null ? task.projectId === boardId : task.omniAgentId === boardId;
+  });
+}
+
+/** The watches an agent's board files: its automations that read a source. */
 export function watchesOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
-  return automations.filter((task) => task.omniAgentId === boardId && isWatchAutomation(task));
+  return automationsOfAgent(boardId, automations).filter(isSourceWatch);
 }
 
 /** The source template a watch reads, or null for a prompt that names none. */
 export function watchSourceOf(task: ScheduledTask) {
-  const source = triggerPromptSource(task.prompt);
+  const source = triggerPromptSource(task.prompt) ?? scheduledWatchSource(task);
   return source === null ? null : TRIGGER_TEMPLATES[source];
+}
+
+/** When a watch last checked its source: a scheduled watch checks it each time it runs. */
+export function watchCheckedAt(task: ScheduledTask): number | null {
+  if (task.lastCheckedAt != null) return task.lastCheckedAt;
+  return isWatchAutomation(task) ? null : task.lastRunAt;
+}
+
+/**
+ * Whether an automation's run is going: a trigger checks while the server says it does, and a
+ * scheduled one while its last run starts or runs. The tray's spinners and the sidebar's read it.
+ */
+export function isAutomationRunning(task: ScheduledTask): boolean {
+  if (task.checking === true) return true;
+  return !isWatchAutomation(task) && isScheduledRunRunning(task);
 }
 
 /** Most code points a watch chip's label shows, before it is cut short with an ellipsis. */
 const WATCH_LABEL_MAX = 24;
+
+/** An automation chip's label: the automation's own name, cut short to fit a chip. */
+export function automationChipLabel(task: ScheduledTask): string {
+  return truncateLabel(task.name, WATCH_LABEL_MAX);
+}
 
 /** Cuts text to at most `max` code points, ending with an ellipsis when it is cut. */
 export function truncateLabel(text: string, max: number): string {
@@ -115,20 +219,18 @@ export function startedAgoLabel(startedAtMs: number, nowMs: number): string {
   return `${Math.floor(hours / 24)} d ago`;
 }
 
+// A sub-task's workers are stopped only while its live worker runs; a sub-task that spins
+// with no live worker has none to stop or to time from.
 function isRunningSubTask(sub: GlobalTask): boolean {
   return sub.running === true && sub.state !== "done";
 }
 
 /**
- * The tasks the tray shows as running: a task whose own session runs, or one with a running
- * sub-task. A parent that only waits on its sub-tasks still counts as running through them.
+ * The tasks the tray shows as running: the ones the server says spin, a parent among them while
+ * one of its sub-tasks does.
  */
 export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
-  return rows.filter(
-    (row) =>
-      row.state !== "done" &&
-      (row.running === true || (row.sub_tasks ?? []).some(isRunningSubTask)),
-  );
+  return rows.filter((row) => row.state !== "done" && row.spinning === true);
 }
 
 /** A session that may be a worker of a task, and the task it was listed under. */

@@ -37,8 +37,9 @@ import {
   slashCommandEchoText,
   structuredErrorFields,
 } from "./blocks";
-import { formatNativeLabel, formatToolArgsBrief } from "./blockStream";
+import { BlockStream, formatNativeLabel, formatToolArgsBrief } from "./blockStream";
 import {
+  type ApprovalVerdictItem,
   type CompactionItem,
   type ConversationItem,
   type ErrorItem,
@@ -58,6 +59,7 @@ import {
   isMessageItem,
   isNativeToolItem,
   isReasoningItem,
+  isApprovalVerdictItem,
   isRoutingDecisionItem,
   isSlashCommandItem,
   isTerminalCommandItem,
@@ -66,6 +68,7 @@ import {
 import { readHarnessSwitch } from "./harnessSwitch";
 import { nativeCodingAgentForAgentName, nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
+import { parseEvent } from "./sse";
 import { readTaskNotice } from "./taskNotice";
 import { isClaudeAgentMessageContent, taskNotificationMarkerContent } from "./systemMessage";
 import { readSubagentActivity } from "./subagentActivity";
@@ -147,6 +150,11 @@ export function itemsToBlocks(items: ConversationItem[]): AnyBlock[] {
       );
       if (card !== null) blocks.push(card);
       blocks.push(functionCallToBlock(item, args));
+      continue;
+    }
+    if (isApprovalVerdictItem(item)) {
+      const card = answeredApprovalCard(item);
+      if (card !== null) blocks.push(card);
       continue;
     }
     // The handback's result only confirms delivery; the report already shows.
@@ -267,6 +275,29 @@ function answeredElicitationBlock(
     ...elicitationShell(item),
     askUserQuestion: args,
     response: { action: "accept", content: answers },
+  };
+}
+
+/**
+ * Rebuild an approval card from the verdict the server saved when it was answered.
+ *
+ * The saved request goes through the same parser and reducer as a live or
+ * cold-loaded card, so the responded card renders the same way. Question and
+ * plan cards are skipped: history already rebuilds them from their tool call.
+ */
+function answeredApprovalCard(item: ApprovalVerdictItem): ElicitationBlock | null {
+  const event = parseEvent("response.elicitation_request", item.request);
+  if (event === null) return null;
+  const [card] = new BlockStream().reduceSync([event]);
+  if (card?.type !== "elicitation" || card.askUserQuestion || card.exitPlanMode) return null;
+  // The card speaks for the agent; the answerer is not its author.
+  const { createdBy: _answerer, ...ctx } = ctxFor(item);
+  const { nativeDelivery: _delivery, ...answered } = card;
+  return {
+    ...answered,
+    ctx,
+    status: "responded",
+    response: { action: item.action, ...(item.content ? { content: item.content } : {}) },
   };
 }
 
@@ -446,6 +477,7 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
       outcome: taskNotice.outcome,
       ticketId: taskNotice.ticketId,
       detail: taskNotice.detail,
+      card: taskNotice.card,
     } satisfies TaskNoticeBlock;
   }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.

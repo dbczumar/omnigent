@@ -2782,8 +2782,9 @@ describe("CreateScheduledTaskDialog submit", () => {
       target: { value: "rrule:freq=weekly;byday=mo,tu,we,th,fr;byhour=9,10,11,12,13,14,15,16,17" },
     });
     expect(screen.queryByTestId("schedule-error")).not.toBeInTheDocument();
-    // No phrase states several hours, so the hint replaces a summary that would skip some.
-    expect(screen.getByTestId("schedule-rule-summary")).toHaveTextContent("RFC 5545 RRULE");
+    expect(screen.getByTestId("schedule-rule-summary")).toHaveTextContent(
+      "Weekdays, hourly from 9:00 AM to 5:00 PM",
+    );
     expect(screen.getByLabelText("Timezone")).toBeVisible();
     fireEvent.click(screen.getByTestId("create-scheduled-task-submit"));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
@@ -5992,6 +5993,47 @@ describe("CreateScheduledTaskDialog trigger template", () => {
     );
     expect(prompt).toContain('title "GitHub <owner/repo>#<number> review <event id>"');
     expect(prompt).not.toContain("created:>=");
+    expect(prompt).not.toContain("Omnigent session:");
+  });
+
+  it("watches new comments on the owner's pull requests, filtered by commenter", async () => {
+    renderTrigger("github");
+    pick("task-trigger-event", "task-trigger-event-comment");
+    expect(screen.getByTestId("task-trigger-event")).toHaveTextContent("New pull request comment");
+    expect(screen.queryByTestId("task-trigger-target")).toBeNull();
+    expect(screen.getByTestId("task-trigger-description")).toHaveTextContent(
+      "Runs your automation each time a matching pull request gets new comments, line comments or reviews with a comment.",
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Comment the session link on it" }),
+    ).not.toBeChecked();
+    expectWarningMessage(
+      "task-trigger-untrusted-note",
+      "Anyone who can comment on a pull request in this repository may direct the agent",
+    );
+
+    type("task-trigger-scope", "acme/app");
+    fireEvent.click(screen.getByTestId("task-trigger-add-condition"));
+    pick("task-trigger-condition-0-field", "task-trigger-condition-0-field-author");
+    type("task-trigger-condition-0-value", "me");
+    fireEvent.click(screen.getByTestId("task-trigger-add-condition"));
+    pick("task-trigger-condition-1-field", "task-trigger-condition-1-field-commenter");
+    pick("task-trigger-condition-1-operator", "task-trigger-condition-1-operator-is_not");
+    type("task-trigger-condition-1-value", "me");
+    type("task-trigger-instructions", "Address the review feedback.");
+
+    const prompt = await submittedPrompt();
+    expect(prompt).toContain(
+      "Watch: new comments not by you on GitHub pull requests matching: repo:acme/app is:pr author:@me",
+    );
+    expect(prompt).toContain(
+      "gh api -X GET search/issues -f q='repo:acme/app is:pr author:@me updated:>=<that time>'",
+    );
+    expect(prompt).toContain('title "GitHub <owner/repo>#<number> comments <newest comment time>"');
+    expect(prompt).toContain(
+      "Only comments and reviews not by you count, comparing logins ignoring case; you are your own GitHub login",
+    );
+    expect(prompt).toContain("Instructions for each session:\nAddress the review feedback.\n");
     expect(prompt).not.toContain("Omnigent session:");
   });
 

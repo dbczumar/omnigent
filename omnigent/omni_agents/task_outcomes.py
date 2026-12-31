@@ -19,15 +19,18 @@ import hashlib
 import logging
 import re
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
-from omnigent.omni_agents.hand_off_link import is_sync_close
+from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL, is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     DUPLICATE_MATCH_LABELS,
@@ -36,19 +39,28 @@ from omnigent.omni_agents.hand_offs import (
     STUCK_VIA_LABEL,
     URGENT_ASK_LABEL,
     hand_off_acknowledgement,
+    hand_off_sent,
     open_hand_offs,
     same_chat_duplicate,
     sent_hand_offs,
 )
+from omnigent.omni_agents.progress_cards import (
+    creating_thread,
+    done_card,
+    persons_chat,
+    wake_saved,
+)
 from omnigent.omni_agents.wakes import is_agent_board
-from omnigent.planes.project_records import factory_settings
+from omnigent.planes.project_records import TicketRef, factory_settings
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.ticket_store import TicketFamily
     from omnigent.omni_agents.budget import Budget
+    from omnigent.planes.api import TurnDeliveryRequest
     from omnigent.planes.project_records import Ticket, TicketEvent
     from omnigent.stores.conversation_store import ConversationStore
 
@@ -57,7 +69,7 @@ _logger = logging.getLogger(__name__)
 #: The ``event_type`` of the ``resource_event`` transcript item the web renders.
 TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice"
 
-Outcome = Literal["done", "cancelled", "stuck", "paused", "undelivered"]
+Outcome = Literal["done", "cancelled", "stuck", "paused", "undelivered", "rerouted"]
 
 #: The longest outcome text a line carries; the rest is left on the task.
 _REASON_CHARS = 200
@@ -185,6 +197,39 @@ def _worktree_notice(text: str) -> bool:
     return text.strip().startswith(NO_WORKTREE_COMMENT.split(":", 1)[0])
 
 
+def _says_what_was_delivered(text: str) -> bool:
+    """Whether *text* is a result, not a count, a board summary or delivery plumbing."""
+    from omnigent.factory.tickets import names_a_session
+
+    # A note naming a session is about delivery plumbing, for engineers.
+    return (
+        bool(text)
+        and not _COUNT_BRIEF.match(text)
+        and not _BOARD_SUMMARY.match(text)
+        and not names_a_session(text)
+    )
+
+
+def final_update_text(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+    """The ticket's newest final update since it was last reopened that says what it delivered.
+
+    Empty when it has none: its other notes may say what it was still waiting on.
+    """
+    events = _since_reopened(
+        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    )
+    for event in events:
+        text = str(event.payload.get("text") or "").strip()
+        if (
+            event.kind == "comment"
+            and event.payload.get("final") is True
+            and not _worktree_notice(text)
+            and _says_what_was_delivered(text)
+        ):
+            return text
+    return ""
+
+
 def _own_update(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
 ) -> str:
@@ -241,12 +286,7 @@ def _own_update(
     for_people = [text for text in for_people if not names_a_session(text)]
     written = [text for text in written if not names_a_session(text)]
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
-        if (
-            text
-            and not _COUNT_BRIEF.match(text)
-            and not _BOARD_SUMMARY.match(text)
-            and not names_a_session(text)
-        ):
+        if _says_what_was_delivered(text):
             return text
     return ""
 
@@ -293,6 +333,13 @@ def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
         None,
     )
     return note if note and note not in latest else None
+
+
+def task_result(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+) -> str:
+    """What *ticket* delivered, in full, for a report to whoever asked for it."""
+    return _final_update(factory, project, ticket, outcome, full=True)
 
 
 def _final_update(
@@ -404,6 +451,20 @@ def _chat_for(
     return None
 
 
+def _filed_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> tuple[str, None] | None:
+    """The chat that filed a top-level task itself, when no chat recorded it.
+
+    Its Done card goes there, as a recorded task's does, resolved as the task's cards are.
+    """
+    family = factory.tickets.get_family(project.id, ticket.id)
+    if family is not None and family.parent is not None:
+        return None
+    chat_id = creating_thread(factory, project, ticket)
+    return (chat_id, None) if chat_id else None
+
+
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
     """Write the chat's line for *event*, if it ends or sticks a task a chat recorded.
 
@@ -443,6 +504,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
                 _logger.warning("Could not write a task's final update", exc_info=True)
         # A sub-task that's done is part of a recorded task's stream: it posts nothing.
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
+        if chat is None and outcome == "done":
+            chat = _filed_chat(factory, project, ticket)
         if chat is None:
             return
         reason = _final_update(factory, project, ticket, outcome)
@@ -495,6 +558,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_item_id(ticket.id, key),
         outcome=outcome,
         detail=detail,
+        # The task's last completion is its Done card, in place of a progress card.
+        card=done_card(factory, project, chat_id, ticket, reason)
+        if outcome == "done" and part_of is None
+        else None,
     )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
@@ -749,16 +816,18 @@ def _write_line(
     *,
     outcome: Outcome,
     detail: str = "",
-) -> None:
+    card: dict[str, Any] | None = None,
+) -> bool:
+    """Write the line once; whether this call wrote it."""
     from omnigent.runtime import session_stream
 
     store = factory.conversation_store
     if store is None:
-        return
+        return False
     chat = store.get_conversation(chat_id)
     # The label is writable from the board, so only a chat in this project can take a line.
     if chat is None or chat.project_id != project.id:
-        return
+        return False
     item_data: dict[str, Any] = {
         "event_type": TASK_OUTCOME_EVENT_TYPE,
         "resource_id": ticket.id,
@@ -769,6 +838,8 @@ def _write_line(
     if full and _flat(full) != _flat(text.split(": ", 1)[-1]):
         # The whole result, markdown and all, for the chat to expand under the line.
         item_data["resource"]["detail"] = full
+    if card is not None:
+        item_data["resource"]["card"] = card
     persisted = store.append(
         chat_id,
         [
@@ -782,7 +853,7 @@ def _write_line(
     )
     # An append that finds the line already written returns it marked deduplicated.
     if not persisted or persisted[0].deduplicated:
-        return
+        return False
     session_stream.publish(
         chat_id,
         {
@@ -796,6 +867,7 @@ def _write_line(
             },
         },
     )
+    return True
 
 
 def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> None:
@@ -883,4 +955,315 @@ def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str)
         text,
         outcome_item_id(ticket.id, f"undelivered:{source.project_id}"),
         outcome="undelivered",
+    )
+
+
+def change_of_plan_line(agent: str, reference: str, *, part: bool = False) -> str:
+    """The chat's line once *agent* does its task *reference*, or a *part* of it, instead."""
+    return (
+        f"Change of plan: {_one_line(agent)} is doing {'part of ' if part else ''}{reference} now."
+    )
+
+
+#: Events read per page while looking for who wrote a link or label on a task.
+_EVENT_PAGE = 100
+#: Sub-tasks remembered as placed by the chat that recorded their task.
+_PLACED_MEMO_MAX = 4096
+
+
+class DoerMemo:
+    """What a server remembers between writes about who placed a task's sub-tasks.
+
+    A link's author never changes, so a sub-task the chat placed itself is read back
+    through the task's events once, not on every write.
+    """
+
+    def __init__(self, size: int = _PLACED_MEMO_MAX) -> None:
+        self._size = size
+        self._placed: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+
+    def placed(self, task_id: str, ref: TicketRef) -> bool:
+        return (task_id, ref.project_id, ref.ticket_id) in self._placed
+
+    def remember(self, task_id: str, ref: TicketRef) -> None:
+        self._placed[(task_id, ref.project_id, ref.ticket_id)] = None
+        while len(self._placed) > self._size:
+            self._placed.popitem(last=False)
+
+
+def post_doer_changes(
+    factory: FactoryRuntime,
+    project_id: str,
+    ticket_id: str,
+    workspace_id: int,
+    family: TicketFamily | None = None,
+    memo: DoerMemo | None = None,
+) -> list[tuple[str, TurnDeliveryRequest]]:
+    """Tell the chat that recorded a task when another agent does it, or part of it, now.
+
+    The chat speaks before the agent's own workers choose who does the work, so what it
+    said may name the wrong doer. Each agent that takes the task on gets one line, keyed
+    by the task and that agent's board, and the turn that tells the chat's agent; the turns
+    are returned for the caller to send, again on a later write until the chat holds one.
+    Nothing is said of the agent the chat handed it to itself, of sub-tasks the chat placed,
+    nor of sub-tasks the agent's own roles do.
+
+    :param family: The task's links when the caller already read them.
+    :param memo: What the caller keeps across writes; a fresh one when omitted.
+    """
+    try:
+        return _post_doer_changes(
+            factory, project_id, ticket_id, workspace_id, family, memo or DoerMemo()
+        )
+    except Exception:  # noqa: BLE001 -- The task and its own update stand either way.
+        _logger.warning("Could not tell a chat who does its task now", exc_info=True)
+        return []
+
+
+def _post_doer_changes(
+    factory: FactoryRuntime,
+    project_id: str,
+    ticket_id: str,
+    workspace_id: int,
+    family: TicketFamily | None,
+    memo: DoerMemo,
+) -> list[tuple[str, TurnDeliveryRequest]]:
+    store = factory.conversation_store
+    project = factory.project(project_id, refresh_gate=False)
+    if store is None or project is None or not is_agent_board(project):
+        return []
+    task = factory.tickets.get_ticket(project.id, ticket_id)
+    chat_id = _label(task, HAND_OFF_CHAT_LABEL) if task is not None else None
+    if task is None or task.number is None or not chat_id:
+        return []
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    if stage is None or stage.is_complete:
+        return []
+    doers = _candidate_doers(factory, project, task, chat_id, family, memo)
+    if not doers:
+        return []
+    chat = factory.session_conversation(chat_id)
+    if chat is None or not persons_chat(factory, project, chat):
+        return []
+    own = _own_hand_off(factory, task, chat_id)
+    reference = f"T-{task.number}"
+    wakes: list[tuple[str, TurnDeliveryRequest]] = []
+    told: set[str] = set()
+    for doer in doers:
+        if doer.key in told or (own is not None and doer.key == own.id):
+            continue
+        if doer.ref is None and own is None:
+            # A re-assignment only of a hand-off the chat is proven to have sent.
+            continue
+        told.add(doer.key)
+        stable_id = outcome_item_id(task.id, f"doer:{doer.key}")
+        wake_id = outcome_item_id(task.id, f"doer-wake:{doer.key}")
+        line = change_of_plan_line(doer.name, reference, part=doer.part)
+        if store.get_item(chat_id, stable_id) is not None:
+            if not wake_saved(factory, chat_id, wake_id):
+                # Shown but not yet taken by the chat's agent: sent again on this write.
+                said = store.get_item(chat_id, stable_id)
+                line = str(((said.data.resource or {}) if said else {}).get("text") or line)
+                wakes.append((chat_id, _doer_wake(workspace_id, project, wake_id, line)))
+            continue
+        if doer.ref is not None and _placed_by(factory, project, task, doer.ref, chat_id):
+            # The chat placed it there itself, so it already said who does it.
+            memo.remember(task.id, doer.ref)
+            continue
+        if _write_line(factory, project, chat_id, task, line, stable_id, outcome="rerouted"):
+            wakes.append((chat_id, _doer_wake(workspace_id, project, wake_id, line)))
+    return wakes
+
+
+@dataclass(frozen=True)
+class _Doer:
+    """An agent that may now do a task: *key* is its board's id, or its name when only a
+    label names it; *ref* is the sub-task it does, ``None`` for the task's own label."""
+
+    key: str
+    name: str
+    part: bool
+    ref: TicketRef | None
+
+
+def _candidate_doers(
+    factory: FactoryRuntime,
+    project: Project,
+    task: Ticket,
+    chat_id: str,
+    family: TicketFamily | None,
+    memo: DoerMemo,
+) -> list[_Doer]:
+    """Other agents the task's labels and sub-tasks name, read without any session."""
+    from omnigent.factory.ticket_store import TICKET_READ_MAX
+    from omnigent.omni_agents.task_projects import TASK_PROJECT_LABEL
+
+    doers: list[_Doer] = []
+    via = _label(task, HANDED_OFF_LABEL)
+    if (
+        via
+        and _label(task, HAND_OFF_THREAD_LABEL)
+        and _reassigned(factory, project, task, chat_id)
+    ):
+        doers.append(_doer_named(factory, project, via, False, None))
+    if family is None:
+        family = factory.tickets.get_family(project.id, task.id)
+    children = [
+        ref
+        for ref in (family.children if family is not None else [])
+        if not memo.placed(task.id, ref)
+    ]
+    part = len(family.children if family is not None else []) > 1
+    # Its own scaled-up project is the task's own workspace, not another agent, and the
+    # agent its hand-off is linked to is the one the chat already named.
+    scaled_to = _label(task, TASK_PROJECT_LABEL)
+    linked = (_label(task, HAND_OFF_TASK_LABEL) or "").split(":", 1)[0]
+    for ref in children:
+        if ref.project_id in (project.id, scaled_to, linked):
+            continue
+        board = factory.project(ref.project_id, refresh_gate=False)
+        if board is not None and is_agent_board(board):
+            doers.append(_Doer(board.id, board.name, part, ref))
+    same_board = [ref.ticket_id for ref in children if ref.project_id == project.id]
+    if same_board:
+        found = factory.tickets.get_tickets(project.id, same_board[:TICKET_READ_MAX])
+        for ticket_id in same_board:
+            child = found.get(ticket_id)
+            # One of this board's: another agent's only when a worker handed it on.
+            name = _label(child, HANDED_OFF_LABEL) if child is not None else None
+            if name:
+                doers.append(
+                    _doer_named(factory, project, name, part, TicketRef(project.id, ticket_id))
+                )
+    return doers
+
+
+def _reassigned(factory: FactoryRuntime, project: Project, task: Ticket, chat_id: str) -> bool:
+    """Whether the task's via label names another agent than the chat filed it for.
+
+    The label the chat filed, not the agent's current name: its board may be renamed
+    since, which changes no label. One read of the task's first event.
+    """
+    first = factory.tickets.list_events(project.id, task.id, limit=1).items
+    created = first[0] if first and first[0].kind == "created" else None
+    labels = created.payload.get("labels") if created is not None else None
+    if created is None or created.actor.session_id != chat_id or not isinstance(labels, list):
+        # Not filed by the chat as a hand-off: nothing it named to compare with.
+        return False
+    filed = next(
+        (
+            label.get("value") or None
+            for label in labels
+            if isinstance(label, dict) and label.get("key") == HANDED_OFF_LABEL
+        ),
+        None,
+    )
+    via = _label(task, HANDED_OFF_LABEL)
+    return filed is not None and via is not None and _name_key(filed) != _name_key(via)
+
+
+def _doer_named(
+    factory: FactoryRuntime, project: Project, name: str, part: bool, ref: TicketRef | None
+) -> _Doer:
+    """The doer a label names: keyed by its agent's board when one has that name, so one
+    agent is one doer however it's reached."""
+    store = factory.project_store
+    key = _name_key(name)
+    boards = (
+        [
+            board.id
+            for board in store.list(user_id=project.user_id)
+            if is_agent_board(board) and _name_key(board.name) == key
+        ]
+        if store is not None
+        else []
+    )
+    return _Doer(boards[0] if len(boards) == 1 else key, name, part, ref)
+
+
+def _name_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+@dataclass(frozen=True)
+class _OwnHandOff:
+    """The agent the chat itself handed the task to: its board's *id* and current *name*."""
+
+    id: str
+    name: str
+
+
+def _own_hand_off(factory: FactoryRuntime, task: Ticket, chat_id: str) -> _OwnHandOff | None:
+    """The agent *chat_id* itself handed *task* to, while the task is its hand-off.
+
+    The request the server sent into that agent's thread is the proof; labels alone are
+    writable from the board.
+    """
+    thread_id = _label(task, HAND_OFF_THREAD_LABEL)
+    thread = factory.session_conversation(thread_id, label_keys=()) if thread_id else None
+    if thread_id is None or thread is None or not thread.project_id:
+        return None
+    board = factory.project(thread.project_id, refresh_gate=False)
+    if board is None or not hand_off_sent(factory, task, chat_id, thread_id):
+        return None
+    return _OwnHandOff(board.id, board.name)
+
+
+def _updated_events(factory: FactoryRuntime, project: Project, task: Ticket) -> Any:
+    """The task's update events, newest first, a page at a time."""
+    cursor: str | None = None
+    while True:
+        page = factory.tickets.list_events_of_kind(
+            project.id, task.id, "updated", after=cursor, limit=_EVENT_PAGE
+        )
+        yield from page.items
+        cursor = page.next_cursor
+        if not cursor:
+            return
+
+
+def _placed_by(
+    factory: FactoryRuntime, project: Project, task: Ticket, ref: TicketRef, chat_id: str
+) -> bool:
+    """Whether *chat_id* itself placed the sub-task *ref* under *task*.
+
+    The link keeps no author, so the task's events are read back to its placement.
+    """
+    for event in _updated_events(factory, project, task):
+        changes = event.payload.get("changes")
+        child = changes.get("children") if isinstance(changes, dict) else None
+        if (
+            isinstance(child, dict)
+            and child.get("action") == "added"
+            and (child.get("project_id"), child.get("ticket_id"))
+            == (ref.project_id, ref.ticket_id)
+        ):
+            return event.actor.session_id == chat_id
+    return False
+
+
+def _doer_wake(
+    workspace_id: int, project: Project, stable_id: str, line: str
+) -> TurnDeliveryRequest:
+    """The turn that tells the chat's agent the *line* it was just shown, as a fact."""
+    from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+    from omnigent.omni_agents.failure_watch import watch_notice_header
+    from omnigent.planes.api import TurnDeliveryRequest
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+    from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
+
+    text = (
+        f"{watch_notice_header('Change of plan')}\n"
+        f'The chat now shows the person: "{line}" That is who does the work now. Don\'t '
+        "hand it off or record it again. If what you told them names another doer, you "
+        "may correct it in one line; otherwise write nothing."
+    )
+    return TurnDeliveryRequest(
+        workspace_id=workspace_id,
+        project_id=project.id,
+        user_id=project.user_id,
+        stable_id=stable_id,
+        text=text,
+        automatic=FAILURE_WATCH_ORIGIN,
+        label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
     )

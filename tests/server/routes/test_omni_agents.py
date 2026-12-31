@@ -86,7 +86,7 @@ async def test_omni_exists_on_first_list_and_only_once(client: httpx.AsyncClient
     assert [agent["name"] for agent in agents] == ["Omni"]
     omni = agents[0]
     assert omni["builtin"] == "omni"
-    assert omni["description"] == "your chief of staff"
+    assert omni["description"] == "your chief of staff, who takes work off your plate"
     assert omni["owner"] == omni["identity"] == ALICE
     assert omni["id"] == omni_project_id(ALICE)
     assert second.json()["data"][0]["id"] == omni["id"]
@@ -217,7 +217,7 @@ async def test_reset_omni_archives_thread_and_restores_defaults(
     reset = await client.post("/v1/omni-agents/omni/reset", headers=_as(ALICE))
     assert reset.status_code == 200, reset.text
     assert reset.json()["id"] == omni["id"]
-    assert reset.json()["description"] == "your chief of staff"
+    assert reset.json()["description"] == "your chief of staff, who takes work off your plate"
     assert reset.json()["instructions"] == omni["instructions"]
     assert stores.conversations.get_conversation(thread).archived
     assert (await client.get(url, headers=_as(ALICE))).json()["conversation_id"] is None

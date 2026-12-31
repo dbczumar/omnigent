@@ -8,6 +8,7 @@ import { SUBAGENT_TAB_FALLBACK_LABEL } from "@/shell/SubagentTab";
 import { PLAN_TAB_LABEL } from "@/shell/railTabs";
 
 import type { WorkspacePlace } from "./workspacePlace";
+import { parseProjectFileTabPath } from "@/projectHome/projectFileViewerScope";
 
 /** Which icon the strip shows; the component maps these to its icon set. */
 export type PlaceIcon =
@@ -44,6 +45,8 @@ export interface PlaceTitle {
 export interface PlaceTitleFacts {
   /** Paths shown by the session's other file tabs, to tell same-named files apart. */
   otherFilePaths?: readonly string[];
+  /** A project file tab's title, once its file has loaded. */
+  projectFileLabel?: string;
   workspaceRoot?: string | null;
   /** The session's changed files, in review order. */
   changedFiles?: readonly string[];
@@ -170,6 +173,12 @@ export function placeTitle(place: WorkspacePlace, facts: PlaceTitleFacts = {}): 
     case "files":
       if (place.path === undefined) {
         return title("Files", "files", { tooltip: facts.workspaceRoot ?? "Files" });
+      }
+      if (parseProjectFileTabPath(place.path)) {
+        return title(facts.projectFileLabel ?? "File", "file", {
+          tooltip: facts.projectFileLabel ?? "File",
+          truncate: "middle",
+        });
       }
       return title(distinctFileLabel(place.path, facts.otherFilePaths), "file", {
         tooltip: place.path,

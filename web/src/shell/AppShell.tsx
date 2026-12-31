@@ -88,6 +88,7 @@ import {
 import { useReportLocalTimezone } from "@/hooks/useReportLocalTimezone";
 import { readFilesPanelPreferences, writeFilesPanelPreferences } from "@/lib/filesPanelPreferences";
 import { useOptimisticTitle } from "@/lib/optimisticTitles";
+import { useLaunchedHarness } from "@/lib/launchedHarness";
 import {
   canReadLevel,
   derivePermissionLevel,
@@ -193,6 +194,7 @@ import {
 import { useResizableInlinePanel } from "@/hooks/useResizableInlinePanel";
 import { useResizableSidebar } from "@/hooks/useResizableSidebar";
 import { ChatHeader } from "./ChatHeader";
+import { parseProjectFileTabPath, projectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import { FactoryLeadPortrait } from "@/projectHome/FactorySessionIdentity";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { useOmniAgent } from "./AgentChatTitle";
@@ -222,7 +224,7 @@ import type {
   ShowPullRequestsOptions,
 } from "./FileViewerContext";
 import { revealFolderInFilesPanel } from "./FilesPanel";
-import { selectPullRequestInPanel } from "./PullRequestPanel";
+import { selectPullRequestInPanel } from "./selectPullRequestInPanel";
 import type { ChangedSort } from "./FlatFileList";
 import { SubagentPanelOpenerContext } from "./subagentPanelOpener";
 import { isMobileViewport, Sidebar } from "./Sidebar";
@@ -541,6 +543,7 @@ function useHeaderConversation(conversationId: string | undefined, conversations
       workspace: activeSession.workspace ?? null,
       agent_id: activeSession.agentId,
       agent_name: activeSession.agentName,
+      project_id: activeSession.projectId ?? null,
       family: activeSession.family,
       git_branch: activeSession.gitBranch ?? null,
       // `useArchivePrompt` applies `isSessionWorking` to these.
@@ -1118,6 +1121,8 @@ function AppShellImpl() {
   const headerThreadAgent = useOmniAgent(
     header.isChildSession || isTempConvId(headerConversationId) ? null : header.agentThreadId,
   );
+  // A new agent's chat badges its launch harness until its session snapshot loads.
+  const launchedHarness = useLaunchedHarness(headerConversationId);
   const activeConv = useLoadedConversation(serverConversationId) ?? null;
   // What ⌘K commands act on. The level is only authoritative once this route's snapshot loads.
   const commandSession = useCommandSession(serverConversationId, activeConv);
@@ -2191,6 +2196,11 @@ function AppShellImpl() {
   );
 
   useUiOpenFile(serverConversationId, showFilesPanel, openFileViewer);
+  // A project file opens in the panel as its path token; the panel hosts the token's viewer.
+  const openProjectFile = useCallback(
+    (projectId: string, fileId: string) => openFileViewer(projectFileTabPath(projectId, fileId)),
+    [openFileViewer],
+  );
 
   // Strip the file-viewer URL params (file/diff/comment). Memoized on
   // ``setSearchParams`` so it always closes over react-router's *current*
@@ -3456,7 +3466,13 @@ function AppShellImpl() {
   const workspaceRoot = environmentQuery.data?.root ?? null;
   const workspaceHome = environmentQuery.data?.home ?? null;
   const relativeFilePath = relativizeToWorkspace(selectedFilePath, workspaceRoot);
-  const shareableFilePath = isShareableWorkspacePath(relativeFilePath) ? relativeFilePath : null;
+  // A project file's tab path is not a workspace path, so it has nothing to share.
+  const shareableFilePath =
+    selectedFilePath !== null &&
+    parseProjectFileTabPath(selectedFilePath) === null &&
+    isShareableWorkspacePath(relativeFilePath)
+      ? relativeFilePath
+      : null;
   const shareFile = useMemo(
     () =>
       canShare && shareableFilePath
@@ -3472,6 +3488,7 @@ function AppShellImpl() {
   const fileViewerContextValue = useMemo(
     () => ({
       openFile: openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,
@@ -3488,6 +3505,7 @@ function AppShellImpl() {
     }),
     [
       openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,
@@ -4023,7 +4041,9 @@ function AppShellImpl() {
                         <FactoryLeadPortrait
                           name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}
-                          harness={header.activeSession?.harness}
+                          harness={
+                            header.activeSession ? header.activeSession.harness : launchedHarness
+                          }
                           round
                           avatar={
                             <AgentAvatar
@@ -4040,7 +4060,9 @@ function AppShellImpl() {
                           <FactoryLeadPortrait
                             name={header.leadName}
                             agentName={header.activeSession?.agentName}
-                            harness={header.activeSession?.harness}
+                            harness={
+                              header.activeSession ? header.activeSession.harness : launchedHarness
+                            }
                           />
                         )
                       )
