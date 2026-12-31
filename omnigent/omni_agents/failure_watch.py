@@ -831,6 +831,9 @@ class FailureWatch:
         self._hot: dict[tuple[int, str], float] = {}
         # Why a project last left the quick pass early, read back on its next hand-off flag.
         self._hot_dropped: dict[tuple[int, str], str] = {}
+        # Projects where a session has just stopped on a permission prompt, which the next
+        # pass looks at before its rotation: that can take many minutes to reach them.
+        self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
 
@@ -843,6 +846,14 @@ class FailureWatch:
             self._hot.pop(evicted)
             self._note_dropped(evicted, "evicted")
         self._hot[key] = self._clock() + HAND_OFF_STALL_SECONDS + _CHECK_SECONDS
+
+    def note_prompt(self, workspace: int, project_id: str) -> None:
+        """Look at *project_id* on the next pass: one of its sessions waits on a prompt."""
+        key = (workspace, project_id)
+        self._prompted.pop(key, None)
+        if len(self._prompted) >= _HOT_PROJECTS_MAX:
+            self._prompted.pop(next(iter(self._prompted)))
+        self._prompted[key] = None
 
     def _note_dropped(self, key: tuple[int, str], reason: str) -> None:
         self._hot_dropped.pop(key, None)
@@ -940,6 +951,9 @@ class FailureWatch:
         if not self._factory.background_enabled():
             return
         tickets = self._factory.tickets
+        prompted = list(self._prompted)
+        self._prompted.clear()
+        await self._check_projects(prompted)
         for _ in range(_PROJECTS_PER_PASS // 4):
             keys = await asyncio.to_thread(tickets.scan_project_keys, self._project_after)
             batch = keys[:4]
@@ -963,6 +977,26 @@ class FailureWatch:
             if len(keys) <= 4:
                 self._project_after = None
                 return
+
+    async def _check_projects(self, keys: list[tuple[int, str]]) -> None:
+        """One look at each of *keys* this replica owns, outside the rotation."""
+        if not keys:
+            return
+        owned = (
+            set(await self._owned_projects([project_id for _, project_id in keys]))
+            if self._owned_projects is not None
+            else None
+        )
+        for workspace, project_id in keys:
+            if not self._factory.background_enabled():
+                return
+            if owned is not None and project_id not in owned:
+                continue
+            try:
+                with background_scope(workspace):
+                    await self._project(workspace, project_id)
+            except Exception:
+                _logger.warning("Failure watch skipped a prompted project", exc_info=True)
 
     async def _project(self, workspace: int, project_id: str) -> None:
         project = await asyncio.to_thread(self._factory.project, project_id, refresh_gate=False)
