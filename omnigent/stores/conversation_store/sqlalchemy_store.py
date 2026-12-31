@@ -9402,6 +9402,42 @@ class SqlAlchemyConversationStore(ConversationStore):
 
         run_write_transaction(self._session_immediate, "set_pending_elicitation_count", write)
 
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        """Whether a session on *project_id* not carrying the label *exclude* was updated at
+        or after *since*. One EXISTS probe, on the project's metadata index."""
+        key, value = exclude
+        excluded = (
+            select(SqlConversationLabel.conversation_id)
+            .where(
+                SqlConversationLabel.workspace_id == SqlConversation.workspace_id,
+                SqlConversationLabel.conversation_id == SqlConversation.id,
+                SqlConversationLabel.key == key,
+                SqlConversationLabel.value == value,
+            )
+            .exists()
+        )
+        with self._session("select_project_sessions_updated_since") as session:
+            found = session.execute(
+                select(SqlConversation.id)
+                .join(
+                    SqlConversationMetadata,
+                    and_(
+                        SqlConversationMetadata.workspace_id == SqlConversation.workspace_id,
+                        SqlConversationMetadata.id == SqlConversation.id,
+                    ),
+                )
+                .where(
+                    SqlConversation.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id == project_id,
+                    SqlConversation.updated_at >= since,
+                    ~excluded,
+                )
+                .limit(1)
+            ).first()
+        return found is not None
+
     def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
         """
         Return runner-bound sessions of a project with a stored prompt or terminal block.

@@ -52,6 +52,12 @@ class Store:
     auditors: set[str] = field(default_factory=set)
     active: dict[str, str] = field(default_factory=dict)
     live: dict[str, SimpleNamespace] = field(default_factory=dict)
+    # When quiet, only the recorded updates below count as activity on a project.
+    quiet: bool = False
+    # (project_id, updated_at, the session's project-identity label value or None)
+    session_updates: list[tuple[str, int, str | None]] = field(default_factory=list)
+    # (project_id, updated_at) of each ticket change.
+    ticket_updates: list[tuple[str, int]] = field(default_factory=list)
 
 
 class _Identities:
@@ -91,8 +97,40 @@ class _Settings:
 
 
 class _Tickets:
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
     def notification_owner_generation(self, owner: str | None) -> None:
         return None
+
+    def project_changed_since(self, project_id: str, since: int) -> bool:
+        if not self._store.quiet:
+            return True
+        return any(
+            project == project_id and updated >= since
+            for project, updated in self._store.ticket_updates
+        )
+
+
+class _Conversations:
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def get_item(self, session_id: str, item_id: str) -> None:
+        return None
+
+    def factory_delivery_saved(self, session_id: str, input_id: str) -> bool:
+        return False
+
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        if not self._store.quiet:
+            return True
+        return any(
+            project == project_id and updated >= since and identity != exclude[1]
+            for project, updated, identity in self._store.session_updates
+        )
 
 
 class _Factory:
@@ -100,8 +138,8 @@ class _Factory:
         self._store = store
         self.identities = _Identities(store)
         self.settings = _Settings(store)
-        self.tickets = _Tickets()
-        self.conversation_store = None
+        self.tickets = _Tickets(store)
+        self.conversation_store = _Conversations(store)
 
     def background_enabled(self) -> bool:
         return True
@@ -403,3 +441,61 @@ async def test_the_interval_and_the_switch_come_from_the_environment(
     assert pass_interval_seconds() == PASS_INTERVAL_S
     monkeypatch.setenv(passes_module.PASSES_ENV, "0")
     assert not passes_enabled()
+
+
+async def test_a_quiet_agent_gets_no_turn_and_its_last_pass_advances() -> None:
+    store, clock, delivery = _store(), _Clock(START), _Delivery()
+    store.quiet = True
+    loops = _loop(store, clock, delivery)
+    await loops.check_once()
+    clock.now = START + PASS_INTERVAL_S
+    await loops.check_once()
+    assert delivery.sent == []
+    assert _recorded(store) == int(clock.now)
+
+
+async def test_a_session_updated_since_the_last_pass_makes_the_pass_due() -> None:
+    store, clock, delivery = _store(), _Clock(START), _Delivery()
+    store.quiet = True
+    loops = _loop(store, clock, delivery)
+    await loops.check_once()
+    store.session_updates.append((PROJECT, int(START) + 100, None))
+    clock.now = START + PASS_INTERVAL_S
+    await loops.check_once()
+    assert len(delivery.sent) == 1
+    assert _text(delivery.sent[0][1]).startswith("Audit pass (scheduled):")
+
+
+async def test_a_ticket_update_since_the_last_pass_makes_the_pass_due() -> None:
+    store, clock, delivery = _store(), _Clock(START), _Delivery()
+    store.quiet = True
+    loops = _loop(store, clock, delivery)
+    await loops.check_once()
+    store.ticket_updates.append((PROJECT, int(START) + 100))
+    clock.now = START + PASS_INTERVAL_S
+    await loops.check_once()
+    assert len(delivery.sent) == 1
+
+
+async def test_the_auditors_own_session_updating_does_not_count_as_activity() -> None:
+    store, clock, delivery = _store(), _Clock(START), _Delivery()
+    store.quiet = True
+    loops = _loop(store, clock, delivery)
+    await loops.check_once()
+    store.session_updates.append((PROJECT, int(START) + 100, AUDITOR_IDENTITY_UUID))
+    clock.now = START + PASS_INTERVAL_S
+    await loops.check_once()
+    assert delivery.sent == []
+    assert _recorded(store) == int(clock.now)
+
+
+async def test_an_on_demand_request_delivers_even_when_the_agent_is_quiet() -> None:
+    store, clock, delivery = _store(), _Clock(START), _Delivery()
+    store.quiet = True
+    loops = _loop(store, clock, delivery)
+    await loops.check_once()
+    loops.request(PROJECT, "a person corrected the mandate")
+    clock.now = START + 1 + TICK
+    await loops.check_once()
+    assert len(delivery.sent) == 1
+    assert _text(delivery.sent[0][1]).startswith("Audit pass (requested):")

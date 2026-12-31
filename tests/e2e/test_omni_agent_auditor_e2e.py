@@ -2,10 +2,9 @@
 
 Starts a real ``omnigent server`` subprocess with the pass interval shortened through
 ``OMNIGENT_AUDITOR_PASS_SECONDS``, so the pass loop ticks every second. No LLM is involved.
-Activating the agent provisions the auditor role; the first look at the agent only records
-the time, and once an interval has passed the pass loop starts the auditor's one session.
-The pass itself is not checked here: the harness runs no runner, so a pass to the new session
-is deferred, and delivery is covered in-process by the server auditor tests.
+Activating the agent provisions the auditor role. The first look records the time; once an
+interval has passed, a scheduled pass on an agent with no activity only advances the time, and
+no auditor session starts. Delivery of a pass is covered in-process by the server auditor tests.
 """
 
 from __future__ import annotations
@@ -16,14 +15,16 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from omnigent.factory.identity_store import AUDITOR_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
+from omnigent.factory.project_settings import AUDIT_LAST_PASS_SETTING
 from omnigent.omni_agents.auditor import AUDITOR_NAME
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
-from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.planes.project_records import factory_settings
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests._helpers.live_server import find_free_port
 from tests.e2e.helpers import HEALTH_TIMEOUT_S
 from tests.e2e.test_omni_agent_mandate_history_e2e import Server
@@ -96,7 +97,7 @@ def server(tmp_path: Path) -> Iterator[Server]:
         log.close()
 
 
-def test_the_auditor_is_provisioned_and_its_pass_loop_starts_its_session(server: Server) -> None:
+def test_the_auditor_is_provisioned_and_a_quiet_agent_gets_no_session(server: Server) -> None:
     created = server.http.post(
         "/v1/projects",
         json={
@@ -116,18 +117,20 @@ def test_the_auditor_is_provisioned_and_its_pass_loop_starts_its_session(server:
     auditor = identities.get_identity(agent, AUDITOR_IDENTITY_UUID)
     assert auditor is not None and auditor.name == AUDITOR_NAME
 
-    # The loop starts the auditor's session on the first pass that is due, so it waits for the
-    # interval after its first look at the agent.
-    deadline = time.monotonic() + _WAIT_S
-    session_id = None
-    while session_id is None:
-        auditor = identities.get_identity(agent, AUDITOR_IDENTITY_UUID)
-        session_id = auditor.active_session_id if auditor is not None else None
-        if time.monotonic() > deadline:
-            raise AssertionError("the auditor's session didn't start")
-        time.sleep(0.25)
+    # Nothing has happened on the agent, so each scheduled pass only advances the recorded
+    # time and no session starts: an idle agent costs no model turns.
+    projects = SqlAlchemyProjectStore(server.db_uri)
 
-    conversations = SqlAlchemyConversationStore(server.db_uri)
-    session = conversations.get_conversation(session_id)
-    assert session is not None
-    assert session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == AUDITOR_IDENTITY_UUID
+    def recorded() -> Any:
+        project = projects.get_for_access([agent]).get(agent)
+        assert project is not None
+        return factory_settings(project.config).get(AUDIT_LAST_PASS_SETTING)
+
+    first = recorded()
+    deadline = time.monotonic() + _WAIT_S
+    while recorded() == first:
+        if time.monotonic() > deadline:
+            raise AssertionError("the quiet agent's pass time didn't advance")
+        time.sleep(0.25)
+    auditor = identities.get_identity(agent, AUDITOR_IDENTITY_UUID)
+    assert auditor is not None and auditor.active_session_id is None

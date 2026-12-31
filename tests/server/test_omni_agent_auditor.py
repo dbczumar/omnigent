@@ -18,6 +18,7 @@ from omnigent.factory.identity_store import (
     SqlAlchemyProjectIdentityStore,
 )
 from omnigent.factory.project_settings import AUDIT_LAST_PASS_SETTING
+from omnigent.factory.ticket_store import EventActor
 from omnigent.omni_agents import auditor_passes
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.auditor import AUDITOR_IDENTITY_UUID
@@ -167,6 +168,14 @@ async def test_the_pass_loop_seeds_then_passes_an_activated_auditor(
     )
     await loops.check_once()
     assert delivered == []
+    # A pass runs only when something changed since the last one, so the agent gets a ticket.
+    factory.tickets.create_ticket(
+        project_id,
+        title="Check the deploy",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id="open",
+    )
     clock["now"] += 900
     await loops.check_once()
     assert len(delivered) == 1

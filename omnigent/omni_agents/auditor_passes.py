@@ -236,6 +236,13 @@ class AuditorPasses:
             return
         with self._lock:
             pending = self._requests.get(project.id)
+        if pending is None and not await self._changed_since(project, last):
+            # A scheduled pass with nothing new to review advances the time and spends no turn.
+            # A person's request always runs.
+            await asyncio.to_thread(
+                self._factory.settings.record_audit_pass, project.id, expected=last, at=int(now)
+            )
+            return
         try:
             session_id = await self._session_for(project)
             if session_id is None:
@@ -266,6 +273,22 @@ class AuditorPasses:
             with self._lock:
                 if self._requests.get(project.id) is pending:
                     self._requests.pop(project.id, None)
+
+    async def _changed_since(self, project: Project, last: int) -> bool:
+        """Whether a ticket or a session other than the auditor's own changed since *last*.
+        A store that can't tell counts as changed."""
+
+        def changed() -> bool:
+            if self._factory.tickets.project_changed_since(project.id, last):
+                return True
+            store = self._factory.conversation_store
+            return store is None or store.project_sessions_updated_since(
+                project.id,
+                last,
+                exclude=(PROJECT_IDENTITY_LABEL_KEY, AUDITOR_IDENTITY_UUID),
+            )
+
+        return await asyncio.to_thread(changed)
 
     async def _session_for(self, project: Project) -> str | None:
         """The auditor's session to deliver to, starting it if it has none; ``None`` while
