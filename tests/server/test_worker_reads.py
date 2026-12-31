@@ -9,6 +9,7 @@ shell read, but not for one that redirects, pipes or chains.
 from __future__ import annotations
 
 import asyncio
+import uuid
 from typing import Any
 
 import pytest
@@ -409,6 +410,87 @@ async def test_a_standing_jobs_worker_names_its_category_after_its_final_move(
         conversations.set_labels(newer, {TICKET_WORKER_LABEL_KEY: ticket_id})
         await link(newer, _ENDED)
         await asks("ticket_update", category)
+    finally:
+        for undo in unregister:
+            undo()
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_parked_under_an_old_rule_goes_through_once_the_server_restarts(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deploy restarts the server; the hook re-sends its prompt, and the new rule answers it.
+
+    The parked card lives only in memory, so a restart severs the hook's held request and the
+    hook posts the same prompt again, which runs through the rules the new server has.
+    """
+    from omnigent.factory import worker_reads
+    from omnigent.runtime import pending_elicitations
+    from omnigent.server import _elicitation_registry
+
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _setup(client, db_uri)
+        worker, ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=True)
+        new_rule = worker_reads.answers_own_ticket_prompt
+        monkeypatch.setattr(worker_reads, "answers_own_ticket_prompt", lambda *_: False)
+
+        def held(tool_input: dict[str, Any], elicitation_id: str) -> Any:
+            return client.post(
+                f"/v1/sessions/{worker.id}/hooks/permission-request",
+                json={
+                    "tool_name": _factory_tool("ticket_update"),
+                    "tool_input": tool_input,
+                    "_omnigent_elicitation_id": elicitation_id,
+                },
+                headers=HEADERS,
+            )
+
+        category = {"ticket_id": ticket_id, "add_labels": [{"key": "category", "value": "Code"}]}
+        # The final move, which the new rule still leaves to a person.
+        still_gated = {"ticket_id": ticket_id, "stage_id": "done", "final": True}
+        prompts = {
+            "category": (category, f"elicit_claude_{uuid.uuid4().hex}"),
+            "still gated": (still_gated, f"elicit_claude_{uuid.uuid4().hex}"),
+        }
+        parked = {
+            name: asyncio.create_task(held(tool_input, eid))
+            for name, (tool_input, eid) in prompts.items()
+        }
+        for _ in range(50):
+            if len(pending_elicitations.snapshot_for(worker.id)) == len(prompts):
+                break
+            await asyncio.sleep(0.1)
+        assert len(pending_elicitations.snapshot_for(worker.id)) == len(prompts)
+
+        # The deploy: the old server's held requests and in-memory cards go, the new rule ships.
+        for task in parked.values():
+            task.cancel()
+        await asyncio.gather(*parked.values(), return_exceptions=True)
+        pending_elicitations.reset_for_tests()
+        _elicitation_registry.reset_for_tests()
+        monkeypatch.setattr(worker_reads, "answers_own_ticket_prompt", new_rule)
+
+        tool_input, eid = prompts["category"]
+        answered = await asyncio.wait_for(held(tool_input, eid), 5.0)
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+        # What the new rule still gates waits on a person again, as the same card.
+        tool_input, eid = prompts["still gated"]
+        waiting = asyncio.create_task(held(tool_input, eid))
+        for _ in range(50):
+            if pending_elicitations.snapshot_for(worker.id):
+                break
+            await asyncio.sleep(0.1)
+        cards = pending_elicitations.snapshot_for(worker.id)
+        assert [card.get("elicitation_id") for card in cards] == [eid], cards
+        assert not waiting.done()
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
     finally:
         for undo in unregister:
             undo()
