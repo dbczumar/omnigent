@@ -650,6 +650,17 @@ describe("stripAgentRunBrief", () => {
     expect(stripAgentRunBrief(`Sweep my sources.\n\n${brief}`)).toBe("Sweep my sources.");
   });
 
+  it("hides a sweep's brief whose line names mail", () => {
+    const sweepLine =
+      "This is your sweep of every source your owner connected, whatever this automation's instructions name. First call omni_sources_check, then check each source for what's new since the previous run and needs your owner: one it lists as connected through what its `via` names, any other with your own tools if they can read it. On GitHub, open pull requests waiting on their review; on a calendar, invites still waiting on their reply; in chat, messages that ask something of them; in mail, review requests from any code host and mail that asks something of them; elsewhere, work for them. Each such item is one item below: list it from what the source shows, without reading further into it, as each gets its own task and run. Name any source you couldn't read.\n";
+    const brief = agentRunBrief("'Find work from connected sources'", TRIGGER_SCOPE).replace(
+      "\nIf you couldn't do what",
+      `\n${sweepLine}If you couldn't do what`,
+    );
+    expect(brief).toContain(sweepLine);
+    expect(stripAgentRunBrief(`Sweep my sources.\n\n${brief}`)).toBe("Sweep my sources.");
+  });
+
   it("leaves a brief visible when a previous run's reply line isn't quoted", () => {
     const brief = agentRunBrief("Chat watch").replace(
       "\nIf you couldn't do what",

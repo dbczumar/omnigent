@@ -1,4 +1,4 @@
-"""The work sources an Omni Agent checks for its owner: pull requests, chat and calendar.
+"""The work sources an Omni Agent checks for its owner: pull requests, chat, calendar and mail.
 
 Each source reads through what the server already has: the owner's GitHub connection,
 and the MCP services the operator listed that the owner has connected. Nothing here
@@ -49,6 +49,18 @@ _MCP_SOURCES = (
         "invites waiting on your reply and meetings that need prep",
         ("calendar",),
     ),
+    # Review requests on code hosts the GitHub connection can't read arrive as mail.
+    _ChatSource(
+        "gmail",
+        "Gmail",
+        "review requests from any code host and mail that asks something of you",
+        ("gmail", "google mail", "google-mail"),
+    ),
+)
+#: Said in the summary, as the GitHub connection reads only github.com.
+_GITHUB_HOST_NOTE = (
+    "This server's GitHub connection reads only github.com: review requests on other code "
+    "hosts arrive as mail, so look for them in Gmail."
 )
 #: Where the person connects each kind of account, as the Settings nav names it.
 _GITHUB_SETTINGS = "Settings › Sandbox Integrations"
@@ -193,7 +205,7 @@ async def owner_sources(
     """Each source and whether *owner* has it connected on this server.
 
     :param read_items: Also read what each connected source has waiting, for the
-        agent's summary. Only GitHub reads here; chat and calendar sources are read by
+        agent's summary. Only GitHub reads here; chat, calendar and mail sources are read by
         the agent through their MCP tools.
     :param transport: For tests, the transport GitHub reads go through.
     """
@@ -225,7 +237,7 @@ def _unreadable(source_id: str, name: str, looks_for: str) -> dict[str, Any]:
 
 
 def sources_summary(sources: list[dict[str, Any]]) -> str:
-    """One line naming the connected sources and those that aren't.
+    """One line naming the connected sources, those that aren't, and what GitHub can't read.
 
     Only the server's own connections are known here; the agent's own tools, such as an MCP
     server on its host, may still read a source this server hasn't connected.
@@ -240,4 +252,5 @@ def sources_summary(sources: list[dict[str, Any]]) -> str:
             f"Not connected on this server: {', '.join(missing)}; "
             "read them with your own tools if they can."
         )
+    parts.append(_GITHUB_HOST_NOTE)
     return " ".join(parts)

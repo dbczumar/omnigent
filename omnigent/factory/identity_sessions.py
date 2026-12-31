@@ -217,6 +217,10 @@ class TicketWorker:
     #: branched from, for a new worker that asks for a repo instead. A start with no host
     #: folder yet still goes ahead: that's for a host to settle, not a repo.
     needs_repository: bool = False
+    #: A folder inside the agent's own folder to start in, as an answer to the repo ask
+    #: named, made when it's missing. A start whose folder won't do is refused, as
+    #: *needs_repository*'s is.
+    folder: str | None = None
 
 
 class NoWorktreeForWorker(OmnigentError):
@@ -323,6 +327,39 @@ async def _ticket_repository_folder(
             note_on_task, factory, project, ticket.ticket_id, stale_clone_note(repo)
         )
     return folder, None
+
+
+async def _ticket_local_folder(
+    request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
+) -> tuple[str | None, str | None]:
+    """The host path of the folder *ticket* names inside the agent's own folder, else why
+    it won't do. Neither when it names none.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to check it on.
+    """
+    from omnigent.factory.worker_repos import resolve_local_folder
+
+    if ticket.folder is None or fields.get("host_type") == "managed":
+        return None, None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    root = fields.get("workspace") or project.config.get("workspace")
+    if not isinstance(root, str) or not root:
+        return None, f"{ticket.folder} won't do: there's no agent folder to find it in"
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
+    if conn is None:
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(f"{where} isn't connected", host_unreachable=True)
+    try:
+        return (
+            await resolve_local_folder(
+                host_registry=registry, host_conn=conn, root=root, path=ticket.folder
+            ),
+            None,
+        )
+    except ValueError as exc:
+        _logger.info("The folder for ticket %s won't do: %s", ticket.ticket_id, exc)
+        return None, f"the folder {ticket.folder} won't do: {exc}"
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1568,6 +1605,12 @@ async def _start_identity_session(
         and no_clone_cause is not None
     ):
         raise NoWorktreeForWorker(no_clone_cause)
+    if repo_folder is None and validated is not None and ticket is not None:
+        repo_folder, no_folder_cause = await _ticket_local_folder(
+            request, project, validated.start.fields, ticket
+        )
+        if no_folder_cause is not None:
+            raise NoWorktreeForWorker(no_folder_cause)
     worktree_branch, no_worktree_cause = (
         await _ticket_worktree_branch(
             request,

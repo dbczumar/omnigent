@@ -899,3 +899,103 @@ async def test_a_board_role_start_replacing_its_live_session_starts_a_new_one(
     assert _coordinator(factory, project_id) == second
     replaced = conversations.get_conversation(first)
     assert replaced is not None and replaced.archived
+
+
+def _lead_tools(client: Any, db_uri: str, project_id: str) -> dict[str, str]:
+    """Headers of the board's Lead calling the server's tools as its own runner."""
+    import uuid
+
+    from omnigent.runner.identity import (
+        ORCHESTRATION_SOURCE_HEADER,
+        RUNNER_TUNNEL_TOKEN_HEADER,
+        token_bound_runner_id,
+    )
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+    from tests.server.test_factory_tools import _with_tools
+
+    _with_tools(client, db_uri)
+    lead = _coordinator(client._transport.app.state.factory, project_id)
+    assert lead is not None
+    token = f"runner-{uuid.uuid4().hex}"
+    SqlAlchemyConversationStore(db_uri).replace_runner_id(lead, token_bound_runner_id(token))
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, lead, LEVEL_OWNER)
+    return {
+        "X-Forwarded-Email": ALICE,
+        ORCHESTRATION_SOURCE_HEADER: lead,
+        RUNNER_TUNNEL_TOKEN_HEADER: token,
+    }
+
+
+#: What the Lead's role start says when no connected host can run the role.
+_NO_HOST_REFUSAL = "None of the owner's connected hosts can run this role now"
+
+
+async def test_a_role_the_lead_starts_is_placed_on_a_connected_host_or_refused_without_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.server.test_factory_tools import _call
+
+    client = client_for("factory")
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    lead = _lead_tools(client, db_uri, project_id)
+
+    failed, said = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert failed and _NO_HOST_REFUSAL in said, said
+
+    host = _online_host(app, monkeypatch)
+    failed, started = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, started
+    placed = SqlAlchemyConversationStore(db_uri).get_conversation(started["session_id"])
+    assert placed is not None and placed.host_id == host
+
+
+async def test_a_role_with_its_own_host_or_a_running_session_is_never_refused_for_no_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
+    from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
+    from tests.server.test_factory_tools import _call
+
+    client = client_for("factory")
+    app, project_id, role_id, _turns = await _board(client, db_uri, agent=True)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    projects = SqlAlchemyProjectStore(db_uri)
+    board = projects.get(project_id, user_id=ALICE)
+    assert board is not None
+    block = dict(board.config["omni_agent"])
+    projects.update(
+        project_id,
+        user_id=ALICE,
+        config={**board.config, "omni_agent": {**block, WORKER_HARNESS_KEY: harness}},
+    )
+    lead = _lead_tools(client, db_uri, project_id)
+    host = _online_host(app, monkeypatch)
+    failed, started = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, started
+
+    # The host no longer reports the role's harness usable: its running session is still
+    # joined, not refused, since joining it starts nothing.
+    app.state.host_store.update_harness_readiness(host, {harness: False})
+    failed, joined = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert not failed, joined
+    assert joined["session_id"] == started["session_id"]
+
+    # A role that names its own host is left to its own start, as it always was, with no
+    # such refusal up front.
+    SqlAlchemyConversationStore(db_uri).update_conversation(started["session_id"], archived=True)
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    role = identities.get_identity(project_id, role_id)
+    assert role is not None
+    identities.update_identity(
+        project_id,
+        role_id,
+        actor_user_id=ALICE,
+        session_overrides={**role.session_overrides, "host_id": host},
+    )
+    _failed, said = await _call(client, lead, "identity_session", identity_id=role_id)
+    assert _NO_HOST_REFUSAL not in str(said), said

@@ -22,6 +22,7 @@ import {
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { Link, useLocation, useNavigate } from "@/lib/routing";
 import { ApiError } from "@/lib/sessionsApi";
+import { cn } from "@/lib/utils";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail, type FocusedTaskRef } from "@/store/taskFocus";
 import { ticketAssignee } from "@/projectHome/factoryTicketLabels";
@@ -166,11 +167,13 @@ export function AgentTaskLink({
   projectId,
   ticket,
   children,
+  className,
 }: {
   conversationId: string;
   projectId: string;
   ticket: { reference: string } | { ticketId: string };
   children: ReactNode;
+  className?: string;
 }) {
   const navigate = useNavigate();
   const open = async () => {
@@ -188,7 +191,10 @@ export function AgentTaskLink({
   return (
     <button
       type="button"
-      className="font-medium underline decoration-border underline-offset-2 hover:decoration-foreground"
+      className={cn(
+        "font-medium underline decoration-border underline-offset-2 hover:decoration-foreground",
+        className,
+      )}
       onClick={() => void open()}
     >
       {children}

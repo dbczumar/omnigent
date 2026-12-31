@@ -292,6 +292,22 @@ class _IdentityStart(_Arguments):
     )
 
 
+class _WorkerRepo(_Arguments):
+    repository: str | None = Field(
+        default=None,
+        max_length=500,
+        description=(
+            "The repo to attach: an https://host/owner/repo or git@host:owner/repo link "
+            "(#branch optional), or a folder inside your own folder for a new repo. Omit "
+            "it to list the likely ones."
+        ),
+    )
+    ask: bool = Field(
+        default=False,
+        description="Ask the task's person which repo, when none listed is clearly it.",
+    )
+
+
 class _ArtifactSave(_Arguments):
     replace_id: str | None = Field(
         default=None,
@@ -923,9 +939,101 @@ async def _start(call: _Call, arguments: BaseModel) -> dict[str, Any]:
         raise OmnigentError(
             "session_id is only valid when restart=true", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.factory.ticket_workers import NoConnectedHostForRole, role_start_placement
+
+    try:
+        placement = await to_thread_joined(
+            role_start_placement,
+            call.request.app,
+            call.factory,
+            call.caller.project,
+            arguments.identity_id,
+        )
+    except NoConnectedHostForRole as exc:
+        raise OmnigentError(
+            "None of the owner's connected hosts can run this role now",
+            code=ErrorCode.RUNNER_UNAVAILABLE,
+        ) from exc
+    # A role and board that save no host start where the board's tasks do; with no
+    # placement, an agent's role session would start on no host and never run.
     return await start_identity_session(
-        call.request, call.factory, call.caller, arguments.identity_id
+        call.request, call.factory, call.caller, arguments.identity_id, chat_placement=placement
     )
+
+
+#: Why worker_repo refuses a session that isn't a ticket's running worker.
+WORKER_REPO_REFUSAL = "Only a ticket's own worker on an agent's board can pick its repo"
+
+
+async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
+    """List, attach, or ask for the repo the calling ticket worker needs, mid-task."""
+    assert isinstance(arguments, _WorkerRepo)
+    from omnigent.factory import worker_repos
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, open_ticket_worker
+
+    conversation, project = call.conversation, call.caller.project
+    labels = conversation.labels or {}
+    ticket_id = labels.get(TICKET_WORKER_LABEL_KEY)
+    role = labels.get(PROJECT_IDENTITY_LABEL_KEY)
+
+    def read() -> Any:
+        if not isinstance(ticket_id, str) or not isinstance(role, str):
+            return None
+        worker = open_ticket_worker(call.factory, project, ticket_id, role)
+        if worker is None or worker.id != conversation.id:
+            return None
+        return call.factory.tickets.get_ticket(project.id, ticket_id)
+
+    ticket = await to_thread_joined(read)
+    if ticket is None or call.request is None:
+        raise OmnigentError(WORKER_REPO_REFUSAL, code=ErrorCode.FORBIDDEN)
+    if arguments.ask:
+        asked = await to_thread_joined(
+            worker_repos.ask_for_repository, call.factory, project, ticket
+        )
+        return {"asked": asked, "question": worker_repos.NO_REPOSITORY_ASK}
+    registry = getattr(call.request.app.state, "host_registry", None)
+    conn = (
+        registry.get(conversation.host_id)
+        if registry is not None and conversation.host_id
+        else None
+    )
+    if arguments.repository is None:
+        found = await to_thread_joined(
+            worker_repos.repository_candidates, call.factory, project, ticket
+        )
+        if conn is not None:
+            for candidate in found:
+                cloned = await worker_repos.cloned_on_host(registry, conn, candidate["repository"])
+                if cloned is not None:
+                    candidate["cloned_on_host"] = cloned
+        return {
+            "candidates": found,
+            "next": "Attach the one the task means with repository; if none clearly is, "
+            "call again with ask=true and wait for the answer."
+            if found
+            else "None found: call again with ask=true and wait for the answer.",
+        }
+    if conn is None or not conversation.workspace:
+        raise OmnigentError(
+            "Your host isn't connected, so no repo can be attached now; try again",
+            code=ErrorCode.RUNNER_UNAVAILABLE,
+        )
+    try:
+        return await worker_repos.attach_repository(
+            host_registry=registry,
+            host_conn=conn,
+            factory=call.factory,
+            project=project,
+            ticket=ticket,
+            spec=arguments.repository,
+            root=conversation.workspace,
+            session_id=conversation.id,
+        )
+    except ValueError as exc:
+        raise OmnigentError(
+            f"Can't attach {arguments.repository}: {exc}", code=ErrorCode.INVALID_INPUT
+        ) from exc
 
 
 async def _artifact_save(call: _Call, arguments: BaseModel) -> dict[str, Any]:
@@ -1368,6 +1476,17 @@ TOOLS: tuple[_Tool, ...] = (
         "own settings. Only the owner's sessions may, and never for the Lead." + _SCOPE,
         _IdentityStart,
         _start,
+    ),
+    _Tool(
+        "worker_repo",
+        "For a ticket's worker that started with no repo and finds it needs an existing "
+        "repo's code: list the likely repos from this task, the agent's default and "
+        "instructions, and earlier tasks; attach one, which makes a worktree of it on a "
+        "branch of your own and returns its path to work in; or, only when none is clearly "
+        "it, ask the task's person once. A new repo needs none of this: git init a folder "
+        "in your own." + _SCOPE,
+        _WorkerRepo,
+        _worker_repo,
     ),
     _Tool(
         "artifact_save",

@@ -15,7 +15,11 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.instructions import FactoryInstructionsProvider, mandate_block
+from omnigent.factory.instructions import (
+    MACHINE_NOTES_RULE,
+    FactoryInstructionsProvider,
+    mandate_block,
+)
 from omnigent.omni_agents.guidance import (
     EMPTY_DESCRIPTION_NOTE,
     NEW_AGENT_GUIDANCE,
@@ -157,6 +161,10 @@ async def test_a_new_agents_first_chat_fits_budget(
     assert chat is not None
 
     omni = (OmniGuidanceProvider(factory).current_instructions(chat) or "").strip()
+    # Before its mandate is written too, the agent keeps the machine's storage notes to itself.
+    assert MACHINE_NOTES_RULE in (
+        FactoryInstructionsProvider(factory).current_instructions(chat) or ""
+    )
     # Measured only while the naming step is really there. The naming step also sets the
     # description, so the empty-description note isn't added on top of it.
     assert omni.startswith(NEW_AGENT_GUIDANCE)

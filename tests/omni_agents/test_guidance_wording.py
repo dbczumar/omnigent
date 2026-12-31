@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from omnigent.factory.instructions import mandate_block
+from omnigent.factory.instructions import MACHINE_NOTES_RULE, mandate_block
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
@@ -40,6 +40,7 @@ from tests._helpers.omni_guidance import (
     assert_skill_copies,
     flat,
     skill_text,
+    tool_description,
 )
 
 
@@ -548,9 +549,11 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
-        "what you do and how, one rule per line",
+        "what you do and how. A limit",
         "only when the person stated it, in their words",
     )
+    # One rule per line split a job from its limits, which then read as standing rules.
+    assert "one rule per line" not in tool_description(INTRODUCE_TOOL_NAME)
 
 
 def test_a_new_agent_names_itself_right_after_its_opening_line() -> None:
@@ -577,23 +580,27 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     # so a later, different ask was held up behind a "just this once?" question.
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "A limit they gave for this job goes on this job's line",
-        "so it covers only this job and never a later one",
+        "Write the job as one line with the limits they gave for it on the same line",
+        "so they cover only this job and never a later one",
+        "A rule they give for all your work gets its own line.",
     )
     for tool in ("omni_agent_introduce", "omni_agent_create"):
-        assert_lives_in(f"tool:{tool}", "A limit given for one job goes on that job's line")
+        assert_lives_in(
+            f"tool:{tool}", "Write each job as one line with the limits given for that job"
+        )
     assert (
         "A limit on one job's line binds only that job; a request for other work isn't "
         "bound by it." in (flat(mandate_block("- Check the TODO file hourly.", agent=True)))
     )
 
 
-def test_replies_never_pass_on_the_machines_storage_rules() -> None:
-    # The host's own storage rules reach an agent as instructions, and replies relayed
-    # their checkout and restart caveats, which a person of the app can't act on.
-    assert "wake-up notices or other internals, or pass on the machine's storage rules." in (
-        flat(always_loaded())
-    )
-    assert "workers or hand-offs, or the machine's storage rules." in flat(
-        PERSON_FACING_UPDATES_GUIDANCE
-    )
+def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
+    # The host's own instruction files reach an agent too, and its replies relayed their
+    # checkout and stop/start caveats, which a person using the app can't act on.
+    assert (
+        "the machine's own notes on what its checkouts keep or what survives a stop are for "
+        "whoever runs the machine, and people using the app can't act on them: unless someone "
+        "asks, don't pass them on or offer to move work because of them."
+    ) in mandate_block("Rules.", agent=True)
+    assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
+    assert MACHINE_NOTES_RULE not in mandate_block("Rules.")

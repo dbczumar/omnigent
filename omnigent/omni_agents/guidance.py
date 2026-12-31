@@ -284,8 +284,7 @@ person's name when you know it.
 line as each step starts or fails.
 {REPLY_FORMAT_GUIDANCE}
 - Replies never name tools, ids, labels, task numbers, wake-up notices or other \
-internals, or pass on the machine's storage rules. Unless the person asks how you work \
-or you changed it at their request, never \
+internals. Unless the person asks how you work or you changed it at their request, never \
 mention the board, tickets, stages, roles, the back office, your Lead, coordinators or \
 workers, or how a hand-off is done. Name a task by its title, and say what you did in \
 plain words ("I checked your tasks").
@@ -375,10 +374,9 @@ A comment for people (`audience` `human`) on a task is what the person who asked
 it reads beside it in their tasks. They see tasks, not this board: write about the \
 work in their terms, warmly, such as "I'm drafting the five summaries now." Never \
 mention the board, tickets or their numbers, stages, roles, who was assigned, the back \
-office, the Lead, coordinators, workers or hand-offs, or the machine's storage \
-rules. Keep those details in comments for agents, with `audience` set to `agents` when in \
-doubt: some roles' comments are for people unless they say otherwise. An ask \
-(`needs-human`) reaches the person too."""
+office, the Lead, coordinators, workers or hand-offs. Keep those details in comments \
+for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
+people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
 
 #: How a role session keeps what people tell it, so later tasks needn't ask again.
 ROLE_LEARNING_GUIDANCE = """### What people tell you teaches you

@@ -74,7 +74,7 @@ def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -
         "Each new item the job finds becomes its own task, titled as that item, "
         "and its workers do it",
         "Don't wait to be asked for each item.",
-        "Report-only is for when the person asks for it",
+        "Report-only is for when the person asks for no tasks",
         "Then a short line as each step starts",
         "if the automations can't be set up, stop there and don't do the job by hand",
     )
@@ -217,4 +217,22 @@ def test_a_job_looks_the_person_up_in_its_source_before_asking_or_scoping() -> N
     # A new agent made for incidents scopes its watch the same way.
     assert_lives_in(
         "skill:omni-new-agent", "scoped to the services a lookup of the owner there finds"
+    )
+
+
+def test_an_asked_for_check_of_connected_sources_is_the_sweep_and_still_files_tasks() -> None:
+    assert_lives_in(
+        "skill:omni-automations",
+        "A schedule that checks the person's connected sources for new work that needs them "
+        "is the sweep, not a digest",
+        'named "Find work from connected sources"',
+        "no other automation for it",
+        "even when they ask only to read and report back",
+        'A summary of a source ("every morning, summarize my calendar") stays a digest.',
+    )
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "An asked-for check of the person's connected sources is this sweep too, named "
+        "exactly that, at the interval they gave.",
+        "limit only writes outside the app, never tasks on your own board",
     )

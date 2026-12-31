@@ -1003,6 +1003,40 @@ class SqlAlchemyProjectIdentityStore:
         cursor = f"{page[-1].created_at}:{page[-1].id}" if len(rows) > limit else None
         return Page([_identity(row, self._session_ids) for row in page], cursor)
 
+    def list_identities_for_projects(
+        self, project_ids: Sequence[str], *, limit: int
+    ) -> dict[str, list[ProjectIdentity]]:
+        """The first *limit* identities of each project, in creation order, from one read per
+        batch of projects, so a list over many boards doesn't read each board's roles."""
+        if limit < 1:
+            raise _invalid("limit must be positive")
+        # Keyed by the caller's ids; a project id that doesn't parse has no identities.
+        by_parsed = {
+            pid: value for value in dict.fromkeys(project_ids) if (pid := parse_id(value))
+        }
+        found: dict[str, list[ProjectIdentity]] = {value: [] for value in project_ids}
+        parsed = list(by_parsed)
+        for start in range(0, len(parsed), IDENTITY_PAGE_MAX):
+            stmt = (
+                select(SqlProjectIdentity)
+                .where(
+                    SqlProjectIdentity.workspace_id == current_workspace_id(),
+                    SqlProjectIdentity.project_id.in_(parsed[start : start + IDENTITY_PAGE_MAX]),
+                )
+                .order_by(
+                    SqlProjectIdentity.project_id,
+                    SqlProjectIdentity.created_at,
+                    SqlProjectIdentity.id,
+                )
+            )
+            with self._session("list_project_identities_for_projects") as session:
+                rows = select_envelope_rows(session, stmt, SqlProjectIdentity)
+            for row in rows:
+                value = by_parsed.get(row.project_id)
+                if value is not None and len(found[value]) < limit:
+                    found[value].append(_identity(row, self._session_ids))
+        return found
+
     def update_placement(
         self,
         project_id: str,
