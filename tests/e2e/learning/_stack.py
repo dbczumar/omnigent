@@ -94,11 +94,16 @@ class Person:
 
 @dataclass
 class Turn:
-    """One finished chat turn: its status and the assistant's text."""
+    """One finished chat turn: its status and the assistant's text.
+
+    ``approvals`` holds the approval cards the turn left for the person, if it stopped on
+    them; :meth:`AgentStack.approve` answers them.
+    """
 
     status: str
     text: str
     items: list[dict[str, Any]]
+    approvals: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -245,7 +250,11 @@ class AgentStack:
         return self.wait_turn(who, session_id, after=before)
 
     def wait_turn(self, who: str, session_id: str, *, after: int = 0) -> Turn:
-        """Wait until *session_id* is idle with assistant output past item *after*."""
+        """Wait until *session_id* is idle with assistant output past item *after*.
+
+        A turn that has replied and is held on an approval card returns too, as the person
+        would then see it, with the cards in :attr:`Turn.approvals`.
+        """
         client = self.client(who)
         deadline = time.monotonic() + TURN_TIMEOUT_S
         seen_running = False
@@ -253,13 +262,32 @@ class AgentStack:
             snapshot = client.get(f"/v1/sessions/{session_id}", params={"include_items": "false"})
             snapshot.raise_for_status()
             status = snapshot.json().get("status")
+            approvals = list(snapshot.json().get("pending_elicitations") or [])
             seen_running = seen_running or status in ("running", "waiting")
             items = _items(client, session_id)[after:]
             text = assistant_text(items)
             if status == "failed" or (status == "idle" and (seen_running or text)):
                 return Turn(status=str(status), text=text, items=items)
+            if approvals and text:
+                return Turn(status=str(status), text=text, items=items, approvals=approvals)
             time.sleep(_POLL_S)
         raise AssertionError(f"turn in {session_id} never finished\n{self.stack.log_tail()}")
+
+    def approve(self, who: str, session_id: str, turn: Turn) -> Turn:
+        """Accept every approval card *turn* left, as *who*, and wait for the turn to go on."""
+        client = self.client(who)
+        before = len(_items(client, session_id))
+        for card in turn.approvals:
+            elicitation_id = card.get("elicitation_id") or (card.get("params") or {}).get(
+                "elicitation_id"
+            )
+            assert elicitation_id, card
+            response = client.post(
+                f"/v1/sessions/{session_id}/elicitations/{elicitation_id}/resolve",
+                json={"action": "accept"},
+            )
+            assert response.status_code in (200, 202), response.text
+        return self.wait_turn(who, session_id, after=before)
 
     # -- tasks -------------------------------------------------------------------------
 

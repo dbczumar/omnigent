@@ -19,7 +19,8 @@ from typing import Any
 import pytest
 
 from omnigent.factory.assignees import identity_assignee
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, SqlAlchemyProjectIdentityStore
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._cases import finished_or_asked
 from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack
@@ -133,13 +134,23 @@ _PICKUP_S = 6 * 60.0
 _LEAD = identity_assignee(LEAD_IDENTITY_UUID)
 
 
-def _lead_took_up(agent: AgentStack, who: str, ticket_id: str) -> bool:
-    """Whether the Lead has acted on *ticket_id*: handed it on, or a session is on it."""
-    labels = agent.ticket(who, ticket_id).get("labels", [])
-    still_the_leads = any(
-        label.get("key") == "assignee" and label.get("value") == _LEAD for label in labels
+def _lead_mid_turn(agent: AgentStack, who: str) -> bool:
+    """Whether the Lead's live session is on *who*'s current host and has called a tool.
+
+    Read from the server's database, as the board's own failure watch reads it.
+    """
+    identity = SqlAlchemyProjectIdentityStore(agent.stack.database_uri).get_identity(
+        agent.project_id, LEAD_IDENTITY_UUID
     )
-    return not still_the_leads or bool(agent.task_session_links(who, ticket_id))
+    session_id = identity.active_session_id if identity is not None else None
+    if not session_id:
+        return False
+    session = SqlAlchemyConversationStore(agent.stack.database_uri).get_conversation(session_id)
+    return (
+        session is not None
+        and session.host_id == agent.people[who].host_id
+        and bool(agent.tool_calls(who, session_id))
+    )
 
 
 def _working(agent: AgentStack, who: str, ticket_id: str) -> bool:
@@ -173,9 +184,9 @@ def test_a_todo_ticket_is_worked_after_the_leads_turn_ended_on_a_host_drop(
     )
     # The Lead is on it: lose its host mid-turn for good, as a lost machine does.
     _poll(
-        lambda: _lead_took_up(agent, OWNER, first),
+        lambda: _lead_mid_turn(agent, OWNER),
         TURN_TIMEOUT_S,
-        f"the Lead never took up {first}\n{agent.stack.log_tail()}",
+        f"the Lead never started on {first}\n{agent.stack.log_tail()}",
     )
     agent.drop_host(OWNER)
     agent.replace_host(OWNER)
