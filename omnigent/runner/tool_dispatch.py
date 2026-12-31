@@ -6759,7 +6759,35 @@ async def _execute_scheduled_task_tool(
         except ValueError:
             return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
         return json.dumps(await _run_started_result(server_client, run_url, started))
+    if tool_name in ("sys_scheduled_task_create", "sys_scheduled_task_update"):
+        return json.dumps(_with_host_mcp_note(args, resp.json()))
     return json.dumps(resp.json())
+
+
+def _with_host_mcp_note(args: dict[str, object], task: object) -> object:
+    """*task*, saying why MCP services it was given aren't saved on a host task.
+
+    A host's own MCP servers start with every run there, so the server keeps no names
+    for them. Without this, an agent reading back an empty list tells the person the
+    run won't have them.
+    """
+    asked = args.get("mcp_services")
+    if not (
+        isinstance(task, dict)
+        and isinstance(asked, list)
+        and asked
+        and task.get("execution_target") == "connected_host"
+        and not task.get("mcp_services")
+    ):
+        return task
+    names = ", ".join(str(name) for name in asked)
+    return {
+        **task,
+        "mcp_services_note": (
+            f"Not saved, and not needed: {names} are the host's own MCP servers here, and "
+            "every run on this host starts with them. The task's runs will have them."
+        ),
+    }
 
 
 def _server_error_message(resp: httpx.Response) -> str | None:
