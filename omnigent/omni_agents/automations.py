@@ -158,6 +158,14 @@ _NO_SUCCEEDED_RUN_NOTE = (
 # Runs whose session never started are skipped, so this bounds the read, not the answer.
 _PREVIOUS_RUN_SCAN = 20
 _PREVIOUS_REPLY_MAX_CHARS = 2500
+# Items finished by earlier runs are skipped for this many runs back. A fresh run's note names
+# at most _HANDLED_ITEMS_MAX of them, newest first, to keep the brief small.
+_HANDLED_RUN_SCAN = 200
+_HANDLED_ITEMS_MAX = 50
+PREVIOUS_HANDLED_HEAD = (
+    "Items its earlier runs finished, which are not new: skip them, closed or answered ones "
+    "included, and don't list them again:\n"
+)
 
 
 def previous_run_note(
@@ -198,6 +206,7 @@ def previous_run_note(
                 else _NO_SUCCEEDED_RUN_NOTE
             )
         reply = _final_reply(conversation_store, previous.conversation_id) or ""
+        handled = earlier_handled_items(task_store, conversation_store, task, current_run_id)
     except Exception:
         _logger.warning("omni agent: couldn't read task %s's earlier runs", task.id, exc_info=True)
         return (
@@ -222,6 +231,12 @@ def previous_run_note(
         f'{_utc_text(previous.finished_at)}, so "since the previous run" means since '
         f"{started}. "
         + found
+        + (
+            PREVIOUS_HANDLED_HEAD
+            + "".join(f"  - {link}\n" for link in handled[:_HANDLED_ITEMS_MAX])
+            if handled
+            else ""
+        )
         + "What it reported is already reported: don't report it again as new. Report only "
         "what changed since it started, or what it couldn't check.\n"
     )
@@ -271,6 +286,7 @@ _PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE
 _MATCH_LINE = re.compile(r"^\s*MATCH:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _NOT_CHECKED_LINE = re.compile(r"^\s*NOT\s+CHECKED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
+_HANDLED_LINE = re.compile(r"^\s*HANDLED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 
 
 def match_trigger_key(conversation_id: str, run_id: str, index: int) -> str:
@@ -530,7 +546,8 @@ def agent_run_brief(
         "  NOT CHECKED: <which service, and what failed>\n"
         "In journal notes and these lines, say what you did or found, not that a session "
         "started.\n"
-        "If what you handled belongs to something that can come up again (an incident, a "
+        + BRIEF_HANDLED_LINES
+        + "If what you handled belongs to something that can come up again (an incident, a "
         "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
         "line:\n"
         "  THREAD: <its id or link>\n"
@@ -539,6 +556,16 @@ def agent_run_brief(
         "is added to that one.\n"
         "</omni-agent-automation>"
     )
+
+
+#: Named before the OUTCOME or TASK line, so a later run skips each item a run finished.
+BRIEF_HANDLED_LINES = (
+    "If this check went through items that can come up again (a pull request, a ticket, a "
+    "message), name each one it finished on a line of its own, closed or answered ones "
+    "included, with its link:\n"
+    "  HANDLED: <its link>\n"
+    "Later runs skip the items named this way.\n"
+)
 
 
 @dataclass(frozen=True)
@@ -559,7 +586,11 @@ def parse_outcome(text: str | None) -> AgentOutcome:
     The last ``OUTCOME:``, ``TASK:`` or ``NOT CHECKED:`` line wins. A reply with none
     is a quick run whose line is the reply's first line.
     """
-    lines = [line for line in (text or "").splitlines() if not _THREAD_LINE.match(line)]
+    lines = [
+        line
+        for line in (text or "").splitlines()
+        if not _THREAD_LINE.match(line) and not _HANDLED_LINE.match(line)
+    ]
     for index in range(len(lines) - 1, -1, -1):
         unchecked = _NOT_CHECKED_LINE.match(lines[index])
         if unchecked is not None:
@@ -647,6 +678,39 @@ def parse_thread(text: str | None) -> str | None:
         if match is not None:
             found = match.group("text")
     return normalize_thread(found)
+
+
+def parse_handled(text: str | None) -> list[str]:
+    """The item links a reply names on its HANDLED lines, in order, each once."""
+    links: list[str] = []
+    for line in (text or "").splitlines():
+        match = _HANDLED_LINE.match(line)
+        link = item_link(match.group("text")) if match is not None else None
+        if link is not None and link not in links:
+            links.append(link)
+    return links
+
+
+def earlier_handled_items(
+    task_store: Any,
+    conversation_store: ConversationStore,
+    task: ScheduledTask,
+    current_run_id: str | None,
+) -> list[str]:
+    """The item links this automation's earlier succeeded runs finished, newest first.
+
+    A repeat of one of these is skipped: a closed pull request a check lists again is
+    not new. Raises when the runs can't be read, so the caller decides what that means.
+    """
+    runs, _ = task_store.list_runs(task.id, limit=_HANDLED_RUN_SCAN)
+    handled: list[str] = []
+    for run in runs:  # newest first
+        if run.id == current_run_id or run.status != "succeeded" or run.conversation_id is None:
+            continue
+        for link in parse_handled(_final_reply(conversation_store, run.conversation_id)):
+            if link not in handled:
+                handled.append(link)
+    return handled
 
 
 def normalize_thread(text: str | None) -> str | None:
@@ -1110,6 +1174,16 @@ def _record_run_outcome(
             return False
         source = match_source(run.trigger_key)
         matches = parse_matches(reply) if lists_items(task) and source is None else []
+        if matches and task_store is not None:
+            handled = set(earlier_handled_items(task_store, conversation_store, task, run.id))
+            fresh = [match for match in matches if item_link(match) not in handled]
+            if not fresh:
+                count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
+                conversation_store.set_labels(
+                    conversation_id, {outcome_key: f"Found {count}; all were finished before."}
+                )
+                return True
+            matches = fresh
         requester = _match_run_requester
         if matches and requester is not None:
             _start_match_runs(task, run, conversation_store, matches, requester, outcome_key)
