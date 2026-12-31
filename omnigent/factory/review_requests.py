@@ -38,9 +38,11 @@ REVIEW_LINK = re.compile(
     r"#(?:pullrequestreview-\d+|discussion_r\d+|r\d+|issuecomment-\d+)"
 )
 _URL = re.compile(r"https?://\S+")
-#: A request that names a pull request, by its URL or as "PR 950" or "pull request #950".
+#: A request that names a pull request: by its URL, or as "PR 950", "PR-950", "PRs #950"
+#: or "pull request #950".
 _NAMES_PULL_REQUEST = re.compile(
-    r"github\.com/[\w.-]+/[\w.-]+/pull/\d+|\b(?:PR|pull request)\s*#?\d+", re.IGNORECASE
+    r"github\.com/[\w.-]+/[\w.-]+/pull/\d+|\bPRs?\s*[-#]?\s*\d+|\bpull requests?\s*#?\d+",
+    re.IGNORECASE,
 )
 #: The fewest characters, links aside, that a closing comment needs to say what was found.
 _FINDINGS_MIN_CHARS = 20
@@ -59,14 +61,24 @@ HELD_FINDINGS_ONLY_NOTE = (
 )
 
 
-def is_review_request(factory: FactoryRuntime, project: Project, ticket_id: str) -> bool:
-    """Whether *ticket_id* on *project* was filed as a review request."""
+def _review_filing(
+    factory: FactoryRuntime, project: Project, ticket_id: str
+) -> Mapping[str, Any] | None:
+    """The created event's payload of *ticket_id* when it was filed as a review request."""
     key = parse_id(ticket_id)
     if key is None:
-        return False
+        return None
     first = factory.tickets.list_events(project.id, key, limit=1).items
-    source = first[0].payload.get("source") if first and first[0].kind == "created" else None
-    return isinstance(source, Mapping) and source.get("kind") == REVIEW_KIND
+    payload = first[0].payload if first and first[0].kind == "created" else None
+    source = payload.get("source") if payload is not None else None
+    if isinstance(source, Mapping) and source.get("kind") == REVIEW_KIND:
+        return payload
+    return None
+
+
+def is_review_request(factory: FactoryRuntime, project: Project, ticket_id: str) -> bool:
+    """Whether *ticket_id* on *project* was filed as a review request."""
+    return _review_filing(factory, project, ticket_id) is not None
 
 
 def has_findings(text: str, *, needs_link: bool = True) -> bool:
@@ -108,11 +120,12 @@ def hold_for_findings(
     """
     stage = moves_to_done(project, arguments.get("stage_id"))
     ticket_id = str(arguments.get("ticket_id", ""))
-    if stage is None or not is_review_request(factory, project, ticket_id):
+    filing = _review_filing(factory, project, ticket_id) if stage is not None else None
+    if stage is None or filing is None:
         return arguments, None
-    key = parse_id(ticket_id)
-    ticket = factory.tickets.get_ticket(project.id, key) if key is not None else None
-    needs_link = ticket is None or names_pull_request(f"{ticket.title}\n{ticket.description}")
+    # As filed, from the event only the server writes, so editing the ticket's text
+    # doesn't take a pull request's review out of needing its link.
+    needs_link = names_pull_request(f"{filing.get('title', '')}\n{filing.get('description', '')}")
     # Without a link to look for, any earlier comment, such as the server's own notices,
     # would pass for findings, so only the closing comment counts.
     if has_findings(str(arguments.get("comment") or ""), needs_link=needs_link) or (
@@ -128,18 +141,20 @@ def hold_for_findings(
         for label in arguments.get("add_labels", ())
         if label.get("key") != NEEDS_FINDINGS_LABEL
     ]
+    value = NEEDS_FINDINGS_VALUE if needs_link else NEEDS_FINDINGS_ONLY_VALUE
     if len(added) >= LABELS_MAX:
         raise OmnigentError(
-            f"Not moved to {stage}: this review request needs its findings and a review "
-            f"link, and this update already adds {LABELS_MAX} labels, so there's no room "
-            "to mark it. Add fewer labels.",
+            f"Not moved to {stage}: this review request needs {value}, and this update "
+            f"already adds {LABELS_MAX} labels, so there's no room to mark it. "
+            "Add fewer labels.",
             code=ErrorCode.INVALID_INPUT,
         )
-    value = NEEDS_FINDINGS_VALUE if needs_link else NEEDS_FINDINGS_ONLY_VALUE
     held["add_labels"] = [*added, {"key": NEEDS_FINDINGS_LABEL, "value": value}]
     held["remove_labels"] = [
         key for key in arguments.get("remove_labels", ()) if key != NEEDS_FINDINGS_LABEL
     ]
+    key = parse_id(ticket_id)
+    ticket = factory.tickets.get_ticket(project.id, key) if key is not None else None
     current = stage_name(project, ticket.stage_id) if ticket is not None else "its stage"
     note = HELD_NOTE if needs_link else HELD_FINDINGS_ONLY_NOTE
     return held, note.format(stage=stage, current=current)

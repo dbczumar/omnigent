@@ -100,6 +100,14 @@ def test_a_review_request_is_held_until_it_reports_findings_and_a_review_link(
     worker, coordinator, filed_id = _review_worker(
         server, f"Review {PR_URL} and post the review on it."
     )
+    # Rewording the ticket doesn't take a pull request's review out of needing its link.
+    _tool(
+        server,
+        worker,
+        "ticket_update",
+        ticket_id=filed_id,
+        description="Reviewing the retry and settings changes.",
+    )
 
     held = _json(
         _tool(
