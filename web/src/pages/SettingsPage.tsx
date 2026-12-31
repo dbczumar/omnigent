@@ -2171,7 +2171,8 @@ function ComposerSendShortcutControl() {
   return (
     <SettingsItem
       entry={SUBMIT_WITH_MOD_ENTER_ENTRY}
-      className="flex items-start justify-between gap-6"
+      // The shortcut needs a hardware keyboard, so the row is hidden on phones.
+      className="flex items-start justify-between gap-6 max-md:hidden"
     >
       <SettingsEntryLabel
         entry={SUBMIT_WITH_MOD_ENTER_ENTRY}
@@ -2621,7 +2622,8 @@ function GeneralSection() {
       <div className="flex flex-col gap-6">
         <SettingsGroup title="Composer" testId="settings-group-composer">
           <ComposerSendShortcutControl />
-          <div className="mt-4 border-t border-border pt-4">
+          {/* Phones hide the shortcut row above, so this divider is desktop-only too. */}
+          <div className="border-border md:mt-4 md:border-t md:pt-4">
             <AlwaysSteerControl />
           </div>
         </SettingsGroup>
