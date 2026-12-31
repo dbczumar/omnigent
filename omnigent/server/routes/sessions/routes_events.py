@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import contextvars
 import itertools
 import json
 import secrets
@@ -49,7 +50,7 @@ from omnigent.entities.conversation import (
     without_failure_watch_origin,
     without_runtime_origin,
 )
-from omnigent.errors import ErrorCode, OmnigentError, WrongReplicaError
+from omnigent.errors import RUNNER_LOST_DETAIL, ErrorCode, OmnigentError, WrongReplicaError
 from omnigent.harness_aliases import is_native_harness
 from omnigent.harness_plugins import NativeCodingAgent
 from omnigent.harnesses.codex_native.shell_input import shell_command_from_input
@@ -454,6 +455,23 @@ from omnigent.util.session_lifecycle import (
 
 if TYPE_CHECKING:
     from omnigent.server.host_session_recovery import HostSessionRecoverer
+# How long a queued native message keeps being sent again after its host's runner was lost.
+# Hosts restart for updates and are back soon.
+_LOST_RUNNER_REDRIVE_S = 120.0
+_LOST_RUNNER_REDRIVE_PAUSE_S = 1.0
+
+
+@dataclass(frozen=True)
+class _NativeRedrive:
+    """A queued native message being sent again from inside its own turn in the queue."""
+
+    pending_id: str
+    progress: NativeDeliveryProgress
+
+
+_native_redrive: contextvars.ContextVar[_NativeRedrive | None] = contextvars.ContextVar(
+    "_native_redrive", default=None
+)
 # The root labels a sub-agent's runner recovery reads: the closed marker, side-chat routing,
 # and the requested host and recorded repositories a sandbox wake uses. Its access check
 # reads no labels, and a host launch re-reads the row it launches.
@@ -6135,6 +6153,11 @@ def register_events_routes(
                 return {**response, **_rejected_reply(dispatch.item_id, dispatch.rejected)}
             return response
 
+        redrive = _native_redrive.get()
+        if redrive is not None:
+            # Already in this message's turn: deliver it here, ahead of later sends, and let
+            # the re-drive decide whether a failure is retried.
+            return await deliver(redrive.pending_id, redrive.progress)
         send_queue = native_send_queue(request.app)
         if (
             human_input
@@ -6214,20 +6237,24 @@ def register_events_routes(
                     await wait_turn()
                     await deliver(reserved, progress)
                 except Exception as exc:
+                    if not progress.forwarded and _lost_its_runner(exc):
+                        exc = await redrive_after_lost_runner(exc)
+                        if exc is None:
+                            return
                     if progress.forwarded:
                         # The pane has the message; its mirror clears the bubble.
                         _logger.warning(
                             "A native message was delivered but its follow-up failed "
                             "for session=%s",
                             session_id,
-                            exc_info=True,
+                            exc_info=exc,
                             extra={"session_id": session_id},
                         )
                         return
                     _logger.warning(
                         "Background delivery of a native message failed for session=%s",
                         session_id,
-                        exc_info=True,
+                        exc_info=exc,
                         extra={"session_id": session_id},
                     )
                     await record_failure(
@@ -6239,6 +6266,65 @@ def register_events_routes(
                     if not progress.forwarded:
                         await record_failure(_NATIVE_SEND_INTERRUPTED_MESSAGE)
                     raise
+
+            def _lost_its_runner(exc: BaseException) -> bool:
+                return (
+                    isinstance(exc, OmnigentError)
+                    and exc.code == ErrorCode.RUNNER_UNAVAILABLE
+                    and bool((exc.details or {}).get(RUNNER_LOST_DETAIL))
+                    and conv.host_id is not None
+                )
+
+            async def redrive_after_lost_runner(exc: Exception) -> Exception | None:
+                """Send the message again once its host is back; returns the last failure.
+
+                A host restart (an update, say) takes the runner with it before the message
+                went out. Each new send resolves the session afresh, so it relaunches the
+                runner on the host. It runs in this message's turn, so later sends stay
+                behind it, and it gives up after ``_LOST_RUNNER_REDRIVE_S``.
+                """
+                from omnigent.server.routes._sessions.orchestration import (
+                    clear_host_reconnecting,
+                    show_host_reconnecting,
+                )
+
+                deadline = time.monotonic() + _LOST_RUNNER_REDRIVE_S
+                shown = show_host_reconnecting(session_id)
+                _logger.info(
+                    "A native message lost its runner before it went out; sending it again "
+                    "once host %s is back, session=%s",
+                    conv.host_id,
+                    session_id,
+                    extra={"session_id": session_id},
+                )
+                token = _native_redrive.set(_NativeRedrive(reserved, progress))
+                try:
+                    while True:
+                        try:
+                            await _post_event_impl(request, session_id, body)
+                            return None
+                        except Exception as again:
+                            exc = again
+                        if (
+                            progress.forwarded
+                            or not (
+                                isinstance(exc, OmnigentError)
+                                and exc.code == ErrorCode.RUNNER_UNAVAILABLE
+                            )
+                            or time.monotonic() >= deadline
+                        ):
+                            return exc
+                        # A relaunch that failed fast mustn't spin until the host is back.
+                        await asyncio.sleep(_LOST_RUNNER_REDRIVE_PAUSE_S)
+                except BaseException:
+                    # A shutdown mid-retry still leaves the message stored.
+                    if not progress.forwarded:
+                        await record_failure(_NATIVE_SEND_INTERRUPTED_MESSAGE)
+                    raise
+                finally:
+                    _native_redrive.reset(token)
+                    if shown:
+                        clear_host_reconnecting(session_id)
 
             try:
                 send_queue.enqueue(session_id, deliver_reserved)

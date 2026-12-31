@@ -203,6 +203,22 @@ describe("ErrorBanner", () => {
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
   });
 
+  it("names a first message the host couldn't take in plain words, and offers to resume", () => {
+    render(
+      <ErrorBanner
+        message="The runner is unreachable. Reconnect the host and retry your message."
+        source="execution"
+        code="native_terminal_ensure_failed"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "The agent couldn't be started on your host, so your message wasn't sent.",
+    );
+    expect(screen.queryByText("Something went wrong")).toBeNull();
+    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+  });
+
   it("offers Retry on a turn whose model ran out of budget", () => {
     render(
       <ErrorBanner

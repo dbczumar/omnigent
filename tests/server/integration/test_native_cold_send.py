@@ -353,3 +353,89 @@ async def test_a_failure_after_the_forward_keeps_the_delivered_message(
     finally:
         runner.launched.set()
         await runner.client.aclose()
+
+
+class _RunnerLostOnce(_ColdRunner):
+    """A runner whose host restarts under the first message's terminal check."""
+
+    def __init__(self, app: FastAPI, runner_id: str) -> None:
+        super().__init__()
+        self.app = app
+        self.runner_id = runner_id
+        self.ensures = 0
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/sessions":
+            # Claude isn't up yet, so the message asks for its terminal.
+            return httpx.Response(
+                201, json={"session_init_protocol_version": 2, "terminal_ready": False}
+            )
+        if request.method == "POST" and request.url.path.endswith("/resources/terminals"):
+            self.ensures += 1
+            if self.ensures == 1:
+                self.app.state.tunnel_registry.deregister(self.runner_id)
+            if self.app.state.tunnel_registry.get(self.runner_id) is None:
+                raise ConnectionError("tunnel closed before request completed")
+            return httpx.Response(201, json={})
+        return await super()._handle(request)
+
+
+async def test_a_first_message_whose_host_restarts_under_it_is_delivered_once_it_is_back(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    cold_session: tuple[str, str],
+) -> None:
+    from omnigent.server.routes._sessions import orchestration
+
+    session_id, runner_id = cold_session
+    runner = _RunnerLostOnce(app, runner_id)
+    runner.launched.set()
+    _route_to(monkeypatch, session_id, runner)
+    # The old runner died with its host, so its reconnect wait runs out.
+    monkeypatch.setattr(orchestration, "_NATIVE_TERMINAL_ENSURE_RECONNECT_GRACE_S", 0.2)
+    try:
+        response = await _first_send(client, app, session_id, runner_id, "hi")
+        assert response.status_code == 202, response.text
+        await poll_until_async(lambda: runner.ensures >= 1, timeout_s=budget(5.0))
+        await asyncio.sleep(1.0)
+        # The host is back and has started the runner again.
+        app.state.tunnel_registry.register(runner_id, _NoopRunnerWS(), _runner_hello())
+
+        await poll_until_async(lambda: runner.messages == ["hi"], timeout_s=budget(10.0))
+        await poll_until_async(
+            lambda: not native_send_queue(app).busy(session_id), timeout_s=budget(5.0)
+        )
+        assert [i for i in await _stored_turn(client, session_id) if i["type"] == "error"] == []
+        assert len(await _pending_ids(client, session_id)) == 1
+    finally:
+        await runner.client.aclose()
+
+
+async def test_a_message_sent_while_the_first_waits_for_its_host_goes_out_after_it(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    cold_session: tuple[str, str],
+) -> None:
+    from omnigent.server.routes._sessions import orchestration
+
+    session_id, runner_id = cold_session
+    runner = _RunnerLostOnce(app, runner_id)
+    runner.launched.set()
+    _route_to(monkeypatch, session_id, runner)
+    monkeypatch.setattr(orchestration, "_NATIVE_TERMINAL_ENSURE_RECONNECT_GRACE_S", 0.2)
+    try:
+        response = await _first_send(client, app, session_id, runner_id, "first")
+        assert response.status_code == 202, response.text
+        await poll_until_async(lambda: runner.ensures >= 1, timeout_s=budget(5.0))
+        later = await _send(client, session_id, "second")
+        assert later.status_code == 202, later.text
+        await asyncio.sleep(1.0)
+        app.state.tunnel_registry.register(runner_id, _NoopRunnerWS(), _runner_hello())
+
+        await poll_until_async(lambda: len(runner.messages) == 2, timeout_s=budget(10.0))
+        assert runner.messages == ["first", "second"]
+        assert [i for i in await _stored_turn(client, session_id) if i["type"] == "error"] == []
+    finally:
+        await runner.client.aclose()
