@@ -17,6 +17,13 @@ def test_the_guidance_records_first_before_any_skill_load_or_lookup() -> None:
     assert "one plain sentence" not in _HAND_OFF
 
 
+def test_the_guidance_writes_a_line_before_the_record() -> None:
+    # The reply text comes out before the first tool call, so the person sees it at once.
+    line = _HAND_OFF.index("a short friendly line before the record")
+    record = _HAND_OFF.index(f"`{TASK_TOOL_NAME}` as the first tool call")
+    assert line < record
+
+
 def test_the_guidance_acknowledges_in_one_line_before_the_first_tool_call() -> None:
     talk = flat(OMNI_GUIDANCE.partition("### How you talk")[2].partition("### Pick a mode")[0])
     assert (
