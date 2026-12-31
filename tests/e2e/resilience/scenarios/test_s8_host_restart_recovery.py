@@ -10,6 +10,8 @@ finishes. A turn the user stopped before the restart stays stopped.
 from __future__ import annotations
 
 import contextlib
+import json
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -242,6 +244,67 @@ def test_s8_turn_stopped_before_host_restart_stays_stopped(
         assert not driver.count_text(_RESUMED, role="user"), "a stopped turn was resumed"
         assert not driver.count_text(turn.reply, role="assistant"), "a stopped turn finished"
         time.sleep(5.0)
+    driver.round_trip(timeout=contract.RECOVERY_S)
+
+
+def _escape_in_claude(lab: Lab) -> None:
+    """Press Esc in the session's Claude terminal and wait until Claude shows the interrupt.
+
+    The lab runs one session, so its bridge holds the only terminal.
+    """
+    records = list(lab._host_tmp.glob("omnigent-*/claude-native/*/tmux.json"))
+    assert len(records) == 1, f"expected one Claude terminal, found {records}"
+    tmux = json.loads(records[0].read_text())
+    command = ["tmux", "-S", tmux["socket_path"]]
+    target = ["-t", tmux["tmux_target"]]
+    subprocess.run([*command, "send-keys", *target, "Escape"], check=True, timeout=30.0)
+
+    def _pane() -> str:
+        return subprocess.run(
+            [*command, "capture-pane", "-p", *target],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30.0,
+        ).stdout
+
+    assert contract.eventually(
+        lambda: True if "Interrupted" in _pane() else None, timeout=contract.RECOVERY_S
+    ), f"Claude did not show the interrupt:\n{_pane()}"
+
+
+@pytest.mark.timeout(900)
+@_RESTARTS
+def test_s8_turn_stopped_with_escape_before_host_restart_stays_stopped(
+    lab_factory: Callable[..., Lab], whole_service: bool, down_s: float
+) -> None:
+    """A turn the person stopped with Esc in Claude's own terminal is not resumed later.
+
+    Unlike the server's Stop, Esc reaches only Claude, so the server learns of it
+    from the transcript and hooks alone.
+    """
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(30)
+    _escape_in_claude(lab)
+    assert contract.eventually(
+        lambda: True if lab.snapshot(driver.session_id).get("status") == "idle" else None,
+        timeout=contract.RECOVERY_S,
+    ), "the session did not settle after Esc"
+    # A person's restart comes long after their Esc, so Claude's record of it is saved.
+    assert contract.eventually(
+        lambda: driver.count_text("[Request interrupted by user", role="user") or None,
+        timeout=contract.RECOVERY_S,
+    ), "Claude's interrupt record never reached the server"
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        lab.restart_host(whole_service=whole_service, down_s=down_s)
+        deadline = time.monotonic() + _RESUME_S
+        while time.monotonic() < deadline:
+            assert not driver.count_text(_RESUMED, role="user"), "a stopped turn was resumed"
+            assert not driver.count_text(turn.reply, role="assistant"), "a stopped turn finished"
+            time.sleep(5.0)
     driver.round_trip(timeout=contract.RECOVERY_S)
 
 
