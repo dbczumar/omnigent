@@ -2695,7 +2695,8 @@ async def _resolve_connected_target(
         if host_id is None:
             host_id = await _resolve_owner_host(deps, task, harness=harness)
     conn = deps.host_registry.get(host_id) if deps.host_registry is not None else None
-    if conn is not None and not host_runs_harness(conn.hello.configured_harnesses, harness):
+    readiness = getattr(getattr(conn, "hello", None), "configured_harnesses", None)
+    if conn is not None and not host_runs_harness(readiness, harness):
         if task.host_id is not None and not agent_placed:
             # A host the owner can't use gets that refusal, not its readiness.
             await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
