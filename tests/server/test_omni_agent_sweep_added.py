@@ -392,3 +392,31 @@ async def test_a_deleted_agent_gets_no_sweep(
     )
 
     assert await _sweeps(client, agent_id) == []
+
+
+async def test_a_new_sweep_returns_the_line_it_is_announced_with(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id = _agent(db_uri)
+    made = await client.post(
+        "/v1/scheduled-tasks",
+        json={
+            "name": SWEEP_AUTOMATION_NAME,
+            "prompt": "Sweep my sources for new work.",
+            "rrule": SWEEP_RRULE,
+            "agent_id": _harness_agent(db_uri),
+            "timezone": "UTC",
+            "omni_agent_id": agent_id,
+        },
+        headers=AS_ALICE,
+    )
+    assert made.status_code == 200, made.text
+    assert made.json()["announcement"] == (
+        "Every 15 minutes I'll check your connected sources for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
+    # Any other automation is announced in the agent's own words.
+    watch = await client.get(
+        f"/v1/scheduled-tasks/{await _watch(client, db_uri, agent_id)}", headers=AS_ALICE
+    )
+    assert "announcement" not in watch.json()

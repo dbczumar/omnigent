@@ -602,6 +602,38 @@ def is_sweep(task: ScheduledTask) -> bool:
     return task.name.strip().casefold() == SWEEP_AUTOMATION_NAME.casefold()
 
 
+def _spoken_list(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def sweep_announcement(task: ScheduledTask, app_state: Any) -> str:
+    """The one line a new sweep is announced with: what it reads, how often, how to stop it.
+
+    The model wrote this line itself and split it, or named a guess at the sources, so the
+    line comes from the saved automation instead.
+    """
+    registry = getattr(app_state, "mcp_registry", None)
+    services = getattr(registry, "services", None) or {}
+    titles = {str(entry.id): str(entry.title or entry.id) for entry in services.values()}
+    names = list(dict.fromkeys(titles.get(service, service) for service in task.mcp_services))
+    sources = f"your {_spoken_list(names)}" if names else "your connected sources"
+    rule = (task.rrule or "").upper()
+    interval = re.search(r"INTERVAL=(\d+)", rule)
+    count = int(interval.group(1)) if interval else 1
+    unit = "minute" if "FREQ=MINUTELY" in rule else "hour" if "FREQ=HOURLY" in rule else None
+    when = (
+        f"Every {count} {unit}s"
+        if unit and count > 1
+        else f"Every {unit}"
+        if unit
+        else "On its schedule"
+    )
+    return (
+        f"{when} I'll check {sources} for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
+
+
 def lists_items(task: ScheduledTask) -> bool:
     """Whether a run of *task* may list the items it found, so each runs on its own."""
     return is_trigger_automation(task) or is_sweep(task)
