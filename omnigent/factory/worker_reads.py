@@ -42,7 +42,17 @@ OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
             "ticket_comment",
             ("ticket_id", "text", "audience", "outputs", "final", "expected_last_position"),
         ),
-        ("ticket_update", ("ticket_id", "comment", "expected_last_position")),
+        (
+            "ticket_update",
+            (
+                "ticket_id",
+                "comment",
+                "audience",
+                "outputs",
+                "final",
+                "expected_last_position",
+            ),
+        ),
         ("ticket_link_session", ("ticket_id", "session_id", "involvement")),
     )
 }
