@@ -642,3 +642,15 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
         "A job of reaching out to people for the person, such as chasing them, gets none of "
         "these either",
     )
+
+
+def test_named_work_asked_as_where_to_start_is_recorded_and_reminded() -> None:
+    # A first message named three pieces of work and asked "where do I start?"; the agent
+    # sent a plan ending "which should I start on?", with no task and no reminder.
+    assert_lives_in(f"tool:{TASK_TOOL_NAME}", 'even when the message ends "where do I start?"')
+    assert_lives_in(
+        f"tool:{TASK_TOOL_NAME}", "set one for yourself with `sys_scheduled_task_create`"
+    )
+    assert_lives_in(
+        "skill:omni-quick-answers", "work they say they need even when they ask where to start"
+    )

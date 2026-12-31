@@ -430,7 +430,12 @@ _SCHEMA = {
         'concrete look, never as the ask or your own job restated: "Initial investigation: '
         'which checkout errors fire and why", with '
         "their ask in `details`. Its result says what was found and proposes a plan; load "
-        "`omni-tasks` to size the work. On the person's first task, if someone else manages "
+        "`omni-tasks` to size the work. Pieces of work the person says they need, such as "
+        '"a sign-up sheet and a reminder to parents", are the ask even when the message ends '
+        '"where do I start?": record them in this turn, each piece a step in `details`, '
+        'never a plan ending "which should I start on?". When they asked for a reminder, '
+        "set one for yourself with `sys_scheduled_task_create` in the same turn, to bring "
+        "them anything to send then. On the person's first task, if someone else manages "
         "the agent, `notice` is the privacy note the chat already shows them; don't repeat "
         "it. With "
         "`handed_to`, the task is "
