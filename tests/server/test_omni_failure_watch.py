@@ -91,7 +91,11 @@ from omnigent.omni_agents.hand_offs import (
     own_work_quiet_reason,
 )
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
-from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
+from omnigent.omni_agents.task_outcomes import (
+    TASK_OUTCOME_EVENT_TYPE,
+    outcome_line,
+    post_outcome,
+)
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.runner.session_message import execute_message_tool
@@ -4951,6 +4955,40 @@ async def test_a_board_role_no_connected_host_can_run_is_asked_once_and_its_trie
 
 
 @pytest.mark.asyncio
+async def test_a_board_whose_only_open_task_is_handed_off_starts_no_back_office(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.archive_conversation_if_project(
+        board.back_office, expected_project_id=board.project_id
+    )
+    thread = board.conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+    board.tickets.update_ticket(
+        board.project_id,
+        board.ticket.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            *board.ticket.labels,
+            {"key": HANDED_OFF_LABEL, "value": "Builder"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+        ],
+    )
+    starts = _RoleStarts(db_uri)
+    starts.no_host = True
+    watch = FailureWatch(
+        board.factory, board.conversations, _RecordingDelivery(), start_role=starts
+    )
+
+    await watch.check_once()
+
+    assert starts.calls == []
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    assert not {"stuck", "needs-human"} & {label["key"] for label in stored.labels}
+
+
+@pytest.mark.asyncio
 async def test_a_board_role_with_a_capable_host_starts_as_before(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -6376,3 +6414,88 @@ async def test_a_coordinator_cut_with_no_host_to_restart_it_on_is_flagged_once(
         assert len(stuck()) == 1
         assert stuck()[0].payload[MARKER_KEY]["cause"] == "no_host"
         clock[0] += RESTART_COOLDOWN_S + 1
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_task_that_reaches_done_drops_its_flag_and_its_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    ctx.conversations.set_labels(ctx.worker, _BUDGET_FAILURE)
+    watch = FailureWatch(
+        ctx.factory, ctx.conversations, _RecordingDelivery(), clock=lambda: time.time() + 120
+    )
+    await watch.check_once()
+    assert {STUCK_LABEL, "needs-human"} <= _ticket_flags(ctx)
+    path = f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}"
+    asking = await ctx.client.get(path, headers=HEADERS)
+    assert asking.status_code == 200, asking.text
+    assert asking.json()["ask"] is not None
+
+    # The work finished anyway: a done task is stuck on nothing and asks nothing.
+    done = await ctx.client.patch(path, json={"stage_id": "done"}, headers=HEADERS)
+    assert done.status_code == 200, done.text
+    assert not {STUCK_LABEL, STUCK_VIA_LABEL, "needs-human"} & _ticket_flags(ctx)
+    closed = await ctx.client.get(path, headers=HEADERS)
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["ask"] is None
+    assert closed.json()["completed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_task_stuck_on_another_agents_sub_task_names_that_agent_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id = _agent_project(db_uri)
+    builder_id = _agent_project(db_uri, name="Builder", builtin=None)
+    for project_id in (omni_id, builder_id):
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    omni = SqlAlchemyProjectStore(db_uri).get(omni_id, user_id=ALICE)
+    builder = SqlAlchemyProjectStore(db_uri).get(builder_id, user_id=ALICE)
+    assert omni is not None and builder is not None
+    working = project_stages(factory_settings(omni.config)).stages[1].id
+    task = tickets.create_ticket(
+        omni_id,
+        title="Build the TODO counter",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=working,
+    )
+    # Builder numbers its own tickets, so its request is a T-1 too.
+    request = tickets.create_ticket(
+        builder_id,
+        title="Build the TODO counter",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=project_stages(factory_settings(builder.config)).stages[1].id,
+        labels=[{"key": STUCK_LABEL, "value": "No connected host can run the back office"}],
+    )
+    assert task.number == request.number
+    assert tickets.place_child(
+        TicketRef(omni_id, task.id),
+        TicketRef(builder_id, request.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+
+    watch = FailureWatch(
+        factory, conversations, _RecordingDelivery(), clock=lambda: time.time() + 120
+    )
+    await watch.check_once()
+
+    stored = tickets.get_ticket(omni_id, task.id)
+    assert stored is not None
+    reason = label_value(stored, STUCK_LABEL)
+    assert (
+        reason
+        == f"waiting on Builder's T-{request.number}: no connected host can run the back office"
+    )
+    line = outcome_line(f"T-{task.number}", "stuck", reason)
+    assert line.count("is stuck") == 1, line

@@ -35,8 +35,8 @@ from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
     NEEDS_HUMAN_LABEL,
+    closing_labels,
     system_event,
-    without_wait,
 )
 from omnigent.factory.sub_tasks import STUCK_LABEL, readable_level, task_ask
 from omnigent.omni_agents.hand_offs import (
@@ -716,7 +716,8 @@ def _sync(
             payload["text"] = text
         labels = _without(locked, STUCK_LABEL) if clear_stuck else None
         if close is not None:
-            labels = without_wait(labels if labels is not None else locked.labels)
+            # The close drops the flag with its question, whether or not a start cleared it.
+            labels = closing_labels(locked.labels)
             closing = sender_stages.get(close)
             if closing is not None:
                 # Recorded as a move, so the task gets its completion date and reads as closed.

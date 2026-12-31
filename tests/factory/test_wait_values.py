@@ -13,6 +13,7 @@ from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.stall import (
     WAITING_LABEL,
     check_wait_value,
+    closing_labels,
     held_for_go,
     parse_wait,
     stall_watched,
@@ -260,3 +261,24 @@ def test_a_wait_ends_when_its_blocker_is_cancelled_or_deleted(board: _Board) -> 
     assert f"No longer waiting: T-{deleted_number} was deleted" in [
         event.payload.get("text") for event in released[deleted_waiting]
     ]
+
+
+def test_a_closing_ticket_drops_its_wait_and_its_stuck_flag_with_the_flags_question() -> None:
+    labels = [
+        {"key": "priority", "value": "High"},
+        {"key": WAITING_LABEL, "value": "on T-2"},
+        {"key": "stuck", "value": "waiting on Builder's T-1: no connected host"},
+        {"key": "stuck-via", "value": "builder:t1"},
+        {"key": "needs-human", "value": "No connected host can run back office"},
+    ]
+    assert closing_labels(labels) == [{"key": "priority", "value": "High"}]
+    # A question the closing edit asks itself is the one it means to keep.
+    assert closing_labels(labels, asks=True) == [
+        {"key": "priority", "value": "High"},
+        {"key": "needs-human", "value": "No connected host can run back office"},
+    ]
+
+
+def test_a_closing_ticket_keeps_a_question_no_stuck_flag_raised() -> None:
+    labels = [{"key": "needs-human", "value": "Sign off on the release?"}]
+    assert closing_labels(labels) == labels

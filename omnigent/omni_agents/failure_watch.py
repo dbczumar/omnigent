@@ -506,8 +506,12 @@ def _lower_first(text: str) -> str:
 
 
 def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
-    """A hand-off's Stuck reason for the receiving *agent*'s task *theirs*, stuck for *reason*."""
-    return f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(reason)}"
+    """A task's Stuck reason for its sub-task *theirs* on *agent*'s board, stuck for *reason*.
+
+    The task's own line says it's stuck, and both boards number from T-1, so the sub-task is
+    named by its agent and doesn't say "is stuck" again.
+    """
+    return f"waiting on {agent}'s {_reference(theirs)}: {_lower_first(reason)}"
 
 
 def _sub_task_reason(reference: str, reason: str) -> str:
@@ -1705,7 +1709,18 @@ class FailureWatch:
             if child is None or reason is None:
                 continue
             if label_value(child, STUCK_VIA_LABEL) is None:
-                reason = _sub_task_reason(_reference(child), reason)
+                board = (
+                    await asyncio.to_thread(
+                        self._factory.project, child.project_id, refresh_gate=False
+                    )
+                    if child.project_id != project.id
+                    else None
+                )
+                reason = (
+                    _their_reason(board.name, child, reason)
+                    if board is not None
+                    else _sub_task_reason(_reference(child), reason)
+                )
             await self._roll_up(project, ticket, f"{child.project_id}:{child.id}", reason)
             return True
         if via is not None:
@@ -2981,11 +2996,15 @@ class FailureWatch:
                 project.id,
             )
         revived = False
+        # A task handed to another agent is that agent's to work, so it gives this board's
+        # back office nothing to do and no reason to start one.
         back_office = [
             role
             for role in roles.names
             if role not in roles.retired and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
         ]
+        if all(label_value(t, HANDED_OFF_LABEL) is not None for t in page.items):
+            back_office = []
         board_roles = [
             (roles.router, "coordinator"),
             *((role, "back office") for role in back_office),
