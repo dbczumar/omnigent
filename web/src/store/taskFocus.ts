@@ -12,6 +12,9 @@ const focused = new Map<string, FocusedTaskRef | null>();
 // Chats whose Tasks panel shows the focused task's detail instead of the list. Not stored:
 // a reload comes back to the list, still focused.
 const detailShown = new Set<string>();
+// The tasks a chat's detail was opened from, most recent last, so back returns to each in turn.
+// In memory: a reload, or opening a task from anywhere else, starts back at the list.
+const taskTrails = new Map<string, FocusedTaskRef[]>();
 const listeners = new Set<() => void>();
 // A task to focus the viewer's thread with an agent on once that thread exists: a Tasks page
 // click on the agent's task starts a new chat when there's none yet. In memory, and only
@@ -59,7 +62,10 @@ function notify() {
 
 function write(conversationId: string, task: FocusedTaskRef | null) {
   focused.set(conversationId, task);
-  if (!task) detailShown.delete(conversationId);
+  if (!task) {
+    detailShown.delete(conversationId);
+    taskTrails.delete(conversationId);
+  }
   try {
     if (task) storage()?.setItem(STORAGE_PREFIX + conversationId, JSON.stringify(task));
     else storage()?.removeItem(STORAGE_PREFIX + conversationId);
@@ -71,6 +77,47 @@ function write(conversationId: string, task: FocusedTaskRef | null) {
 
 /** Focus *conversationId*'s chat on *task*, replacing any task it was focused on. */
 export function openTask(conversationId: string, task: FocusedTaskRef): void {
+  taskTrails.delete(conversationId);
+  focusOn(conversationId, task);
+}
+
+/** Open *task* in place of the detail showing now, which back then returns to. */
+export function openTaskFromTask(conversationId: string, task: FocusedTaskRef): void {
+  const current = read(conversationId);
+  if (current && current.ticketId !== task.ticketId)
+    taskTrails.set(conversationId, [...(taskTrails.get(conversationId) ?? []), current]);
+  focusOn(conversationId, task);
+}
+
+/** Back from the detail: to the task it was opened from, or else to the task list. */
+export function backFromTaskDetail(conversationId: string): void {
+  const trail = taskTrails.get(conversationId) ?? [];
+  const previous = trail.at(-1);
+  if (!previous) {
+    hideTaskDetail(conversationId);
+    return;
+  }
+  if (trail.length > 1) taskTrails.set(conversationId, trail.slice(0, -1));
+  else taskTrails.delete(conversationId);
+  focusOn(conversationId, previous, { force: true });
+}
+
+/** The task back returns *conversationId*'s detail to, or null for the task list. */
+export function useTaskBackTarget(
+  conversationId: string | null | undefined,
+): FocusedTaskRef | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => (conversationId ? (taskTrails.get(conversationId)?.at(-1) ?? null) : null),
+    () => null,
+  );
+}
+
+function focusOn(
+  conversationId: string,
+  task: FocusedTaskRef,
+  { force = false }: { force?: boolean } = {},
+): void {
   markTaskOpened(task.ticketId);
   const current = read(conversationId);
   if (
@@ -80,6 +127,7 @@ export function openTask(conversationId: string, task: FocusedTaskRef): void {
     current.title === task.title &&
     (current.number ?? null) === (task.number ?? null)
   ) {
+    if (force) notify();
     return;
   }
   write(conversationId, { ...task });
@@ -103,6 +151,7 @@ export function showTaskDetail(conversationId: string): void {
 
 /** Back from the task's detail to *conversationId*'s task list; the chat stays focused. */
 export function hideTaskDetail(conversationId: string): void {
+  taskTrails.delete(conversationId);
   if (!detailShown.delete(conversationId)) return;
   notify();
 }
@@ -167,6 +216,7 @@ export function useTaskDetailHostedByPanel(conversationId: string | null | undef
 export function resetTaskFocusForTesting(): void {
   focused.clear();
   detailShown.clear();
+  taskTrails.clear();
   pendingAgentFocus.clear();
   panelHosts.clear();
   try {

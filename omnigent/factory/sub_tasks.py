@@ -49,6 +49,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
 
@@ -646,8 +647,11 @@ def add_sub_task(
     It's related to the task too, so a person's chat with the agent reads it as theirs;
     the agent's team decides who does it.
     """
+    from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
     _person(caller)
     task = _task(factory, caller, task_id)
+    refuse_agent_board_sub_task(factory, caller.project, task.id)
     date = _valid_date(target_date)
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is not None and len(family.children) >= CHILDREN_MAX:
@@ -661,7 +665,10 @@ def add_sub_task(
         caller,
         title=title,
         description=f"A sub-task of {reference}, “{task.title}”, added from the task.",
-        labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
+        labels=[
+            *([{"key": TARGET_DATE_LABEL, "value": date}] if date else ()),
+            *inherited_source_labels(task.labels),
+        ],
         related_ids=[task.id],
     )
     tickets.place_child(factory, caller, task.id, created["id"], position=position)

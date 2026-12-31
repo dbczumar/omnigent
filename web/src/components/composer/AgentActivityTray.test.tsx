@@ -764,9 +764,13 @@ describe("AgentActivityTray", () => {
       expect(within(menu).getByText("Watching 2")).toBeInTheDocument();
       const sources = within(menu).getAllByTestId("agent-activity-menu-source");
       expect(sources.map((item) => item.textContent)).toEqual([
-        "Gmail2 min ago",
-        "GmailChecking now",
+        "Gmail emails2 min ago",
+        "BusyChecking now",
       ]);
+      fireEvent.pointerEnter(sources[0], { pointerType: "mouse" });
+      const card = await screen.findByTestId("agent-activity-watch-card");
+      expect(card).toHaveTextContent("Gmail emails");
+      expect(card).toHaveTextContent("Last checked 2 min ago");
       await clicker.click(within(menu).getByRole("menuitem", { name: "Manage in Automations" }));
       expect(navigate).toHaveBeenCalledWith("/automations");
     });
@@ -889,11 +893,9 @@ describe("AgentActivityTray", () => {
     mockAutomations([automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
     renderTray();
     const watch = screen.getByTestId("agent-activity-watch");
-    expect(within(watch).getByText("Gmail")).toBeInTheDocument();
+    expect(within(watch).getByText("Gmail emails")).toBeInTheDocument();
     expect(within(watch).getByText("4m")).toBeInTheDocument();
-    // The full automation name is the chip's title, and its accessible name also carries the
-    // visible age, so a screen reader hears what is shown.
-    expect(watch).toHaveAttribute("title", "Gmail emails");
+    // The accessible name also carries the visible age, so a screen reader hears what is shown.
     expect(screen.getByRole("button", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
   });
@@ -930,7 +932,10 @@ describe("AgentActivityTray", () => {
     ]);
     renderTray();
     const watches = screen.getAllByTestId("agent-activity-watch");
-    expect(watches.map((watch) => watch.textContent)).toEqual(["Gmail4m", "Slack2m"]);
+    expect(watches.map((watch) => watch.textContent)).toEqual([
+      "Gmail emails4m",
+      "Weekday Slack watch2m",
+    ]);
     expect(screen.getByRole("button", { name: "Weekday Slack watch, checked 2m ago" })).toBe(
       watches[1],
     );
@@ -1003,7 +1008,9 @@ describe("AgentActivityTray", () => {
     expect(
       await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
     ).toBeVisible();
-    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
+    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent(
+      "Omnigent PagerDuty on-c…",
+    );
     expect(within(sources).getAllByRole("button")).toEqual([
       within(sources).getByTestId("agent-activity-watch"),
     ]);
@@ -1034,6 +1041,88 @@ describe("AgentActivityTray", () => {
     expect(chip.textContent).toBe("Every 15 minutes2m");
     expect(chip.querySelector(".lucide-clock")).not.toBeNull();
     expect(within(chip).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("cuts a long name short on the chip and shows it in full in the hover card", async () => {
+    mockAutomations([
+      automation({
+        id: "g1",
+        name: "Omnigent PagerDuty on-call investigator",
+        lastCheckedAt: NOW_S - 240,
+      }),
+    ]);
+    renderTray();
+    const chip = screen.getByTestId("agent-activity-watch");
+    expect(chip.textContent).toBe("Omnigent PagerDuty on-c…4m");
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("Omnigent PagerDuty on-call investigator");
+    expect(card).toHaveTextContent("4 min ago");
+  });
+
+  it("shows an idle automation's schedule, last check, next run and a link in its hover card", async () => {
+    mockAutomations([
+      scheduled({
+        id: "s1",
+        name: "Summarize pasted list",
+        lastRunAt: NOW_S - 120,
+        nextRunAt: new Date((NOW_S + 600) * 1000).toISOString(),
+      }),
+    ]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("Summarize pasted list");
+    expect(card).toHaveTextContent("Every 15 minutes");
+    expect(card).toHaveTextContent("Last checked 2 min ago · next run in 10 mins");
+    expect(card.querySelector(".lucide-clock")).not.toBeNull();
+    expect(card).not.toHaveTextContent("New matches");
+    fireEvent.click(within(card).getByRole("button", { name: "Open automation" }));
+    expect(navigate).toHaveBeenCalledWith("/automations/s1");
+  });
+
+  it("says Checking now in a running automation's hover card, with no next run", async () => {
+    mockAutomations([scheduled({ id: "s1", name: "Busy sweep", lastRunStatus: "running" })]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("Checking now");
+    expect(card).not.toHaveTextContent("next run");
+    expect(within(card).getByTestId("running-dot")).toBeInTheDocument();
+  });
+
+  it("says where a watch's matches go, and why its last check failed", async () => {
+    mockAutomations([
+      automation({
+        id: "g1",
+        lastRunStatus: "failed",
+        lastRunErrorCode: null,
+        omniAgent: { id: BOARD, name: "Inbox Helper", builtin: null, canManage: true },
+      }),
+    ]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("New matches become tasks on Inbox Helper's board");
+    expect(card).toHaveTextContent("Last check failed: Run failed.");
+  });
+
+  it("gives a scheduled sweep of several sources the clock, and a sweep of one its source", () => {
+    mockAutomations([
+      scheduled({
+        id: "sweep",
+        name: "Find work from connected sources",
+        prompt: "Check Slack, Gmail and GitHub for work I need to do.",
+      }),
+      scheduled({ id: "one", name: "Weekday Slack watch", prompt: "Check my Slack." }),
+    ]);
+    renderTray();
+    const [sweep, one] = screen.getAllByTestId("agent-activity-watch");
+    expect(sweep).toHaveTextContent("Find work from connecte…");
+    expect(sweep.querySelector(".lucide-clock")).not.toBeNull();
+    expect(one).toHaveTextContent("Weekday Slack watch");
+    expect(one.querySelector(".lucide-clock")).toBeNull();
+    expect(one.querySelector("svg")).not.toBeNull();
   });
 
   it("gives a paused, finished or unscheduled automation no chip", () => {

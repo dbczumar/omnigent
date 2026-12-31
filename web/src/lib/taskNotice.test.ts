@@ -253,6 +253,7 @@ describe("a progress card", () => {
         take: "Merged; the export is faster.",
         next: "Tag the release",
         questions: 1,
+        posted_at: 1798675066,
       },
     },
   };
@@ -268,6 +269,7 @@ describe("a progress card", () => {
     take: "Merged; the export is faster.",
     next: "Tag the release",
     questions: 1,
+    postedAt: 1798675066,
   };
 
   it("reads the card the server filled in", () => {
@@ -454,5 +456,34 @@ describe("a question's card", () => {
     expect(
       foldAnsweredCards(once).map((bubble) => (bubble as { folded?: boolean }).folded),
     ).toEqual([undefined, true]);
+  });
+
+  it("shows a New card's time from its first post, and none when that post had none", () => {
+    const newCard = (id: string, postedAt?: number) => ({
+      id,
+      type: "resource_event",
+      response_id: `task_progress_${id}`,
+      event_type: TASK_PROGRESS_EVENT_TYPE,
+      resource_id: "ticket_9",
+      resource_type: "ticket",
+      resource: {
+        text: "Ship the export: New, 0 of 2 done.",
+        card: {
+          ticket_id: "ticket_9",
+          number: 9,
+          title: "Ship the export",
+          state: "new",
+          done: 0,
+          total: 2,
+          planned: ["Merge the fix", "Tag the release"],
+          ...(postedAt === undefined ? {} : { posted_at: postedAt }),
+        },
+      },
+    });
+    const timed = notices([newCard("first", 1798675066), newCard("later", 1798676000)]);
+    expect(timed[0]).toMatchObject({ itemId: "first", card: { postedAt: 1798675066 } });
+    expect(timed[1]).toMatchObject({ itemId: "later", folded: true });
+    const untimed = notices([newCard("first"), newCard("later", 1798676000)]);
+    expect(untimed[0]).toMatchObject({ itemId: "first", card: { postedAt: null } });
   });
 });

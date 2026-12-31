@@ -52,7 +52,7 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
     for kind in ("pull request", "message", "another board", "few minutes", "wait on someone"):
         assert kind in hand_off
     assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
-    assert "only once its number is back" in hand_off
+    assert "only once its number is back" not in hand_off
     assert "`reply`" in hand_off and "progress only as cards" in hand_off
 
 

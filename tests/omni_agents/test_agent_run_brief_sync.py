@@ -50,6 +50,14 @@ PREVIOUS = [
     "What it reported is already reported: don't report it again as new. Report only "
     "what changed since it started, or what it couldn't check.\n",
 ]
+SWEEP = (
+    "This is your sweep of every source your owner connected, whatever this automation's "
+    "instructions name. First call omni_sources_check, then check each source it lists as "
+    "connected for what's new since the previous run and needs your owner: on GitHub, open "
+    "pull requests waiting on their review; on a calendar, invites still waiting on their "
+    "reply; in chat, messages that ask something of them; elsewhere, work for them. Each "
+    "such item is one item below. Name any source you couldn't read.\n"
+)
 TRIGGER_SCOPE = [
     "If this check finds one or more separate items, don't handle them here: "
     "list each on its own line,\n",
@@ -122,7 +130,7 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
 
     # The web source joins its string literals with `+`; compare against the joined text.
     web_source = re.sub(r'"\s*\+\s*"', "", WEB_SYSTEM_MESSAGE.read_text())
-    for line in INTRO + GUARDS + PREVIOUS + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
+    for line in INTRO + GUARDS + PREVIOUS + [SWEEP] + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
         assert line.replace("\n", "\\n") in web_source, line
 
 
@@ -149,3 +157,17 @@ def test_a_fresh_sessions_note_of_its_previous_run_sits_where_the_web_matches_it
     note = PREVIOUS[0]
     brief = agent_run_brief(_task(), previous=note)
     assert brief == agent_run_brief(_task()).replace(GUARDS[2], note + GUARDS[2])
+
+
+def test_a_sweep_run_is_told_to_cover_every_source_and_list_each_item() -> None:
+    """A sweep lists what it finds as items, so the web hides its brief like a check's."""
+    sweep = _task(name="Find work from connected sources")
+    note = PREVIOUS[0]
+    guards = [*GUARDS[:2], note, SWEEP, GUARDS[2]]
+    assert agent_run_brief(sweep, previous=note) == (
+        f"{INTRO[0]}{INTRO[1]}{sweep.name!r}{INTRO[2]}{''.join(guards)}"
+        f"{''.join(TRIGGER_SCOPE)}{''.join(CLOSING)}"
+    )
+    # The run for one item it found handles only that item.
+    one = agent_run_brief(sweep, match="Review: Fix the retry backoff")
+    assert SWEEP not in one and MATCH_SCOPE[1] in one

@@ -32,6 +32,7 @@ const NEW: Card = {
   take: "",
   next: "Merge the fix",
   questions: 0,
+  postedAt: null,
 };
 const PART: Card = {
   ...NEW,
@@ -147,6 +148,8 @@ describe("TaskProgressCard", () => {
     expect(screen.getByTestId("task-progress-question").textContent).toContain(
       "Which profile should I use?",
     );
+    // The Reply is the brand pink the Tasks row's is, not the theme's black primary.
+    expect(screen.getByRole("button", { name: "Reply" }).className).toContain("bg-link");
     expect(screen.queryByText(/waiting for you/)).toBeNull();
     expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
@@ -191,6 +194,42 @@ describe("TaskProgressCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show result" }));
     expect(screen.getByTestId("task-progress-detail").textContent).toContain("twice as fast");
     expect(screen.getByRole("button", { name: "Hide result" })).toBeTruthy();
+  });
+
+  it("shows only the question: no address, lead-up, or what it's waiting for", () => {
+    renderCard({
+      ...WAITING,
+      ask: {
+        ...WAITING.ask!,
+        title: WAITING.title,
+        question:
+          "@ada@example.com The draft is done. Which sign-off should I add? Waiting: the " +
+          "final update. Meanwhile: the draft is ready above.",
+      },
+    });
+    expect(screen.getByTestId("task-progress-question").textContent?.trim()).toBe(
+      "Which sign-off should I add?",
+    );
+    // The header already names the task that asks.
+    expect(screen.queryByTestId("task-progress-asker")).toBeNull();
+  });
+
+  it("ends its header with when it was posted", () => {
+    const at = Math.floor(Date.now() / 1000);
+    renderCard({ ...NEW, postedAt: at });
+    expect(screen.getByTestId("task-progress-time").textContent).toBe(
+      new Date(at * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
+    );
+  });
+
+  it("marks a Done card and its finished parts with the green Done check", () => {
+    const { container } = renderCard(DONE);
+    // The header's check is hidden: the status after the title already says Done.
+    const header = container.querySelector('[data-testid="task-progress-card"] > div > svg');
+    expect(header?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByLabelText("Done")).toBeNull();
+    expect(screen.getByLabelText("Finished")).toBeTruthy();
+    expect(container.innerHTML).toContain("var(--status-green)");
   });
 
   it("lists two parts with the same title", () => {

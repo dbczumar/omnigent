@@ -1777,6 +1777,20 @@ def create_scheduled_tasks_router(
                 code=ErrorCode.FORBIDDEN,
             )
 
+    async def _without_deleted_agents(
+        request: Request, tasks: list[ScheduledTask]
+    ) -> list[ScheduledTask]:
+        """Leave out automations aimed at a deleted agent; restoring it lists them again."""
+
+        def live() -> list[ScheduledTask]:
+            return [
+                task
+                for task in tasks
+                if not omni_agent_automations.is_deleted_agent(_read_task_agent(request, task))
+            ]
+
+        return await asyncio.to_thread(live)
+
     async def _with_agent_fields(
         request: Request, responses: list[tuple[ScheduledTask, dict[str, Any]]]
     ) -> None:
@@ -2511,13 +2525,27 @@ def create_scheduled_tasks_router(
             # The original error still reaches the client.
             _logger.exception("could not release the unused scheduled task ID %s", task_id)
 
+    async def _note_sweep_made(task: ScheduledTask) -> None:
+        """Mark an agent's board when a sweep is made on it; never fails the create."""
+        from omnigent.omni_agents.sweep import note_sweep_made
+
+        if project_store is None:
+            return
+        owner = _project_owner(task.user_id if task.user_id is not None else RESERVED_USER_LOCAL)
+        try:
+            await asyncio.to_thread(note_sweep_made, project_store, task, owner=owner)
+        except Exception:
+            _logger.exception("could not mark agent %s as having its sweep", task.project_id)
+
     async def _save_allocated_task(
         **fields: Any,
     ) -> tuple[ScheduledTask, asyncio.CancelledError | None]:
         """Settle a save before its ID can be released, deferring cancellation to the caller."""
         saving = asyncio.create_task(asyncio.to_thread(store.create, **fields))
         try:
-            return await asyncio.shield(saving), None
+            created = await asyncio.shield(saving)
+            await _note_sweep_made(created)
+            return created, None
         except asyncio.CancelledError as cancelled:
             try:
                 await await_cleanup_task(saving)
@@ -3322,6 +3350,7 @@ def create_scheduled_tasks_router(
             )
             if paged or cursor is None:
                 break
+        tasks = await _without_deleted_agents(request, tasks)
         task_ids = [t.id for t in tasks]
         stale = await asyncio.to_thread(store.list_stale_running_runs_for_tasks, task_ids)
         # Force-fail stale orphans FIRST so the completion badge below reports a
@@ -3521,6 +3550,7 @@ def create_scheduled_tasks_router(
             and task.user_id != owner
             and not is_proactive_task(task)
         ]
+        tasks = await _without_deleted_agents(request, tasks)
         ids = [task.id for task in tasks]
         # Reads one run per automation; a stale running run fails when its history is read.
         latest_runs = await asyncio.to_thread(store.list_latest_runs_for_tasks, ids)

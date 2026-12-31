@@ -22,6 +22,7 @@ from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.planes.guards import CONVERSATION_READS, PlaneWriteError
 from omnigent.planes.routes import (
     FACTORY_SETTINGS_ROUTE,
+    PROJECT_ROUTE_HANDLERS,
     PROJECT_SERVED_NOW,
     SHARED_ROUTES,
     iter_effective_routes,
@@ -40,7 +41,7 @@ from tests._helpers.statements import recorded_statements
 from tests.server.test_factory_access import ALICE, AS_ALICE, AS_BOB, _app
 
 FACTORY_PATH = "/v1/projects/{project_id}/factory"
-# Ticket writes the project plane serves, so their events are planned after commit.
+# Ticket routes the project plane serves; its writes' events are planned after commit.
 PROJECT_TICKET_WRITES = {
     ("/v1/projects/{project_id}/tickets:delete-all", "POST"),
     ("/v1/projects/{project_id}/tickets", "POST"),
@@ -51,6 +52,20 @@ PROJECT_TICKET_WRITES = {
     ("/v1/projects/{project_id}/tickets/{ticket_id}/sessions/{session_id}", "PUT"),
     ("/v1/projects/{project_id}/tickets/{ticket_id}/sessions/{session_id}", "DELETE"),
     ("/v1/projects/{project_id}/tickets/{ticket_id}/seen", "POST"),
+    ("/v1/projects/{project_id}/tickets/{ticket_id}/children", "GET"),
+    ("/v1/projects/{project_id}/tickets/{ticket_id}/children", "PUT"),
+    ("/v1/projects/{project_id}/tickets/{ticket_id}/children/{child_ticket_id}", "DELETE"),
+    *(
+        (f"/v1/projects/{{project_id}}/tickets/{{ticket_id}}{base}{suffix}", method)
+        for base in ("/sub-tasks", "/milestones")
+        for method, suffix in (
+            ("GET", ""),
+            ("POST", ""),
+            ("PATCH", ""),
+            ("POST", "/drop"),
+            ("POST", "/move"),
+        )
+    ),
 }
 
 
@@ -246,8 +261,9 @@ async def test_plane_route_mounting(
         )
         assert routes == {(FACTORY_PATH, "GET"), ("/health", "GET"), *PROJECT_TICKET_WRITES}
         # Count the flattened inventory: fastapi 0.162 groups included routes
-        # under one marker per router (see iter_effective_routes).
-        assert len(list(iter_effective_routes(app.routes))) == len(PROJECT_SERVED_NOW) + len(
+        # under one marker per router (see iter_effective_routes). A handler on
+        # two paths is two routes, so count method and path pairs.
+        assert len(list(iter_effective_routes(app.routes))) == len(PROJECT_ROUTE_HANDLERS) + len(
             SHARED_ROUTES
         )
     else:
@@ -1109,3 +1125,76 @@ async def test_a_cancelled_write_waits_for_its_commit_and_records_its_changes(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert len(recorded) == 1 and len(pushed) == 1
+
+
+@pytest.mark.asyncio
+async def test_project_plane_serves_the_sub_task_and_child_routes(plane_app, db_uri: str) -> None:
+    from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    app = plane_app("project")
+    app.state.turn_delivery = _SessionPlane()
+    project_id, _ = _project_with_lead_session(db_uri, app.state.factory)
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(project_id, user_id=ALICE)
+    assert project is not None
+    block = {"v": 1, "instructions": "", "builtin": None}
+    projects.update(
+        project_id, user_id=ALICE, config={**project.config, OMNI_AGENT_CONFIG_KEY: block}
+    )
+    tickets = f"/v1/projects/{project_id}/tickets"
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+
+            async def ticket(title: str) -> str:
+                created = await client.post(tickets, json={"title": title}, headers=AS_ALICE)
+                assert created.status_code == 200, created.text
+                return created.json()["id"]
+
+            task, step = await ticket("Move the docs"), await ticket("Port the pages")
+            children = f"{tickets}/{task}/children"
+            placed = await client.put(
+                children,
+                json={"child_ticket_id": step, "child_project_id": project_id},
+                headers=AS_ALICE,
+            )
+            assert placed.status_code == 200, placed.text
+            read = await client.get(children, headers=AS_ALICE)
+            assert [link["ticket_id"] for link in read.json()["children"]] == [step], read.text
+
+            sub_tasks = f"{tickets}/{task}/sub-tasks"
+            added = await client.post(sub_tasks, json={"title": "Confirm it"}, headers=AS_ALICE)
+            assert added.status_code == 200, added.text
+            confirm = added.json()["data"][1]["ticket_id"]
+            renamed = await client.patch(
+                sub_tasks,
+                json={"child_ticket_id": confirm, "title": "Confirm it works"},
+                headers=AS_ALICE,
+            )
+            assert renamed.status_code == 200, renamed.text
+            moved = await client.post(
+                sub_tasks + "/move",
+                json={"child_ticket_id": confirm, "position": 0},
+                headers=AS_ALICE,
+            )
+            assert moved.status_code == 200, moved.text
+            # The old path answers with the same rows.
+            old = await client.get(f"{tickets}/{task}/milestones", headers=AS_ALICE)
+            assert old.status_code == 200, old.text
+            assert [row["title"] for row in old.json()["data"]] == [
+                "Confirm it works",
+                "Port the pages",
+            ]
+            dropped = await client.post(
+                sub_tasks + "/drop",
+                json={"child_ticket_id": confirm, "reason": "Not needed."},
+                headers=AS_ALICE,
+            )
+            assert dropped.status_code == 200, dropped.text
+            assert dropped.json()["progress"]["total"] == 1
+            removed = await client.delete(
+                f"{children}/{step}", params={"child_project_id": project_id}, headers=AS_ALICE
+            )
+            assert removed.status_code == 200, removed.text
+            assert step not in [link["ticket_id"] for link in removed.json()["children"]]

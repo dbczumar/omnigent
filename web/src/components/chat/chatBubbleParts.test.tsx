@@ -3050,6 +3050,21 @@ describe("system-injected user items", () => {
     expect(visibleTranscriptBubbles(all, false, false)).toEqual(visible);
   });
 
+  it("drops a folded card's item from the transcript's rows", () => {
+    const card: Bubble = {
+      kind: "task_notice",
+      itemId: "tn_folded",
+      text: "Ship the export: New, 0 of 2 done.",
+      folded: true,
+    };
+    const shown: Bubble = {
+      kind: "task_notice",
+      itemId: "tn_shown",
+      text: "Tag the release is done.",
+    };
+    expect(visibleTranscriptBubbles([card, shown])).toEqual([shown]);
+  });
+
   it("hides a finished background wake from the bridge's own transcript output", () => {
     // The items mirror the claude-native bridge's output shape for this transcript.
     const items = BRIDGE_WAKE_TRANSCRIPT_ITEMS;

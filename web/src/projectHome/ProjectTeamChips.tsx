@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PlusIcon } from "lucide-react";
+import { PlusIcon, UsersIcon } from "lucide-react";
 import { toast } from "sonner";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { AutomationAgentPicker } from "@/components/scheduled/AutomationAgentPicker";
 import { AutomationAgentIcon, type AutomationAgent } from "@/components/scheduled/automationAgents";
 import {
@@ -21,6 +22,17 @@ import { retryTransientErrors } from "@/lib/queryRetry";
 import { Link } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { CHIP_CLASS } from "./ProjectHeaderChips";
+
+// Past this many members the rest fold into one "+N" chip, which lists them, so the header keeps
+// room for the title.
+const TEAM_CHIPS_SHOWN = 3;
+// Drawn at the chip's size, tapped at 44px on a phone.
+const TEAM_CHIP_TOUCH = "relative mobile-hit-area";
+// A narrow desktop header has no room for a member's chip beside a whole title, so there the
+// team folds into one chip that lists everyone. The phone row isn't in this container.
+const NARROW_HEADER_HIDDEN = "@max-3xl/project-title:hidden";
+// A member chip gives way before the title, down to its icon and an ellipsis.
+const MEMBER_CHIP_WIDTH = "min-w-10 max-w-40";
 
 /**
  * The board's team beside its title: a chip per Omni Agent it hands a kind of work to,
@@ -92,13 +104,30 @@ export function ProjectTeamChips({
   if (members.length === 0 && !(canManage && choices.length > 0)) return null;
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-testid="project-team-chips">
-      {members.map((member) => (
+      {members.slice(0, TEAM_CHIPS_SHOWN).map((member) => (
         <TeamChip
           key={member.kind}
           member={member}
           agent={member.agent_id ? byBoard.get(member.agent_id) : undefined}
+          className={NARROW_HEADER_HIDDEN}
         />
       ))}
+      {members.length > TEAM_CHIPS_SHOWN && (
+        <TeamOverflowChip
+          members={members.slice(TEAM_CHIPS_SHOWN)}
+          byBoard={byBoard}
+          more
+          className={NARROW_HEADER_HIDDEN}
+        />
+      )}
+      {members.length > 0 && (
+        <TeamOverflowChip
+          members={members}
+          byBoard={byBoard}
+          className="hidden @max-3xl/project-title:inline-flex"
+          testId="project-team-all"
+        />
+      )}
       {canManage && choices.length > 0 && (
         <AutomationAgentPicker
           agents={choices}
@@ -114,7 +143,7 @@ export function ProjectTeamChips({
         >
           <button
             type="button"
-            className={cn(CHIP_CLASS, "hover:bg-muted/50")}
+            className={cn(CHIP_CLASS, TEAM_CHIP_TOUCH, "hover:bg-muted/50")}
             aria-label="Add an agent to the team"
             data-testid="project-team-add"
           >
@@ -127,7 +156,15 @@ export function ProjectTeamChips({
   );
 }
 
-function TeamChip({ member, agent }: { member: BoardTeamMember; agent: OmniAgent | undefined }) {
+function TeamChip({
+  member,
+  agent,
+  className,
+}: {
+  member: BoardTeamMember;
+  agent: OmniAgent | undefined;
+  className?: string;
+}) {
   const name = member.name ?? member.kind;
   const label = `${name}, team member for ${member.kind}`;
   const body = (
@@ -140,7 +177,7 @@ function TeamChip({ member, agent }: { member: BoardTeamMember; agent: OmniAgent
   if (!agent)
     return (
       <span
-        className={cn(CHIP_CLASS, "max-w-48")}
+        className={cn(CHIP_CLASS, MEMBER_CHIP_WIDTH, TEAM_CHIP_TOUCH, className)}
         title={label}
         data-testid={`project-team-member-${member.kind}`}
       >
@@ -150,12 +187,78 @@ function TeamChip({ member, agent }: { member: BoardTeamMember; agent: OmniAgent
   return (
     <Link
       to={agentDestination(agent, null)}
-      className={cn(CHIP_CLASS, "max-w-48 pl-0.5 hover:bg-muted/50")}
+      className={cn(
+        CHIP_CLASS,
+        MEMBER_CHIP_WIDTH,
+        TEAM_CHIP_TOUCH,
+        "pl-0.5 hover:bg-muted/50",
+        className,
+      )}
       title={label}
       aria-label={label}
       data-testid={`project-team-member-${member.kind}`}
     >
       {body}
     </Link>
+  );
+}
+
+function TeamOverflowChip({
+  members,
+  byBoard,
+  more = false,
+  className,
+  testId = "project-team-more",
+}: {
+  members: BoardTeamMember[];
+  byBoard: Map<string, OmniAgent>;
+  /** Whether these follow chips already shown: "+N", else the whole team as "N". */
+  more?: boolean;
+  className?: string;
+  testId?: string;
+}) {
+  const names = members.map((member) => member.name ?? member.kind).join(", ");
+  const count = members.length;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(CHIP_CLASS, TEAM_CHIP_TOUCH, "shrink-0 hover:bg-muted/50", className)}
+          title={names}
+          aria-label={
+            more ? `${count} more team members` : `Team: ${count} member${count === 1 ? "" : "s"}`
+          }
+          data-testid={testId}
+        >
+          {more ? `+${count}` : <TeamCountLabel count={count} />}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={more ? "More team members" : "Team members"}
+        align="end"
+        className="w-auto p-2"
+      >
+        {/* Spaced so each chip's 44px phone hit area stays clear of the next one's. */}
+        <div className="flex flex-col items-start gap-1.5 max-md:gap-5">
+          {members.map((member) => (
+            <TeamChip
+              key={member.kind}
+              member={member}
+              agent={member.agent_id ? byBoard.get(member.agent_id) : undefined}
+            />
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function TeamCountLabel({ count }: { count: number }) {
+  return (
+    <>
+      <UsersIcon aria-hidden />
+      {count}
+    </>
   );
 }

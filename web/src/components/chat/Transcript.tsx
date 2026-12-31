@@ -93,6 +93,7 @@ import {
   collectPendingElicitations,
   computeIsWorking,
   extractUserText,
+  isFoldedNoticeBubble,
   isSystemBubble,
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
@@ -286,6 +287,7 @@ export function visibleTranscriptBubbles(
       isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
+      isFoldedNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble)) ||
       (hideBackgroundWakes && isFinishedBackgroundWakeBubble(bubble)) ||
       (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))

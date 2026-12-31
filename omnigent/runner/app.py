@@ -10610,13 +10610,16 @@ def create_runner_app(
 
                 new_item = _history_message_from_body(message_body)
                 if conversation_id in _session_histories:
-                    await append_unseen_side_chat_info(
-                        server_client,
-                        conversation_id,
-                        _session_histories[conversation_id],
-                        _convert_raw_items_to_input,
-                        _last_server_item_id.get(conversation_id),
-                    )
+                    # A native harness reads only the latest input, so a summary in its
+                    # history reaches nobody; the scan would only hold up the send.
+                    if not _is_native_harness(conversation_id):
+                        await append_unseen_side_chat_info(
+                            server_client,
+                            conversation_id,
+                            _session_histories[conversation_id],
+                            _convert_raw_items_to_input,
+                            _last_server_item_id.get(conversation_id),
+                        )
                     _session_histories[conversation_id].append(new_item)
                 elif _is_native_harness(conversation_id):
                     # Native harnesses mirror their own transcript and take only the latest input.

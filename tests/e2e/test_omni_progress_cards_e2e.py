@@ -97,11 +97,8 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
     )
     assert not failed, receipt
     assert receipt["reply"].endswith("I'll post an update here as parts of it finish.")
-    # The New card is posted as the task is recorded.
-    [new] = _cards(db_uri, chat_id)
-    assert new["card"]["state"] == "new"
-    assert new["card"]["ticket_id"] == receipt["id"]
-    assert (new["card"]["done"], new["card"]["total"]) == (0, 0)
+    # Nothing is planned yet: the New card waits for the plan, so it's posted once.
+    assert _cards(db_uri, chat_id) == []
 
     office = _session(db_uri, board, ALICE, role=True)
     steps = []
@@ -117,10 +114,13 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
         steps.append(step["id"])
     # The New card follows the plan until a part finishes: "0 of 2", listing both.
     cards = await _once(
-        lambda: _cards(db_uri, chat_id), lambda cards: cards[-1]["card"]["total"] == 2
+        lambda: _cards(db_uri, chat_id),
+        lambda cards: bool(cards) and cards[-1]["card"]["total"] == 2,
     )
     planned = cards[-1]["card"]
     assert planned["state"] == "new", cards
+    assert planned["ticket_id"] == receipt["id"]
+    assert all(card["card"]["total"] > 0 for card in cards), cards
     assert (planned["done"], planned["total"]) == (0, 2)
     assert planned["planned"] == ["Merge the ramp to 0%", "Check new exports skip the old queue"]
 
