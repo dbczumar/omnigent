@@ -4,11 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import type * as FactoryApiModule from "@/lib/factoryApi";
 import type * as GlobalTasksApi from "@/lib/globalTasksApi";
 import { replyToTask } from "@/lib/globalTasksApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import type { TaskProgressCard as Card } from "@/lib/taskNotice";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
+import { listTicketAttachments } from "@/lib/factoryApi";
 import { TaskProgressCard, taskProgressStatus } from "./TaskProgressCard";
 
 // The reply's write to the ticket is the Tasks row's own, tested with it; here only that the
@@ -16,6 +18,11 @@ import { TaskProgressCard, taskProgressStatus } from "./TaskProgressCard";
 vi.mock("@/lib/globalTasksApi", async (importOriginal) => ({
   ...(await importOriginal<typeof GlobalTasksApi>()),
   replyToTask: vi.fn(async () => ({})),
+}));
+// The take names a file the task produced; its link comes from the task's attachments.
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApiModule>()),
+  listTicketAttachments: vi.fn(),
 }));
 
 const CHAT = "agent-chat-7";
@@ -139,6 +146,29 @@ describe("TaskProgressCard", () => {
     expect(screen.getByText("Next: Tag the release")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "2 questions are waiting for you" }));
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBe(CHAT);
+  });
+
+  it("links a file the take names to the task's attachment, as the result does", async () => {
+    const FILE_ID = "c".repeat(32);
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [
+        {
+          event_id: "evt_1",
+          position: 0,
+          user_id: null,
+          session_id: null,
+          created_at: 0,
+          output: { file_id: FILE_ID, filename: "fe6-r6-one.md" },
+          file: { id: FILE_ID, filename: "fe6-r6-one.md", type: "file" },
+        },
+      ],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderCard({ ...PART, take: "Wrote the summary to `fe6-r6-one.md`." });
+
+    const link = await screen.findByRole("link", { name: "fe6-r6-one.md" });
+    expect(link).toHaveAttribute("href", `/v1/projects/project-1/files/${FILE_ID}/content`);
+    expect(screen.getByTestId("task-progress-take")).toContainElement(link);
   });
 
   it("says Done with nothing next", () => {

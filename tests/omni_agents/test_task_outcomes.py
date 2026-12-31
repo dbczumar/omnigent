@@ -167,7 +167,9 @@ def test_a_done_task_posts_one_line_and_a_replay_adds_none(db_uri: str) -> None:
     assert _texts(db_uri, chat_id) == [f"T-{task.number} is done: {_FINAL}"]
 
 
-def test_a_task_its_person_opened_tells_its_own_chat_not_the_thread(db_uri: str) -> None:
+def test_a_task_its_person_opened_gets_its_done_in_its_own_chat_and_the_recording_chat(
+    db_uri: str,
+) -> None:
     from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
 
     project = _omni_project(db_uri)
@@ -185,11 +187,15 @@ def test_a_task_its_person_opened_tells_its_own_chat_not_the_thread(db_uri: str)
     _move(tickets, project.id, other.id, "done", final=_FINAL)
     post_outcome(factory, project, _last_event(tickets, project.id, other.id))
 
+    # Each task's Done lands in the recording chat too, including one opened in its own chat.
     assert _texts(db_uri, task_chat) == [f"T-{task.number} is done: {_FINAL}"]
-    assert _texts(db_uri, thread_id) == [f"T-{other.number} is done: {_FINAL}"]
+    assert _texts(db_uri, thread_id) == [
+        f"T-{task.number} is done: {_FINAL}",
+        f"T-{other.number} is done: {_FINAL}",
+    ]
 
 
-def test_a_task_a_chat_filed_itself_tells_its_own_chat_once_opened(
+def test_a_task_a_chat_filed_itself_gets_its_done_in_both_chats_once_opened(
     db_uri: str, monkeypatch: Any
 ) -> None:
     from omnigent.omni_agents import task_outcomes
@@ -212,7 +218,7 @@ def test_a_task_a_chat_filed_itself_tells_its_own_chat_once_opened(
     post_outcome(factory, project, _last_event(tickets, project.id, task.id))
 
     assert _texts(db_uri, task_chat) == [f"T-{task.number} is done: {_FINAL}"]
-    assert _texts(db_uri, thread_id) == []
+    assert _texts(db_uri, thread_id) == [f"T-{task.number} is done: {_FINAL}"]
 
 
 def test_a_stuck_task_posts_once_per_flag(db_uri: str) -> None:
@@ -390,6 +396,34 @@ def test_a_task_cancelled_with_its_sub_tasks_posts_one_line_counting_them(
     post_outcome(factory, project, task_event)
 
     assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished, with 2 sub-tasks."]
+
+
+def test_a_done_sub_task_its_chat_recorded_still_gets_its_done_under_an_unrelated_parent(
+    db_uri: str,
+) -> None:
+    """A ticket the chat labelled, later placed under a parent that no chat recorded, is still
+    the chat's own task: its Done posts there, unlike a closing step under the same chat."""
+    from omnigent.factory.ticket_store import TicketRef
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id, title="Export")
+    parent = tickets.create_ticket(
+        project.id, title="Umbrella", description="", stage_id="open", actor=EventActor()
+    )
+    tickets.place_child(
+        TicketRef(project.id, parent.id),
+        TicketRef(project.id, task.id),
+        position=None,
+        actor=EventActor(),
+    )
+    _move(tickets, project.id, task.id, "done", final=_FINAL)
+
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id) == [f"T-{task.number} is done: {_FINAL}"]
 
 
 def test_a_sub_task_cancelled_alone_after_its_task_reopened_still_tells_its_chat(
