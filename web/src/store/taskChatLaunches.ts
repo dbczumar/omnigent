@@ -23,8 +23,11 @@ function subscribe(listener: () => void): () => void {
 
 /** Thrown by a launch whose chat lost its claim: *winner* is the task's chat instead. */
 export class TaskChatReplaced extends Error {
-  constructor(readonly winner: string) {
+  readonly winner: string;
+
+  constructor(winner: string) {
     super("The task's chat is another one");
+    this.winner = winner;
   }
 }
 

@@ -942,6 +942,7 @@ export function ProjectFileTabViewer({
   const file = useQuery({
     queryKey: factoryKeys.file(projectId, fileId),
     queryFn: () => getProjectFile(projectId, fileId),
+    // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
     retry: false,
   });
   const featureOn = useFactoryFeature();
@@ -950,6 +951,7 @@ export function ProjectFileTabViewer({
     queryFn: () => readFactorySettings(projectId),
     enabled: featureOn,
     staleTime: 30_000,
+    // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
     retry: false,
   });
   // A refused read may still hold the last level; a refusal means no write access now.
@@ -1038,6 +1040,7 @@ export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<s
     queries: refs.map(({ projectId, fileId }) => ({
       queryKey: factoryKeys.file(projectId, fileId),
       queryFn: () => getProjectFile(projectId, fileId),
+      // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
       retry: false,
     })),
   });

@@ -125,8 +125,10 @@ def working(
         "needs_you_asks": {agent id: [ask key, ...]}}``, the numbers oldest first.
     """
     by_project = {agent.project.id: agent for agent in agents}
-    shared = _SharedReads(factory, user_id, list(by_project.values()))
-    if factory is not None:
+    shared = (
+        _SharedReads(factory, user_id, list(by_project.values())) if factory is not None else None
+    )
+    if shared is not None:
         # The boards this poll scans itself read their tickets, links and workers once together.
         shared.read_boards(_unscanned(by_project.values(), user_id))
     running_agents: set[str] = set()

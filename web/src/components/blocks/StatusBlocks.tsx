@@ -1368,6 +1368,7 @@ export function TaskNoticeResult({
     {
       queryKey: ["task-notice-ticket", projectId, reference],
       queryFn: projectId && reference ? () => getTicketByNumber(projectId, reference) : skipToken,
+      // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
       retry: false,
     },
     queryClient,

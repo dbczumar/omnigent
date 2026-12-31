@@ -2563,7 +2563,7 @@ describe("chatStore — delivered-but-unacked send", () => {
  * can land in either order. `open` takes the oldest held POST of that body type.
  */
 function holdEvents(sessionId: string) {
-  const held: Array<{ type: string; answer: (body: unknown) => void }> = [];
+  const held: { type: string; answer: (body: unknown) => void }[] = [];
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith(`/v1/sessions/${sessionId}/events`) && init?.method === "POST") {
       const { type } = JSON.parse(init.body as string) as { type: string };

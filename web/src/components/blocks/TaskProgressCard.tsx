@@ -2,12 +2,7 @@
 // the agent's take, and what's next, or the question it waits on the person for. The server
 // fills in everything but the take.
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import {
-  CircleCheckIcon,
-  CircleIcon,
-  ListTodoIcon,
-  MessageCircleQuestionMarkIcon,
-} from "lucide-react";
+import { CircleIcon, ListTodoIcon, MessageCircleQuestionMarkIcon } from "lucide-react";
 import { useContext, useId, useState } from "react";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { Button } from "@/components/ui/button";
@@ -220,7 +215,7 @@ export function TaskProgressCard({
               className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
               data-testid="task-progress-answer"
             >
-              <CircleCheckIcon className="size-3.5 shrink-0 text-brand-accent" aria-hidden />
+              <TaskStateIcon state="done" className="size-3.5" decorative />
               <span className="min-w-0 truncate">
                 {ask.answer
                   ? `${ask.answeredByYou ? "You answered" : "Answered"}: “${ask.answer}”`

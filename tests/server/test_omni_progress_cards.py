@@ -76,7 +76,7 @@ class _Delivery:
     def __init__(self) -> None:
         self.sent: list[tuple[str, Any]] = []
         #: What the next delivery does: started (True), nothing saved (None), or deferred.
-        self.result: bool | None | type[Exception] = True
+        self.result: bool | type[Exception] | None = True
 
     async def deliver(self, session_id: str, request: Any) -> bool | None:
         self.sent.append((session_id, request))
@@ -1925,3 +1925,25 @@ def test_a_take_clipped_inside_a_code_span_drops_the_open_tick() -> None:
     assert take.endswith("…")
     assert "`" not in take
     assert take.startswith("Wrote the note to ww")
+
+
+def test_a_take_clipped_inside_a_file_link_drops_the_partial_link() -> None:
+    """Guards that a take clipped in the middle of a markdown link to a file it made doesn't
+    show the link's raw brackets or a cut path: the words before it stay, the link goes."""
+    lead = "Wrote the second note, " + "w" * (DONE_TAKE_MAX_CHARS - 50)
+    take = short_take(f"{lead} [fe6-two.md](/v1/projects/p/files/f/content) and more.")
+    assert take.endswith("…")
+    assert "[" not in take and "](" not in take
+    assert take.startswith("Wrote the second note, ww")
+    # A whole link before the cut is kept.
+    kept = short_take("See [a.md](/v1/x) then " + "w" * DONE_TAKE_MAX_CHARS)
+    assert "[a.md](/v1/x)" in kept
+
+
+def test_a_clipped_link_goes_whole_even_with_brackets_in_its_name_or_path() -> None:
+    """Guards that a cut through a link whose name or path holds brackets, or between its name
+    and path, still drops the whole link rather than leaving a stray bracket."""
+    assert progress_cards.closed_link("see [notes [draft].md](/v1/p") == "see"
+    assert progress_cards.closed_link("see [a.md]") == "see"
+    assert progress_cards.closed_link("see [a.md](/v1/p[1") == "see"
+    assert progress_cards.closed_link("- [x] done, a[0] kept") == "- [x] done, a[0] kept"

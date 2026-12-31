@@ -83,9 +83,37 @@ def closed_code(text: str) -> str:
     return text[: text.rfind("`")].rstrip()
 
 
+def closed_link(text: str) -> str:
+    """*text* without a markdown link its end cuts through, so a clipped take never shows a
+    link's raw brackets or a partial path."""
+    unclosed: list[int] = []
+    opener: dict[int, int] = {}
+    for index, char in enumerate(text):
+        if char == "[":
+            unclosed.append(index)
+        elif char == "]" and unclosed:
+            opener[index] = unclosed.pop()
+    if unclosed:
+        cut = unclosed[0]
+    else:
+        target = text.rfind("](")
+        if target != -1 and ")" in text[target + 2 :]:
+            target = -1
+        if target == -1 and text.endswith("]"):
+            # The cut may fall between a link's label and its path.
+            target = len(text) - 1
+        if target not in opener:
+            return text
+        cut = opener[target]
+    # Dropping the cut link can leave another one open, such as a path holding a "[".
+    return closed_link(text[:cut].rstrip())
+
+
 def _clip(text: str, limit: int) -> str:
     text = defuse_tags(text, WRAPPER_TAGS).strip()
-    return text if len(text) <= limit else closed_code(text[: limit - 1].rstrip()) + "…"
+    if len(text) <= limit:
+        return text
+    return closed_code(closed_link(text[: limit - 1].rstrip())) + "…"
 
 
 def short_take(text: str) -> str:
@@ -412,7 +440,7 @@ def post_new_card(
         if not (card["total"] > 0 and card["done"] == 0):
             return None
         return card if post_card(factory, project, chat_id, card) else None
-    except Exception:  # noqa: BLE001 -- The task is recorded either way.
+    except Exception:
         _logger.warning("Couldn't post a new task's card", exc_info=True)
         return None
 
@@ -439,7 +467,7 @@ def done_card(
         shown = shown_done_ids(store, chats, ticket.id) if store is not None else None
         card = build_card(factory, project, ticket, "done", take=take, shown_done=shown)
         return {**card, "doer": doer} if doer else card
-    except Exception:  # noqa: BLE001 -- The outcome line still says it's done.
+    except Exception:
         _logger.warning("Couldn't read a done task's card", exc_info=True)
         return None
 
