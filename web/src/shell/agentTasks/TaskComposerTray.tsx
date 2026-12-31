@@ -48,7 +48,8 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   const detailShown = useTaskDetailShown(conversationId);
   const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
   const taskChat = useTaskChatTask(conversationId);
-  // A chat about one task is focused on it wherever it opens, such as on another device.
+  // A chat about one task is focused on it wherever it opens, such as on another device,
+  // and again once a different task it showed is closed.
   useEffect(() => {
     if (!conversationId || !taskChat) return;
     if (getFocusedTask(conversationId)?.ticketId === taskChat.ticketId) return;
@@ -70,7 +71,7 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
     return () => {
       cancelled = true;
     };
-  }, [conversationId, taskChat]);
+  }, [conversationId, taskChat, task?.ticketId]);
   const backTarget = useTaskBackTarget(conversationId);
   if (!conversationId || !task) return null;
   const openDetail = () => {

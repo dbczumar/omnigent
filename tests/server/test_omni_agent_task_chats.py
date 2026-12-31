@@ -164,6 +164,56 @@ async def test_clients_cannot_label_a_chat_as_a_tasks(
     assert labels == {}
 
 
+def test_a_clear_of_a_task_chat_moves_it_to_the_replacement(db_uri: str) -> None:
+    from types import SimpleNamespace
+
+    from omnigent.server.routes._sessions.helpers import _reject_server_reserved_label_seed
+    from omnigent.server.routes.sessions.routes_resources import _move_task_chat_label
+
+    # A native /clear creates its replacement with every label of the old chat.
+    copied = {TASK_CHAT_LABEL_KEY: "ticket_1", "keep": "yes"}
+    _reject_server_reserved_label_seed(copied, at_creation=True)
+    assert copied == {"keep": "yes"}
+
+    project_a, project_b = "a" * 32, "b" * 32
+    conversations = SqlAlchemyConversationStore(db_uri)
+    old = conversations.create_conversation(project_id=project_a)
+    new = conversations.create_conversation(project_id=project_a)
+    conversations.set_labels(old.id, {TASK_CHAT_LABEL_KEY: "ticket_1"})
+    _move_task_chat_label(
+        SimpleNamespace(id=old.id, project_id=project_a),
+        SimpleNamespace(id=new.id, project_id=project_a),
+        conversations,
+    )
+    assert conversations.get_labels(new.id, (TASK_CHAT_LABEL_KEY,)) == {
+        TASK_CHAT_LABEL_KEY: "ticket_1"
+    }
+    assert not conversations.get_labels(old.id, (TASK_CHAT_LABEL_KEY,)).get(TASK_CHAT_LABEL_KEY)
+
+    # The thread, another task's chat, or a chat on another project never takes it.
+    for labels, project in (
+        ({THREAD_LABEL_KEY: project_a}, project_a),
+        ({TASK_CHAT_LABEL_KEY: "ticket_2"}, project_a),
+        ({}, project_b),
+    ):
+        source = conversations.create_conversation(project_id=project_a)
+        target = conversations.create_conversation(project_id=project)
+        conversations.set_labels(source.id, {TASK_CHAT_LABEL_KEY: "ticket_1"})
+        if labels:
+            conversations.set_labels(target.id, labels)
+        _move_task_chat_label(
+            SimpleNamespace(id=source.id, project_id=project_a),
+            SimpleNamespace(id=target.id, project_id=project),
+            conversations,
+        )
+        assert conversations.get_labels(source.id, (TASK_CHAT_LABEL_KEY,)) == {
+            TASK_CHAT_LABEL_KEY: "ticket_1"
+        }
+        assert conversations.get_labels(target.id, (TASK_CHAT_LABEL_KEY,)).get(
+            TASK_CHAT_LABEL_KEY
+        ) in (None, "ticket_2")
+
+
 async def test_resetting_omni_archives_its_task_chats_too(
     client_for: Any,  # noqa: F811
     db_uri: str,

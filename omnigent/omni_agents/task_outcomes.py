@@ -462,7 +462,7 @@ def _filed_chat(
     if family is not None and family.parent is not None:
         return None
     chat_id = creating_thread(factory, project, ticket)
-    return (chat_id, None) if chat_id else None
+    return (task_chat_or(factory, project, ticket.id, chat_id), None) if chat_id else None
 
 
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:

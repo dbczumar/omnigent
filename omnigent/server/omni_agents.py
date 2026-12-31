@@ -1354,7 +1354,9 @@ class OmniAgentThreads:
         """
         if problem := self.problem(user_id, agent, conversation_id):
             raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
-        if self._conversations.get_labels(conversation_id, (TASK_CHAT_LABEL_KEY,)):
+        if self._conversations.get_labels(conversation_id, (TASK_CHAT_LABEL_KEY,)).get(
+            TASK_CHAT_LABEL_KEY
+        ):
             raise OmnigentError("The chat is about one task", code=ErrorCode.INVALID_INPUT)
         # An existing thread always wins, even against a chat created in the same
         # second; only simultaneous first claims fall back to the (created_at, id) order.
