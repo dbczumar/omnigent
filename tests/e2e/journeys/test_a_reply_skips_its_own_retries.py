@@ -28,12 +28,16 @@ _ASKS = {
     ),
 }
 
-#: The agent narrating its own retry or test setup: trying again, a rerun, a stand-in
-#: ("fake", "dummy", "scratch") folder or home, or why an attempt of its own failed.
+#: The agent narrating its own retry or test setup: a rerun, trying again, its first try,
+#: a stand-in ("fake", "dummy", "temp") folder or home, why an attempt of its own failed,
+#: or git not knowing who to commit as. A plan such as "I'll check again next weekday"
+#: isn't a retry.
 _OWN_RETRIES = re.compile(
-    r"\bre-?(?:run|ran|running|try|trying|tried)\b|\btr(?:y|ying|ied) (?:it )?again\b"
-    r"|\b(?:fake|dummy|scratch|stand-in|throwaway|test) (?:home|folder|directory|dir|env\w*)\b"
-    r"|\bfailed (?:only |just )?because\b|\b(?:didn't|doesn't|did not) exist\b"
+    r"\bre-?(?:run|ran|running|try|trying|tried)\b|\b(?:tried|trying) (?:it )?again\b"
+    r"|\b(?:first|second|another) (?:try|attempt)\b"
+    r"|\b(?:fake|dummy|scratch|stand-in|throwaway|temp(?:orary)?|test) "
+    r"(?:home|folder|directory|dir|env\w*|repo)\b"
+    r"|\bfailed (?:only |just )?because\b"
     r"|\b(?:author|committer|git) identity\b|\buser\.(?:name|email)\b",
     re.IGNORECASE,
 )

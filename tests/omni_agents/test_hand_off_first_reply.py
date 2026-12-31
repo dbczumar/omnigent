@@ -28,7 +28,7 @@ def test_the_guidance_acknowledges_in_one_line_before_the_first_tool_call() -> N
     talk = flat(OMNI_GUIDANCE.partition("### How you talk")[2].partition("### Pick a mode")[0])
     assert (
         "Before your first tool call, say in one friendly line what you'll do, then a "
-        "short line as each step starts or fails for good."
+        "short line as each step starts or fails, not each retry."
     ) in talk
 
 
