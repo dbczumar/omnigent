@@ -239,3 +239,62 @@ def _publish_notice(
             },
         },
     )
+
+
+#: The line a chat shows the moment its agent starts recording a task.
+RECORDING_NOTICE_EVENT_TYPE = "omni.task.recording_notice"
+#: Marks a recording line's record call as finished, so the line gives way to what followed.
+RECORDING_SETTLED_EVENT_TYPE = "omni.task.recording_settled"
+
+
+def recording_line(title: str, via: str | None = None) -> str:
+    """What the chat says while *title* is being recorded, or handed to the agent *via*."""
+    if via is not None:
+        return f"Handing \u201c{title}\u201d to {via}\u2026"
+    return f"On it: recording \u201c{title}\u201d\u2026"
+
+
+def post_recording_notice(store: ConversationStore, chat_id: str, text: str) -> str | None:
+    """Show *text* in *chat_id* at once; returns the line's id, or ``None`` if it wasn't saved.
+
+    The model's reply waits on the whole record call, so without it the chat shows nothing
+    until filing ends. Best effort: the task is recorded either way.
+    """
+    recording_id = uuid.uuid4().hex
+    item_data: dict[str, Any] = {
+        "event_type": RECORDING_NOTICE_EVENT_TYPE,
+        "resource_id": recording_id,
+        "resource_type": "task_recording",
+        "resource": {"text": text},
+    }
+    try:
+        ids = _append_notice(store, chat_id, item_data)
+    except Exception:  # the task is recorded either way
+        _logger.warning("Couldn't show a task's recording line in %s", chat_id, exc_info=True)
+        return None
+    try:
+        _publish_notice(chat_id, ids, item_data)
+    except Exception:  # saved, so a reload shows it
+        _logger.warning("Couldn't publish a task's recording line in %s", chat_id, exc_info=True)
+    return recording_id
+
+
+def post_recording_settled(
+    store: ConversationStore, chat_id: str, recording_id: str, ticket_id: str | None
+) -> None:
+    """Mark the recording line *recording_id* finished: filed as *ticket_id*, or not filed."""
+    item_data: dict[str, Any] = {
+        "event_type": RECORDING_SETTLED_EVENT_TYPE,
+        "resource_id": recording_id,
+        "resource_type": "task_recording",
+        "resource": {"ticket_id": ticket_id},
+    }
+    try:
+        ids = _append_notice(store, chat_id, item_data)
+    except Exception:  # a reload still shows what followed the line
+        _logger.warning("Couldn't settle a task's recording line in %s", chat_id, exc_info=True)
+        return
+    try:
+        _publish_notice(chat_id, ids, item_data)
+    except Exception:  # saved, so a reload settles it
+        _logger.warning("Couldn't publish a task's settled line in %s", chat_id, exc_info=True)
