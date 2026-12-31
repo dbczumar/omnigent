@@ -26,6 +26,9 @@ export const SCHEDULED_TASK_UPDATE_NAMES = new Set([
   "mcp__omnigent__sys_scheduled_task_update",
 ]);
 
+/** The tool a person's task hand-off runs; its result carries the task's check-in, if any. */
+export const CHECK_IN_TOOL_NAMES = new Set(["omni_task_record", "mcp__omnigent__omni_task_record"]);
+
 export interface CreatedAutomation {
   id: string;
   name: string;
@@ -58,11 +61,10 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * The automation a finished `sys_scheduled_task_create` call made, or `null`
- * when it failed. Native harnesses hand back MCP text content, so a
+ * A tool's JSON object result, or `null`. Native harnesses hand back MCP text content, so a
  * `[{type: "text", text}]` wrapper is unwrapped first.
  */
-export function createdAutomation(output: string | null): CreatedAutomation | null {
+function toolResult(output: string | null): Record<string, unknown> | null {
   if (output === null) return null;
   let value = parseJson(output);
   if (Array.isArray(value)) {
@@ -73,7 +75,31 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
     value = text ? parseJson(text.text) : null;
   }
   if (typeof value !== "object" || value === null) return null;
-  const task = value as Record<string, unknown>;
+  return value as Record<string, unknown>;
+}
+
+/** A check-in's rule in words, as the chat names it: "every 15 min", "every hour". */
+export function checkInWords(rrule: string | null, timezone?: string): string {
+  const fields: Record<string, string> = {};
+  for (const part of (rrule ?? "").split(";")) {
+    const [key, value] = part.split("=");
+    if (key && value !== undefined) fields[key] = value;
+  }
+  const count = Number(fields.INTERVAL ?? "1");
+  if (Number.isInteger(count) && count >= 1) {
+    if (fields.FREQ === "MINUTELY") return count === 1 ? "every minute" : `every ${count} min`;
+    if (fields.FREQ === "HOURLY") return count === 1 ? "every hour" : `every ${count} hours`;
+  }
+  return describeSchedule(rrule, timezone);
+}
+
+/**
+ * The automation a finished `sys_scheduled_task_create` call made, or `null`
+ * when it failed.
+ */
+export function createdAutomation(output: string | null): CreatedAutomation | null {
+  const task = toolResult(output);
+  if (task === null) return null;
   if (typeof task.id !== "string" || typeof task.name !== "string" || "error" in task) return null;
   return {
     id: task.id,
@@ -89,16 +115,38 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
 }
 
 /**
+ * The check-in a task hand-off made, as the chip reads it, or `null` when it made none.
+ */
+export function checkInAutomation(output: string | null): CreatedAutomation | null {
+  const check = toolResult(output)?.check_in;
+  if (typeof check !== "object" || check === null) return null;
+  const task = check as Record<string, unknown>;
+  if (typeof task.id !== "string") return null;
+  return {
+    id: task.id,
+    name: typeof task.name === "string" ? task.name : "",
+    schedule: checkInWords(
+      typeof task.rrule === "string" ? task.rrule : null,
+      typeof task.timezone === "string" ? task.timezone : undefined,
+    ),
+    ownerUserId: typeof task.owner_user_id === "string" ? task.owner_user_id : undefined,
+  };
+}
+
+/**
  * One line in an agent's reply for the automation it just made, with an undo, or that it
  * just changed. It keeps what its own turn did, so a later change shows on that turn's chip.
  */
 export function AutomationChip({
   automation,
   updated = false,
+  checkIn = false,
 }: {
   automation: CreatedAutomation;
   /** The turn changed an existing automation; undoing that isn't deleting it. */
   updated?: boolean;
+  /** The task's check-in: it reads "Checking in every 15 min", and Stop ends it. */
+  checkIn?: boolean;
 }) {
   const remove = useDeleteScheduledTask();
   // Read only to tell when the automation is gone.
@@ -119,7 +167,9 @@ export function AutomationChip({
   const name = automation.name;
   const schedule = gone ? "" : automation.schedule;
   const outcome = removed
-    ? "Removed"
+    ? checkIn
+      ? "Stopped"
+      : "Removed"
     : gone
       ? notYours
         ? "Not found, or not yours"
@@ -135,13 +185,21 @@ export function AutomationChip({
       data-testid="automation-chip"
     >
       <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span className="text-muted-foreground">{updated ? "Updated" : "Automation"}</span>
-      <span
-        className={cn("min-w-0 font-medium", (removed || (gone && !notYours)) && "line-through")}
-      >
-        {name}
+      <span className="text-muted-foreground">
+        {checkIn ? "Checking in" : updated ? "Updated" : "Automation"}
       </span>
-      {schedule ? <span className="min-w-0 text-muted-foreground">· {schedule}</span> : null}
+      {checkIn ? null : (
+        <span
+          className={cn("min-w-0 font-medium", (removed || (gone && !notYours)) && "line-through")}
+        >
+          {name}
+        </span>
+      )}
+      {schedule ? (
+        <span className="min-w-0 text-muted-foreground">
+          {checkIn ? schedule : `· ${schedule}`}
+        </span>
+      ) : null}
       {removed || missing || gone ? null : (
         // On a phone each is a full-size tap target, apart, since Undo deletes at once.
         <span className="flex shrink-0 items-center gap-2">
@@ -156,10 +214,16 @@ export function AutomationChip({
               type="button"
               className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline disabled:opacity-50"
               disabled={remove.isPending}
-              aria-label={`Undo automation ${name}`}
+              aria-label={checkIn ? "Stop checking in" : `Undo automation ${name}`}
               onClick={() => remove.mutate(automation.id)}
             >
-              {remove.isPending ? "Undoing…" : "Undo"}
+              {checkIn
+                ? remove.isPending
+                  ? "Stopping…"
+                  : "Stop"
+                : remove.isPending
+                  ? "Undoing…"
+                  : "Undo"}
             </button>
           )}
         </span>

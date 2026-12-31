@@ -330,7 +330,7 @@ it.each(["project", "server"])(
   },
 );
 
-it("opens a task reference in an agent's chat in its Tasks panel, not on the board", async () => {
+it("opens a task reference the viewer can't chat about in its Tasks panel, not on the board", async () => {
   renderChat({ agentThread: true });
   const reference = screen.getByRole("button", { name: "T-5" });
   expect(screen.queryByRole("link", { name: "T-5" })).toBeNull();
@@ -345,10 +345,11 @@ it("opens a task reference in an agent's chat in its Tasks panel, not on the boa
   );
   expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("chat-a");
   expect(screen.getByTestId("location")).toHaveTextContent("/c/chat-a");
+  // With no chat about the task to open, it opens beside this one.
   expect(requests).toEqual([
     `${PROJECT}/tickets/numbers/T-5`,
     `${PROJECT}/tickets/ticket-a`,
-    "/v1/omni-agents/project-a/thread",
+    "/v1/omni-agents/project-a/tasks/ticket-a/chat",
   ]);
 });
 

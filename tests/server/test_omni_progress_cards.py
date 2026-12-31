@@ -36,6 +36,7 @@ from omnigent.planes.project_records import EventActor, factory_settings
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -123,7 +124,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
 ) -> None:
     """Guards the cards' content: the New card as it's recorded, a progress card the agent
     posts only after a part finished, and the Done card in place of the done line."""
-    client = client_for("factory")
+    client = client_for("factory", scheduled_tasks=SqlAlchemyScheduledTaskStore(db_uri))
     unregister = _register(client)
     try:
         board = _agent_project(db_uri)
@@ -140,7 +141,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert not failed, receipt
         assert receipt["reply"] == (
             'I\'ve added "Turn off the export ramp" to your tasks. '
-            "I'll post an update here as parts of it finish."
+            "I'll check in every 15 minutes with what's new."
         )
         task = receipt["id"]
         # Nothing is planned yet: the New card waits for the plan, so it's posted once.
@@ -268,6 +269,53 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
             take="All done.",
         )
         assert failed and "Done card" in finished, finished
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_task_closed_without_its_notifier_still_gets_its_done_card_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task whose closing event the notifier never reached still ends with a
+    Done card, written by the chat's card sync from the board, and only one."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = _agent_project(db_uri)
+        chat = _agent_in(db_uri, board)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, board, ALICE, role=True)
+        failed, receipt = await _call(
+            client, chat, TASK_TOOL_NAME, title="Turn off the export ramp"
+        )
+        assert not failed, receipt
+        task = receipt["id"]
+        check = await _sub_task(
+            client, office, board, task, "Check new exports skip the old queue"
+        )
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.sync_cards(board, task)
+        [new] = _cards(db_uri, chat_id)
+        assert new["card"]["state"] == "new"
+
+        # The task closes, and no one posts its line: the notifier skipped that event.
+        await _finish(client, office, check, _CHECKED)
+        assert await briefs.reconcile(board, task) == "closed"
+        assert [item["card"]["state"] for item in _cards(db_uri, chat_id)] == ["new"]
+
+        # The card sync reads the board: the task's Done card is written, once.
+        await briefs.sync_cards(board, task)
+        await briefs.sync_cards(board, task)
+        [done] = [item for item in _cards(db_uri, chat_id) if item["card"]["state"] == "done"]
+        assert done["event_type"] == TASK_OUTCOME_EVENT_TYPE
+        assert done["outcome"] == "done"
+        assert (done["card"]["done"], done["card"]["total"]) == (1, 1)
+        assert done["card"]["number"] == receipt["number"]
     finally:
         for remove in unregister:
             remove()
@@ -956,3 +1004,22 @@ async def test_an_execution_event_that_clears_a_question_is_heard() -> None:
     briefs._heard(change("merged", {"text": "Merged.", "cleared_by": "merge"}))
     await asyncio.sleep(0)
     assert scheduled == ["merged"]
+
+
+def test_a_moved_step_shows_its_title_and_another_agents_step_does_not() -> None:
+    """A step moved to the project the task scaled up into keeps its title on the card;
+    a step on another agent's board stays a placeholder."""
+    from types import SimpleNamespace
+
+    from omnigent.factory.sub_tasks import SubTask, _title
+    from omnigent.factory.ticket_store import TicketRef
+    from omnigent.omni_agents.progress_cards import sub_task_title
+
+    ticket = SimpleNamespace(title="Draft the plan")
+    ref = TicketRef("p1", "t1")
+    moved = SubTask(ref, ticket, None, False, None, editable=False, realized=True)
+    other = SubTask(ref, ticket, None, False, None, editable=False, hidden=True)
+    assert sub_task_title(moved) == "Draft the plan"
+    assert _title(moved) == "“Draft the plan”"
+    assert sub_task_title(other) == "A sub-task on another board"
+    assert _title(other) == "a sub-task on another board"

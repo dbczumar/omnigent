@@ -204,6 +204,7 @@ from omnigent.server.proactive_agent import PROACTIVE_AGENT_NAME, ProactiveProvi
 from omnigent.server.project_session_cleanup import runner_binding_project
 from omnigent.server.routes._host_launch import configure_host_liveness_ttl, routed_slice_key
 from omnigent.server.routes._sessions.helpers import runner_tunnel_is_up
+from omnigent.server.routes._sessions.orchestration import native_send_queue
 from omnigent.server.routes.builtin_agents import create_builtin_agents_router
 from omnigent.server.routes.chrome_browser_attach import create_chrome_browser_attach_router
 from omnigent.server.routes.chrome_browser_desktop import create_chrome_browser_desktop_router
@@ -4099,6 +4100,10 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                retry_start=ticket_workers.retry_start if ticket_workers is not None else None,
+                start_under_way_for=(
+                    ticket_workers.start_under_way_for if ticket_workers is not None else None
+                ),
                 replace_worker=(
                     ticket_workers.replace_worker if ticket_workers is not None else None
                 ),
@@ -4136,6 +4141,9 @@ def create_app(
         finally:
             if remove_ticket_activity_forwarder is not None:
                 await asyncio.to_thread(remove_ticket_activity_forwarder)
+            # First, while the stores and runners are up: a taken message the
+            # server stops before delivering is stored with an error.
+            await native_send_queue(app).shutdown()
             await stop_child_question_registrations()
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.

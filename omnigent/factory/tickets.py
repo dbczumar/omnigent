@@ -167,6 +167,7 @@ from omnigent.factory.ticket_store import (
 from omnigent.factory.waits import release_waits_on_ticket
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)
@@ -691,6 +692,7 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "stage_id": ticket.stage_id,
         "priority": ticket.priority,
         "labels": shown_labels(ticket.labels, roles),
+        "source": task_source(ticket.labels),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
