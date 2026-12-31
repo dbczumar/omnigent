@@ -190,6 +190,28 @@ describe("TaskProgressCard", () => {
     expect(screen.getByTestId("task-progress-take")).toContainElement(link);
   });
 
+  it("leads a Done card with its result and doesn't say the result again", () => {
+    renderCard({
+      ...DONE,
+      change: "Finished the task",
+      take: "notes.md is written and read back.",
+    });
+    expect(screen.getByTestId("task-progress-change").textContent).toBe(
+      "Done: notes.md is written and read back.",
+    );
+    expect(screen.queryByTestId("task-progress-take")).toBeNull();
+    expect(screen.queryByText(/Finished the task/)).toBeNull();
+    // The finished step keeps its row with its check.
+    expect(screen.getAllByLabelText("Finished")).toHaveLength(1);
+  });
+
+  it("never leads a Done card with only Finished when it has no result", () => {
+    renderCard({ ...DONE, change: "Finished the task", take: "" });
+    expect(screen.getByTestId("task-progress-change").textContent).toBe(
+      "Done: all 2 steps are finished",
+    );
+  });
+
   it("says Done with nothing next", () => {
     renderCard({ ...DONE, questions: 1 });
     expect(screen.getByTestId("task-progress-card").dataset.state).toBe("done");
