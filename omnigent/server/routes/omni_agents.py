@@ -986,7 +986,7 @@ def create_omni_agents_router(
             # The page sends only into a claimed agent, which a claim can no longer make this
             # one; this catches a message posted to its session some other way meanwhile.
             if only_if_unused and not unused(deleting, agent):
-                deleting.restore(agent)
+                deleting.restore(agent, user_id)
                 return None
             return deleting.purge_targets(agent)
 
@@ -1030,7 +1030,7 @@ def create_omni_agents_router(
 
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            return deletion(request).restore(agent)
+            return deletion(request).restore(agent, user_id)
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)

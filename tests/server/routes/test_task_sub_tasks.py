@@ -468,6 +468,66 @@ async def test_cancelling_a_task_cancels_its_open_sub_tasks_with_it(
     assert notes == [{"action": "cancelled", "references": numbers}]
 
 
+async def _hand_off(client: Any, board: str, task: str, other: str, title: str) -> str:
+    child = await _ticket(client, other, title)
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": child, "child_project_id": other},
+    )
+    assert placed.status_code == 200, placed.text
+    return child
+
+
+async def test_cancelling_a_task_cancels_what_it_handed_to_another_of_the_owners_agents(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A hand-off on an agent the task's agent didn't make has nobody else to close it,
+    so it ends with the task and comes back when the task is reopened."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    helper = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _agent_board(db_uri, helper)
+    task = await _ticket(client, board, "Fix the flaky export test")
+    handed = await _hand_off(client, board, task, helper, "Fix the export test (for T-1)")
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    view = await _ticket_view(client, helper, handed)
+    assert view["stage_id"] == "canceled"
+    assert {"key": "cancelled-with", "value": task} in [
+        {"key": label["key"], "value": label["value"]} for label in view["labels"]
+    ]
+
+    await _patch(client, board, task, {"stage_id": "in_progress"})
+
+    restored = await _ticket_view(client, helper, handed)
+    assert restored["stage_id"] == "open"
+    assert "cancelled-with" not in [label["key"] for label in restored["labels"]]
+
+
+async def test_a_hand_off_stays_open_when_the_canceller_cant_edit_its_board(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Someone with Editor on the task's agent only gets no write on the owner's other agents."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    helper = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _agent_board(db_uri, helper)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _ticket(client, board, "Fix the flaky export test")
+    handed = await _hand_off(client, board, task, helper, "Fix the export test (for T-1)")
+
+    await _patch(client, board, task, {"stage_id": "canceled"}, headers=AS_BOB)
+
+    assert (await _ticket_view(client, board, task))["stage_id"] == "canceled"
+    assert (await _ticket_view(client, helper, handed))["stage_id"] == "open"
+
+
 async def test_cancelling_a_ticket_on_an_ordinary_board_leaves_its_children(
     server: Any,  # noqa: F811
     db_uri: str,

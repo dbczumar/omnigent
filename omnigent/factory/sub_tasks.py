@@ -26,14 +26,14 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import tickets
-from omnigent.factory.access import FactoryCaller
+from omnigent.factory.access import FactoryCaller, project_access
 from omnigent.factory.asks import Ask, answers, needs_human, open_ask
 from omnigent.factory.assignees import ASSIGNEE_LABEL
 from omnigent.factory.project_settings import factory_settings
@@ -830,14 +830,21 @@ def drop_sub_task(
     return task_sub_tasks(factory, caller, task.id)
 
 
-def cancel_open_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task: Ticket) -> None:
+def cancel_open_sub_tasks(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    task: Ticket,
+    *,
+    keep_on: Collection[str] = (),
+) -> None:
     """Cancel the unfinished sub-tasks of *task*, just cancelled by *caller*, with it.
 
     Done sub-tasks stay done. Each cancelled one ends its worker as any end stage does,
     and is labeled with the task so its chat hears of it only through the task's line
     and reopening the task brings it back. One timeline line on the task names them.
-    Only the agent's own boards are written; a failure on one sub-task is logged and
-    leaves the rest to go on.
+    Only boards of the task's owner are written, another agent's only with the caller's
+    own Editor access there, and none in *keep_on*; a failure on one sub-task is logged
+    and leaves the rest to go on.
     """
     from omnigent.factory.tickets import LABELS_MAX
 
@@ -850,7 +857,8 @@ def cancel_open_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task: 
         if (
             child is None
             or sub_task.project is None
-            or not sub_task.editable
+            or not _cascades(sub_task)
+            or sub_task.project.id in keep_on
             or sub_task.status in ("done", "dropped")
         ):
             continue
@@ -863,7 +871,7 @@ def cancel_open_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task: 
         # A sub-task with no room for the label is still cancelled, and keeps its own line.
         room = sum(1 for label in current.labels if label.get("key") != CANCELLED_WITH_LABEL)
         labels = [{"key": CANCELLED_WITH_LABEL, "value": task.id}] if room < LABELS_MAX else []
-        acting = _cascade_caller(factory, caller, sub_task.project)
+        acting = _cascade_caller(factory, caller, sub_task)
         if acting is None:
             continue
         try:
@@ -890,7 +898,7 @@ def restore_cancelled_sub_tasks(
         return
     for sub_task in read_sub_tasks(factory, caller.project, {task.id: family})[task.id]:
         child = sub_task.ticket
-        if child is None or sub_task.project is None or not sub_task.editable:
+        if child is None or sub_task.project is None or not _cascades(sub_task):
             continue
         if not any(
             label.get("key") == CANCELLED_WITH_LABEL and label.get("value") == task.id
@@ -898,7 +906,7 @@ def restore_cancelled_sub_tasks(
         ):
             continue
         stages = project_stages(factory_settings(sub_task.project.config))
-        acting = _cascade_caller(factory, caller, sub_task.project)
+        acting = _cascade_caller(factory, caller, sub_task)
         if acting is None:
             continue
         try:
@@ -913,15 +921,81 @@ def restore_cancelled_sub_tasks(
             _logger.warning("Couldn't reopen sub-task %s with its task", child.id, exc_info=True)
 
 
-def _cascade_caller(
-    factory: FactoryRuntime, caller: FactoryCaller, project: Project
-) -> FactoryCaller | None:
-    """Who edits a sub-task on *project* for a task *caller* moved, or ``None`` to skip it.
+def cancel_hand_offs_of_boards(
+    factory: FactoryRuntime, user_id: str | None, board_ids: Collection[str]
+) -> None:
+    """Cancel what the open tasks on *board_ids*, agents *user_id* is deleting, handed to
+    other boards, so no hand-off outlives the agent that asked for it. Each is labeled
+    with its task, as a task's own cancel labels it, so a restore brings it back."""
+    for caller, task in _open_tasks_of_boards(factory, user_id, board_ids):
+        try:
+            cancel_open_sub_tasks(factory, caller, task, keep_on=board_ids)
+        except Exception:
+            _logger.warning("Couldn't cancel the hand-offs of %s", task.id, exc_info=True)
 
-    A person edits the agent's own boards as they edit its sub-tasks; an agent session
-    only with its own Editor access there.
+
+def restore_hand_offs_of_boards(
+    factory: FactoryRuntime, user_id: str | None, board_ids: Collection[str]
+) -> None:
+    """Bring back what :func:`cancel_hand_offs_of_boards` cancelled, for the agents
+    *user_id* just restored; a task closed meanwhile keeps its sub-tasks closed."""
+    for caller, task in _open_tasks_of_boards(factory, user_id, board_ids):
+        try:
+            restore_cancelled_sub_tasks(factory, caller, task)
+        except Exception:
+            _logger.warning("Couldn't reopen the hand-offs of %s", task.id, exc_info=True)
+
+
+def _open_tasks_of_boards(
+    factory: FactoryRuntime, user_id: str | None, board_ids: Collection[str]
+) -> list[tuple[FactoryCaller, Ticket]]:
+    """Every open task on *board_ids* with a sub-task on another board, each with
+    *user_id*'s Editor access to its board; a board they can't edit is left out. Read
+    in full before any is changed, as a change moves a task up the board's order."""
+    found: list[tuple[FactoryCaller, Ticket]] = []
+    for board_id in board_ids:
+        try:
+            caller = project_access(factory, board_id, user_id, min_level=LEVEL_EDIT)
+        except OmnigentError:
+            continue
+        stages = project_stages(factory_settings(caller.project.config))
+        open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+        after: str | None = None
+        while True:
+            page = factory.tickets.list_tickets(
+                board_id, stage_ids=open_ids, after=after, limit=TICKET_PAGE_MAX
+            )
+            for ticket in page.items:
+                family = factory.tickets.get_family(board_id, ticket.id)
+                if family is not None and any(
+                    ref.project_id not in board_ids for ref in family.children
+                ):
+                    found.append((caller, ticket))
+            if page.next_cursor is None:
+                break
+            after = page.next_cursor
+    return found
+
+
+def _cascades(sub_task: SubTask) -> bool:
+    """Whether the task's cancel and reopen carry to *sub_task*: it's on one of the agent's
+    own boards, or handed to another agent of the same owner, which nobody else would
+    close."""
+    return sub_task.editable or sub_task.same_owner
+
+
+def _cascade_caller(
+    factory: FactoryRuntime, caller: FactoryCaller, sub_task: SubTask
+) -> FactoryCaller | None:
+    """Who edits *sub_task* for a task *caller* moved, or ``None`` to skip it.
+
+    A person edits the agent's own boards as they edit its sub-tasks; another agent's
+    board, and any board for an agent session, only with the caller's own Editor access
+    there.
     """
-    if caller.source_session_id is None:
+    project = sub_task.project
+    assert project is not None
+    if caller.source_session_id is None and sub_task.editable:
         return replace(caller, project=project, level=LEVEL_EDIT)
     try:
         acting = tickets.caller_on(factory, caller, project.id, writing=True)
