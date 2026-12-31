@@ -17,7 +17,7 @@ import pytest
 
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server import session_live_state
-from omnigent.server.omni_agents import THREAD_LABEL_KEY
+from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
 from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
 from omnigent.server.routes._sessions.helpers import _publish_status
 from omnigent.server.routes._sessions.orchestration import _forward_event_to_runner
@@ -97,12 +97,14 @@ async def _verdict(client: Any, session: dict[str, str], tool: str, arguments: d
     return str(response.json()["result"]).removeprefix("POLICY_ACTION_")
 
 
-def _agent_chat(db_uri: str, project_id: str, owner: str) -> dict[str, str]:
-    """*owner*'s chat with the agent on *project_id*, labelled as the agent's chats are."""
+def _agent_chat(db_uri: str, project_id: str, owner: str, *, task: bool = False) -> dict[str, str]:
+    """*owner*'s chat with the agent on *project_id*, labelled as the agent's chats are.
+
+    :param task: Make it the owner's chat about one of the agent's tasks, not the thread.
+    """
     chat = _session(db_uri, project_id, owner)
-    SqlAlchemyConversationStore(db_uri).set_labels(
-        chat[ORCHESTRATION_SOURCE_HEADER], {THREAD_LABEL_KEY: project_id}
-    )
+    label = {TASK_CHAT_LABEL_KEY: "ticket-1"} if task else {THREAD_LABEL_KEY: project_id}
+    SqlAlchemyConversationStore(db_uri).set_labels(chat[ORCHESTRATION_SOURCE_HEADER], label)
     return chat
 
 
@@ -126,15 +128,17 @@ def _native(db_uri: str, session_id: str) -> None:
     )
 
 
+@pytest.mark.parametrize("task", [False, True], ids=["thread", "task-chat"])
 async def test_a_persons_request_in_their_agent_chat_skips_the_automation_card(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    task: bool,
 ) -> None:
     client = client_for("factory")
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
-        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat = _agent_chat(db_uri, project_id, ALICE, task=task)
         chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
         _native(db_uri, chat_id)
         store = SqlAlchemyConversationStore(db_uri)
