@@ -7,7 +7,12 @@ import {
 import { priorityRank } from "@/lib/ticketPriority";
 import { isKnownSourceKind, sourceKindName } from "@/pages/globalTasks/TaskSourceMark";
 import { rowSourceOf } from "@/pages/globalTasks/taskSource";
-import { ASSIGNEE_LABEL, labelText, TASK_SOURCE_LABELS } from "@/projectHome/factoryTicketLabels";
+import {
+  AGENT_BOOKKEEPING_LABELS,
+  ASSIGNEE_LABEL,
+  labelText,
+  TASK_SOURCE_LABELS,
+} from "@/projectHome/factoryTicketLabels";
 
 export type FilterKey =
   "project" | "agent" | "state" | "requestedBy" | "category" | "source" | "label";
@@ -66,7 +71,8 @@ function filterableLabels(task: GlobalTask) {
     (label) =>
       label.key !== CATEGORY_LABEL &&
       label.key !== ASSIGNEE_LABEL &&
-      !TASK_SOURCE_LABELS.has(label.key),
+      !TASK_SOURCE_LABELS.has(label.key) &&
+      !AGENT_BOOKKEEPING_LABELS.has(label.key),
   );
 }
 

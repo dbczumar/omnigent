@@ -68,7 +68,7 @@ def recording_chat(task: Ticket) -> str | None:
 
 def sub_task_title(sub_task: SubTask) -> str:
     # Everyone reading the chat reads the card; another agent's ticket isn't theirs to name.
-    if sub_task.ticket is None or not sub_task.editable or sub_task.hidden:
+    if sub_task.ticket is None or not sub_task.named or sub_task.hidden:
         return _HIDDEN_TITLE
     return sub_task.ticket.title
 
