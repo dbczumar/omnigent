@@ -9407,6 +9407,10 @@ class SqlAlchemyConversationStore(ConversationStore):
     ) -> bool:
         """Whether a session on *project_id* not carrying the label *exclude* was updated at
         or after *since*. One EXISTS probe, on the project's metadata index."""
+        if self._conv_engine is not self._engine:
+            # The sessions and their labels live in another database, which this query can't
+            # join; scheduled passes then run as they did before this check.
+            return True
         key, value = exclude
         excluded = (
             select(SqlConversationLabel.conversation_id)

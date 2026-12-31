@@ -50,6 +50,8 @@ _logger = logging.getLogger(__name__)
 PASS_INTERVAL_S = 15 * 60
 #: How often the loop looks, in seconds. Short enough that an on-demand pass starts in time.
 PASS_TICK_S = 30.0
+# Writes stamped slightly before a pass's time, by a server whose clock runs behind, still count.
+_CHANGE_MARGIN_S = 60
 #: The environment variable that sets the interval, in seconds, for tests.
 PASS_INTERVAL_ENV = "OMNIGENT_AUDITOR_PASS_SECONDS"
 #: The environment variable that turns the loop off when set to ``0``.
@@ -278,13 +280,16 @@ class AuditorPasses:
         """Whether a ticket or a session other than the auditor's own changed since *last*.
         A store that can't tell counts as changed."""
 
+        # A margin covers clock skew between the servers that stamp writes and this one.
+        since = last - _CHANGE_MARGIN_S
+
         def changed() -> bool:
-            if self._factory.tickets.project_changed_since(project.id, last):
+            if self._factory.tickets.project_changed_since(project.id, since):
                 return True
             store = self._factory.conversation_store
             return store is None or store.project_sessions_updated_since(
                 project.id,
-                last,
+                since,
                 exclude=(PROJECT_IDENTITY_LABEL_KEY, AUDITOR_IDENTITY_UUID),
             )
 
