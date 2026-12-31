@@ -180,6 +180,9 @@ async def test_a_person_can_refuse_and_a_lead_with_no_task_is_refused(
         failed, receipt = await _call(client, office, AGENT_USE_TOOL_NAME, agent_id=builder_id)
         assert not failed and receipt["asked"] is True, receipt
         await _answer(client, copy_id, task["id"], DONT_ALLOW)
+        # Past a page of later activity, the refusal still holds.
+        for n in range(105):
+            await _answer(client, copy_id, task["id"], f"note {n}")
         failed, refused = await _call(client, office, AGENT_USE_TOOL_NAME, agent_id=builder_id)
         assert failed and refused == USE_DECLINED.format(name=BUILDER), refused
         # The refusal holds: picking again doesn't ask the person again.

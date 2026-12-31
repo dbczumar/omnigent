@@ -13,6 +13,7 @@ naming the target. The marker label only shows which question is open.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.factory.asks import ASK_EVENT, ASK_RESPONDERS_MAX
@@ -23,13 +24,14 @@ from omnigent.server.auth import LEVEL_MANAGE
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.ticket_store import TicketEvent
 
 #: On a task whose back office asked: the id of the agent the question is about.
 AGENT_USE_ASK_LABEL = "agent-use-ask"
 ALLOW = "Allow"
 DONT_ALLOW = "Don't allow"
-#: Events read back for the ask and the person's answer.
-_ANSWER_EVENTS_READ = 200
+#: Events read per page while looking back for the ask and the person's answer.
+_ANSWER_PAGE = 100
 
 Answer = Literal["allow", "deny"]
 
@@ -97,12 +99,9 @@ def answer(
     factory: FactoryRuntime, board: Project, ticket_id: str, target: Project
 ) -> Answer | None:
     """The answer a person who manages *target* gave to the task's latest ask about it."""
-    page = factory.tickets.list_events(
-        board.id, ticket_id, newest_first=True, limit=_ANSWER_EVENTS_READ
-    )
     # Newest first: a comment counts for the ask before it, until another ask intervenes.
     reply: str | None = None
-    for event in page.items:
+    for event in _newest_first(factory, board.id, ticket_id):
         if event.kind == ASK_EVENT:
             if event.payload.get("target") == target.id:
                 return _verdict(reply)
@@ -117,6 +116,21 @@ def answer(
             continue
         reply = str(event.payload.get("text") or "")
     return None
+
+
+def _newest_first(
+    factory: FactoryRuntime, project_id: str, ticket_id: str
+) -> Iterator[TicketEvent]:
+    """Every event of the task, newest first, a page at a time: an old ask still counts."""
+    after: str | None = None
+    while True:
+        page = factory.tickets.list_events(
+            project_id, ticket_id, after=after, newest_first=True, limit=_ANSWER_PAGE
+        )
+        yield from page.items
+        after = page.next_cursor
+        if not after or not page.items:
+            return
 
 
 def _verdict(reply: str | None) -> Answer | None:
