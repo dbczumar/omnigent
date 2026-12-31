@@ -140,6 +140,65 @@ def _branch_after(following: Sequence[str], link: str) -> str:
     return f"#{name}" if name and _SAFE_PATH.match(name) and not name.startswith("-") else ""
 
 
+#: Code hosts a repo link may be on whether or not a git provider claims them.
+_FORGE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+
+#: First path segments on those hosts that are site pages, not owners, as in
+#: ``github.com/settings/tokens``.
+_FORGE_SITE_PAGES = frozenset(
+    {
+        "about",
+        "enterprise",
+        "explore",
+        "features",
+        "help",
+        "login",
+        "marketplace",
+        "notifications",
+        "orgs",
+        "pricing",
+        "settings",
+        "sponsors",
+        "topics",
+        "users",
+    }
+)
+
+
+def _repo_identity(url: str) -> str:
+    """*url* as one key per repo, however it's written: ``github.com/team/app``,
+    ``https://GitHub.com/team/app.git`` and ``git@github.com:team/app`` are the same."""
+    if url.startswith("git@"):
+        host, _, path = url.removeprefix("git@").partition(":")
+    else:
+        host, _, path = url.partition("://")[2].partition("/")
+    path = path.removesuffix("/").removesuffix(".git")
+    return f"{host.lower()}/{path.lower()}"
+
+
+def _on_forge_host(url: str) -> bool:
+    """Whether *url* is a repo on a code host: a well-known one or one a git provider
+    claims. A site page on a well-known host, such as its settings, isn't."""
+    from urllib.parse import urlsplit
+
+    from omnigent.git_providers import EnvInstances, _claims, host_of, providers
+
+    host = host_of(url)
+    if host is None:
+        return False
+    if host in _FORGE_HOSTS:
+        owner = _repo_identity(url).partition("/")[2].partition("/")[0]
+        return owner not in _FORGE_SITE_PAGES
+    try:
+        port = urlsplit(url).port if url.startswith("https://") else None
+    except ValueError:
+        port = None
+    # A provider configured for ``host:port`` claims that authority, not the bare host.
+    authority = f"{host}:{port}" if port else host
+    instances = EnvInstances()
+    return any(_claims(provider, authority, instances) for provider in providers())
+
+
 def _parse(spec: str) -> tuple[RepoWorkspace | None, str | None]:
     """*spec* (``url[#branch]``) as a repo the host may clone, else why it can't be."""
     from omnigent.server.managed_hosts import parse_repo_workspace
@@ -339,25 +398,31 @@ def task_repository(
             for word in _clone_url_candidates(str(event.payload.get("text") or "")):
                 if (repo := _parse(word)[0]) is not None:
                     return repo, None
-    named = {
-        repo.url: repo
-        for word in _clone_url_candidates(ticket.description or "")
+    description = ticket.description or ""
+    # A link written in full outweighs bare ``host/owner/repo`` words, which are as often a
+    # docs path as a repo.
+    full_urls = {
+        repo.url
+        for word in _clone_url_candidates(
+            " ".join(word for word in description.split() if "://" in word or "git@" in word)
+        )
         if (repo := _parse(word)[0]) is not None
     }
+    named: dict[str, RepoWorkspace] = {}
+    for word in _clone_url_candidates(description):
+        if (repo := _parse(word)[0]) is not None:
+            key = _repo_identity(repo.url)
+            # The same repo written twice is one repo; keep its full spelling.
+            if key not in named or repo.url in full_urls:
+                named[key] = repo
+    full_keys = {_repo_identity(url) for url in full_urls}
     if len(named) > 1:
-        # A link written in full outweighs bare ``host/owner/repo`` words, which are as
-        # often a docs path as a repo.
-        written_in_full = " ".join(
-            word
-            for word in (ticket.description or "").split()
-            if "://" in word or "git@" in word
-        )
-        explicit = {
-            repo.url
-            for word in _clone_url_candidates(written_in_full)
-            if (repo := _parse(word)[0]) is not None
-        }
-        named = {url: repo for url, repo in named.items() if url in explicit} or named
+        # A description names docs pages and other sites as often as repos, so a repo on a
+        # code host is the one meant; with none, a link written in full. Two of those leave
+        # it to the ask.
+        on_forge = {key: repo for key, repo in named.items() if _on_forge_host(repo.url)}
+        in_full = {key: repo for key, repo in named.items() if key in full_keys}
+        named = on_forge or in_full or named
     # Two repos in the description name neither one.
     return (next(iter(named.values())), None) if len(named) == 1 else (None, unusable)
 
