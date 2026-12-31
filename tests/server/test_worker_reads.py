@@ -16,6 +16,7 @@ import pytest
 from omnigent.errors import OmnigentError
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, _asking_mode
 from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES, is_read_only_command
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import standing_approvals as sa
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
@@ -170,6 +171,81 @@ async def test_a_worker_whose_task_cannot_be_found_gets_nothing_unasked(
         assert not set(READ_ONLY_CLAUDE_RULES) & set(await _launch_rules(client, worker))
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(_prompt(client, worker, "gh pr view 12"), 1.0)
+    finally:
+        for undo in unregister:
+            undo()
+
+
+def _factory_tool(name: str) -> str:
+    return f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}"
+
+
+async def _tool_prompt(client: Any, session_id: str, name: str, tool_input: dict) -> Any:
+    return await client.post(
+        f"/v1/sessions/{session_id}/hooks/permission-request",
+        json={"tool_name": _factory_tool(name), "tool_input": tool_input},
+        headers=HEADERS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _setup(client, db_uri)
+        worker, ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=True)
+        own = (
+            ("ticket_comment", {"ticket_id": ticket_id, "body": "Reading the diff."}),
+            ("ticket_update", {"ticket_id": ticket_id, "comment": "Done reading."}),
+            ("ticket_link_session", {"ticket_id": ticket_id}),
+        )
+        for name, tool_input in own:
+            # A prompt held for a person would hang here.
+            answered = await asyncio.wait_for(
+                _tool_prompt(client, worker.id, name, tool_input), 5.0
+            )
+            assert answered.status_code == 200, answered.text
+            decision = answered.json()["hookSpecificOutput"]["decision"]
+            assert decision == {"behavior": "allow"}, name
+
+        # Another ticket on the board, or anything past bookkeeping, waits on a person.
+        chat = _session(db_uri, agent_id, ALICE)
+        other = await _task(client, chat, "Rotate the keys")
+        waits = (
+            ("ticket_update", {"ticket_id": other, "comment": "Moving it."}),
+            ("ticket_comment", {"ticket_id": other, "body": "Hi."}),
+            ("ticket_link_session", {"ticket_id": other}),
+            ("ticket_comment", {"body": "No ticket named."}),
+            ("omni_agent_create", {"name": "Code Review"}),
+            ("ticket_create", {"title": "More work"}),
+        )
+        for name, tool_input in waits:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(_tool_prompt(client, worker.id, name, tool_input), 1.0)
+    finally:
+        for undo in unregister:
+            undo()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_on_a_task_a_person_watched_asks_before_writing_its_ticket(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _setup(client, db_uri)
+        worker, ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=False)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                _tool_prompt(client, worker.id, "ticket_comment", {"ticket_id": ticket_id}),
+                1.0,
+            )
     finally:
         for undo in unregister:
             undo()
