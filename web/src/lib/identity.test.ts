@@ -1369,3 +1369,46 @@ describe("isSignInExpired", () => {
     await expect(isSignInExpired()).resolves.toBe(false);
   });
 });
+
+describe("onSignInLost", () => {
+  function answer(me: number) {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+      input.toString().includes("/v1/me")
+        ? mockJsonResponse({ user_id: null }, { ok: me === 200, status: me })
+        : mockJsonResponse({}, { ok: false, status: 401 }),
+    );
+  }
+  const meCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("/v1/me"));
+
+  it("fires once /v1/me confirms a route's 401, and stops asking", async () => {
+    answer(401);
+    const { authenticatedFetch, isSignInLost, onSignInLost } = await import("./identity");
+    const lost = vi.fn();
+    onSignInLost(lost);
+
+    await authenticatedFetch("/v1/sessions");
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce());
+    expect(isSignInLost()).toBe(true);
+
+    await authenticatedFetch("/v1/hosts");
+    await authenticatedFetch("/v1/factory/tasks");
+    expect(meCalls()).toHaveLength(1);
+    expect(lost).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the page when /v1/me still answers, and doesn't re-ask on every 401", async () => {
+    answer(200);
+    const { authenticatedFetch, isSignInLost, onSignInLost } = await import("./identity");
+    const lost = vi.fn();
+    onSignInLost(lost);
+
+    await authenticatedFetch("/v1/sessions");
+    await vi.waitFor(() => expect(meCalls()).toHaveLength(1));
+    await authenticatedFetch("/v1/sessions");
+    await authenticatedFetch("/v1/hosts");
+
+    expect(meCalls()).toHaveLength(1);
+    expect(isSignInLost()).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
+  });
+});

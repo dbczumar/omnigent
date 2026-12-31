@@ -1221,8 +1221,48 @@ async function fetchWithIdentity(
     // up navigations to a page we're already going to.
     const loginUrl = getCachedServerInfo()?.login_url ?? serverLoginUrl;
     if (loginUrl) redirectToLogin(loginUrl);
+    else checkSignInLost();
   }
   return res;
+}
+
+// With no login page to go to, a page whose sign-in the server has refused would
+// keep every poller and socket asking it, retries included, for as long as the tab
+// stays open. Once /v1/me confirms the refusal, the shell is replaced instead.
+const SIGN_IN_RECHECK_MS = 30_000;
+const signInLostListeners = new Set<() => void>();
+let signInLost = false;
+let signInLostCheck: Promise<void> | null = null;
+let signInCheckedAt = Number.NEGATIVE_INFINITY;
+
+/** Whether the server has refused this page's sign-in, confirmed against `/v1/me`. */
+export function isSignInLost(): boolean {
+  return signInLost;
+}
+
+/**
+ * Call *listener* once the server refuses this page's sign-in.
+ *
+ * @returns A function that removes the listener.
+ */
+export function onSignInLost(listener: () => void): () => void {
+  signInLostListeners.add(listener);
+  return () => signInLostListeners.delete(listener);
+}
+
+// A route may refuse for its own reasons while the sign-in still holds, so a 401
+// asks /v1/me before the page gives up, and at most once per SIGN_IN_RECHECK_MS.
+function checkSignInLost(): void {
+  if (signInLost || signInLostCheck !== null) return;
+  if (Date.now() - signInCheckedAt < SIGN_IN_RECHECK_MS) return;
+  signInLostCheck = isSignInExpired().then((expired) => {
+    signInLostCheck = null;
+    signInCheckedAt = Date.now();
+    if (!expired || signInLost) return;
+    signInLost = true;
+    identityStatus = { kind: "signedOut" };
+    for (const listener of [...signInLostListeners]) listener();
+  });
 }
 
 // A light authenticated read the SPA already makes at boot. It reaches the same
