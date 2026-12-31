@@ -101,7 +101,7 @@ export const FAILURE_WATCH_ORIGIN = "failure_watch";
 // agent's instructions and fenced task data, not something the person should read. The text
 // alone never makes one: a typed or pasted copy stays the person's own message.
 const WATCH_NOTICE_RE =
-  /^(?:(?:Hand-off not started|Task not started) after \d+ min|Session restarted|Worker down)$/;
+  /^(?:(?:Hand-off not started|Task not started) after \d+ min|Session restarted|Worker down|Change of plan)$/;
 
 // Claude Code's background-task wake, re-labelled by the client from the raw
 // `<task-notification>` block the CLI injects (see `claudeTaskNotificationMarker`).

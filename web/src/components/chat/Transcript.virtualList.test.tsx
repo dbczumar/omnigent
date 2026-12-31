@@ -960,3 +960,21 @@ it("leaves a stalled hand-off's status line to the task's stuck line", () => {
     bubble,
   ]);
 });
+
+it("leaves a change of plan to its card, not a second status line", () => {
+  const note = (origin?: string): Bubble => ({
+    kind: "user",
+    itemId: `change-of-plan-${origin ?? "typed"}`,
+    ...(origin ? { origin } : {}),
+    content: [
+      {
+        type: "input_text",
+        text: '[System: Change of plan]\nThe chat now shows the person: "Change of plan: Code Helper is doing "Write the note" now."',
+      },
+    ],
+  });
+  const wake = note("failure_watch");
+  const typed = note();
+
+  expect(visibleTranscriptBubbles([wake, typed, bubble])).toEqual([typed, bubble]);
+});
