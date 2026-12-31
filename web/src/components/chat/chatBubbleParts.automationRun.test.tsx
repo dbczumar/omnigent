@@ -63,6 +63,8 @@ describe("an agent automation's run prompt", () => {
     );
     const line = screen.getByTestId("automation-run-line");
     expect(line).toHaveTextContent("Automation run · Review sweep");
+    // A long name is clipped to one line, so its full text shows on hover.
+    expect(screen.getByTitle(/^Automation run · Review sweep · /)).toBeInTheDocument();
     expect(line.closest("[data-message-id]")).toHaveAttribute("data-message-id", "run_prompt");
     expect(screen.queryByTestId("user-message-body")).toBeNull();
     expect(screen.queryByText(prompt)).toBeNull();

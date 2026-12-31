@@ -110,6 +110,7 @@ export function AutomationRunLine({
       label={parts.join(" · ")}
       body={prompt}
       testId="automation-run-line"
+      truncateLabel
     />
   );
 }
@@ -121,15 +122,25 @@ function SystemRow({
   body,
   testId,
   kind,
+  truncateLabel = false,
 }: {
   icon: LucideIcon;
   label: ReactNode;
   body: string;
   testId: string;
   kind?: SystemMessageKind;
+  /** Keep the label on one line; its full text shows on hover. Only for a string label. */
+  truncateLabel?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const hasBody = body.trim().length > 0;
+  const labelText = truncateLabel ? (
+    <span className="min-w-0 truncate" title={typeof label === "string" ? label : undefined}>
+      {label}
+    </span>
+  ) : (
+    <span>{label}</span>
+  );
   return (
     <div
       className="my-1 flex flex-col items-center gap-1 text-muted-foreground text-sm"
@@ -140,19 +151,27 @@ function SystemRow({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 max-w-full items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground"
+          className={cn(
+            "flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground",
+            truncateLabel && "min-w-0 max-w-full",
+          )}
           aria-expanded={open}
         >
           <Icon className="size-3.5 shrink-0" />
-          <span className="min-w-0 truncate">{label}</span>
+          {labelText}
           <ChevronRightIcon
             className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
           />
         </button>
       ) : (
-        <div className="flex min-w-0 max-w-full items-center gap-1.5 px-1.5 py-0.5">
+        <div
+          className={cn(
+            "flex items-center gap-1.5 px-1.5 py-0.5",
+            truncateLabel && "min-w-0 max-w-full",
+          )}
+        >
           <Icon className="size-3.5 shrink-0" />
-          <span className="min-w-0 truncate">{label}</span>
+          {labelText}
         </div>
       )}
       {hasBody && open && (
