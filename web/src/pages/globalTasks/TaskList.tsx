@@ -71,7 +71,6 @@ export function useTaskList(scope: TaskListScope | null) {
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
   useTaskTicketUpdates(queryKey, scope != null ? query.data?.data : undefined);
-  usePrefetchTaskRowMoves(scope != null ? query.data?.data : undefined);
   // A task filed or moved on this board shows now; the poll stays as the fallback.
   useTaskFiledUpdates(() => {
     void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
@@ -139,6 +138,12 @@ export function TaskList({
     }),
     [hostContext, groups.recoveries],
   );
+  // Only a list with rows reads their boards' stages, not a hook that just counts tasks.
+  usePrefetchTaskRowMoves([
+    ...groups.needsYou,
+    ...groups.active.flatMap((group) => group.tasks),
+    ...groups.done,
+  ]);
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
     open: ownDoneOpen,

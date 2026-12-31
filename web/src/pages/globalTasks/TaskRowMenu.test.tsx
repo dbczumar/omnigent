@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as FactoryApi from "@/lib/factoryApi";
-import type { FactoryStage } from "@/lib/factoryApi";
+import { type FactoryStage, factoryKeys } from "@/lib/factoryApi";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 
 import { TaskRow } from "./TaskList";
@@ -163,6 +163,80 @@ describe("TaskRowMenu", () => {
     await openMenu(row);
     expect(screen.queryByRole("menuitem", { name: /Loading/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+  });
+
+  it("still opens with its moves after the cache would have dropped an unwatched read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const row = task();
+      function ListedRow() {
+        usePrefetchTaskRowMoves([row]);
+        return <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />;
+      }
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <ListedRow />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(getFactorySettings).toHaveBeenCalledTimes(1));
+      // Past the cache's 5-minute drop for a query nobody watches.
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(screen.getByRole("button", { name: `Actions for ${row.title}` }));
+      expect(screen.queryByRole("menuitem", { name: /Loading/ })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads a sub-task's board too", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Listed() {
+      usePrefetchTaskRowMoves([task({ sub_tasks: [task({ id: "t-sub", project_id: "p-2" })] })]);
+      return null;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <Listed />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(getFactorySettings).toHaveBeenCalledWith("p-2"));
+    expect(getFactorySettings).toHaveBeenCalledWith("p-1");
+  });
+
+  it("shows loading, not an error, while a read that failed ahead is tried again", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    getFactorySettings.mockRejectedValueOnce(new Error("offline"));
+    const row = task();
+    function ListedRow() {
+      usePrefetchTaskRowMoves([row]);
+      return <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ListedRow />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(factoryKeys.settings("p-1"))?.status).toBe("error"),
+    );
+    let finish: (value: unknown) => void = () => undefined;
+    getFactorySettings.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await openMenu(row);
+    expect(screen.getByRole("menuitem", { name: /Loading/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Couldn’t load moves/ })).toBeNull();
+    finish(settings(EDIT));
+    expect(await screen.findByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
   });
 
   it("sits at the end of a narrow row's second line, with a phone-sized hit area", () => {

@@ -1,8 +1,8 @@
 // A task row's ⋯ menu: the state moves the viewer can make, with the same rules as the task's
 // State picker. A list reads its boards' stages ahead, so the menu opens with its moves.
-import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQueries, useQuery } from "@tanstack/react-query";
 import { MoreHorizontalIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,24 +45,28 @@ function settingsQuery(projectId: string) {
   };
 }
 
-/** Stages change rarely, so a list's poll doesn't read them again within this. */
+/** Stages change rarely, so a list's rows share one read of a board's for this long. */
 const BOARD_STAGES_FRESH_MS = 5 * 60_000;
 
 /**
- * Reads the stages of every board a list's rows are on, once per board, so a row's menu opens
- * with its moves instead of loading them on the tap.
+ * Reads the stages of every board a list's rows (sub-tasks' included) are on, so a row's menu
+ * opens with its moves instead of loading them on the tap. The list observes each read, so it
+ * stays cached for as long as the list shows and is read again only once it's stale.
  */
-export function usePrefetchTaskRowMoves(tasks: readonly GlobalTask[] | undefined) {
-  const queryClient = useQueryClient();
-  const projectIds = [...new Set((tasks ?? []).map((task) => task.project_id))].sort().join(" ");
-  useEffect(() => {
-    for (const projectId of projectIds ? projectIds.split(" ") : []) {
-      void queryClient.prefetchQuery({
-        ...settingsQuery(projectId),
-        staleTime: BOARD_STAGES_FRESH_MS,
-      });
-    }
-  }, [queryClient, projectIds]);
+export function usePrefetchTaskRowMoves(tasks: readonly GlobalTask[]) {
+  const projectIds = new Set<string>();
+  for (const task of tasks) {
+    projectIds.add(task.project_id);
+    for (const subTask of task.sub_tasks ?? []) projectIds.add(subTask.project_id);
+  }
+  useQueries({
+    queries: [...projectIds].sort().map((projectId) => ({
+      ...settingsQuery(projectId),
+      staleTime: BOARD_STAGES_FRESH_MS,
+      // Only the cache matters here; the list doesn't re-render for these reads.
+      notifyOnChangeProps: [] as const,
+    })),
+  });
 }
 
 /**
@@ -193,7 +197,9 @@ function TaskRowMoves({
   }
 
   if (writing) return <DropdownMenuItem disabled>Saving…</DropdownMenuItem>;
-  if (settings.isPending) return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;
+  // A read that failed ahead of the tap is tried again here, so it shows as loading till then.
+  if (settings.isPending || (settings.isError && settings.isFetching))
+    return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;
   if (settings.isError) return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
   if (moves.length === 0) return <DropdownMenuItem disabled>No moves for you</DropdownMenuItem>;
   return (

@@ -950,7 +950,15 @@ describe("GlobalTasksPage", () => {
 
   it("opens an agent's task in your own chat about it, focused on the task", async () => {
     renderPage();
-    fireEvent.click(await screen.findByTestId("global-task-t-omni"));
+    const row = await screen.findByTestId("global-task-t-omni");
+    // The list reads its boards' stages for the row menus; opening the task reads nothing more.
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/factory"))).toBe(true),
+    );
+    const boardReads = () =>
+      fetchMock.mock.calls.filter(([path]) => String(path).includes("/projects/p-omni")).length;
+    const readsBeforeOpen = boardReads();
+    fireEvent.click(row);
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
     // The thread with the agent isn't focused on it.
     expect(getFocusedTask("c-omni")).toBeNull();
@@ -962,12 +970,7 @@ describe("GlobalTasksPage", () => {
     });
     expect(screen.getByTestId("detail-shown").textContent).toBe("true");
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni-task");
-    // Opening it reads nothing of the board; the list reads its stages ahead for the row menu.
-    expect(
-      fetchMock.mock.calls.some(
-        ([path]) => String(path).includes("/projects/p-omni") && !String(path).endsWith("/factory"),
-      ),
-    ).toBe(false);
+    expect(boardReads()).toBe(readsBeforeOpen);
   });
 
   it("starts a chat with the agent when you have no thread with it yet", async () => {
