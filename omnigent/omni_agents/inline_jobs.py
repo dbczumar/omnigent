@@ -108,6 +108,50 @@ def _latest_person_message(
     return None
 
 
+#: A saved timer's hidden wake, which names the timer.
+_TIMER_WAKE = re.compile(r"^\[System: timer (?P<id>[^\s\]]+) fired\]")
+#: Wakes that start a turn on a schedule, and on a watched event.
+_SCHEDULED_WAKES = ("[System: scheduled prompt fired]",)
+_WATCH_WAKE_PREFIX = "[System: watch "
+
+
+def latest_turn_start(
+    store: ConversationStore, conversation_id: str
+) -> tuple[str, str, float] | tuple[str, str | None] | None:
+    """What started the chat's latest turn: the person's message or a wake.
+
+    ``("person", text, sent_at)`` for the person's message, ``("schedule", timer_id)``
+    for a timer, loop, automation run or scheduled wake (``timer_id`` names a saved
+    timer, else ``None``), ``("watch", None)`` for a watched event, ``None`` when
+    neither is read. Other agents' messages and server notes don't start a person's
+    turn, so they are passed over.
+    """
+    from omnigent.entities.conversation import MessageData
+    from omnigent.omni_agents.automations import AGENT_RUN_BRIEF_MARKER
+    from omnigent.server.routes._sessions.helpers import _message_text
+
+    page = store.list_items(conversation_id, limit=_MESSAGES_READ, order="desc", type="message")
+    for item in page.data:
+        data = item.data
+        if not isinstance(data, MessageData) or data.role != "user":
+            continue
+        text = (_message_text(data.content) or "").strip()
+        timer = _TIMER_WAKE.match(text)
+        if timer is not None:
+            return "schedule", timer["id"]
+        if data.origin == "loop" or text in _SCHEDULED_WAKES or AGENT_RUN_BRIEF_MARKER in text:
+            return "schedule", None
+        if text.startswith(_WATCH_WAKE_PREFIX):
+            return "watch", None
+        if (
+            (data.user_authored or data.sent_by_person)
+            and data.origin is None
+            and not data.is_meta
+        ):
+            return "person", text, float(item.created_at)
+    return None
+
+
 def allow_window(
     store: ConversationStore, conversation_id: str, seconds: float, *, now: float | None = None
 ) -> float:

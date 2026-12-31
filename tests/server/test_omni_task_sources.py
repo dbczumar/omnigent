@@ -5,6 +5,7 @@ and New task on the Tasks page."""
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -182,6 +183,111 @@ async def test_two_tasks_from_one_chat_each_quote_their_own_message(
         for stop in unregister:
             stop()
         pending_inputs.reset_for_tests()
+
+
+def _woke(db_uri: str, session: dict[str, str], text: str, *, is_meta: bool = False) -> None:
+    """A wake no person sent, as a timer's (hidden) or a native chat's own one is stored."""
+    SqlAlchemyConversationStore(db_uri).append(
+        session[ORCHESTRATION_SOURCE_HEADER],
+        [
+            NewConversationItem(
+                type="message",
+                response_id=f"turn-{uuid.uuid4().hex}",
+                data=MessageData(
+                    role="user", content=[{"type": "input_text", "text": text}], is_meta=is_meta
+                ),
+            )
+        ],
+    )
+
+
+async def test_a_task_filed_in_a_turn_no_person_started_never_quotes_their_earlier_message(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    schedules = SqlAlchemyScheduledTaskStore(db_uri)
+    client = client_for("factory", scheduled_tasks=schedules)
+    unregister = _register(client)
+    try:
+        board = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, board, ALICE)
+        elsewhere = _session(db_uri, board, ALICE)
+        earlier = "Another small one: the task card's Next line repeats its title."
+        _said(db_uri, chat, earlier)
+
+        def timer(session: dict[str, str], note: str) -> str:
+            return schedules.create(
+                uuid.uuid4().hex,
+                f"Timer: {note}",
+                "[System: timer fired]",
+                "FREQ=DAILY",
+                ALICE,
+                uuid.uuid4().hex,
+                "UTC",
+                session_mode="continue",
+                session_id=session[ORCHESTRATION_SOURCE_HEADER],
+                kind="timer",
+                first_run_at=int(time.time()) + 3600,
+            ).id
+
+        morning = timer(chat, "morning brief")
+        _woke(
+            db_uri, chat, f"[System: timer {morning} fired]\nnote: 'morning brief'", is_meta=True
+        )
+        timed = await _record(client, chat, title="Prep for today's meetings")
+        # The agent names the item it found; that is the source's item.
+        found = await _record(
+            client,
+            chat,
+            title="Draft reviews for the waiting PRs",
+            source_url="https://code.example.com/org/repo/pull/7",
+            source_quote="Review requested",
+        )
+        # Another chat's timer id doesn't name that timer here.
+        other = timer(elsewhere, "someone else's")
+        _woke(db_uri, chat, f"[System: timer {other} fired]", is_meta=True)
+        foreign = await _record(client, chat, title="Check the queue")
+        # A native chat's own scheduled wake.
+        _woke(db_uri, chat, "[System: scheduled prompt fired]")
+        native = await _record(client, chat, title="Tidy the inbox")
+        # A watched event started the turn: no one asked, so no source is guessed.
+        _woke(db_uri, chat, "[System: watch w1 fired] new mail", is_meta=True)
+        watched = await _record(client, chat, title="Reply to the new mail")
+        # The person's next message starts a chat turn again.
+        _said(db_uri, chat, "Please also book the room.")
+        booked = await _record(client, chat, title="Book the room")
+
+        rows = {row["id"]: row for row in await _tasks(client, board)}
+        sources = {
+            name: rows[task["id"]]["source"]
+            for name, task in {
+                "timed": timed,
+                "found": found,
+                "foreign": foreign,
+                "native": native,
+                "watched": watched,
+                "booked": booked,
+            }.items()
+        }
+        for name in ("timed", "found", "foreign", "native"):
+            assert sources[name]["kind"] == "schedule", (name, sources[name])
+            assert sources[name]["quote"] != earlier and sources[name]["who"] != ALICE, name
+        assert sources["timed"]["automation"] == {"id": morning, "name": "Timer: morning brief"}
+        assert sources["timed"]["quote"] is None
+        assert (sources["found"]["url"], sources["found"]["quote"]) == (
+            "https://code.example.com/org/repo/pull/7",
+            "Review requested",
+        )
+        assert sources["foreign"]["automation"] is None
+        assert sources["native"]["automation"] is None and sources["native"]["quote"] is None
+        assert sources["watched"] is None
+        assert (sources["booked"]["kind"], sources["booked"]["quote"]) == (
+            "chat",
+            "Please also book the room.",
+        )
+    finally:
+        for stop in unregister:
+            stop()
 
 
 async def test_another_agents_request_and_an_automations_hand_off_record_their_sources(
