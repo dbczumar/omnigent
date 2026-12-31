@@ -151,6 +151,71 @@ async def test_delete_archives_the_agent_and_restore_brings_it_back(
     assert entry["text"] == "Ship on Tuesdays."
 
 
+async def test_deleting_an_agent_cancels_what_its_open_tasks_handed_off_until_restored(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    """No hand-off outlives the agent that asked for it: deleting that agent cancels its
+    open hand-off on another agent and leaves a done one done; restoring brings the
+    cancelled one back, and one on an agent archived with it comes back open."""
+    agent = await _agent(client, "Release desk")
+    helper = await _agent(client, "Code desk")
+    made = await _agent(client, "Hotfixes", created_by=agent["id"])
+
+    async def ticket(project_id: str, title: str, **extra: Any) -> str:
+        return str(
+            _ok(
+                await client.post(
+                    f"/v1/projects/{project_id}/tickets",
+                    json={"title": title, **extra},
+                    headers=AS_ALICE,
+                )
+            )["id"]
+        )
+
+    async def view(ticket_id: str, project_id: str = helper["id"]) -> dict[str, Any]:
+        return _ok(
+            await client.get(f"/v1/projects/{project_id}/tickets/{ticket_id}", headers=AS_ALICE)
+        )
+
+    task = await ticket(agent["id"], "Fix the flaky export test")
+    handed = await ticket(helper["id"], "Fix the export test (for T-1)")
+    finished = await ticket(helper["id"], "Find the flaky test (for T-1)")
+    own = await ticket(made["id"], "Patch the release branch")
+    for child, board in ((handed, helper["id"]), (finished, helper["id"]), (own, made["id"])):
+        _ok(
+            await client.put(
+                f"/v1/projects/{agent['id']}/tickets/{task}/children",
+                json={"child_ticket_id": child, "child_project_id": board},
+                headers=AS_ALICE,
+            )
+        )
+    _ok(
+        await client.patch(
+            f"/v1/projects/{helper['id']}/tickets/{finished}",
+            json={"stage_id": "done"},
+            headers=AS_ALICE,
+        )
+    )
+
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+
+    cancelled = await view(handed)
+    assert cancelled["stage_id"] == "canceled"
+    assert {"key": "cancelled-with", "value": task} in [
+        {"key": label["key"], "value": label["value"]} for label in cancelled["labels"]
+    ]
+    assert (await view(finished))["stage_id"] == "done"
+
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
+
+    reopened = await view(handed)
+    assert reopened["stage_id"] == "open"
+    assert "cancelled-with" not in [label["key"] for label in reopened["labels"]]
+    kept = await view(own, made["id"])
+    assert kept["stage_id"] == "open"
+    assert "cancelled-with" not in [label["key"] for label in kept["labels"]]
+
+
 async def test_restore_leaves_sessions_archived_before_the_delete(
     client: httpx.AsyncClient,  # noqa: F811
     db_uri: str,
