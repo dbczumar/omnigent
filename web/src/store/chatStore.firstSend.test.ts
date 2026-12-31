@@ -3119,11 +3119,16 @@ describe("chatStore — cancel first message during session creation", () => {
               type: "session_interrupted",
               requestedAt: 0,
               cancelledPendingIds: ["pending_count"],
+              unsentPendingIds: ["pending_count"],
             },
             "conv_cold",
           );
           return Promise.resolve(
-            mockResponse({ queued: false, cancelled_pending_ids: ["pending_count"] }),
+            mockResponse({
+              queued: false,
+              cancelled_pending_ids: ["pending_count"],
+              unsent_pending_ids: ["pending_count"],
+            }),
           );
         }
         return Promise.resolve(mockResponse({ queued: true, pending_id: "pending_hi" }));

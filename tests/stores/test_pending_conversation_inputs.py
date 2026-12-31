@@ -1786,3 +1786,42 @@ def test_cancelling_saved_inputs_reports_the_unsent_ones_it_deleted(db_uri):
     assert cancellation.deleted == [queued.id]
     assert store.list_pending_inputs(conversation.id) == [submitted]
     assert store.cancel_pending_inputs(conversation.id).deleted == []
+
+
+@pytest.mark.parametrize("head_submitted", [False, True])
+def test_cancelling_only_the_turn_keeps_the_inputs_saved_after_it(db_uri, head_submitted):
+    # An interrupt during startup stops the turn that would start, as on a running session.
+    store = SqlAlchemyConversationStore(db_uri)
+    conversation = store.create_conversation(labels={STARTUP_LABEL: "pending"})
+    head, *later = store.append(
+        conversation.id,
+        [
+            _input("first").model_copy(
+                update={"status": "incomplete" if head_submitted else "in_progress"}
+            ),
+            _input("second"),
+            _input("third"),
+        ],
+    )
+    cancellation = store.cancel_pending_inputs(conversation.id, turn_only=True)
+    remaining = store.list_pending_inputs(conversation.id)
+    labels = store.get_labels(conversation.id, (STARTUP_LABEL,))
+    if head_submitted:
+        # It reached the agent and may have run, so it stays to await its receipt.
+        assert (cancellation.submitted, cancellation.deleted) == ([head.id], [])
+        assert [item.id for item in remaining] == [head.id, *(item.id for item in later)]
+    else:
+        assert (cancellation.submitted, cancellation.deleted) == ([], [head.id])
+        assert [item.id for item in remaining] == [item.id for item in later]
+    assert [item.status for item in remaining if item.id != head.id] == ["in_progress"] * 2
+    # The startup goes on delivering them.
+    assert labels == {STARTUP_LABEL: "pending"}
+
+
+def test_cancelling_only_the_last_unsent_turn_ends_the_startup(db_uri):
+    store = SqlAlchemyConversationStore(db_uri)
+    conversation = store.create_conversation(labels={STARTUP_LABEL: "pending"})
+    [only] = store.append(conversation.id, [_input()])
+    assert store.cancel_pending_inputs(conversation.id, turn_only=True).deleted == [only.id]
+    assert store.list_pending_inputs(conversation.id) == []
+    assert store.get_labels(conversation.id, (STARTUP_LABEL,)) == {}

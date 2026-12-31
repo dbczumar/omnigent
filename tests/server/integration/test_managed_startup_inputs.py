@@ -1529,59 +1529,222 @@ async def test_create_names_the_saved_first_input_for_its_sender(startup_env: _E
     ]
 
 
+async def test_create_keeps_the_session_when_naming_the_first_input_fails(
+    startup_env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = startup_env
+    agent = await create_test_agent(env.client, name="startup-probe")
+
+    async def unreadable(*_: Any) -> Any:
+        raise RuntimeError("snapshot unavailable")
+
+    monkeypatch.setattr(env.app.state.startup_inputs, "snapshot", unreadable)
+    response = await env.client.post(
+        "/v1/sessions",
+        json={"agent_id": agent["id"], "host_type": "managed", "initial_input": _INPUT},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["pending_inputs"] == []
+    assert len(env.conv_store.list_pending_inputs(response.json()["id"])) == 1
+
+
+async def _send_followup(env: _Env, session_id: str, text: str) -> None:
+    response = await env.client.post(
+        f"/v1/sessions/{session_id}/events",
+        json={"type": "message", "data": {"role": "user", "content": _text_content(text)}},
+    )
+    assert response.status_code == 202, response.text
+
+
+def _text_content(text: str) -> list[dict[str, Any]]:
+    return [{"type": "input_text", "text": text}]
+
+
+def _record_interrupted_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The ``data`` of each ``session.interrupted`` published, still reaching subscribers."""
+    published: list[dict[str, Any]] = []
+    publish = session_stream.publish
+
+    def record(key: str, event: dict[str, Any]) -> None:
+        if event.get("type") == "session.interrupted":
+            published.append(event["data"])
+        publish(key, event)
+
+    monkeypatch.setattr(session_stream, "publish", record)
+    return published
+
+
+async def _deliver_through_host_worker(env: _Env, session_id: str) -> None:
+    """Let the host's startup worker hand the saved inputs to the runner, a pass each."""
+    startup = env.app.state.startup_inputs
+    host_id = uuid4().hex
+    env.conv_store.set_host_id(session_id, host_id, "/tmp/managed-workspace")
+    connection = _connect_host(env, host_id)
+    key = (current_workspace_id(), session_id)
+    for _ in range(5):
+        if not await startup._recover_session(env.app, session_id, connection):
+            break
+        await startup._deliveries[key]
+        for item in env.conv_store.list_pending_inputs(session_id):
+            # The runner's echo of a submitted turn settles its saved row.
+            if item.status == "incomplete":
+                assert env.conv_store.transition_pending_input(
+                    session_id, item.id, expected="incomplete", status=None
+                )
+    assert env.conv_store.list_pending_inputs(session_id) == []
+
+
+def _forwarded_turns(forwarded: list[dict[str, Any]]) -> list[Any]:
+    return [body["content"] for body in forwarded if "content" in body]
+
+
 async def test_interrupt_before_host_ready_cancels_the_waiting_turn_and_delivers_later_sends(
     startup_env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Interrupt during a cold start stops the turn that would start, not what was sent after it.
 
-    The first message is cancelled; one sent after it, just before the Interrupt, is
-    delivered once the host is ready, as a message queued behind a running turn would be.
+    The first message is cancelled; ones sent after it, the last just before the Interrupt,
+    are delivered in order once the host is ready, as messages queued behind a running
+    turn would be.
     """
     env = startup_env
     session_id = await _create(env)
     [turn] = env.conv_store.list_pending_inputs(session_id)
-    followup = await env.client.post(
-        f"/v1/sessions/{session_id}/events",
-        json={
-            "type": "message",
-            "data": {"role": "user", "content": [{"type": "input_text", "text": "Just say hi"}]},
-        },
-    )
-    assert followup.status_code == 202, followup.text
-    published: list[dict[str, Any]] = []
-    publish = session_stream.publish
-
-    def record(key: str, event: dict[str, Any]) -> None:
-        published.append(event)
-        publish(key, event)
-
-    monkeypatch.setattr(session_stream, "publish", record)
+    await _send_followup(env, session_id, "Then count to three")
+    await _send_followup(env, session_id, "Just say hi")
+    published = _record_interrupted_events(monkeypatch)
 
     response = await env.client.post(
         f"/v1/sessions/{session_id}/events", json={"type": "interrupt"}
     )
     assert response.status_code == 202, response.text
-    # The sender and every other viewer clear only the cancelled turn's bubble.
+    # The sender and every other viewer clear only the cancelled turn's bubble, which
+    # never reached the agent.
     turn_pending_id = pending_inputs.make_pending_id(session_id, turn.id)
     assert response.json()["cancelled_pending_ids"] == [turn_pending_id]
-    assert [
-        event["data"].get("cancelled_pending_ids")
-        for event in published
-        if event.get("type") == "session.interrupted"
-    ] == [[turn_pending_id]]
-    [kept] = env.conv_store.list_pending_inputs(session_id)
-    assert kept.status == "in_progress"
-    assert input_content(kept) == [{"type": "input_text", "text": "Just say hi"}]
+    assert response.json()["unsent_pending_ids"] == [turn_pending_id]
+    assert published == [
+        {
+            "requested_at": published[0]["requested_at"],
+            "cancelled_pending_ids": [turn_pending_id],
+            "unsent_pending_ids": [turn_pending_id],
+        }
+    ]
+    assert [input_content(item) for item in env.conv_store.list_pending_inputs(session_id)] == [
+        _text_content("Then count to three"),
+        _text_content("Just say hi"),
+    ]
+    assert env.conv_store.get_conversation(session_id).labels[STARTUP_LABEL] == "pending"
 
     forwarded: list[dict[str, Any]] = []
     runner = _stub_runner(monkeypatch, forwarded)
     try:
-        await env.app.state.startup_inputs._deliver(env.app, session_id, kept)
+        await _deliver_through_host_worker(env, session_id)
     finally:
         await runner.aclose()
-    assert [body["content"] for body in forwarded] == [
-        [{"type": "input_text", "text": "Just say hi"}]
+    assert _forwarded_turns(forwarded) == [
+        _text_content("Then count to three"),
+        _text_content("Just say hi"),
     ]
+
+
+async def test_interrupt_a_ready_runner_takes_during_startup_names_what_it_cancelled(
+    startup_env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the runner takes a startup interrupt, viewers still keep the later saved sends."""
+    env = startup_env
+    session_id = await _create(env)
+    [turn] = env.conv_store.list_pending_inputs(session_id)
+    await _send_followup(env, session_id, "Just say hi")
+    # A message the runner had queued, which the interrupt cancels too.
+    queued_pending_id = pending_inputs.record(session_id, _text_content("Queued in the runner"))
+    published = _record_interrupted_events(monkeypatch)
+    forwarded: list[dict[str, Any]] = []
+    runner = _stub_runner(monkeypatch, forwarded)
+    try:
+        response = await env.client.post(
+            f"/v1/sessions/{session_id}/events", json={"type": "interrupt"}
+        )
+        assert response.status_code == 202, response.text
+        assert forwarded == [{"type": "interrupt"}]
+        turn_pending_id = pending_inputs.make_pending_id(session_id, turn.id)
+        assert response.json()["cancelled_pending_ids"] == [turn_pending_id, queued_pending_id]
+        assert response.json()["unsent_pending_ids"] == [turn_pending_id]
+        [event] = published
+        assert event["cancelled_pending_ids"] == [turn_pending_id, queued_pending_id]
+        assert event["unsent_pending_ids"] == [turn_pending_id]
+        [kept] = env.conv_store.list_pending_inputs(session_id)
+        assert input_content(kept) == _text_content("Just say hi")
+    finally:
+        await runner.aclose()
+
+
+async def test_interrupt_after_the_first_turn_is_claimed_keeps_the_later_sends(
+    startup_env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn claimed just before the interrupt may have run: it is interrupted, not withdrawn.
+
+    The sends saved after it stay queued and go out once the turn's receipt arrives.
+    """
+    env = startup_env
+    session_id = await _create(env)
+    [turn] = env.conv_store.list_pending_inputs(session_id)
+    await _send_followup(env, session_id, "Then count to three")
+    await _send_followup(env, session_id, "Just say hi")
+    cancel_inputs = env.conv_store.cancel_pending_inputs
+
+    def claim_before_cleanup(session: str, **options: Any) -> PendingInputCancellation:
+        assert env.conv_store.transition_pending_input(
+            session, turn.id, expected="in_progress", status="incomplete"
+        )
+        return cancel_inputs(session, **options)
+
+    monkeypatch.setattr(env.conv_store, "cancel_pending_inputs", claim_before_cleanup)
+    published = _record_interrupted_events(monkeypatch)
+    response = await env.client.post(
+        f"/v1/sessions/{session_id}/events", json={"type": "interrupt"}
+    )
+    assert response.status_code == 202, response.text
+    turn_pending_id = pending_inputs.make_pending_id(session_id, turn.id)
+    assert response.json()["cancelled_pending_ids"] == [turn_pending_id]
+    # It may have run, so no viewer shows it as not sent.
+    assert "unsent_pending_ids" not in response.json()
+    assert [event.get("cancelled_pending_ids") for event in published] == [[turn_pending_id]]
+    assert "unsent_pending_ids" not in published[0]
+    assert [
+        (item.id == turn.id, item.status)
+        for item in env.conv_store.list_pending_inputs(session_id)
+    ] == [(True, "incomplete"), (False, "in_progress"), (False, "in_progress")]
+    assert env.conv_store.get_conversation(session_id).labels[STARTUP_LABEL] != "cancelled"
+    monkeypatch.undo()
+
+    # The interrupted turn's echo settles its row; the later sends then go out in order.
+    assert env.conv_store.transition_pending_input(
+        session_id, turn.id, expected="incomplete", status=None
+    )
+    forwarded: list[dict[str, Any]] = []
+    runner = _stub_runner(monkeypatch, forwarded)
+    try:
+        await _deliver_through_host_worker(env, session_id)
+    finally:
+        await runner.aclose()
+    assert _forwarded_turns(forwarded) == [
+        _text_content("Then count to three"),
+        _text_content("Just say hi"),
+    ]
+
+
+async def test_interrupt_past_a_pending_startup_cancels_every_saved_input(
+    startup_env: _Env,
+) -> None:
+    """Once the first turn went out, an interrupt cancels the queue as on a running session."""
+    env = startup_env
+    session_id = await _create(env)
+    await _send_followup(env, session_id, "Just say hi")
+    env.conv_store.set_labels(session_id, {STARTUP_LABEL: "ready"})
+    cancellation = await env.app.state.startup_inputs.cancel(session_id, turn_only=True)
+    assert len(cancellation.pending_ids) == 2 and not cancellation.kept_later_sends
+    assert env.conv_store.list_pending_inputs(session_id) == []
 
 
 @pytest.mark.parametrize("recover_during_settlement", [False, True])
@@ -1753,7 +1916,7 @@ async def test_stop_rechecks_a_claim_that_committed_after_its_initial_snapshot(
     startup = env.app.state.startup_inputs
     cancelled = await startup.cancel(session_id)
     # The input saved after the Stop's first read is deleted, so the client is told to clear it.
-    assert sorted(cancelled) == sorted(
+    assert sorted(cancelled.pending_ids) == sorted(
         [pending_id, pending_inputs.make_pending_id(session_id, late_inputs[0])]
     )
     assert pending_inputs.snapshot_for(session_id) == []

@@ -1284,6 +1284,20 @@ _SELECT_PENDING_INPUTS_TO_SETTLE = (
 )
 
 
+def _earliest_pending_input(session: Session, conversation_id: str, item_ids: list[str]) -> str:
+    """The id among *item_ids* that delivery reaches first; ids carry no order, positions do."""
+    return session.execute(
+        select(SqlConversationItem.id)
+        .where(
+            SqlConversationItem.workspace_id == current_workspace_id(),
+            SqlConversationItem.conversation_id == conversation_id,
+            SqlConversationItem.id.in_(item_ids),
+        )
+        .order_by(SqlConversationItem.position, SqlConversationItem.id)
+        .limit(1)
+    ).scalar_one()
+
+
 def _delete_startup_labels(session: Session, conversation_id: str) -> None:
     session.execute(
         delete(SqlConversationLabel).where(
@@ -5947,7 +5961,14 @@ class SqlAlchemyConversationStore(ConversationStore):
                     if row.status == encode_item_status("in_progress"):
                         row.status = encode_item_status("failed")
                 return PendingInputCancellation(submitted, [])
-            if turn_only and not submitted:
+            if turn_only and submitted:
+                # The turn reached the agent and may have run, so it is interrupted rather
+                # than withdrawn. The startup goes on: its receipt or expiry frees the
+                # inputs saved after it.
+                return PendingInputCancellation(
+                    [_earliest_pending_input(session, conversation_id, submitted)], []
+                )
+            if turn_only:
                 # Nothing has reached the agent, so the turn is the first unsent input; the
                 # ones sent after it wait, as they would behind a running turn.
                 unsent = {
@@ -5955,19 +5976,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 }
                 if not unsent:
                     return PendingInputCancellation([], [])
-                # Item ids carry no order; delivery goes by position.
-                turn = unsent[
-                    session.execute(
-                        select(SqlConversationItem.id)
-                        .where(
-                            SqlConversationItem.workspace_id == current_workspace_id(),
-                            SqlConversationItem.conversation_id == conversation_id,
-                            SqlConversationItem.id.in_(unsent),
-                        )
-                        .order_by(SqlConversationItem.position, SqlConversationItem.id)
-                        .limit(1)
-                    ).scalar_one()
-                ]
+                turn = unsent[_earliest_pending_input(session, conversation_id, list(unsent))]
                 session.delete(turn)
                 if len(rows) == 1:
                     _delete_startup_labels(session, conversation_id)

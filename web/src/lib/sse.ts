@@ -900,6 +900,7 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
     if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
     const p = inner as Record<string, unknown>;
     const cancelled = p.cancelled_pending_ids;
+    const unsent = p.unsent_pending_ids;
     return {
       type: "session_interrupted",
       requestedAt: Number(p.requested_at ?? 0),
@@ -908,6 +909,9 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
         ? {
             cancelledPendingIds: cancelled.filter((id): id is string => typeof id === "string"),
           }
+        : {}),
+      ...(Array.isArray(unsent)
+        ? { unsentPendingIds: unsent.filter((id): id is string => typeof id === "string") }
         : {}),
     } satisfies SessionInterruptedEvent;
   }

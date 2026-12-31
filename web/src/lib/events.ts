@@ -881,10 +881,13 @@ export interface SessionInterruptedEvent {
    */
   responseId?: string;
   /**
-   * Saved sends the Stop cancelled, when no agent was running to take them;
-   * the others still wait for it. Absent, every untaken saved send was cancelled.
+   * Saved sends the Stop cancelled, when it cancelled only a starting chat's
+   * first turn; the others still wait for the agent. Absent, every untaken
+   * saved send was cancelled.
    */
   cancelledPendingIds?: string[];
+  /** The cancelled saved sends the agent never received, shown as not sent. */
+  unsentPendingIds?: string[];
 }
 
 /**

@@ -7465,6 +7465,7 @@ def _publish_interrupted(
     session_id: str,
     response_id: str | None = None,
     cancelled_pending_ids: list[str] | None = None,
+    unsent_pending_ids: list[str] | None = None,
 ) -> None:
     """
     Publish a ``session.interrupted`` event to the live stream.
@@ -7480,8 +7481,10 @@ def _publish_interrupted(
     :param response_id: Optional response id for terminal-backed
         interrupted turns, e.g. ``"codex_turn_abc123"``.
     :param cancelled_pending_ids: The saved inputs the Stop cancelled, when it
-        settled them itself, e.g. ``["pending_a1b2c3"]``. Omitted, clients drop
-        every saved send.
+        kept the others for delivery, e.g. ``["pending_a1b2c3"]``. Omitted, clients
+        drop every saved send.
+    :param unsent_pending_ids: The cancelled saved inputs the agent never
+        received, e.g. ``["pending_a1b2c3"]``. Omitted when empty.
     """
     event = SessionInterruptedEvent(
         type="session.interrupted",
@@ -7489,12 +7492,13 @@ def _publish_interrupted(
             requested_at=int(time.time()),
             response_id=response_id,
             cancelled_pending_ids=cancelled_pending_ids,
+            unsent_pending_ids=unsent_pending_ids or None,
         ),
     )
     payload = event.model_dump()
     data = payload.get("data")
     if isinstance(data, dict):
-        for key in ("response_id", "cancelled_pending_ids"):
+        for key in ("response_id", "cancelled_pending_ids", "unsent_pending_ids"):
             if data.get(key) is None:
                 data.pop(key, None)
     session_stream.publish(session_id, payload)

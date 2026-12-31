@@ -665,6 +665,7 @@ async def test_lead_interrupt_matches_a_persons_stop(
                     assert turn.cancelled()
                     # Each run mints its own input ids; the Lead's tool reply omits them.
                     result.pop("cancelled_pending_ids", None)
+                    result.pop("unsent_pending_ids", None)
                     if state in ("lead", "remote"):
                         # Tool stops have no HTTP response, including across replicas.
                         # Ignore logs from replicas that refused routing, and the

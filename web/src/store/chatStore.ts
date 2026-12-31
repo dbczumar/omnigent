@@ -605,18 +605,18 @@ function suspendQueuedMessages(conversationId: string): void {
 }
 
 /**
- * Take the saved sends a Stop cancelled out of the pending bubbles. During startup they
- * stay in the transcript as interrupted, so the person sees which message the Stop
- * cancelled; once the agent is running, a cancelled send's bubble just goes.
+ * Take the saved sends a Stop cancelled out of the pending bubbles. The ones *unsent*
+ * picks, which never reached the agent, stay in the transcript as not sent, so the
+ * person sees which message the Stop cancelled; any other cancelled send's bubble just goes.
  */
 function withoutCancelledSends(
   s: ChatState,
   cancelled: (p: PendingUserMessage) => boolean,
-  labelled: boolean,
+  unsent: (p: PendingUserMessage) => boolean,
 ): Pick<ChatState, "pendingUserMessages" | "cancelledInputs"> {
-  const gone = s.pendingUserMessages.filter(cancelled);
+  const gone = s.pendingUserMessages.filter(cancelled).filter(unsent);
   const pendingUserMessages = s.pendingUserMessages.filter((p) => !cancelled(p));
-  if (!labelled || gone.length === 0) {
+  if (gone.length === 0) {
     return { pendingUserMessages, cancelledInputs: s.cancelledInputs };
   }
   // Placed after what the transcript showed when it was cancelled, newest first.
@@ -649,7 +649,12 @@ export function noteAcceptedFirstInputPendingId(
     const bubble = s.pendingUserMessages.find((p) => p.tempId === tempId);
     if (bubble === undefined || bubble.pendingId !== undefined) return {};
     if (wasCancelledByStop(conversationId, pendingId)) {
-      return withoutCancelledSends(s, (p) => p.tempId === tempId, s.startupPending);
+      const unsent = s.startupPending && wasUnsentWhenCancelled(conversationId, pendingId);
+      return withoutCancelledSends(
+        s,
+        (p) => p.tempId === tempId,
+        () => unsent,
+      );
     }
     return {
       pendingUserMessages: s.pendingUserMessages.map((p) =>
@@ -2265,26 +2270,44 @@ const inFlightSends = new Map<string, boolean>();
  * reply lands after that answer still needs them: its bubble was cancelled, not sent.
  */
 const CANCELLED_PENDING_IDS_TTL_MS = 60_000;
-const cancelledPendingIdsBySession = new Map<string, { ids: ReadonlySet<string>; at: number }>();
+const cancelledPendingIdsBySession = new Map<
+  string,
+  { ids: ReadonlySet<string>; unsent: ReadonlySet<string>; at: number }
+>();
 
-function rememberCancelledPendingIds(sessionId: string, ids: readonly string[]): void {
+function rememberCancelledPendingIds(
+  sessionId: string,
+  ids: readonly string[],
+  unsent: readonly string[] = [],
+): void {
   const now = Date.now();
   for (const [key, entry] of cancelledPendingIdsBySession) {
     if (now - entry.at > CANCELLED_PENDING_IDS_TTL_MS) cancelledPendingIdsBySession.delete(key);
   }
   // A second Stop before an earlier send's POST reply must not forget the first Stop's ids.
-  const earlier = cancelledPendingIdsBySession.get(sessionId)?.ids ?? [];
-  cancelledPendingIdsBySession.set(sessionId, { ids: new Set([...earlier, ...ids]), at: now });
+  const earlier = cancelledPendingIdsBySession.get(sessionId);
+  cancelledPendingIdsBySession.set(sessionId, {
+    ids: new Set([...(earlier?.ids ?? []), ...ids]),
+    unsent: new Set([...(earlier?.unsent ?? []), ...unsent]),
+    at: now,
+  });
+}
+
+function rememberedCancellation(sessionId: string) {
+  const entry = cancelledPendingIdsBySession.get(sessionId);
+  if (entry && Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
+    cancelledPendingIdsBySession.delete(sessionId);
+    return undefined;
+  }
+  return entry;
 }
 
 function wasCancelledByStop(sessionId: string, pendingId: string): boolean {
-  const entry = cancelledPendingIdsBySession.get(sessionId);
-  if (!entry) return false;
-  if (Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
-    cancelledPendingIdsBySession.delete(sessionId);
-    return false;
-  }
-  return entry.ids.has(pendingId);
+  return rememberedCancellation(sessionId)?.ids.has(pendingId) ?? false;
+}
+
+function wasUnsentWhenCancelled(sessionId: string, pendingId: string): boolean {
+  return rememberedCancellation(sessionId)?.unsent.has(pendingId) ?? false;
 }
 
 // Sends with no conversation id yet (brand-new chat) serialize together: the
@@ -4784,7 +4807,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // The server names the sends it cancelled. Without that (an older server), fall back to
       // the sends that were already posted when Stop was pressed.
       const cancelledIds = reply?.cancelledPendingIds;
-      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds);
+      const unsentIds = new Set(reply?.unsentPendingIds ?? []);
+      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds, [...unsentIds]);
       else cancelledPendingIdsBySession.delete(sessionId);
       const cancelled = new Set(cancelledIds ?? []);
       const clearedByStop = (p: PendingUserMessage) =>
@@ -4802,7 +4826,10 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...withoutCancelledSends(
             s,
             clearedByStop,
-            s.startupPending && cancelledIds !== undefined,
+            (p) =>
+              s.startupPending &&
+              (unsentIds.has(p.tempId) ||
+                (p.pendingId !== undefined && unsentIds.has(p.pendingId))),
           ),
           status: "idle",
           sessionStatus: "idle",
@@ -12436,16 +12463,18 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // receipt, so drop their bubbles here (as the Stop tab does). During
       // startup it cancels only the turn it names; later sends still wait.
       const cancelledIds = event.cancelledPendingIds;
+      const unsentIds = event.unsentPendingIds ?? [];
       const cancelledByStop = (p: PendingUserMessage): boolean =>
         cancelledIds === undefined
           ? isSavedSend(p)
           : cancelledIds.includes(p.pendingId ?? p.tempId);
       applyToConversation((s) => {
         if (s.isNativeTerminalSession || !s.pendingUserMessages.some(cancelledByStop)) return {};
+        // One the agent received may have run, so only a never-sent one is shown as not sent.
         return withoutCancelledSends(
           s,
           (p) => !p.initialDraft && cancelledByStop(p),
-          cancelledIds !== undefined,
+          (p) => unsentIds.includes(p.pendingId ?? p.tempId),
         );
       });
       if (event.responseId !== undefined) {

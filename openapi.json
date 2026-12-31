@@ -8912,13 +8912,14 @@
             "title": "Provider"
           },
           "stage": {
-            "description": "Current launch stage, e.g. `\"provisioning\"` \u2014 one of `SandboxLaunchStage`, in pipeline order: `provisioning` (creating the sandbox; `action_required` while it also needs the user to act) \u2192 `cloning` (cloning the repository workspace; skipped when the session has none) \u2192 `starting` (starting the in-sandbox host) \u2192 `connecting` (launching the agent runner) \u2192 `ready` / `failed`.",
+            "description": "Current launch stage, e.g. `\"provisioning\"` \u2014 one of `SandboxLaunchStage`, in pipeline order: `provisioning` (creating the sandbox; `action_required` while it also needs the user to act) \u2192 `cloning` (cloning the repository workspace; skipped when the session has none) \u2192 `starting` (starting the in-sandbox host) \u2192 `connecting` (launching the agent runner) \u2192 `ready` / `failed`. `reconnecting` is a saved first message waiting for its restarted host to start the runner again.",
             "enum": [
               "provisioning",
               "action_required",
               "cloning",
               "starting",
               "connecting",
+              "reconnecting",
               "ready",
               "failed"
             ],
@@ -12275,6 +12276,22 @@
       "SessionInterruptedPayload": {
         "description": "Inner payload of a `SessionInterruptedEvent`.\n\nBuilt by `_publish_interrupted` in\n`omnigent/server/routes/sessions.py`.",
         "properties": {
+          "cancelled_pending_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The saved inputs this Stop cancelled, when it cancelled only a starting chat's first turn, e.g. `[\"pending_a1b2c3\"]`. Clients keep the other saved sends, which wait for the agent. Absent, every saved send the agent had not taken was cancelled.",
+            "title": "Cancelled Pending Ids"
+          },
           "requested_at": {
             "description": "Unix epoch seconds when the interrupt request reached the server, e.g. `1704067200`.",
             "format": "int64",
@@ -12293,6 +12310,22 @@
             "default": null,
             "description": "Id of the turn the Stop targeted, when the server knew it, e.g. `\"resp_abc123\"` or `\"codex_turn_abc123\"`. Clients ignore the event for display when it names a different active turn.",
             "title": "Response Id"
+          },
+          "unsent_pending_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The cancelled saved inputs the agent never received, e.g. `[\"pending_a1b2c3\"]`, which clients can show as not sent. One the agent received may have run.",
+            "title": "Unsent Pending Ids"
           }
         },
         "required": [
@@ -15614,6 +15647,7 @@
               "cloning",
               "starting",
               "connecting",
+              "reconnecting",
               "ready",
               "failed"
             ],
