@@ -607,7 +607,7 @@ function AgentRow({
             // On a phone each row action is a 44px target, so the label leaves room for them.
             // Omni has no menu but keeps its slot, so every row's spinner shares one column.
             "pr-8 max-md:pr-12",
-            caret && "pr-14 max-md:pr-[5.5rem]",
+            caret && menu && "pr-14 max-md:pr-[5.5rem]",
           )}
         >
           <AgentIcon agent={agent} />
@@ -641,7 +641,12 @@ function AgentRow({
           }
           aria-expanded={caret.open}
           data-testid={`${testId}-caret`}
-          className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2 max-md:right-0"
+          className={cn(
+            "mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2",
+            // A phone keeps every row's "…" at the edge, so the caret sits one target in;
+            // a row with no menu (Omni) puts its caret in the menu's slot.
+            menu ? "max-md:right-11" : "max-md:right-0",
+          )}
           onClick={caret.toggle}
         >
           <ChevronRightIcon
@@ -698,7 +703,7 @@ function AgentIconPicker({
         aria-hidden="true"
         className={cn(
           "pointer-events-none absolute top-1/2 size-6 -translate-y-1/2",
-          besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
+          besideCaret ? "right-7 max-md:right-0" : "right-1 max-md:right-0",
         )}
       />
       <PopoverContent align="start" className="w-auto p-1" data-testid={`${testId}-icon-picker`}>
@@ -763,7 +768,7 @@ function AgentRowMenu({
           data-testid={`${testId}-menu`}
           className={cn(
             "mobile-touch-target absolute top-1/2 size-6 -translate-y-1/2",
-            besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
+            besideCaret ? "right-7 max-md:right-0" : "right-1 max-md:right-0",
             // Wide screens reveal it on hover or keyboard focus, as project and session rows do;
             // touch screens of any width have no hover, so it stays shown there.
             "md:opacity-0 md:group-hover/agent:opacity-100 md:group-has-[:focus-visible]/agent:opacity-100 md:group-has-[[data-state=open]]/agent:opacity-100 pointer-coarse:opacity-100",
