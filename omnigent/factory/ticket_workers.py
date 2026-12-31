@@ -2164,6 +2164,7 @@ class TicketWorkers:
         """Move a standing job's task out of the initial stage for its worker, whose own move
         would wait on a prompt no one watches; only where the board has one stage to go to.
         """
+        from omnigent.factory.system_actors import TASK_START_AGENT_ID
         from omnigent.factory.ticket_store import EventActor, TicketChange
 
         target = opening_stage(project)
@@ -2187,7 +2188,7 @@ class TicketWorkers:
                 self._factory.tickets.edit_ticket,
                 project.id,
                 ticket.id,
-                actor=EventActor(user_id=project.user_id),
+                actor=EventActor(agent_id=TASK_START_AGENT_ID),
                 edit=edit,
             )
         except Exception:
