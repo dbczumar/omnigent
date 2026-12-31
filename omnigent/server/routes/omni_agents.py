@@ -1416,8 +1416,9 @@ def create_omni_agents_router(
     async def session_standing_approvals(request: Request, session_id: str) -> dict[str, Any]:
         """The rules a task worker starts with, read by its runner at launch.
 
-        Its task's person's rules on its agent, and its project's shipping rules when the
-        owner turned them on; none for any other session.
+        Its task's person's rules on its agent, its project's shipping rules when the
+        owner turned them on, and read-only rules when a standing job filed its task;
+        none for any other session.
         """
         from omnigent.omni_agents import standing_approvals
         from omnigent.server.permissions import check_session_access
@@ -1426,6 +1427,8 @@ def create_omni_agents_router(
         factory = getattr(request.app.state, "factory", None)
 
         def read() -> tuple[list[Any], list[dict[str, Any]]]:
+            from omnigent.factory.worker_reads import read_rules
+
             conversation = conversation_store.get_conversation(session_id)
             if conversation is None or (
                 permission_store is not None
@@ -1453,7 +1456,10 @@ def create_omni_agents_router(
                 conversation_store.set_labels(
                     conversation.id, {SHIPPING_ISSUED_LABEL_KEY: "1" if shipping else "0"}
                 )
-            return standing_approvals.rules_for_session(factory, conversation), shipping
+            return (
+                standing_approvals.rules_for_session(factory, conversation),
+                shipping + read_rules(factory, conversation),
+            )
 
         saved, shipping = await asyncio.to_thread(read)
         listed = approvals_list(saved)

@@ -108,6 +108,12 @@ def normalized_rule(harness: str, rule: Mapping[str, Any]) -> dict[str, Any]:
         command = rule.get("command")
         if rule.get("tool", "Bash") == "Bash" and is_shipping_command(command):
             return {"type": "command", "tool": "Bash", "command": command}
+    elif kind == "read" and harness == "claude":
+        # Only the server's fixed read-only rules; see omnigent.factory.worker_reads.
+        from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES
+
+        if rule.get("rule") in READ_ONLY_CLAUDE_RULES:
+            return {"type": "read", "rule": rule["rule"]}
     elif kind == "command_prefix" and harness == "codex":
         command = rule.get("command")
         if (
@@ -130,6 +136,8 @@ def rule_label(rule: Mapping[str, Any]) -> str:
         return f"Commands starting with `{' '.join(rule['command'])}`"
     if rule["type"] == "command":
         return f"Run `{rule['command']}`"
+    if rule["type"] == "read":
+        return f"Read with `{rule['rule']}`"
     return f"Any {rule['tool']} call"
 
 
@@ -383,6 +391,8 @@ def claude_allow_rules(rules: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
             from omnigent.factory.worker_shipping import claude_rule
 
             found.append(claude_rule(rule["command"]))
+        elif rule["type"] == "read":
+            found.append(rule["rule"])
     return tuple(dict.fromkeys(found))
 
 
