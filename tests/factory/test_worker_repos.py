@@ -207,6 +207,58 @@ def test_two_forge_repos_or_two_links_off_any_forge_name_neither(description: st
 @pytest.mark.parametrize(
     "description",
     [
+        "Fix github.com/team/app (clone https://github.com/team/app.git).",
+        "Fix GitHub.com/team/app, see https://github.com/team/app/.",
+        "Fix git@github.com:team/app.git, mirrored at github.com/team/app.",
+    ],
+)
+def test_one_repo_written_two_ways_is_one_repo(description: str) -> None:
+    repo, why = task_repository(_Ticket(description=description), [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None and repo.repo_name == "app"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Fix https://github.com/team/app; make a token at github.com/settings/tokens.",
+        "Fix https://git.corp.example/team/app.git; make a token at github.com/settings/tokens.",
+        "Fix https://git.corp.example/team/app.git per docs.python.org/3/library first.",
+    ],
+)
+def test_a_forge_site_page_or_bare_path_doesnt_outweigh_a_full_repo_link(
+    description: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.git_providers import reset_for_tests
+
+    for name in ("GH_HOST", "GITLAB_HOST", "GLAB_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    reset_for_tests()
+
+    repo, why = task_repository(_Ticket(description=description), [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None and repo.repo_name == "app"
+
+
+def test_a_provider_host_with_a_port_is_a_code_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from omnigent.git_providers import reset_for_tests
+
+    monkeypatch.setenv("OMNIGENT_GIT_PROVIDER_GITLAB_HOSTS", "gitlab.corp.example:8443")
+    monkeypatch.delenv("GITLAB_HOST", raising=False)
+    monkeypatch.delenv("GLAB_HOST", raising=False)
+    reset_for_tests()
+    description = (
+        "Per https://docs.example.com/a/b, fix https://gitlab.corp.example:8443/team/app."
+    )
+
+    repo, why = task_repository(_Ticket(description=description), [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None and repo.repo_name == "app"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
         "See github.com/team/app/pull/3 for context.",
         "It's team/app.",
         "Read docs/guide/setup.md first.",
