@@ -2066,8 +2066,15 @@ async function readCreateBody(): Promise<{ raw: string; body: Record<string, unk
   return { raw, body: JSON.parse(raw) as Record<string, unknown> };
 }
 
-function selectAgent(agentId: string): void {
+/** Open the picker on its entry list: the menu itself, or the list behind its Harness row. */
+function openEntryList(): void {
   fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  const harnessRow = screen.queryByTestId("new-chat-landing-harness-row");
+  if (harnessRow) fireEvent.click(harnessRow);
+}
+
+function selectAgent(agentId: string): void {
+  openEntryList();
   fireEvent.click(screen.getByTestId(`new-chat-landing-agent-${agentId}`));
   closeMenu();
 }
@@ -2123,7 +2130,7 @@ function selectThenReportReadiness(
 
 /** Open the picker on the row for *agentId*, inline or under "Other...". */
 function openPickerAt(agentId: string): HTMLElement {
-  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  openEntryList();
   if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
     fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
   }
@@ -2153,31 +2160,28 @@ function breakSelectedHarness(
   });
 }
 
-/** Select <agentId>, then open its Edit submenu. */
+/** Select <agentId>, then open the menu on its models. */
 function openAgentConfig(agentId: string): void {
   openAgentModels(agentId);
 }
 
+/** From an open picker, select <agentId> if it isn't already, and show its models. */
 function clickAgentConfig(agentId: string): void {
-  const edit = screen.getByTestId(`new-chat-landing-agent-config-${agentId}`);
-  fireEvent.pointerDown(edit, { button: 0 });
-  fireEvent.click(edit);
+  closeMenu();
+  openAgentModels(agentId);
 }
 
 function openAgentModels(agentId: string): void {
   const picker = screen.getByTestId("new-chat-landing-agent-select");
-  fireEvent.pointerDown(picker, { button: 0 });
+  openEntryList();
   if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
     fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
   }
-  if (screen.queryByTestId(`new-chat-landing-agent-config-${agentId}`) == null) {
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-${agentId}`));
-    fireEvent.pointerDown(picker, { button: 0 });
-    if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
-      fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    }
-  }
-  clickAgentConfig(agentId);
+  const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
+  if (entry.dataset.active === "true") closeMenu();
+  else fireEvent.click(entry);
+  // The models-first menu opens on the selected entry's models.
+  fireEvent.pointerDown(picker, { button: 0 });
 }
 
 function pickPrimaryOption(section: "model" | "effort", label: string): void {
@@ -11956,6 +11960,132 @@ describe("NewChatLandingScreen @-file-mention", () => {
 // Tapping a row commits the pick and closes the menu. Edit opens the selected
 // entry's adjacent settings flyout on desktop and its in-menu page on mobile.
 // ---------------------------------------------------------------------------
+
+// The new-session model menu is the chat's: models first, each with its own Effort flyout,
+// and one Harness row below them that holds the harness and agent list.
+const SIX_CLAUDE_MODELS = [
+  { id: "opus", model: "system.ai.claude-opus-4-8[1m]", displayName: "Opus 4.8" },
+  { id: "sonnet", model: "system.ai.claude-sonnet-4-6[1m]", displayName: "Sonnet 4.6" },
+  { id: "haiku", model: "system.ai.claude-haiku-4-5", displayName: "Haiku 4.5" },
+  { id: "opus-4-7", model: "system.ai.claude-opus-4-7", displayName: "Opus 4.7" },
+  { id: "sonnet-4-5", model: "system.ai.claude-sonnet-4-5", displayName: "Sonnet 4.5" },
+  { id: "haiku-4-4", model: "system.ai.claude-haiku-4-4", displayName: "Haiku 4.4" },
+];
+// The chat composer's Claude effort ladder: no Default row.
+const CHAT_EFFORT_KEYS = ["low", "medium", "high", "xhigh", "max"];
+
+describe("NewChatLandingScreen model menu matches the chat's", () => {
+  const originalHeight = window.innerHeight;
+  const originalWidth = window.innerWidth;
+  beforeEach(() => {
+    setupLandingMocks();
+    mockClaudeModels(SIX_CLAUDE_MODELS);
+  });
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    window.innerHeight = originalHeight;
+    window.innerWidth = originalWidth;
+  });
+
+  function openModelMenu(): HTMLElement {
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    return screen.getByRole("menu");
+  }
+
+  function expectEveryModelReachable(menu: HTMLElement): void {
+    const list = within(menu).getByTestId("new-chat-landing-agent-config-menu");
+    for (const model of SIX_CLAUDE_MODELS) {
+      expect(within(list).getByTestId(`new-chat-landing-agent-model-${model.id}`)).toBeVisible();
+    }
+    // jsdom has no layout: the list is the one part that scrolls, inside a menu bounded by
+    // the room Radix measures, so no row can sit out of reach below the screen.
+    expect(list).toHaveClass("min-h-0", "overflow-y-auto");
+    expect(menu).toHaveClass("flex", "flex-col", "overflow-y-hidden");
+    expect(menu.className).toContain("var(--radix-dropdown-menu-content-available-height)");
+  }
+
+  it("at 1440x900, lists models first with an Effort flyout per model and Harness last", async () => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    renderLanding();
+    const menu = openModelMenu();
+
+    // Models lead the menu; the harness and agent list sits behind one Harness row.
+    expect(within(menu).getByTestId("new-chat-landing-agent-models")).toBeVisible();
+    expect(within(menu).queryByTestId("new-chat-landing-agent-a1")).toBeNull();
+    expect(within(menu).queryByTestId("new-chat-landing-agent-efforts")).toBeNull();
+    const harnessRow = within(menu).getByTestId("new-chat-landing-harness-row");
+    expect(harnessRow).toHaveTextContent("Claude Code");
+    const list = within(menu).getByTestId("new-chat-landing-agent-config-menu");
+    expect(list.compareDocumentPosition(harnessRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list).not.toContainElement(harnessRow);
+    expectEveryModelReachable(menu);
+
+    // Each model opens its own Effort flyout with the chat's levels, and picking one there
+    // sets that model and effort together.
+    fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-model-haiku-4-4"), {
+      key: "ArrowRight",
+    });
+    const efforts = await screen.findByTestId("new-chat-landing-agent-effort-menu");
+    expect(
+      within(efforts)
+        .getAllByRole("menuitemcheckbox")
+        .map((item) => item.dataset.testid?.replace("new-chat-landing-agent-effort-", "")),
+    ).toEqual(CHAT_EFFORT_KEYS);
+    fireEvent.click(within(efforts).getByTestId("new-chat-landing-agent-effort-max"));
+    closeMenu();
+    const picker = screen.getByTestId("new-chat-landing-agent-select");
+    expect(picker).toHaveTextContent("Haiku 4.4");
+    expect(picker).toHaveTextContent("Max");
+  });
+
+  it("keeps the agent list and Create custom agent behind the Harness row", async () => {
+    renderLanding();
+    openModelMenu();
+    fireEvent.click(screen.getByTestId("new-chat-landing-harness-row"));
+    const harnesses = await screen.findByTestId("new-chat-landing-harness-menu");
+    expect(within(harnesses).getByTestId("new-chat-landing-agent-a2")).toBeVisible();
+    expect(within(harnesses).getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    // Config lives on the model page, so the rows offer no Edit flyout of their own.
+    expect(within(harnesses).queryByTestId("new-chat-landing-agent-config-a1")).toBeNull();
+    fireEvent.click(within(harnesses).getByTestId("new-chat-landing-agent-a2"));
+    expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
+      "Codex, Model GPT-5.5",
+    );
+  });
+
+  it("at 390x844, puts the chat's effort segments above every model and Harness below", () => {
+    const restoreViewport = forceMobileViewport();
+    try {
+      window.innerHeight = 844;
+      renderLanding();
+      const menu = openModelMenu();
+      // Sized as the chat's phone menu: the room it has, as wide as five effort columns need.
+      expect(menu).toHaveClass("w-[22.5rem]");
+      expect(menu.className).toContain(
+        "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
+      );
+      const efforts = within(menu).getByTestId("new-chat-landing-agent-efforts");
+      expect(within(efforts).getByRole("radiogroup", { name: "Effort" })).toBeVisible();
+      expect(
+        within(efforts)
+          .getAllByRole("menuitemradio")
+          .map((item) => item.dataset.testid?.replace("new-chat-landing-agent-effort-", "")),
+      ).toEqual(CHAT_EFFORT_KEYS);
+      const list = within(menu).getByTestId("new-chat-landing-agent-config-menu");
+      expect(list).not.toContainElement(efforts);
+      expectEveryModelReachable(menu);
+      fireEvent.click(within(menu).getByTestId("new-chat-landing-harness-row"));
+      expect(screen.getByTestId("new-chat-landing-harness-menu")).toContainElement(
+        screen.getByTestId("new-chat-landing-agent-a2"),
+      );
+      expect(screen.getByTestId("new-chat-landing-create-agent")).toBeVisible();
+    } finally {
+      restoreViewport();
+    }
+  });
+});
 
 describe("NewChatLandingScreen agent picker + Edit settings", () => {
   beforeEach(setupLandingMocks);
