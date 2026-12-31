@@ -295,6 +295,67 @@ def hand_off_reply(store: ConversationStore, ticket_id: str, thread_id: str) -> 
     return True, next((item for item in after.data if agent_wrote(item)), None)
 
 
+#: How long a receiving agent's turn must have been over, with nothing recorded and no
+#: reply to the handing chat, before its hand-off counts as declined.
+HAND_OFF_DECLINED_SECONDS = 60
+#: The receiving agent's reply is quoted in a declined hand-off's flag cut to this.
+_DECLINED_REPLY_MAX = 120
+
+
+def hand_off_declined(
+    store: ConversationStore,
+    ticket_id: str,
+    thread_id: str,
+    chat_id: str | None,
+    *,
+    now: float,
+) -> str | None:
+    """Why a hand-off whose agent's turn ended without taking it isn't moving, in plain words.
+
+    Only for a thread whose turn is over: the caller checks its status. Its agent wrote
+    after the request, which counts as a start, yet it recorded nothing and didn't answer
+    the handing chat, as when a turn without its task tools only says it can't file it.
+
+    :returns: The cause, quoting the first line of the agent's last reply, e.g.
+        ``'its turn ended without taking it. It said: "I couldn't file it yet."'``;
+        ``None`` while its last item is under :data:`HAND_OFF_DECLINED_SECONDS` old, or
+        it hasn't written or can't be read.
+    """
+    request_id = hand_off_item_id(ticket_id, thread_id)
+    try:
+        try:
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=request_id)
+        except StaleCursorError:
+            echo = hand_off_echo(store, ticket_id, thread_id)
+            if echo is None:
+                return None
+            after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
+    except Exception:
+        _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+        return None
+    written = [item for item in after.data if agent_wrote(item)]
+    if not written or now - float(written[-1].created_at) < HAND_OFF_DECLINED_SECONDS:
+        return None
+    if chat_id is None or _messaged_chat(store, chat_id, thread_id, written[0].created_at):
+        return None
+    said = next(
+        (
+            line.strip()
+            for item in reversed(written)
+            if item.type == "message"
+            for line in message_text(item).splitlines()
+            if line.strip()
+        ),
+        None,
+    )
+    cause = "its turn ended without taking it"
+    if said is None:
+        return cause
+    if len(said) > _DECLINED_REPLY_MAX:
+        said = said[: _DECLINED_REPLY_MAX - 1] + "…"
+    return f'{cause}. It said: "{said}"'
+
+
 #: How a message another session sent into a chat starts; the server writes it.
 _PEER_MESSAGE_PREFIX = "[Message from session "
 #: Messages read per page, and pages at most, back to the hand-off in the handing chat.
@@ -452,6 +513,23 @@ def hand_off_requested(
             _requested_settled.clear()
         _requested_settled[key] = found
     return found
+
+
+def _messaged_chat(store: ConversationStore, chat_id: str, thread_id: str, since: int) -> bool:
+    """Whether *thread_id* has sent the chat a message since *since*; ``True`` if unreadable."""
+    header = f"{_PEER_MESSAGE_PREFIX}{thread_id}]"
+    try:
+        for item in _chat_messages(store, chat_id):
+            if item.created_at < since:
+                return False
+            if getattr(item.data, "role", None) == "user" and message_text(item).startswith(
+                header
+            ):
+                return True
+    except Exception:
+        _logger.warning("Couldn't read hand-off chat %s", chat_id, exc_info=True)
+        return True
+    return False
 
 
 def hand_off_acknowledgement(

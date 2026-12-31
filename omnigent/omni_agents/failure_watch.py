@@ -110,6 +110,7 @@ from omnigent.omni_agents.hand_offs import (
     STUCK_VIA_LABEL,
     TAKEN_OVER_AT_LABEL,
     URGENT_ASK_LABEL,
+    hand_off_declined,
     hand_off_failure_reason,
     hand_off_held,
     hand_off_progress,
@@ -1224,6 +1225,18 @@ class FailureWatch:
         ours = stuck is not None and stuck.startswith((flag_prefix, still_prefix, failed_prefix))
         if stuck is not None and not ours:
             return
+        ended, declined = (
+            await self._declined(ticket, thread_id)
+            if started is True and receiver is None and acknowledged is None
+            else (False, None)
+        )
+        if ended and declined is None and not ours:
+            # Looked at every few seconds, so a turn that ended without taking it is
+            # flagged about a minute after, not on the next regular pass.
+            self.note_hand_off(workspace, project.id)
+        if declined is not None:
+            # A turn that only said it can't take it isn't a start; the chat hears why now.
+            started = False
         if started is True and not ours:
             # A request noted queued when sent says so once its thread takes it; a Stuck
             # flag coming off says it started instead.
@@ -1236,7 +1249,7 @@ class FailureWatch:
             )
 
         reference = _reference(ticket)
-        cause = (
+        cause = declined or (
             lasting_failure(await self._session(thread_id), now=self._clock())
             if started is False
             else None
@@ -1346,6 +1359,20 @@ class FailureWatch:
                 "only they can give."
             ),
             seed="omni-hand-off-stalled",
+        )
+
+    async def _declined(self, ticket: Ticket, thread_id: str) -> tuple[bool, str | None]:
+        """Whether *ticket*'s agent's turn has ended, and why it didn't take the task if so."""
+        session = await self._session(thread_id)
+        if session is None or _agent_state(session, int(self._clock())) != "idle":
+            return False, None
+        return True, await asyncio.to_thread(
+            hand_off_declined,
+            self._conversations,
+            ticket.id,
+            thread_id,
+            label_value(ticket, HAND_OFF_CHAT_LABEL),
+            now=self._clock(),
         )
 
     async def _check_in(

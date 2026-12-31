@@ -75,6 +75,7 @@ from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE, BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
+    HAND_OFF_DECLINED_SECONDS,
     HAND_OFF_REF_LABEL,
     HAND_OFF_STALL_SECONDS,
     HAND_OFF_THREAD_LABEL,
@@ -1482,6 +1483,124 @@ async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_
     assert _watch_events(tickets, project_id, first.id)[-1].payload["text"] == (
         "Builder has started it."
     )
+
+
+@pytest.mark.asyncio
+async def test_a_hand_off_turn_that_ends_without_taking_it_is_flagged_failed_within_a_minute(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A reply that only says it can't take the task is no start: the chat hears why at once."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+    def hand_off(title: str, reply: str) -> tuple[Any, Any, int]:
+        thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+        ticket = tickets.create_ticket(
+            project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            labels=[
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        said = MessageData(
+            role="assistant", agent="worker", content=[{"type": "output_text", "text": reply}]
+        )
+        conversations.append(
+            thread.id, [NewConversationItem(response_id="turn-1", type="message", data=said)]
+        )
+        conversations.set_session_live_status(thread.id, "idle")
+        replied_at = conversations.list_items(thread.id, limit=1, order="desc").data[0].created_at
+        return ticket, thread, int(replied_at)
+
+    def stuck(ticket: Any) -> list[str]:
+        stored = tickets.get_ticket(project_id, ticket.id)
+        assert stored is not None
+        return [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
+
+    ticket, thread, replied_at = hand_off(
+        "Draft the release notes",
+        "\nI couldn't file it yet: the task tools aren't available in this turn.\nNothing filed.",
+    )
+    clock = [float(replied_at + 30)]
+    delivery = _RecordingDelivery()
+    resumed: list[str] = []
+
+    async def resume_inputs(session_id: str) -> None:
+        resumed.append(session_id)
+
+    watch = FailureWatch(
+        factory, conversations, delivery, resume_inputs=resume_inputs, clock=lambda: clock[0]
+    )
+    hot = (current_workspace_id(), project_id)
+    # Its turn ended half a minute ago: not yet, but the project is looked at closely.
+    await watch.check_once()
+    assert stuck(ticket) == [] and delivery.sent == []
+    assert hot in watch._hot
+    clock[0] = replied_at + HAND_OFF_DECLINED_SECONDS + 1
+    await watch.check_hot_once()
+    reason = (
+        "Builder couldn't start it: its turn ended without taking it. It said: "
+        "\"I couldn't file it yet: the task tools aren't available in this turn.\""
+    )
+    assert stuck(ticket) == [reason[:200]]
+    assert resumed == []
+    assert [target for target, _ in delivery.sent] == [chat.id]
+    notice = delivery.sent[0][1].text
+    assert notice.startswith(
+        f"[System: Hand-off failed]\nBuilder couldn't start T-{ticket.number}: "
+        "its turn ended without taking it."
+    )
+    assert f"`take_over` {ticket.id}" in notice
+    # Later passes don't say it again.
+    await watch.check_once()
+    assert len(delivery.sent) == 1 and stuck(ticket) == [reason[:200]]
+
+    # Sent again, its next turn runs: the flag comes off.
+    conversations.set_session_live_status(thread.id, "running")
+    clock[0] = ticket.created_at + HAND_OFF_STALL_SECONDS + 1
+    await watch.check_once()
+    assert stuck(ticket) == []
+
+    # A turn that answered the chat that handed it off isn't flagged: that chat heard.
+    answered, answered_thread, answered_at = hand_off(
+        "Book the venue", "I can't book venues; ask someone with the calendar."
+    )
+    conversations.append(
+        chat.id,
+        [
+            NewConversationItem(
+                response_id="peer",
+                type="message",
+                data=MessageData(
+                    role="user",
+                    content=[
+                        {
+                            "type": "input_text",
+                            "text": f"[Message from session {answered_thread.id}] I can't.",
+                        }
+                    ],
+                ),
+            )
+        ],
+    )
+    clock[0] = answered_at + HAND_OFF_STALL_SECONDS + 1
+    await watch.check_once()
+    assert stuck(answered) == []
 
 
 @pytest.mark.asyncio
