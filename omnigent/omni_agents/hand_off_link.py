@@ -159,6 +159,31 @@ def _references(receiver: Ticket, sender: Ticket, chat_id: str, board_id: str) -
     )
 
 
+def sender_of(factory: FactoryRuntime, receiver: Ticket) -> Ticket | None:
+    """The chat's ticket *receiver* was filed for, when the link holds both ways.
+
+    Works after that ticket has closed with the receiver's first finish, which the open
+    checks can't see. Both labels are writable from the board, so the hand-off the server
+    sent into the thread is the proof, as for the open hand-offs.
+    """
+    ref = reference_of(receiver)
+    if ref is None:
+        return None
+    sender = factory.tickets.get_ticket(ref[0], ref[1])
+    if sender is None:
+        return None
+    hand_off = _hand_off_of(factory, sender)
+    if hand_off is None or not _is_receiver(receiver, *hand_off):
+        return None
+    if not _references(receiver, sender, hand_off[0], hand_off[2]):
+        return None
+    # A sender linked to another receiver belongs to that one, as link_by_reference holds.
+    current = _linked(factory, sender)
+    if current is not None and current.id != receiver.id:
+        return None
+    return sender
+
+
 def _named(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     """The receiver the chat's ticket links to, if the person named that one in the chat."""
     ref = link_of(sender)
