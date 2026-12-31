@@ -138,6 +138,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _spawn_native_blocked_notice_forward,
     _spawn_routing_backing,
 )
+from omnigent.server.scheduled.task_policies import mark_cost_budget_denied
 from omnigent.server.schemas import (
     ElicitationRequestParams,
 )
@@ -1958,6 +1959,11 @@ def register_hooks_routes(
         # not gated on write access.
         if result.action == PolicyAction.DENY and phase == Phase.TOOL_CALL:
             _publish_policy_denied(session_id, result.denial_reason, phase.value)
+        # An automation's run is recorded as stopped at its budget by this mark, since
+        # the agent words the stop in its own way. Gated on write access, like the
+        # marker below.
+        if not is_read_only:
+            await mark_cost_budget_denied(conversation_store, session_id, phase, result)
         # An LLM_RESPONSE DENY reaches the harness only after the assistant
         # text already streamed through the runner relay, whose terminal
         # flush would persist it as a normal assistant message. Mark the

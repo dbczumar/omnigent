@@ -383,8 +383,6 @@ _THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _NOT_CHECKED_LINE = re.compile(r"^\s*NOT\s+CHECKED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _HANDLED_LINE = re.compile(r"^\s*HANDLED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 # The line the cost-budget policy has the agent relay once a run's spend reaches its cap.
-#: How a reply that paraphrases the budget's stop still names it.
-_BUDGET_WORD = re.compile(r"\bbudget\b", re.IGNORECASE)
 _COST_CAP_LINE = re.compile(
     r"^\s*You['’]ve hit the \$(?P<cap>\d+\.\d{2}) cost budget\.", re.IGNORECASE | re.MULTILINE
 )
@@ -1232,6 +1230,28 @@ def _file_sweep_items(
     return _file_item_tasks(factory, project, task, run, conversation_store, matches)
 
 
+def _budget_denied(
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    conversation_id: str,
+) -> float | None:
+    """The run's cost budget, in USD, when it denied one of the run's calls.
+
+    The agent words the stop in its own way, so the session's mark of the deny says it,
+    not the reply. The mark names the run it was made in.
+    """
+    from omnigent.stores.conversation_store import (
+        SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY as key,
+    )
+
+    if task.max_cost_usd is None:
+        return None
+    if conversation_store.get_labels(conversation_id, (key,)).get(key) == run.id:
+        return task.max_cost_usd
+    return None
+
+
 def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
     """The run's cost budget, in USD, when its reply relays the policy's stop at it.
 
@@ -1243,30 +1263,6 @@ def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
     for found in _COST_CAP_LINE.finditer(reply or ""):
         if found.group("cap") == f"{task.max_cost_usd:.2f}":
             return task.max_cost_usd
-    return None
-
-
-def _spent_its_budget(
-    task: ScheduledTask, conversation_store: ConversationStore, conversation_id: str
-) -> float | None:
-    """The run's cost budget, in USD, when its session spent all of it.
-
-    Only a session the run started itself has the budget as its whole cap; a continued
-    session's cap also counts what it spent before.
-    """
-    if task.max_cost_usd is None or task.session_mode != "new":
-        return None
-    from omnigent.runtime.policies.builder import _policy_usage_seed
-
-    try:
-        spent = _policy_usage_seed(conversation_id, conversation_store).get("total_cost_usd")
-    except Exception:
-        _logger.warning(
-            "omni agent: couldn't read session %s's spend", conversation_id, exc_info=True
-        )
-        return None
-    if isinstance(spent, (int, float)) and spent >= task.max_cost_usd:
-        return task.max_cost_usd
     return None
 
 
@@ -1581,6 +1577,8 @@ def _record_run_outcome(
             return True
         source = match_source(run.trigger_key)
         cap = _cost_cap_reached(task, reply)
+        if cap is None:
+            cap = _budget_denied(task, run, conversation_store, conversation_id)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -1656,17 +1654,7 @@ def _record_run_outcome(
             return True
         item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
-        # A run its budget stopped couldn't check because of the budget, not its source,
-        # however the agent words the stop. Spend alone isn't enough: the last turn the
-        # policy lets through can cross the budget after a source really failed.
-        if (
-            outcome.unchecked is not None
-            and cap is None
-            and _BUDGET_WORD.search(reply or "")
-            and is_agent_run_turn(conversation_store, conversation_id)
-        ):
-            cap = _spent_its_budget(task, conversation_store, conversation_id)
-            stopped = f"Stopped at its ${cap:.2f} cost budget. " if cap is not None else ""
+        # A run its budget stopped couldn't check because of the budget, not its source.
         if outcome.unchecked is not None and cap is not None:
             line = (stopped + outcome.line)[:_LABEL_VALUE_MAX_CHARS]
             conversation_store.set_labels(conversation_id, {outcome_key: line})

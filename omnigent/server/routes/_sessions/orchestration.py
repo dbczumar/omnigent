@@ -536,6 +536,7 @@ from omnigent.server.sandbox_profile_launch import (
     saved_profile,
 )
 from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled.task_policies import mark_cost_budget_denied
 from omnigent.server.schemas import (
     _MAX_MANAGED_WORKSPACES,
     AgentCost,
@@ -15544,7 +15545,11 @@ async def _evaluate_policy_with_fresh_engine(
         # The evaluation's label and session-state writes are store transactions:
         # run them in a worker, still under this session's evaluation lock, so they
         # land in the order they did on the event loop.
-        return engine, await engine.evaluate(ctx, run_writes=to_thread_joined)
+        result = await engine.evaluate(ctx, run_writes=to_thread_joined)
+    # An automation's run is recorded as stopped at its budget by this mark, since the
+    # agent words the stop in its own way.
+    await mark_cost_budget_denied(conversation_store, session_id, ctx.phase, result)
+    return engine, result
 
 
 def _build_policy_engine_for_context(
