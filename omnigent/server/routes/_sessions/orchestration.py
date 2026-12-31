@@ -5093,15 +5093,15 @@ async def _persist_external_conversation_item_unlocked(
                 item = item.model_copy(
                     update={"data": item.data.model_copy(update={"origin": drained.origin})}
                 )
-            # A text match also keeps that a person sent it, as their other chats' messages do.
+            # A text match also keeps that a person sent it. Not as user_authored: this is
+            # the running turn's own input echo, which must keep its recovery record.
             if (
                 drained.user_authored
                 and isinstance(item.data, MessageData)
-                and not item.data.user_authored
                 and match_method != "fifo_fallback"
             ):
                 item = item.model_copy(
-                    update={"data": item.data.model_copy(update={"user_authored": True})}
+                    update={"data": item.data.model_copy(update={"sent_by_person": True})}
                 )
             # A web client that sends stable_id gets store-level idempotency:
             # use it directly as the item id so the append is a no-op on retry.
@@ -12315,7 +12315,7 @@ def _record_native_pending_input(
     :param body: The user message event.
     :param created_by: Authenticated posting actor, e.g. ``"alice@example.com"``.
     :param background_titles_enabled: Whether the mirror may seed a background title.
-    :param user_authored: Whether a person sent it, so its mirror is stored as theirs.
+    :param user_authored: Whether a person sent it, which its mirror records.
     :param startup: Whether a saved startup input is being delivered.
     :returns: The pending-input id.
     """

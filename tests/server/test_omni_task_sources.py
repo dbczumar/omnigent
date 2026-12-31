@@ -168,6 +168,16 @@ async def test_two_tasks_from_one_chat_each_quote_their_own_message(
             "And a TOML one, please.",
         ]
         assert sources[0]["when"] <= sources[1]["when"] <= sources[2]["when"]
+        # The mirror's items are the running turn's input echoes, so they never say
+        # user_authored, which would end that turn's recovery record.
+        mirrored = [
+            (item.data.sent_by_person, item.data.user_authored)
+            for item in SqlAlchemyConversationStore(db_uri)
+            .list_items(chat[ORCHESTRATION_SOURCE_HEADER], limit=20, type="message")
+            .data
+            if isinstance(item.data, MessageData) and item.data.role == "user"
+        ][1:]
+        assert mirrored == [(True, False), (True, False), (False, False)]
     finally:
         for stop in unregister:
             stop()

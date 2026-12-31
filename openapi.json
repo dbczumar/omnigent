@@ -6529,6 +6529,12 @@
             "title": "Role",
             "type": "string"
           },
+          "sent_by_person": {
+            "default": false,
+            "description": "A person's own send that a native harness's transcript mirror stored. Kept apart from `user_authored`, whose echo of a running native turn ends that turn's recovery record. Client-settable, not a trust signal; omitted from serialized payloads when `False`.",
+            "title": "Sent By Person",
+            "type": "boolean"
+          },
           "startup_options": {
             "anyOf": [
               {
