@@ -14,12 +14,13 @@ skills guidance and one line per skill, so a session reads a skill only when it'
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.errors import OmnigentError
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -291,6 +292,18 @@ class OmniSkillTools:
             return _result(skill_view(skill, full=True))
         delete = name == DELETE_TOOL
         change = SkillChange.parse({"name": arguments.get("name")} if delete else arguments)
+        # The auditor's changes are held to its guardrails: checked here on the skill as it
+        # stands, and again as a direct save applies them.
+        audit_check = self._audit_check(conversation, home, change, delete=delete)
+        if audit_check is not None:
+            skill = read_skill(self._factory, project_id, change.name)
+            if skill is None and delete:
+                return _error(f"No skill named {change.name!r}")
+            audit_check(
+                None
+                if skill is None
+                else {"description": skill.description, "instructions": skill.instructions}
+            )
         scope = front_lead_scope(self._factory, conversation)
         if scope is not None:
             # A person's chat is private and skills are shared, so the person decides.
@@ -327,15 +340,62 @@ class OmniSkillTools:
                 delete=delete,
                 source=arguments.get("source"),
                 acting=acting,
+                audit_check=audit_check,
             )
         if delete:
             if not delete_skill(self._factory, project_id, change.name):
                 return _error(f"No skill named {change.name!r}")
             return _result({"deleted": change.name})
         skill, created = write_skill(
-            self._factory, project_id, change, by=f"session:{conversation.id}"
+            self._factory, project_id, change, by=f"session:{conversation.id}", check=audit_check
         )
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
+
+    def _audit_check(
+        self, conversation: Conversation, home: Project, change: SkillChange, *, delete: bool
+    ) -> Callable[[Mapping[str, Any] | None], None] | None:
+        """For the auditor or a helper, what refuses *change* given the stored skill (or
+        ``None``) it applies to; ``None`` for anyone else.
+
+        :raises OmnigentError: When the auditor can't make the change at all.
+        """
+        from omnigent.omni_agents import audit_gate
+        from omnigent.omni_agents.auditor import audit_caller
+
+        caller = audit_caller(self._factory, conversation.id, home.id)
+        if caller is None:
+            return None
+        if change.files:
+            raise OmnigentError(audit_gate.SKILL_FILES_REFUSAL, code=ErrorCode.FORBIDDEN)
+        refusal_of = audit_gate.skill_checker(self._factory, home, caller)
+
+        def check(stored: Mapping[str, Any] | None) -> None:
+            if stored is None and (
+                delete or change.description is None or change.instructions is None
+            ):
+                return  # Nothing to change: the write itself says why.
+            current = (
+                None
+                if stored is None
+                else audit_gate.skill_text(stored["description"], stored["instructions"])
+            )
+            new_text = (
+                None
+                if delete
+                else audit_gate.skill_text(
+                    change.description
+                    if change.description is not None
+                    else stored["description"],  # type: ignore[index]
+                    change.instructions
+                    if change.instructions is not None
+                    else stored["instructions"],  # type: ignore[index]
+                )
+            )
+            refusal = refusal_of(change.name, current, new_text)
+            if refusal is not None:
+                raise OmnigentError(refusal, code=ErrorCode.FORBIDDEN)
+
+        return check
 
     def _acting(self, own: Project, home: Project, conversation: Conversation) -> ActingFor | None:
         """Whose rights a skill write from *conversation* uses; ``None`` for no task.
@@ -374,6 +434,7 @@ class OmniSkillTools:
         delete: bool,
         source: Any,
         acting: ActingFor,
+        audit_check: Callable[[Mapping[str, Any] | None], None] | None,
     ) -> dict[str, Any]:
         """A write by a worker on a task: it acts with the requester's rights.
 
@@ -404,7 +465,7 @@ class OmniSkillTools:
         ):
             if not may_replace(read_skill(factory, home.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
-            skill, created = write_skill(factory, home.id, change, by=person)
+            skill, created = write_skill(factory, home.id, change, by=person, check=audit_check)
             return _result(
                 {
                     "status": "created" if created else "updated",
