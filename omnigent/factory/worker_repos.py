@@ -257,9 +257,10 @@ def repository_ask_answered(
     """Whether the repo ask at *asked_at* was answered: by a reply after it, or by being
     cleared, as a Lead clears an ask with a note. Never, when it wasn't asked.
 
-    *updates* are the task's ``updated`` events, newest first. A clear counts only when
-    the edit that cleared it is a person's or an orchestrator's, as a reply is, so a
-    worker taking the label down doesn't start another worker in the agent's folder.
+    *updates* are the task's ``updated`` events, newest first, back to the ask. A clear
+    counts only when the edit that cleared it is a person's or an orchestrator's, as a
+    reply is, so a worker taking the label down doesn't start another worker in the
+    agent's folder.
     """
     if asked_at is None:
         return False
@@ -267,14 +268,20 @@ def repository_ask_answered(
         return True
     if waits_for_repository(labels):
         return False
-    for event in updates:
+    # The edit that took the label down, not a later edit that only kept it down, such
+    # as the server flagging the task stuck, judges the clear.
+    waiting, clearer = True, None
+    for event in reversed(updates):
         if event.position <= asked_at:
             continue
         changed = (event.payload.get("changes") or {}).get("labels")
-        if isinstance(changed, list) and not waits_for_repository(changed):
-            # The newest edit that left the ask down is the one that cleared it.
-            return _answers(event, orchestrators)
-    return False
+        if not isinstance(changed, list):
+            continue
+        now_waiting = waits_for_repository(changed)
+        if waiting and not now_waiting:
+            clearer = event
+        waiting = now_waiting
+    return clearer is not None and _answers(clearer, orchestrators)
 
 
 def _local_path_candidates(text: str) -> list[str]:
@@ -337,6 +344,20 @@ def task_repository(
         for word in _clone_url_candidates(ticket.description or "")
         if (repo := _parse(word)[0]) is not None
     }
+    if len(named) > 1:
+        # A link written in full outweighs bare ``host/owner/repo`` words, which are as
+        # often a docs path as a repo.
+        written_in_full = " ".join(
+            word
+            for word in (ticket.description or "").split()
+            if "://" in word or "git@" in word
+        )
+        explicit = {
+            repo.url
+            for word in _clone_url_candidates(written_in_full)
+            if (repo := _parse(word)[0]) is not None
+        }
+        named = {url: repo for url, repo in named.items() if url in explicit} or named
     # Two repos in the description name neither one.
     return (next(iter(named.values())), None) if len(named) == 1 else (None, unusable)
 

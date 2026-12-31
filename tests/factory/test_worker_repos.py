@@ -7,8 +7,10 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL
 from omnigent.factory.ticket_store import EventActor, TicketEvent
 from omnigent.factory.worker_repos import (
+    NO_REPOSITORY_ASK,
     agent_repository,
     answering_sessions,
     replied_since,
@@ -166,6 +168,15 @@ def test_a_repo_link_with_no_scheme_in_a_description_names_the_repo(
     assert repo.branch == branch
 
 
+def test_a_full_repo_link_outweighs_a_bare_path_in_a_description() -> None:
+    description = "Fix https://github.com/team/app per docs.python.org/3/library first."
+    repo, why = task_repository(_Ticket(description=description), [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None and repo.url == "https://github.com/team/app"
+    two = "Port https://github.com/team/app to https://github.com/team/new."
+    assert task_repository(_Ticket(description=two), []) == (None, None)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     "description",
     [
@@ -316,3 +327,27 @@ def test_a_clear_of_the_repo_ask_answers_it_only_from_a_person_or_the_lead() -> 
     assert not answered(worker)
     # A clear before the ask, or none seen, answers nothing.
     assert not repository_ask_answered([], [], 7, {"lead"}, [cleared_by(person)])
+
+
+def test_a_later_label_edit_doesnt_hide_who_cleared_the_repo_ask() -> None:
+    asking = [{"key": NEEDS_HUMAN_LABEL, "value": f"{NO_REPOSITORY_ASK} which?"}]
+    stuck = [{"key": "stuck", "value": "no host"}]
+
+    def edit(position: int, labels: list[dict[str, str]], actor: EventActor) -> TicketEvent:
+        event = _reply("", position, actor)
+        return TicketEvent(
+            **{**event.__dict__, "kind": "updated", "payload": {"changes": {"labels": labels}}}
+        )
+
+    person = EventActor(user_id="alice@example.com")
+    server = EventActor(user_id="alice@example.com", session_id="server")
+    worker = EventActor(user_id="alice@example.com", session_id="worker")
+    # Newest first: the server's later stuck flag comes before the person's clear.
+    cleared_then_flagged = [edit(9, stuck, server), edit(6, [], person), edit(4, asking, server)]
+    assert repository_ask_answered([], [], 3, (), cleared_then_flagged)
+    # A worker's clear stays a worker's, whoever edits the labels after it.
+    worker_cleared = [edit(9, stuck, person), edit(6, [], worker)]
+    assert not repository_ask_answered([], [], 3, (), worker_cleared)
+    # Asked again and cleared again: the last clear is the one that counts.
+    reasked = [edit(9, [], worker), edit(7, asking, server), edit(6, [], person)]
+    assert not repository_ask_answered([], [], 3, (), reasked)

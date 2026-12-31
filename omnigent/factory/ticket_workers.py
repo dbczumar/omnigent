@@ -90,6 +90,8 @@ def worker_ticket_id(labels: Mapping[str, str] | None) -> str | None:
 
 
 _LINK_PAGE = 200
+# How far back, in pages of edits, a task's repo ask is looked for.
+_REPO_UPDATE_PAGES = 5
 #: A worker's link involvement while it works its ticket, and once the ticket ended it.
 _WORKING = "Works this ticket: its own session from the role"
 _ENDED = "Worked this ticket; ended when it closed"
@@ -1905,22 +1907,37 @@ class TicketWorkers:
         None of any when they can't be read.
         """
         try:
-            comments = self._factory.tickets.list_events_of_kind(
+            tickets = self._factory.tickets
+            comments = tickets.list_events_of_kind(
                 project.id, ticket.id, "comment", limit=100
             ).items
-            updates = self._factory.tickets.list_events_of_kind(
-                project.id, ticket.id, "updated", limit=50
-            ).items
-            asks = self._factory.tickets.list_events_of_kind(
-                project.id, ticket.id, "ask", limit=20
-            ).items
+            asks = tickets.list_events_of_kind(project.id, ticket.id, "ask", limit=20).items
+            asked_at = repository_asked_at(asks)
+            # Back to the ask, so busy tasks keep the edit that cleared it.
+            updates: list[TicketEvent] = []
+            cursor = None
+            for _ in range(_REPO_UPDATE_PAGES):
+                page = tickets.list_events_of_kind(
+                    project.id, ticket.id, "updated", after=cursor, limit=100
+                )
+                updates.extend(page.items)
+                cursor = page.next_cursor
+                if (
+                    cursor is None
+                    or asked_at is None
+                    or (page.items and page.items[-1].position <= asked_at)
+                ):
+                    break
+            else:
+                # Edits past the cap may hold the real clear, so none is credited.
+                updates = []
         except Exception:
             _logger.warning("Couldn't read T-%s's activity", ticket.number, exc_info=True)
             return [], [], None, frozenset()
         return (
             comments,
             updates,
-            repository_asked_at(asks),
+            asked_at,
             answering_sessions(self._factory, project, [*comments, *updates]),
         )
 
