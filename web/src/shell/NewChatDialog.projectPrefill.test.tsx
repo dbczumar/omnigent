@@ -170,9 +170,9 @@ vi.mock("@/lib/agentLabels", async (importOriginal) => ({
 function pickerEfforts(): HTMLElement {
   const inline = screen.queryByTestId("new-chat-landing-agent-efforts");
   if (inline) return inline;
-  const checkedModel = screen
-    .getAllByRole("menuitemcheckbox", { checked: true })
-    .find((item) => item.dataset.testid?.startsWith("new-chat-landing-agent-model-"))!;
+  const checkedModel = document.querySelector<HTMLElement>(
+    '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
+  )!;
   fireEvent.keyDown(checkedModel, { key: "ArrowRight" });
   return screen.getByTestId("new-chat-landing-agent-efforts");
 }
@@ -190,10 +190,11 @@ function clickAgentConfig(agentId: string): void {
   }
   const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
   if (entry.dataset.active === "true") {
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-  } else {
-    fireEvent.click(entry);
+    // Back out of the Harness flyout onto the open model menu.
+    fireEvent.keyDown(entry, { key: "ArrowLeft" });
+    return;
   }
+  fireEvent.click(entry);
   fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
 }
 
@@ -1074,7 +1075,6 @@ describe("NewChatLandingScreen project prefill", () => {
         /Sonnet 5.*Medium/,
       ),
     );
-    openEntryList();
     clickAgentConfig(CLAUDE_AGENT_ID);
     const models = await screen.findByTestId("new-chat-landing-agent-models");
     const checked = Array.from(

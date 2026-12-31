@@ -2074,9 +2074,9 @@ async function readCreateBody(): Promise<{ raw: string; body: Record<string, unk
 function pickerEfforts(): HTMLElement {
   const inline = screen.queryByTestId("new-chat-landing-agent-efforts");
   if (inline) return inline;
-  const checkedModel = screen
-    .getAllByRole("menuitemcheckbox", { checked: true })
-    .find((item) => item.dataset.testid?.startsWith("new-chat-landing-agent-model-"))!;
+  const checkedModel = document.querySelector<HTMLElement>(
+    '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
+  )!;
   fireEvent.keyDown(checkedModel, { key: "ArrowRight" });
   return screen.getByTestId("new-chat-landing-agent-efforts");
 }
@@ -2196,8 +2196,12 @@ function openAgentModels(agentId: string): void {
     fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
   }
   const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
-  if (entry.dataset.active === "true") closeMenu();
-  else fireEvent.click(entry);
+  if (entry.dataset.active === "true") {
+    // Back out of the Harness flyout onto the open model menu.
+    fireEvent.keyDown(entry, { key: "ArrowLeft" });
+    return;
+  }
+  fireEvent.click(entry);
   // The models-first menu opens on the selected entry's models.
   fireEvent.pointerDown(picker, { button: 0 });
 }
@@ -5586,7 +5590,6 @@ describe("NewChatLandingScreen", () => {
       );
       renderLanding();
       selectUnconfiguredAgent(`a_${key}`);
-      openEntryList();
       clickAgentConfig("a_claude");
       expect(screen.getByTestId("new-chat-landing-agent-models")).toBeVisible();
       expect(screen.queryByText("Advanced settings")).toBeNull();
@@ -5690,7 +5693,6 @@ describe("NewChatLandingScreen", () => {
       json: async () => ({ id: "conv_new" }),
     } as unknown as Response);
     renderLanding();
-    openEntryList();
     clickAgentConfig("a2");
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
     fireEvent.click(pickerEffort("xhigh"));
@@ -6023,7 +6025,6 @@ describe("NewChatLandingScreen", () => {
           : CLAUDE_MODEL_OPTIONS_RESULT) as unknown as ReturnType<typeof useHostModelOptions>,
     );
     renderLanding();
-    openEntryList();
     clickAgentConfig("a2");
     expect(screen.getByTestId("new-chat-landing-agent-models")).toBeTruthy();
     expect(screen.queryByTestId("new-chat-landing-agent-efforts")).toBeNull();
@@ -6618,7 +6619,6 @@ describe("NewChatLandingScreen", () => {
     } as unknown as Response);
     renderLanding();
     selectAgent("a2");
-    openEntryList();
     clickAgentConfig("a2");
 
     const models = within(screen.getByTestId("new-chat-landing-agent-models"));

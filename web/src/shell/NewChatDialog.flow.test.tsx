@@ -274,9 +274,9 @@ vi.mock("@/lib/agentLabels", async (importOriginal) => ({
 function pickerEfforts(): HTMLElement {
   const inline = screen.queryByTestId("new-chat-landing-agent-efforts");
   if (inline) return inline;
-  const checkedModel = screen
-    .getAllByRole("menuitemcheckbox", { checked: true })
-    .find((item) => item.dataset.testid?.startsWith("new-chat-landing-agent-model-"))!;
+  const checkedModel = document.querySelector<HTMLElement>(
+    '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
+  )!;
   fireEvent.keyDown(checkedModel, { key: "ArrowRight" });
   return screen.getByTestId("new-chat-landing-agent-efforts");
 }
@@ -446,10 +446,11 @@ function openAgentModels(agentId: string): void {
   }
   const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
   if (entry.dataset.active === "true") {
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-  } else {
-    fireEvent.click(entry);
+    // Back out of the Harness flyout onto the open model menu.
+    fireEvent.keyDown(entry, { key: "ArrowLeft" });
+    return;
   }
+  fireEvent.click(entry);
   // The models-first menu opens on the selected entry's models.
   fireEvent.pointerDown(picker, { button: 0 });
 }
@@ -3612,7 +3613,7 @@ describe("NewChatLandingScreen create flow", () => {
     );
     expect(fullNameRow).not.toBeNull();
     expect(fullNameRow).toHaveTextContent("GPT 5.6 Sol");
-    expect(fullNameRow).toHaveAttribute("title", "omnigent-openai/system.ai.gpt-5-6-sol");
+    expect(fullNameRow?.getAttribute("title")).toContain("omnigent-openai/system.ai.gpt-5-6-sol");
     fireEvent.click(screen.getByText("GPT 5.6 Sol"));
     fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
     typeMessage("go");
@@ -3762,7 +3763,7 @@ describe("NewChatLandingScreen create flow", () => {
     renderLanding();
     await waitForWorkspaceSeed();
     openAgentModels("ag_native");
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "High" }));
+    fireEvent.click(within(pickerEfforts()).getByRole("menuitemcheckbox", { name: "High" }));
     fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
     typeMessage("go");
     fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
@@ -3778,7 +3779,7 @@ describe("NewChatLandingScreen create flow", () => {
     expect(stored).toMatchObject({ model: "opus", effort: "high", modelChosen: "1" });
   });
 
-  it("clears remembered model + effort when both create-composer picks return to Default", async () => {
+  it("clears the remembered model when the create-composer pick returns to Default", async () => {
     localStorage.setItem(
       "omnigent:last-mode-by-harness",
       JSON.stringify({ "claude-native": { model: "opus", effort: "high" } }),
@@ -3801,13 +3802,14 @@ describe("NewChatLandingScreen create flow", () => {
       "true",
     );
 
+    // Effort has no Default row, matching the chat's menu; the effort carries over.
+    expect(within(pickerEfforts()).queryByTestId("new-chat-landing-agent-effort-default")).toBeNull();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-default"));
-    fireEvent.click(pickerEffort("default"));
     const stored = JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")[
       "claude-native"
     ];
     expect(stored?.model).toBe("");
-    expect(stored?.effort).toBe("");
+    expect(stored?.effort).toBe("high");
 
     fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
     typeMessage("go");
@@ -3817,7 +3819,7 @@ describe("NewChatLandingScreen create flow", () => {
     const [, init] = vi.mocked(authenticatedFetch).mock.calls[0] as [string, RequestInit];
     const body = JSON.parse(init.body as string);
     expect(body.model_override).toBeUndefined();
-    expect(body.reasoning_effort).toBeUndefined();
+    expect(body.reasoning_effort).toBe("high");
   });
 
   it("persists a picked model for claude-native, preserving the stored effort", async () => {
@@ -4040,8 +4042,11 @@ describe("NewChatLandingScreen create flow", () => {
     await waitForWorkspaceSeed();
     openAgentConfig("ag_polly");
 
-    const configMenu = screen.getAllByRole("menu").at(-1);
-    expect(configMenu).toHaveClass("composer-agent-config-menu");
+    // The settings open in the model menu itself, as the chat's do.
+    const configMenu = screen
+      .getByTestId("new-chat-landing-agent-config-menu")
+      .closest<HTMLElement>('[role="menu"]');
+    expect(configMenu).not.toBeNull();
     expect(configMenu?.className).not.toMatch(/bg-muted|border-t/);
     expect(screen.queryByTestId("new-chat-landing-config-save")).toBeNull();
   });
