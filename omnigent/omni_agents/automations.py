@@ -892,14 +892,19 @@ def _comment_as_run(
 
 
 def _task_stage_id(project: Project, *, finished: bool) -> str:
-    """The stage a new task starts in: an item the run finished starts Done, others open."""
+    """The stage a new task starts in: an item the run finished starts Done, others open.
+
+    A board without a Done end stage starts it open, since another end stage (such as
+    Cancelled) would misstate what the run did.
+    """
     from omnigent.factory.stages import DONE, project_stages
     from omnigent.planes.project_records import factory_settings
 
     stages = project_stages(factory_settings(project.config))
-    if finished and stages.end_stages:
-        done = [stage for stage in stages.end_stages if stage.outcome == DONE]
-        return (done or stages.end_stages)[0].id
+    if finished:
+        done = next((stage for stage in stages.end_stages if stage.outcome == DONE), None)
+        if done is not None:
+            return done.id
     return stages.initial.id
 
 
