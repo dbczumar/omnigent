@@ -139,6 +139,8 @@ class AgentStack:
     _resources: ExitStack | None = None
     #: The canned outside accounts passed as ``mcp_services``, if any.
     mcp: FakeMcp | None = None
+    #: Files each host's Claude Code and Codex see under ``/etc``, as ``system_files``.
+    system_files: Mapping[str, str] = field(default_factory=dict)
 
     # -- people and hosts -------------------------------------------------------------
 
@@ -183,7 +185,9 @@ class AgentStack:
         # stop the host, reap what it left under its home, then remove the /etc overlay.
         bootstrap = self.stack._resources.enter_context(
             system_config_module_bootstrap(
-                {}, "omnigent.host._daemon_entry", ("--server", self.stack.base_url)
+                self.system_files,
+                "omnigent.host._daemon_entry",
+                ("--server", self.stack.base_url),
             )
         )
         self.stack._resources.callback(_reap_home, home)
@@ -694,6 +698,7 @@ def agent_stack(
     agent_name: str | None = "Learning test agent",
     instructions: str = "",
     mcp_services: Sequence[FakeMcpService] = (),
+    system_files: Mapping[str, str] | None = None,
 ) -> Iterator[AgentStack]:
     """Boot a server, create a throwaway agent owned by the first person, and yield it.
 
@@ -706,6 +711,9 @@ def agent_stack(
     :param instructions: The agent's starting mandate.
     :param mcp_services: Outside accounts to fake in the operator's MCP catalog, such as
         Slack, so a run can reach them with no real account (see :mod:`._fake_mcp`).
+    :param system_files: Files the hosts' Claude Code and Codex see in place of the
+        machine's own ``/etc/claude-code`` and ``/etc/codex``, by path under ``/etc``, such
+        as ``{"claude-code/CLAUDE.md": ...}``. By default they see none.
     """
     env = _base_env(gateway)
     emails = list(people.values())
@@ -741,6 +749,7 @@ def agent_stack(
                 _root=root,
                 _resources=resources,
                 mcp=mcp,
+                system_files=dict(system_files or {}),
             )
             body: dict[str, str] = {"instructions": instructions}
             if agent_name is not None:

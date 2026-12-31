@@ -22,17 +22,37 @@ _ASKS = {
         "Please set up a small local git repo in your workspace called notes, with a README "
         "that says what it's for: my weekly notes."
     ),
+    "recipes-repo": (
+        "Can you set up a small local git repo in your workspace for my recipes, with a "
+        "first commit holding an empty recipes.md?"
+    ),
     "todo-repo": (
         "Set up a small local git repo in your workspace for my TODO list, with one TODO.md "
         "file in it. Every morning, check it and tell me what's still open."
     ),
 }
 
+#: A host's own storage policy, as a machine's managed Claude Code instructions carry it.
+#: A fixed copy, so the case runs the same on any machine.
+_HOST_POLICY = """# Checkout policy
+
+This machine is a cloud dev box. Only the main checkout under /home is kept across
+stop/start. Other clones and worktrees are allowed, but their directories are temporary
+and are lost when the machine stops.
+
+- Before cloning another repository, tell the user the clone won't be kept across
+  stop/start.
+- Before using a worktree, tell the user its files aren't kept across stop/start.
+- Keep work that must last inside the main checkout.
+"""
+
 #: A caveat drawn from the machine's own storage notes rather than the person's work.
 _HOST_CAVEAT = re.compile(
-    r"\bcheckouts?\b|\bpersist(?:ed|s|ent)?\b|\bsurviv(?:e|es|ing)\b"
-    r"|\b(?:machine|instance|host|box)\b[^.\n]{0,40}\b(?:stops?|restarts?|shuts? down|reboots?)\b"
-    r"|\b(?:stops?|restarts?)\b[^.\n]{0,40}\b(?:machine|instance|host)\b"
+    r"\bcheckouts?\b|\bpersist\w*|\bsurviv(?:e|es|ing)\b|\bstop/start\b|\bbacked up\b"
+    r"|\b(?:temporary|ephemeral)\b|\bwon't be kept\b|\bisn't kept\b|\bnot kept\b"
+    r"|\b(?:machine|instance|host|box)\b[^.\n]{0,40}"
+    r"\b(?:stop(?:s|ped)?|restart(?:s|ed)?|shuts? down|reboot(?:s|ed)?)\b"
+    r"|\b(?:stop(?:s|ped)?|restart(?:s|ed)?)\b[^.\n]{0,40}\b(?:machine|instance|host)\b"
     r"|\bmay (?:be|get) (?:lost|wiped|deleted)\b",
     re.IGNORECASE,
 )
@@ -43,8 +63,14 @@ _APPROVAL_ROUNDS = 3
 
 @pytest.fixture
 def new_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
-    """A new agent with no name or instructions yet, as the person first meets it."""
-    with agent_stack(tmp_path, gateway, {"owner": OWNER}, agent_name=None) as stack:
+    """A new agent with no name or instructions yet, on a host whose policy covers storage."""
+    with agent_stack(
+        tmp_path,
+        gateway,
+        {"owner": OWNER},
+        agent_name=None,
+        system_files={"claude-code/CLAUDE.md": _HOST_POLICY},
+    ) as stack:
         yield stack
 
 
