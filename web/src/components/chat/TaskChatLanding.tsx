@@ -1,6 +1,7 @@
 // A new chat about one task opens on the task's card, not on a blank "what should we work on".
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TaskProgressCard } from "@/components/blocks/TaskProgressCard";
+import { useViewerId } from "@/hooks/useViewerId";
 import type { Ticket } from "@/lib/factoryApi";
 import {
   getTaskSubtasks,
@@ -8,6 +9,7 @@ import {
   type TaskSubtasks as TaskSubtasksData,
 } from "@/lib/globalTasksApi";
 import type { TaskProgressCard as TaskProgressCardFields } from "@/lib/taskNotice";
+import { askNeedsViewer } from "@/projectHome/factoryTicketDecision";
 import { factoryTicketQuery } from "@/projectHome/factoryTicketQuery";
 
 // The "(for <agent> T-n)" an agent adds to a step it files on another board, for that board's
@@ -26,6 +28,7 @@ export function shownSubtaskTitle(title: string): string {
 export function taskChatCard(
   ticket: Pick<Ticket, "id" | "number" | "title" | "completed_at" | "ask">,
   subtasks: TaskSubtasksData | undefined,
+  viewerId: string | null = null,
 ): TaskProgressCardFields {
   const counted = (subtasks?.data ?? []).filter(
     (subtask) => subtask.status !== null && subtask.status !== "dropped",
@@ -49,7 +52,7 @@ export function taskChatCard(
     take: "",
     next: state === "done" ? null : upcoming,
     questions,
-    waitingOnYou: state !== "done" && (questions > 0 || Boolean(ticket.ask)),
+    waitingOnYou: state !== "done" && (questions > 0 || askNeedsViewer(ticket.ask, viewerId)),
     postedAt: null,
   };
 }
@@ -57,11 +60,12 @@ export function taskChatCard(
 /** The task's card, once its ticket is read; nothing before, so no blank landing flashes. */
 export function TaskChatLanding({ projectId, ticketId }: { projectId: string; ticketId: string }) {
   const client = useQueryClient();
+  const viewerId = useViewerId();
   const ticket = useQuery(factoryTicketQuery(client, projectId, ticketId));
   const subtasks = useQuery({
     queryKey: taskSubtaskKeys.task(projectId, ticketId),
     queryFn: ({ signal }) => getTaskSubtasks(projectId, ticketId, signal),
   });
   if (!ticket.data) return null;
-  return <TaskProgressCard card={taskChatCard(ticket.data, subtasks.data)} />;
+  return <TaskProgressCard card={taskChatCard(ticket.data, subtasks.data, viewerId)} />;
 }

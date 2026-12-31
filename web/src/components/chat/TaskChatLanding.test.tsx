@@ -69,8 +69,12 @@ describe("taskChatCard", () => {
       subtask("Test it", "not_started"),
     );
     expect(taskChatCard(TICKET, asked)).toMatchObject({ state: "new", waitingOnYou: true });
-    const ownAsk = { ...TICKET, ask: { reason: "question" } } as Ticket;
-    expect(taskChatCard(ownAsk, plan).waitingOnYou).toBe(true);
+    const ownAsk = {
+      ...TICKET,
+      ask: { reason: "question", responders: ["me"], raised_by_user_id: "agent" },
+    } as unknown as Ticket;
+    expect(taskChatCard(ownAsk, plan, "me").waitingOnYou).toBe(true);
+    expect(taskChatCard(ownAsk, plan, "someone-else").waitingOnYou).toBe(false);
     expect(taskChatCard({ ...TICKET, completed_at: 1 }, asked).waitingOnYou).toBe(false);
   });
 
