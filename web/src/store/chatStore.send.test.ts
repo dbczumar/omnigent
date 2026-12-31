@@ -2606,7 +2606,8 @@ describe("chatStore — stop", () => {
     });
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    expect(state.pendingUserMessages).toEqual([]);
+    // The server still saves a sent message, so its bubble stays until the saved item comes.
+    expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
     expect(state.activeResponse).toEqual({
@@ -2636,7 +2637,8 @@ describe("chatStore — stop", () => {
 
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    expect(state.pendingUserMessages).toEqual([]);
+    // The server still saves a sent message, so its bubble stays until the saved item comes.
+    expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
     // Untouched — the guard skipped the cancelled overwrite.

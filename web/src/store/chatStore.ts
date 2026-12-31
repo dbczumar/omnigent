@@ -4609,8 +4609,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         // The turn ended on its own while the interrupt waited.
         if (!s.stopRequested) return {};
         stopped = true;
+        // Sent messages keep their bubbles: the server still saves them, and the saved
+        // item replaces each one.
         const patch: Partial<ChatState> = {
-          pendingUserMessages: [],
           status: "idle",
           sessionStatus: "idle",
           backgroundTaskCount: 0,
