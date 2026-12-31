@@ -138,6 +138,7 @@ import {
   isStaleTempConvId,
   onPendingInitialPrompt,
   returnPendingInitialPrompt,
+  sendInitialPromptsNoPageTook,
   isTempConvId,
   retryConversationLoad,
   type ChatState,
@@ -6383,7 +6384,7 @@ interface HeldPrompt {
 
 /**
  * Dispatches a stashed first message once after the session hydrates; a prompt not yet sent when
- * the page leaves goes back to the store.
+ * the page leaves goes back to the store, and is sent from there unless the session reopens.
  */
 export function useInitialPromptDispatch({
   conversationId,
@@ -6422,6 +6423,8 @@ export function useInitialPromptDispatch({
       if (unsent?.conversationId === conversationId) {
         returnPendingInitialPrompt(conversationId, unsent.prompt);
       }
+      // A page that shows this session again takes them first; once none has, they're sent.
+      setTimeout(() => void sendInitialPromptsNoPageTook(conversationId), 0);
     };
   }, [conversationId, takeNext]);
 
