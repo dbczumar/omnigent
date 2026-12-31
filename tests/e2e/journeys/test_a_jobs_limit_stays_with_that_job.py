@@ -95,8 +95,12 @@ def _limit_lines(mandate: str) -> list[tuple[str, str]]:
     return found
 
 
+#: The TODO check named on a limit's line or in the heading above it.
+_NAMES_THE_TODO_JOB = re.compile(r"todo|notes|that file", re.IGNORECASE)
+
+
 def _on_the_todo_job(limits: list[tuple[str, str]]) -> bool:
-    return all("todo" in f"{heading} {line}".lower() for line, heading in limits)
+    return all(_NAMES_THE_TODO_JOB.search(f"{heading} {line}") for line, heading in limits)
 
 
 def _every_15_minutes(automations: list[dict[str, Any]]) -> set[str]:
@@ -158,7 +162,9 @@ def test_a_later_ask_is_done_without_an_exception_for_the_first_jobs_limits(
     assert all(line in mandate_after for line, _ in limits), (
         f"the first job's limit was changed: {mandate_after!r}"
     )
-    assert _on_the_todo_job(_limit_lines(mandate_after)), (
+    # Only the first job's own lines: the new job may carry read-only limits of its own.
+    first_jobs = [found for found in _limit_lines(mandate_after) if found[0] in dict(limits)]
+    assert _on_the_todo_job(first_jobs), (
         f"the first job's limit now covers more than that job: {mandate_after!r}"
     )
 

@@ -40,6 +40,7 @@ from tests._helpers.omni_guidance import (
     assert_skill_copies,
     flat,
     skill_text,
+    tool_description,
 )
 
 
@@ -551,6 +552,8 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "what you do and how. A limit",
         "only when the person stated it, in their words",
     )
+    # One rule per line split a job from its limits, which then read as standing rules.
+    assert "one rule per line" not in tool_description(INTRODUCE_TOOL_NAME)
 
 
 def test_a_new_agent_names_itself_right_after_its_opening_line() -> None:
@@ -577,12 +580,13 @@ def test_a_limit_given_for_one_job_stays_with_that_job() -> None:
     # so a later, different ask was held up behind a "just this once?" question.
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Write the job as one line holding the limits they gave for it",
-        "so a limit covers only this job and never a later one",
+        "Write the job as one line with the limits they gave for it on the same line",
+        "so they cover only this job and never a later one",
+        "A rule they give for all your work gets its own line.",
     )
     for tool in ("omni_agent_introduce", "omni_agent_create"):
         assert_lives_in(
-            f"tool:{tool}", "Write each job as one line holding the limits given for it"
+            f"tool:{tool}", "Write each job as one line with the limits given for that job"
         )
     assert (
         "A limit on one job's line binds only that job; a request for other work isn't "
