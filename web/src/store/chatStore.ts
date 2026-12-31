@@ -5940,11 +5940,46 @@ function scheduleServerOutageRetry(conversationId: string): void {
       failServerOutageSends(conversationId);
       return;
     }
+    if (resendServerHeldSends(conversationId)) return;
     store.releaseHostHeldMessages(conversationId);
     if (conversationId === store.conversationId) store.maybeFlushQueuedHead();
     else store.flushBackgroundQueues();
   }, SERVER_OUTAGE_RETRY_MS);
   serverOutageRetryTimers.set(conversationId, timer);
+}
+
+/**
+ * Resend an open conversation's server-held sends now, in order, under their stable ids.
+ * Each was posted once already, so it doesn't queue behind a reply the page still reads as
+ * running: the restart can cut the stream before that reply's end reaches the page. Returns
+ * false when the conversation has no live entry, for the background queue to handle.
+ */
+function resendServerHeldSends(conversationId: string): boolean {
+  const store = useChatStore.getState();
+  const entry = conversationId === store.conversationId ? store : setterForState(conversationId);
+  if (entry === null) return false;
+  const held = store.queuedMessages.filter(
+    (m) =>
+      m.conversationId === conversationId &&
+      m.serverOutage === true &&
+      m.waitingForHost &&
+      (m.agentId ?? entry.boundAgentId) != null,
+  );
+  if (held.length === 0) return false;
+  const heldIds = new Set(held.map((m) => m.queueId));
+  // Out of the queue before the POSTs, so a flush can't send one twice.
+  setActive((s) => ({
+    queuedMessages: s.queuedMessages.filter((m) => !heldIds.has(m.queueId)),
+  }));
+  for (const message of held) {
+    void store.send(
+      message.text,
+      (message.agentId ?? entry.boundAgentId)!,
+      message.files,
+      queuedSendOptions(message),
+    );
+  }
+  return true;
 }
 
 /**

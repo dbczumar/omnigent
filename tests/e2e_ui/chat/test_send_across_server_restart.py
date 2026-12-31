@@ -15,7 +15,7 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from tests._helpers.polling import poll_until
 from tests.e2e_ui.conftest import _server_state, configure_mock_llm
@@ -166,6 +166,82 @@ def test_a_message_sent_during_a_long_server_restart_is_answered_once(
     expect(page.get_by_test_id("working-indicator")).to_have_count(0)
     assert _stored_user_turns(base_url, session_id, _MARKER) == 1
     _shot(page, viewport, "long-after-reload")
+
+
+_MID_REPLY_MARKER = "steer-across-restart"
+_LONG_REPLY_MARKER = "long-reply-before-restart"
+# Long enough that the first reply is still running when the held message must have gone out.
+_LONG_REPLY_DELAY_S = 150
+_DELIVERED_WITHIN_S = 45
+_LONG_REPLY_WORDS = 60
+_LONG_REPLY_TEXT = " ".join(["Drafting"] + ["more"] * (_LONG_REPLY_WORDS - 1))
+
+
+@pytest.mark.timeout(420)
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_a_message_sent_mid_reply_during_a_deploy_reaches_the_server_once(
+    page: Page,
+    seeded_agent_thread: tuple[str, str],
+    mock_llm_server_url: str,
+    viewport: tuple[int, int],
+) -> None:
+    """A message steered into a running reply while a deploy turns sends away goes out once.
+
+    During a rolling deploy the gateway answers new requests with a bare 502 while the page's
+    stream, still on the old replica, keeps the reply in progress. The held message must not
+    wait for that reply to end once sends get through again: the person meant it for the reply
+    in progress (a "stop", say), and the restart can cut the stream before the end arrives.
+    """
+    base_url, session_id = seeded_agent_thread
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    configure_mock_llm(
+        mock_llm_server_url,
+        [
+            {
+                "text": _LONG_REPLY_TEXT,
+                "stream": True,
+                "chunk_delay": _LONG_REPLY_DELAY_S / _LONG_REPLY_WORDS,
+            }
+        ],
+        match=_LONG_REPLY_MARKER,
+    )
+    deploying = {"on": False}
+
+    def gateway(route: Route) -> None:
+        if deploying["on"] and route.request.method == "POST":
+            route.fulfill(status=502, body="Bad Gateway", content_type="text/plain")
+        else:
+            route.continue_()
+
+    page.route(f"**/v1/sessions/{session_id}/events", gateway)
+    page.goto(f"{base_url}/c/{session_id}")
+    composer = page.get_by_role("textbox", name="Message the agent")
+    send = page.get_by_role("button", name="Send", exact=True)
+    expect(composer).to_be_editable(timeout=60_000)
+    composer.fill(f"Write the long report. {_LONG_REPLY_MARKER}")
+    send.click()
+    # The reply is streaming, as the person saw it when they typed the stop.
+    expect(page.get_by_text("Drafting", exact=False).first).to_be_visible(timeout=60_000)
+
+    deploying["on"] = True
+    composer.fill(f"Stop and keep what you have. {_MID_REPLY_MARKER}")
+    send.click()
+    expect(page.get_by_text(_WAITING_TITLE)).to_be_visible(timeout=30_000)
+    expect(page.get_by_text(_QUEUED_CHIP)).to_be_visible()
+    _shot(page, viewport, "mid-reply-waiting")
+
+    deploying["on"] = False
+    back_at = time.monotonic()
+    poll_until(
+        lambda: _stored_user_turns(base_url, session_id, _MID_REPLY_MARKER) == 1,
+        timeout_s=_DELIVERED_WITHIN_S,
+    )
+    assert time.monotonic() - back_at < _LONG_REPLY_DELAY_S, "it waited for the reply to end"
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(0, timeout=30_000)
+    expect(page.get_by_text(_QUEUED_CHIP)).to_have_count(0)
+    expect(page.get_by_test_id("composer-queued-strip")).to_have_count(0)
+    _shot(page, viewport, "mid-reply-delivered")
+    assert _stored_user_turns(base_url, session_id, _MID_REPLY_MARKER) == 1
 
 
 def _assert_message_keeps_its_line(page: Page, text: str) -> None:
