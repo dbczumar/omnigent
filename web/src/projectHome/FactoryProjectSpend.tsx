@@ -35,7 +35,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
   });
   if (spend.isPending || agent === undefined)
     return (
-      <span className="min-w-0 truncate text-xs text-muted-foreground @max-sm/project-header:hidden">
+      <span className="min-w-0 truncate text-xs text-muted-foreground @max-sm/project-title:hidden">
         Loading spend…
       </span>
     );
@@ -44,7 +44,7 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
     if (spend.error instanceof ApiError && [401, 403, 404].includes(spend.error.status))
       return null;
     return (
-      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @max-sm/project-header:hidden">
+      <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground @max-sm/project-title:hidden">
         <span className="min-w-0 truncate" role="status">
           Spend unavailable
         </span>
@@ -66,10 +66,10 @@ export function FactoryProjectSpend({ projectId }: { projectId: string }) {
           size="xs"
           aria-label={label}
           title={label}
-          className="min-w-0 shrink tabular-nums text-muted-foreground max-md:h-11 @max-sm/project-header:hidden"
+          className="min-w-0 shrink tabular-nums text-muted-foreground max-md:h-11 @max-sm/project-title:hidden"
         >
-          <span className="min-w-0 truncate @max-3xl/project-header:hidden">{label}</span>
-          <span className="hidden min-w-0 truncate @max-3xl/project-header:inline">
+          <span className="min-w-0 truncate @max-3xl/project-title:hidden">{label}</span>
+          <span className="hidden min-w-0 truncate @max-3xl/project-title:inline">
             {data.approximate && "≈"}
             {total}
           </span>
