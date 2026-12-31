@@ -1086,13 +1086,17 @@ def create_omni_agents_router(
         ``launch`` names the thread's host and folder for the chat's runner, which the
         caller starts: a new chat has none yet, and an earlier one may have lost its launch.
         """
+        from omnigent.runner.subagent_routing import AUTO_HARNESS_LABEL_KEY
         from omnigent.server.project_session_cleanup import project_fence_options
 
+        # The thread's labels a task chat keeps, so it shows and routes as the thread does.
+        label_keys = (UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY, AUTO_HARNESS_LABEL_KEY)
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
         def open_chat() -> dict[str, Any]:
-            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            # Read access brings back a chat the caller already has; starting one needs edit.
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_READ)
             ticket = require_task(request, user_id, agent, ticket_id)
             reply: dict[str, Any] = {
                 "object": "omni_agent.task_chat",
@@ -1104,9 +1108,7 @@ def create_omni_agents_router(
             }
             thread_id = threads.current(user_id, agent)
             thread = (
-                conversation_store.get_conversation(
-                    thread_id, label_keys=(UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY)
-                )
+                conversation_store.get_conversation(thread_id, label_keys=label_keys)
                 if thread_id is not None
                 else None
             )
@@ -1117,6 +1119,7 @@ def create_omni_agents_router(
                 reply["launch"] = {"host_id": thread.host_id, "workspace": thread.workspace}
             if reply["conversation_id"] is not None:
                 return reply
+            require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             # Placed by its runner's launch, as the app places a new chat; a thread with
             # only one of the two gives the chat that one.
             created = conversation_store.create_conversation(
@@ -1127,14 +1130,12 @@ def create_omni_agents_router(
                 terminal_launch_args=thread.terminal_launch_args or None,
                 project_id=thread.project_id or agent.project.id,
                 inference_snapshot=thread.inference_snapshot,
-                labels={
-                    key: value
-                    for key in (UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY)
-                    if (value := thread.labels.get(key))
-                }
+                labels={key: value for key in label_keys if (value := thread.labels.get(key))}
                 or None,
                 reasoning_effort=thread.reasoning_effort,
                 model_override=thread.model_override,
+                cost_control_mode_override=thread.cost_control_mode_override,
+                subagent_routing_override=thread.subagent_routing_override,
                 harness_override=thread.harness_override,
                 **project_fence_options(factory, user_id),
             )
@@ -1155,6 +1156,9 @@ def create_omni_agents_router(
                 _logger.exception("Could not keep the time zone on task chat %s", winner)
             reply["conversation_id"] = winner
             reply["created"] = claimed
+            if not claimed:
+                # The open that won the claim starts the chat's runner.
+                reply["launch"] = None
             return reply
 
         return await asyncio.to_thread(open_chat)
