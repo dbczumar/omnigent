@@ -370,6 +370,8 @@ class _CannotLaunchScheduledFire(RuntimeError):
 
     *offline_host* marks a refusal only because the task's host, or every host it could
     use, has no connection here. *host_id* names the host for a ``host_offline`` refusal.
+    *pinned_host* marks *host_id* as the only host the run may use, as a pinned task's is,
+    though the stored task names none.
     """
 
     def __init__(
@@ -380,12 +382,14 @@ class _CannotLaunchScheduledFire(RuntimeError):
         status: Literal["failed", "skipped"] = "failed",
         offline_host: bool = False,
         host_id: str | None = None,
+        pinned_host: bool = False,
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.status = status
         self.offline_host = offline_host
         self.host_id = host_id
+        self.pinned_host = pinned_host
 
 
 @dataclass
@@ -2639,11 +2643,28 @@ async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> Schedu
                 )
         return replace(task, host_id=None, workspace=None)
 
+    placement = await _agent_placement(deps, task) if task.host_id is None else None
+    if placement is not None:
+        # Runs aimed at an agent go where its chat runs, so they see the chat's files.
+        task = replace(task, host_id=placement[0], workspace=task.workspace or placement[1])
+        await _authorize_pinned_host(deps, task.user_id, task.account_generation, task.host_id)
     host_id = await _await_host_reconnect(deps, task)
     if host_id is None:
         host_id = task.host_id
         if host_id is None:
             host_id = await _resolve_owner_host(deps, task)
+    if (
+        placement is not None
+        and deps.host_registry is not None
+        and deps.host_registry.get(host_id) is None
+    ):
+        raise _CannotLaunchScheduledFire(
+            f"the agent's host {host_id!r} is not online on this server",
+            error_code="host_offline",
+            offline_host=True,
+            host_id=host_id,
+            pinned_host=True,
+        )
     workspace = task.workspace
     if workspace is None:
         # Authorize a PINNED host's ownership BEFORE the home-dir stat below.
@@ -2822,6 +2843,14 @@ async def _agent_folder(deps: FireDeps, task: ScheduledTask) -> str | None:
 
     if task.project_id is None or task.session_id is not None:
         return None
+    project = await _task_agent_project(deps, task)
+    return chat_folder(project) if project is not None else None
+
+
+async def _task_agent_project(deps: FireDeps, task: ScheduledTask) -> Any:
+    """The project of the agent *task* runs as, if its owner may run it, else ``None``."""
+    if task.project_id is None:
+        return None
     owner = task.user_id if task.user_id is not None else deps.single_user_owner
     try:
         project = None
@@ -2840,9 +2869,65 @@ async def _agent_folder(deps: FireDeps, task: ScheduledTask) -> str | None:
             ):
                 return None
     except Exception:
-        _logger.exception("scheduled fire: task %s could not read its agent's folder", task.id)
+        _logger.exception("scheduled fire: task %s could not read its agent's project", task.id)
         return None
-    return chat_folder(project) if project is not None else None
+    return project
+
+
+async def _agent_placement(deps: FireDeps, task: ScheduledTask) -> tuple[str, str | None] | None:
+    """The host and workspace of the agent *task* runs as, or ``None`` when it has none.
+
+    The owner's thread with the agent comes first: that's where its chat reads and writes
+    files. Otherwise the agent owner's saved host, with its saved absolute workspace; a
+    saved home-relative folder is left for :func:`_agent_folder` to resolve on that host.
+    A shared agent's saved host is its owner's, so it never places someone else's run.
+    """
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+    from omnigent.server.routes._session_create_validation import _project_uses_managed_runtime
+
+    if task.session_id is not None:
+        return None
+    project = await _task_agent_project(deps, task)
+    agent = OmniAgent.from_project(project) if project is not None else None
+    if agent is None:
+        return None
+    owner = task.user_id if task.user_id is not None else deps.single_user_owner
+
+    def thread_placement() -> tuple[str, str | None] | None:
+        threads = OmniAgentThreads(deps.conversation_store, deps.permission_store)
+        thread_id = threads.current(owner, agent)
+        conv = (
+            deps.conversation_store.get_conversation(thread_id, label_keys=())
+            if thread_id is not None
+            else None
+        )
+        if conv is None or not conv.host_id:
+            return None
+        host = deps.host_store.get_host(conv.host_id) if deps.host_store is not None else None
+        if host is not None and host.sandbox_provider is not None:
+            # A sandbox chat's host can't take another session; runs pick their own.
+            return None
+        return conv.host_id, conv.workspace
+
+    try:
+        placed = await asyncio.to_thread(thread_placement)
+    except Exception:
+        _logger.exception("scheduled fire: task %s could not read its agent's chat", task.id)
+        placed = None
+    if placed is not None:
+        return placed
+    config = project.config or {}
+    saved_host = config.get("host_id")
+    if (
+        project.user_id != owner
+        or _project_uses_managed_runtime(config)
+        or not isinstance(saved_host, str)
+        or not saved_host.strip()
+    ):
+        return None
+    saved_workspace = config.get("workspace")
+    absolute = isinstance(saved_workspace, str) and saved_workspace.startswith("/")
+    return saved_host, saved_workspace if absolute else None
 
 
 async def _resolve_agent_folder(deps: FireDeps, host_id: str, folder: str) -> str:
@@ -4204,7 +4289,7 @@ async def _offline_on_every_server(
 
     An unpinned task's chosen host can go offline while another owner host is live.
     """
-    if exc.error_code == "host_offline" and task.host_id is not None:
+    if exc.error_code == "host_offline" and (task.host_id is not None or exc.pinned_host):
         return await _is_offline_user_host(deps, exc.host_id)
     return await _owner_hosts_are_offline(deps, task)
 
