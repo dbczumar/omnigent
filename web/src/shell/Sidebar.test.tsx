@@ -4064,15 +4064,54 @@ describe("Sidebar project sections", () => {
     expect(folder.compareDocumentPosition(loose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("drops the Projects section when the viewer has only plain folders", () => {
+  it("keeps the Projects header and its + for a folder-only viewer when Factory is on", () => {
     projectsMock.push("Folder Y");
     plainProjectsMock.add("Folder Y");
     mockConversations([conv("conv_unfiled", "Claude Code")]);
-    renderSidebar();
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(
+      within(projectsSection).getByRole("button", { name: "New project" }),
+    ).toBeInTheDocument();
+    expect(within(projectsSection).queryByText("Folder Y")).toBeNull();
+    const sessionsSection = screen.getByText("Sessions").closest("section")!;
+    expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("drops the Projects section without Factory when the viewer has no boards", () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: false });
 
     expect(screen.queryByText("Projects")).toBeNull();
     const sessionsSection = screen.getByText("Sessions").closest("section")!;
     expect(within(sessionsSection).getByText("Folder Y")).toBeInTheDocument();
+  });
+
+  it("keeps a collapsed Projects header with no owned boards, so shared boards can load", async () => {
+    projectsMock.push("Folder Y");
+    plainProjectsMock.add("Folder Y");
+    mockConversations([conv("conv_unfiled", "Claude Code")]);
+    localStorage.setItem("omnigent:collapsed-sidebar-sections", JSON.stringify(["Projects"]));
+    const shared = { id: "a".repeat(32), name: "Shared planning" };
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      if (url.pathname !== "/v1/factory/shared-projects") return originalFetch(input, init);
+      return Response.json({ object: "list", data: [shared], next_cursor: null });
+    });
+    onTestFinished(() => {
+      vi.stubGlobal("fetch", originalFetch);
+    });
+    renderSidebar(true, "/", undefined, { ...FALLBACK_SERVER_INFO, factory_available: true });
+    selectSessionFilter("all");
+
+    expect(screen.queryByText("Shared planning")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Projects/ }));
+    const projectsSection = screen.getByText("Projects").closest("section")!;
+    expect(await within(projectsSection).findByText("Shared planning")).toBeInTheDocument();
   });
 
   it("hides an agent's backing project from Projects and Sessions", () => {

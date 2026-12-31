@@ -4157,9 +4157,12 @@ function ConversationList({
     () => sections.projectGroups.filter((group) => !group.board),
     [sections.projectGroups],
   );
-  // Projects appear in the nav once the viewer has a board, owned or shared, even on a
-  // filter that hides its folders; a failed load keeps the section for its Retry.
+  // Projects shows wherever Factory is, so its "+" can make a first board and a collapsed
+  // section can be opened to load shared boards; elsewhere it needs a board, owned or
+  // shared, and a failed load keeps the section for its Retry.
+  const factoryAvailable = useFactoryFeature();
   const hasProjects =
+    factoryAvailable ||
     boardNames.size > 0 ||
     visibleSharedProjects.length > 0 ||
     sharedProjects.hasNextPage ||
