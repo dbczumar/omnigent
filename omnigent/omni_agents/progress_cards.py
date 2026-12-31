@@ -1,13 +1,14 @@
 """Progress cards: what a task the chat recorded has done so far, as one card in that chat.
 
-A new task gets a card as it's recorded. When one of its sub-tasks finishes, the chat's
-agent is woken and decides whether that's news; if it is, it posts one card with
-``omni_task_progress``. The task's last completion gets the Done card, on its outcome line.
-A question the task or one of its sub-tasks waits on the person for always gets a Waiting
-card, and a later item marks that card answered once the question is.
+A new task gets a card as it's recorded. Each sub-task that finishes gets its own card,
+written from the board with no model and no turn, so the chat says nothing else about it.
+The task's last completion gets the Done card, on its outcome line. A question the task or
+one of its sub-tasks waits on the person for always gets a Waiting card, and a later item
+marks that card answered, with the answer, once the question is.
 
 The server fills each card from the board, so the counts, the sub-tasks and what's next
-are never the agent's to get wrong; the agent only adds its short take.
+are never the agent's to get wrong. ``omni_task_progress`` still lets the agent add a short
+take to a card, and a card the server has already written is not written again.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
@@ -227,7 +229,11 @@ def card_line(card: dict[str, Any]) -> str:
         head = {"waiting": "Waiting on you", "answered": "Answered"}.get(
             card["state"], "No longer needed"
         )
-        return f"{subject}: {head}. {ask.get('title', '')}: {ask.get('question') or ''}".strip()
+        line = f"{subject}: {head}. {ask.get('title', '')}: {ask.get('question') or ''}".strip()
+        # An answered question says what the person chose, so no reader takes it as open.
+        if card["state"] == "answered" and ask.get("answer"):
+            line += f" Answer: {ask['answer']}"
+        return line
     head = "New" if card["state"] == "new" else ""
     parts = [part for part in (head, count) if part]
     line = f"{subject}: {', '.join(parts)}." if parts else f"{subject}."
@@ -338,55 +344,23 @@ def done_card(
         return None
 
 
-def progress_wake_id(task_id: str, finished_ids: list[str]) -> str:
-    """The id of the turn saying these parts of the task finished, so it's sent once."""
-    seed = f"progress-wake:{task_id}:{','.join(sorted(finished_ids))}"
-    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+def post_completion_card(
+    factory: FactoryRuntime, project: Project, task: Ticket, told: Collection[str]
+) -> bool:
+    """Post the progress card for the parts of *task* the chat hasn't been told of, in the
+    chat that recorded it, from the board alone.
 
-
-def progress_wake(
-    workspace_id: int,
-    project: Project,
-    task: Ticket,
-    finished: dict[str, str],
-    brief_text: str,
-) -> tuple[str, Any] | None:
-    """The turn that tells the chat that recorded *task* that parts of it finished.
-
-    *finished* maps each finished sub-task's id to its title.
-
-    The agent decides whether that's news; the person sees only the note's first line.
-    Returns the chat's id and the delivery, or ``None`` when no chat recorded the task.
+    *told* are the done sub-tasks' ids the chat already heard of, so the card lists only the
+    rest. No model writes it and no turn starts, so the chat says nothing else about the part.
+    Returns whether a card was written now.
     """
-    from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
-    from omnigent.factory.instructions import fenced_data
-    from omnigent.omni_agents.failure_watch import watch_notice_header
-    from omnigent.planes.api import TurnDeliveryRequest
-    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
-    from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
-
     chat_id = recording_chat(task)
-    if not chat_id or not finished:
-        return None
-    details = "\n".join(
-        [f"Task: {task.title}", *(f"Finished: {title}" for title in finished.values()), brief_text]
-    )
-    text = (
-        f"{watch_notice_header('Part of a task finished')}\n"
-        f"Part of T-{task.number} finished.\n\n"
-        f"{fenced_data('FINISHED_PART', 'Task and its progress', details, max_chars=2000)}\n\n"
-        f"If that's news to the person, post one card for it with `omni_task_progress`; "
-        "otherwise post nothing. Write nothing else in the chat."
-    )
-    return chat_id, TurnDeliveryRequest(
-        workspace_id=workspace_id,
-        project_id=project.id,
-        user_id=project.user_id,
-        stable_id=progress_wake_id(task.id, list(finished)),
-        text=text,
-        automatic=FAILURE_WATCH_ORIGIN,
-        label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
-    )
+    store = factory.conversation_store
+    if not chat_id or store is None:
+        return False
+    shown = set(last_card_done(store, chat_id, task.id) or ()) | set(told)
+    card = build_card(factory, project, task, "progress", shown_done=sorted(shown))
+    return bool(card["finished"]) and post_card(factory, project, chat_id, card)
 
 
 def _ask_view(project: Project, ticket: Ticket, ask: Ask, title: str) -> dict[str, Any]:

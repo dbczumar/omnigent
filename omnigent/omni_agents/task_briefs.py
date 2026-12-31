@@ -45,7 +45,8 @@ from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.progress_cards import (
     FiledChats,
-    progress_wake,
+    post_completion_card,
+    recording_chat,
     sub_task_title,
     sync_task_cards,
     wake_saved,
@@ -487,12 +488,11 @@ class TaskBriefs:
         try:
             async with lock:
                 with background_scope(workspace):
-                    done = await asyncio.to_thread(
-                        self._reconcile, project_id, ticket_id, wakes, workspace
-                    )
-                    # Under the lock, so the next read sees what this one told the chat.
+                    done = await asyncio.to_thread(self._reconcile, project_id, ticket_id, wakes)
+                    # Under the lock, so the next read sees what this one told the chat. A
+                    # card written from the board (no request) is already what the chat hears.
                     for chat_id, request, ids in wakes:
-                        if await self._wake(chat_id, request):
+                        if request is None or await self._wake(chat_id, request):
                             await asyncio.to_thread(self._mark_woken, project_id, ticket_id, ids)
             return done
         except asyncio.CancelledError:
@@ -597,7 +597,6 @@ class TaskBriefs:
         project_id: str,
         ticket_id: str,
         wakes: list[tuple[str, Any, list[str]]] | None = None,
-        workspace_id: int | None = None,
     ) -> str | None:
         factory = self._factory
         project = factory.project(project_id, refresh_gate=False)
@@ -699,18 +698,19 @@ class TaskBriefs:
             and sub_task.ref.ticket_id not in woken
         }
 
-        def wake(brief_text: str) -> None:
+        def wake(_brief_text: str) -> None:
+            # The card is the whole news: no turn starts, so the chat writes nothing else.
+            # A write that fails raises, and the parts stay unmarked for the next read.
             if wakes is None or not to_wake:
                 return
-            found = progress_wake(
-                workspace_id if workspace_id is not None else current_workspace_id(),
-                project,
-                task,
-                to_wake,
-                brief_text,
+            chat_id = recording_chat(task)
+            if chat_id is None:
+                return
+            told = set(_done_ids(sub_tasks)) - set(to_wake)
+            post_completion_card(factory, project, task, told)
+            wakes.append(
+                (chat_id, None, sorted((woken & set(_done_ids(sub_tasks))) | set(to_wake)))
             )
-            if found is not None:
-                wakes.append((*found, sorted((woken & set(_done_ids(sub_tasks))) | set(to_wake))))
 
         marker = derived.marker()
         said = {
