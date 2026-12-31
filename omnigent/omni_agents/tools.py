@@ -426,9 +426,11 @@ _SCHEMA = {
         "starting a turn there. A delivery that answers in a few seconds sets `delivered`: "
         "false, with `reply` saying why, when it couldn't be, and the task is marked Stuck. "
         "A slower one leaves `delivered` out, and a failure there marks the task Stuck later. "
-        "A new job that's already a large effort over weeks, needing its own plan, team and "
-        "page: once this returns, make it a project with `omni_task_scale_up` too. Wanting "
-        "more agents or parallel work never counts. "
+        "Exception: when the person says the job itself spans weeks with several people, "
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next with their "
+        "ask as `handoff`, before replying, then send `reply`'s first sentence and the "
+        "`announcement`, nothing more. Never guess that scale yourself; agents or workers "
+        "never count as people, and wanting more agents or parallel work never counts. "
         "Only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskRecord.model_json_schema(),

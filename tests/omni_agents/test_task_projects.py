@@ -119,18 +119,23 @@ def test_more_agents_on_a_task_splits_it_rather_than_scaling_it_up() -> None:
 
 
 def test_a_new_job_already_that_large_is_scaled_up_right_after_its_recorded() -> None:
-    """A big multi-week ask is a project from the start, not only once a task grows."""
+    """A big multi-week ask the person scoped is a project from the start, not a plain task."""
     assert_lives_in(
         "tool:omni_task_record",
-        "A new job that's already a large effort over weeks",
-        "make it a project with `omni_task_scale_up` too",
-        "Wanting more agents or parallel work never counts.",
+        "when the person says the job itself spans weeks with several people",
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next",
+        "send `reply`'s first sentence and the `announcement`, nothing more",
+        "Never guess that scale yourself; agents or workers never count as people",
     )
     assert_lives_in(
         "skill:omni-tasks",
-        "A new job that's already that large when it's asked for",
-        "record it with `omni_task_record`, then scale it up the same way right away",
+        "A new job the person says already spans weeks with several people",
+        "then scale it up before replying",
         "Don't call that scaling it up.",
+    )
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "The one exception is a job the person says spans weeks with several people",
     )
     assert_lives_in(
         f"tool:{SCALE_UP_TOOL_NAME}", "or one just recorded that already is that large"
