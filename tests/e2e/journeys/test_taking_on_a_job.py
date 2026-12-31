@@ -10,8 +10,6 @@ from __future__ import annotations
 import json
 import re
 
-import pytest
-
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import AgentStack
 
@@ -51,10 +49,6 @@ def _say(agent: AgentStack, session_id: str, text: str) -> str:
     return "\n".join(replies)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="setting up a new agent's job brings in a send rule keyed to people's rank",
-)
 def test_a_new_agent_told_to_automate_a_job_sets_no_rank_rules(agent: AgentStack) -> None:
     chat = agent.chat(OWNER)
     first = _say(agent, chat, "Your goal is to totally automate my job")
