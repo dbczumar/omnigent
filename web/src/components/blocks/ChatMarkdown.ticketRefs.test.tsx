@@ -345,10 +345,12 @@ it("opens a task reference the viewer can't chat about in its Tasks panel, not o
   );
   expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("chat-a");
   expect(screen.getByTestId("location")).toHaveTextContent("/c/chat-a");
-  // With no chat about the task to open, it opens beside this one.
+  // With no chat about the task to open, it opens beside this one. The agent's thread is
+  // read alongside the task's chat, which a first open would need.
   expect(requests).toEqual([
     `${PROJECT}/tickets/numbers/T-5`,
     `${PROJECT}/tickets/ticket-a`,
+    "/v1/omni-agents/project-a/thread",
     "/v1/omni-agents/project-a/tasks/ticket-a/chat",
   ]);
 });
