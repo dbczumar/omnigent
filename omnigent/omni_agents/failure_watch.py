@@ -1275,11 +1275,14 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off not started', waited)}\n"
                 f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
                 "handed it over, so it's flagged Stuck.\n\n{details}\n\nThe chat already shows "
-                f"the person that {reference} is stuck and why. Don't ask them what to do: send "
-                f"it to {agent} once more, or take it on with your own workers and tell its "
-                "thread with `sys_session_message` that it's no longer needed. Then tell them "
-                f"in one line, such as \"{agent} didn't start it, so I've taken it on.\" Ask "
-                "only if both need something only they can give."
+                f"the person that {reference} is stuck and why. Don't ask them what to do. "
+                f"Either send it once more to {agent}'s thread {thread_id} with "
+                f"`sys_session_message`, naming {reference} and hand-off reference "
+                f"{project.id}:{ticket.id}, or, if it needs no access only {agent} has, take it "
+                f"on with `omni_task_record` and `take_over` {ticket.id}, then tell that thread "
+                "it's no longer needed. Then tell the person in one line, such as "
+                f"\"{agent} didn't start it, so I've taken it on.\" Ask only if both need "
+                "something only they can give."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -1297,6 +1300,7 @@ class FailureWatch:
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
         failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
         reference = _reference(ticket)
+        thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
         await self._start_flag(
             workspace,
             project,
@@ -1312,10 +1316,12 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off failed')}\n"
                 f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
                 "{details}\n\nThe chat already shows the person that "
-                f"{reference} is stuck and why. Don't ask them what to do: take it on with "
-                f"your own workers, then tell them in one line, such as \"{agent} can't run "
-                f"it, so I've taken it on.\" Ask only if that needs something only they can "
-                "give."
+                f"{reference} is stuck and why. Don't ask them what to do: if it needs no access "
+                f"only {agent} has, take it on with `omni_task_record` and `take_over` "
+                f"{ticket.id}, and tell {agent}'s thread {thread_id} with `sys_session_message` "
+                "that it's no longer needed, if it can be reached. Then tell them in one line, "
+                f"such as \"{agent} can't run it, so I've taken it on.\" Ask only if that needs "
+                "something only they can give."
             ),
             seed="omni-hand-off-failed",
         )
@@ -1708,9 +1714,10 @@ class FailureWatch:
             marker=("own_work_started", "own_work_stalled"),
             notice=(
                 f"{header}\n"
-                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nDon't ask the person "
-                "what to do: try the task again, or do it here instead if it needs no approval. "
-                "Then tell them now, warmly and in one line, what you did. "
+                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nThe app has already "
+                "restarted it. Don't ask the person what to do, and never record it again while "
+                "it's open: do it here if it needs no approval, and either way tell them now, "
+                "warmly and in one line, what's happening. "
                 "Call it a task; don't mention workers, sessions or the back office."
             ),
             seed="omni-own-work-stalled",

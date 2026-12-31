@@ -57,6 +57,7 @@ from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id,
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.role_memory import copy_role_memory
+from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -99,8 +100,10 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_SENT_AT_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_delivered,
+    hand_off_failure_reason,
     hand_off_held,
     hand_off_item_id,
+    hand_off_stall_reason,
     held_record,
     record_hold,
     same_chat_duplicate,
@@ -271,6 +274,16 @@ class TaskRecord(BaseModel):
             "The task's priority, only when the person made it clear: urgent for "
             '"urgent", "ASAP", "right away" or an outage; low for "no rush" or '
             '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
+        ),
+    )
+    take_over: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            'The id of this chat\'s hand-off that a "[System: Hand-off not started …]" or '
+            '"[System: Hand-off failed]" note names, to give that same task to your own '
+            "workers instead. Nothing new is filed."
         ),
     )
     wait_for_go: bool = Field(
@@ -1198,6 +1211,16 @@ class OmniTaskTools:
         # An automation run's task is filed from its reply, which labels it with the
         # automation and links it from the run; a task filed here would have neither. Handing
         # work to another agent has no reply form, so it still goes through here.
+        if record.take_over is not None:
+            if record.handed_to or record.asked_by_session or record.wait_for_go:
+                return _error(
+                    "Nothing changed: take_over goes without handed_to, asked_by_session and "
+                    "wait_for_go"
+                )
+            async with self._recording_lock(conversation.id):
+                return await self._take_over(
+                    conversation, project, record.take_over, actor, request
+                )
         if record.handed_to is None and await to_thread_joined(
             self._in_agent_run, conversation.id
         ):
@@ -1256,6 +1279,88 @@ class OmniTaskTools:
             return await self._file_task(
                 conversation, project, record, title, details, labels, handed, actor, request
             )
+
+    async def _take_over(
+        self,
+        conversation: Conversation,
+        project: Project,
+        ticket_id: str,
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        """Give this chat's stalled hand-off to the agent's own workers, as the same task.
+
+        Its hand-off labels go, so a late reply in the other agent's thread can't count as a
+        start, and it's assigned like a task the chat kept for its own workers.
+        """
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.sub_tasks import STUCK_LABEL
+
+        ticket = await to_thread_joined(self._factory.tickets.get_ticket, project.id, ticket_id)
+        values = {} if ticket is None else label_values(ticket.labels)
+        agent = values.get(VIA_LABEL_KEY)
+        stuck = values.get(STUCK_LABEL) or ""
+        stages = project_stages(factory_settings(project.config))
+        closed = {stage.id for stage in stages.stages if stage.is_complete}
+        failed = agent is not None and stuck.startswith(
+            hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
+        )
+        stalled = agent is not None and stuck.startswith(
+            hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        )
+        if (
+            ticket is None
+            or agent is None
+            or not is_task(ticket)
+            or values.get(HAND_OFF_CHAT_LABEL) != conversation.id
+            or ticket.stage_id in closed
+            or not (stalled or failed)
+        ):
+            return _error(
+                "Nothing changed: take_over is only for this chat's open hand-off that a "
+                '"[System: Hand-off not started …]" or "[System: Hand-off failed]" note names'
+            )
+        if not await to_thread_joined(ensure_back_office, self._factory, project):
+            return _error("Nothing changed: this agent's own workers can't be set up right now")
+        start_stage = await to_thread_joined(_start_stage_id, project)
+        updated = await self._board_tools.call(
+            conversation,
+            "ticket_update",
+            {
+                "ticket_id": ticket.id,
+                "remove_labels": [
+                    VIA_LABEL_KEY,
+                    HAND_OFF_THREAD_LABEL,
+                    HAND_OFF_SENT_AT_LABEL,
+                    HAND_OFF_HELD_LABEL,
+                    WAITING_LABEL,
+                    STUCK_LABEL,
+                ],
+                "add_labels": [
+                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
+                ],
+                **(
+                    {"stage_id": start_stage}
+                    if start_stage is not None and ticket.stage_id == stages.initial.id
+                    else {}
+                ),
+                "comment": f"Taken over from {agent}: this agent's own workers do it now.",
+            },
+            actor,
+            request=request,
+        )
+        if updated.get("isError"):
+            return updated
+        verb = "couldn't start" if failed else "didn't start"
+        receipt = {
+            "id": ticket.id,
+            "number": ticket.number,
+            "title": ticket.title,
+            "reference": f"T-{ticket.number}",
+            "taken_over_from": agent,
+            "reply": f"{agent} {verb} it, so I've taken it on.",
+        }
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _file_task(
         self,

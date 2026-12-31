@@ -22,7 +22,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, FunctionCallData, MessageData, NewConversationItem
 from omnigent.factory import identity_sessions
 from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
-from omnigent.factory.assignees import Roles, identity_assignee, project_roles
+from omnigent.factory.assignees import ASSIGNEE_LABEL, Roles, identity_assignee, project_roles
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -71,7 +71,7 @@ from omnigent.omni_agents.failure_watch import (
     lasting_failure,
     read_cycle,
 )
-from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE, BUDGET_PAUSED_RULE
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE, BUDGET_PAUSED_RULE, TASK_TOOL_NAME
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -83,6 +83,7 @@ from omnigent.omni_agents.hand_offs import (
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
 from omnigent.planes.api import TurnDeliveryRequest
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import (
     PENDING_INPUT_RESPONSE_ID,
@@ -101,7 +102,9 @@ from tests.server.routes.test_factory_identity_sessions import (
     IDENTITY_AGENT_ID,
     client_for,  # noqa: F401
 )
-from tests.server.test_omni_agent_sessions import _agent_project
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_scope import _session as _chat_headers
+from tests.server.test_omni_agent_sessions import _agent_project, _register
 
 NOW = 1_900_000_000.0
 #: How long a started worker may write nothing before its task is flagged.
@@ -1070,12 +1073,13 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     )
     assert "Draft the release notes" in notice
     # The chat acts on a stall itself and tells the person after, so no hand-off waits on
-    # their answer.
-    assert "whether to" not in notice and "Don't ask them what to do" in notice
-    assert "send it to Builder once more, or take it on with your own workers" in notice
-    # Taking it on tells the receiving thread, so both don't do it if Builder starts later.
-    assert "tell its thread with `sys_session_message` that it's no longer needed" in notice
-    assert "tell them in one line, such as \"Builder didn't start it" in notice
+    # their answer: a resend names the thread and the task, and a take-over keeps the same
+    # task, needs no access only Builder has, and tells Builder's thread.
+    assert "whether to" not in notice and "in one line" in notice
+    assert "once more" in notice and thread.id in notice
+    assert f"T-{ticket.number} and hand-off reference {project_id}:{ticket.id}" in notice
+    assert f"`take_over` {ticket.id}" in notice and "no access only Builder has" in notice
+    assert "no longer needed" in notice
     assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
         "Sent again to Builder's thread: its thread took the request.",
         "Flagged Stuck: Builder hasn't started it after 5 min.",
@@ -1175,6 +1179,106 @@ async def test_a_request_noted_queued_is_followed_by_one_line_once_its_thread_ta
 
 
 @pytest.mark.asyncio
+async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isnt_a_start(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        factory = client._transport.app.state.factory
+        project_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        headers = _chat_headers(db_uri, project_id, ALICE)
+        chat_id = headers[ORCHESTRATION_SOURCE_HEADER]
+        conversations = SqlAlchemyConversationStore(db_uri)
+        thread = conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        ticket = tickets.create_ticket(
+            project_id,
+            title="Draft the release notes",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            requested_by=ALICE,
+            labels=[
+                {"key": TASK_LABEL_KEY, "value": ""},
+                {"key": HANDED_OFF_LABEL, "value": "Builder"},
+                {"key": WAITING_LABEL, "value": "on Builder, which does it"},
+                {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
+            ],
+        )
+        _say(conversations, thread.id, "user", stable_id=hand_off_item_id(ticket.id, thread.id))
+        clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 1)]
+        delivery = _RecordingDelivery()
+        watch = FailureWatch(factory, conversations, delivery, clock=lambda: clock[0])
+        await watch.check_once()
+        await watch.check_once()
+        assert len(delivery.sent) == 1
+
+        def labels() -> dict[str, str]:
+            stored = tickets.get_ticket(project_id, ticket.id)
+            assert stored is not None
+            return {label["key"]: label["value"] for label in stored.labels}
+
+        assert labels()[STUCK_LABEL] == "Builder hasn't started it after 5 min"
+
+        # Another chat can't take it over, nor can a task that was never stuck.
+        other = _chat_headers(db_uri, project_id, ALICE)
+        failed, refused = await _call(
+            client, other, TASK_TOOL_NAME, parse_json=False, title="x", take_over=ticket.id
+        )
+        assert failed and "Nothing changed" in refused, refused
+
+        failed, taken = await _call(
+            client, headers, TASK_TOOL_NAME, title="Draft the release notes", take_over=ticket.id
+        )
+        assert not failed, taken
+        assert taken["id"] == ticket.id and taken["taken_over_from"] == "Builder"
+        assert taken["reply"] == "Builder didn't start it, so I've taken it on."
+        # The same task, now its own workers', with nothing left of the hand-off or its flag.
+        board = factory.tickets.list_tickets(project_id, limit=100).items
+        assert [entry.id for entry in board] == [ticket.id]
+        now = labels()
+        assert (
+            not {
+                HANDED_OFF_LABEL,
+                HAND_OFF_THREAD_LABEL,
+                WAITING_LABEL,
+                STUCK_LABEL,
+            }
+            & now.keys()
+        )
+        assert now[ASSIGNEE_LABEL] == identity_assignee(BACK_OFFICE_IDENTITY_UUID)
+        assert now[HAND_OFF_CHAT_LABEL] == chat_id
+        comments = [
+            event.payload.get("text")
+            for event in tickets.list_events(project_id, ticket.id, limit=100).items
+        ]
+        assert "Taken over from Builder: this agent's own workers do it now." in comments
+
+        # Builder answers the "no longer needed" message later: that isn't a start, so the
+        # hand-off isn't written to, flagged or cleared again, and the chat isn't told of it.
+        # (This test server has no host, so its own workers' watch may flag them instead.)
+        told = len(delivery.sent)
+        _say(conversations, thread.id, "assistant")
+        await watch.check_once()
+        await watch.check_once()
+        texts = [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)]
+        assert not any("Builder" in text for text in texts[1:]), texts
+        assert not {HANDED_OFF_LABEL, HAND_OFF_THREAD_LABEL} & labels().keys()
+        assert "Builder" not in labels().get(STUCK_LABEL, "")
+        assert not any(
+            request.text.startswith("[System: Hand-off") for _, request in delivery.sent[told:]
+        )
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
 async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_on_a_start(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -1240,9 +1344,10 @@ async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_
         f"[System: Hand-off failed]\nBuilder couldn't start T-{first.number}: model error"
     )
     assert "Draft the release notes" in notice
-    # A resend meets the same error, so the chat takes it on and says so after.
-    assert "whether to" not in notice and "take it on with your own workers" in notice
-    assert "no longer needed" not in notice
+    # A resend meets the same error, so the chat takes it over and says so after.
+    assert "whether to" not in notice and f"`take_over` {first.id}" in notice
+    assert "no access only Builder has" in notice
+    assert "no longer needed" in notice and first_thread.id in notice
 
     # One already flagged as not started gets the cause once Builder's chat fails.
     second, second_thread = hand_off("Book the venue")
@@ -1499,8 +1604,9 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
     assert notice.startswith(
         f"[System: Task not started after 5 min]\nWork on T-{ticket.number} hasn't started "
     )
-    assert "Write the soak test" in notice and "try the task again" in notice
-    assert "ask whether" not in notice and "Don't ask the person what to do" in notice
+    # The app already restarted it, so the chat neither asks nor files it again.
+    assert "Write the soak test" in notice and "try the task again" not in notice
+    assert "ask whether" not in notice and "never record it again" in notice
 
     # A worker that only has its kickoff hasn't started.
     worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
@@ -1643,8 +1749,9 @@ async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_clear
         f"[System: Task stopped]\nWork on T-{ticket.number} stopped 10 min ago and the task "
         "hasn't moved, so the task is marked Stuck."
     )
-    assert "Write the soak test" in notice and "try the task again" in notice
-    assert "ask whether" not in notice and "Don't ask the person what to do" in notice
+    # The app already restarted it, so the chat neither asks nor files it again.
+    assert "Write the soak test" in notice and "try the task again" not in notice
+    assert "ask whether" not in notice and "never record it again" in notice
 
     # Once it writes again, the flag comes off and the chat isn't told again.
     _say(conversations, worker, "assistant")
@@ -2108,7 +2215,7 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
     notes = [(session, request.text) for session, request in delivery.sent]
     assert [session for session, _ in notes] == [chat.id, chat.id]
     assert notes[0][1].startswith("[System: Task not started")
-    assert "do it here instead" in notes[0][1]
+    assert "do it here if it needs no approval" in notes[0][1]
     paused_note = notes[1][1]
     assert paused_note.startswith("[System: Task paused]\n")
     assert f"T-{ticket.number} is no longer stuck" in paused_note
