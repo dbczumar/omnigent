@@ -3,6 +3,7 @@
 // the agent's own boards without opening those boards. A sub-task's own details, such as its
 // target date, are set on the sub-task.
 import { type DragEvent, type FormEvent, type ReactNode, useState } from "react";
+import { useWordClamp } from "@/hooks/useWordClamp";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon, PlusIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -247,15 +248,26 @@ function SubtaskQuestion({ question }: { question: string }) {
   const viewerId = useViewerId();
   // Only the question, as the Tasks row shows it; the rest of the ask stays on the sub-task,
   // which the row opens.
-  const shown = questionSentence(splitAskContext(questionForViewer(question, viewerId)).question);
-  if (!shown) return null;
+  const sentence = questionSentence(
+    splitAskContext(questionForViewer(question, viewerId)).question,
+  );
+  const { ref, shown, cut } = useWordClamp<HTMLParagraphElement>(sentence, {
+    enabled: !!sentence,
+  });
+  if (!sentence) return null;
   return (
-    <p
-      data-testid="task-subtask-question"
-      className="line-clamp-3 pl-6 text-xs wrap-anywhere text-muted-foreground"
-    >
-      {shown}
-    </p>
+    <>
+      {cut && <span className="sr-only">{sentence}</span>}
+      <p
+        ref={ref}
+        data-testid="task-subtask-question"
+        className="line-clamp-3 pl-6 text-xs wrap-anywhere text-muted-foreground"
+        aria-hidden={cut || undefined}
+        title={cut ? sentence : undefined}
+      >
+        {shown}
+      </p>
+    </>
   );
 }
 

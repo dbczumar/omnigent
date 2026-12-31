@@ -108,6 +108,12 @@ def normalized_rule(harness: str, rule: Mapping[str, Any]) -> dict[str, Any]:
         command = rule.get("command")
         if rule.get("tool", "Bash") == "Bash" and is_shipping_command(command):
             return {"type": "command", "tool": "Bash", "command": command}
+    elif kind == "read" and harness == "claude":
+        # Only the server's fixed read-only rules; see omnigent.factory.worker_reads.
+        from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES
+
+        if rule.get("rule") in READ_ONLY_CLAUDE_RULES:
+            return {"type": "read", "rule": rule["rule"]}
     elif kind == "command_prefix" and harness == "codex":
         command = rule.get("command")
         if (
@@ -130,6 +136,8 @@ def rule_label(rule: Mapping[str, Any]) -> str:
         return f"Commands starting with `{' '.join(rule['command'])}`"
     if rule["type"] == "command":
         return f"Run `{rule['command']}`"
+    if rule["type"] == "read":
+        return f"Read with `{rule['rule']}`"
     return f"Any {rule['tool']} call"
 
 
@@ -227,7 +235,8 @@ def save_rule(
 ) -> StandingApproval:
     """Save *rule* for *owner* on the agent, or return the one already saved. No access check."""
     stored = normalized_rule(harness, rule)
-    if stored["type"] == "command":
+    # Command and read rules come only from the server, never from a saved answer.
+    if stored["type"] in ("command", "read"):
         raise _invalid("That isn't a rule the harness offered")
     if not _agent_active(factory, agent_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
@@ -383,6 +392,8 @@ def claude_allow_rules(rules: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
             from omnigent.factory.worker_shipping import claude_rule
 
             found.append(claude_rule(rule["command"]))
+        elif rule["type"] == "read":
+            found.append(rule["rule"])
     return tuple(dict.fromkeys(found))
 
 

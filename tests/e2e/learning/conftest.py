@@ -1,13 +1,10 @@
 """Fixtures for the learning suite: a real model, a throwaway agent and its people.
 
-The suite runs only on a real model. Name the gateway the way the rest of ``tests/e2e``
-does, and run from a scrubbed environment so nothing of the developer's leaks in::
+The suite runs only on a real model. Pipe the key in on stdin and run from a scrubbed
+environment, as ``README.md`` here says, so the key stays in memory and nothing of the
+developer's leaks in.
 
-    env -i PATH="$PATH" LANG=C.UTF-8 HOME="$(mktemp -d)" TMPDIR="$(mktemp -d)" \\
-        .venv/bin/python -m pytest tests/e2e/learning -m live \\
-        --llm-api-key "$KEY" --profile <profile> --model databricks-claude-opus-5-5
-
-Without ``--llm-api-key`` and ``--profile`` every case skips: a mocked model can't show
+Without a key and ``--profile`` every case skips: a mocked model can't show
 that the agent learns. Each case boots its own stack, so a lesson can't leak from one
 case into another. To prove a case fails on the base revision, run the same command with
 ``OMNIGENT_COMPAT_SERVER_PYTHON`` and ``OMNIGENT_COMPAT_RUNNER_PYTHON`` set to a venv

@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+from omnigent.factory.asks import needs_human
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
@@ -388,6 +389,8 @@ def read_cycle(events: Sequence[TicketEvent]) -> Cycle:
             key = marker.get("cycle") if isinstance(marker.get("cycle"), str) else key
         elif kind == "moved" and isinstance(marker.get("from_host"), str):
             moved_from.append(marker["from_host"])
+        elif kind == PROMPT_PAST_KIND:
+            genuine_since = True
         elif kind == "prompt" and prompt_session is None and not genuine_since:
             prompt_session = marker.get("session_id")
     if key is None:
@@ -2488,6 +2491,10 @@ class FailureWatch:
                 )
             return
         if found.health == "ok":
+            if worker is not None:
+                prompt = _unpassed_prompt(events, worker.id)
+                if prompt is not None or has_label(ticket, PROMPT_ASK_LABEL):
+                    await self._prompt_past(project, ticket, cycle, worker.id, prompt, actor)
             if _retrying(ticket):
                 # Up isn't enough after a retry: only a turn shows the failure is past.
                 # Since its restart, or since the retry when it wasn't down to restart.
@@ -2538,15 +2545,17 @@ class FailureWatch:
         if found.health == "prompt":
             assert worker is not None
             if cycle.prompt_session != worker.id:
-                await self._record(
+                action = _prompt_action(worker.id)
+                paused = await self._record_event(
                     ticket,
                     cycle,
                     f"prompt:{worker.id}:{last_progress}",
-                    "Paused: the worker is waiting on a permission prompt. "
-                    "Answer it in the worker's session to let it continue.",
+                    _prompt_line(action),
                     actor,
                     session_id=worker.id,
                 )
+                if paused is not None:
+                    await self._ask_for_prompt(project, ticket, worker.id, paused, action, actor)
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
@@ -3779,6 +3788,94 @@ class FailureWatch:
                     marker={"kind": "still_down_told", "cycle": hit.cycle},
                 )
 
+    async def _ask_for_prompt(
+        self,
+        project: Project,
+        ticket: Ticket,
+        worker_id: str,
+        paused: TicketEvent,
+        action: str,
+        actor: EventActor,
+    ) -> None:
+        """Ask a person to answer the worker's permission prompt, marked as the watch's own.
+
+        The marker names the worker and the paused line, so taking it back later leaves any
+        other question alone. A question already open stands, and none is added.
+        """
+        question = f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if needs_human(locked.labels) is not None:
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    *(label for label in locked.labels if label.get("key") != PROMPT_ASK_LABEL),
+                    {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
+                    {"key": PROMPT_ASK_LABEL, "value": f"{worker_id}:{paused.position}"},
+                ],
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _prompt_past(
+        self,
+        project: Project,
+        ticket: Ticket,
+        cycle: Cycle,
+        worker_id: str,
+        prompt: TicketEvent | None,
+        actor: EventActor,
+    ) -> None:
+        """Say a worker is past its permission prompt, and take back the watch's ask about it.
+
+        Only the ask the watch marked when the worker paused is taken back: the prompt was
+        the person's to answer, and it's gone. Any other question stands.
+        """
+        text = "The worker is no longer waiting on its permission prompt."
+        marker = {"kind": PROMPT_PAST_KIND, "cycle": cycle.key, "session_id": worker_id}
+        withdrawn = f"{text} The question about it is withdrawn."
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the ticket's lock: a question raised since replaced the marked one, and a
+            # restarted worker doesn't take back the ask about the one before it.
+            marked = [
+                str(label.get("value") or "").rpartition(":")[0]
+                for label in locked.labels
+                if label.get("key") == PROMPT_ASK_LABEL
+            ]
+            if worker_id not in marked:
+                return TicketChange()
+            kept = [label for label in locked.labels if not _prompt_ask_label(label)]
+            if len(kept) == len(locked.labels) - 1:
+                # Only the marker was left: someone else's question stands.
+                return TicketChange(labels=kept)
+            return TicketChange(
+                labels=kept,
+                latest_update=withdrawn,
+                payload={"text": withdrawn, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+            if any(_marker_kind(event) == PROMPT_PAST_KIND for event in written[1]):
+                return
+        if prompt is not None:
+            await self._record(
+                ticket,
+                cycle,
+                f"prompt_past:{worker_id}:{prompt.position}",
+                text,
+                actor,
+                marker=marker,
+            )
+
     async def _withdraw_urgent_ask(
         self, project: Project, ticket: Ticket, actor: EventActor
     ) -> None:
@@ -3937,6 +4034,31 @@ class FailureWatch:
         *marker* replaces the line's marker, which otherwise names its kind, cycle and session.
         An *agents_only* line is bookkeeping a person's view of the task leaves out.
         """
+        event = await self._record_event(
+            ticket,
+            cycle,
+            what,
+            text,
+            actor,
+            session_id=session_id,
+            marker=marker,
+            agents_only=agents_only,
+        )
+        return event is not None
+
+    async def _record_event(
+        self,
+        ticket: Ticket,
+        cycle: Cycle,
+        what: str,
+        text: str,
+        actor: EventActor,
+        *,
+        session_id: str | None = None,
+        marker: dict[str, Any] | None = None,
+        agents_only: bool = False,
+    ) -> TicketEvent | None:
+        """:meth:`_record`, returning the line written, or ``None``."""
         kind = what.split(":", 1)[0]
         if marker is None:
             marker = {"kind": kind, "cycle": cycle.key}
@@ -3958,7 +4080,7 @@ class FailureWatch:
         )
         if event is not None:
             self._factory.ticket_activity_hinted(ticket.project_id, (ticket.id,))
-        return event is not None
+        return event
 
 
 def _tries(count: int) -> str:
@@ -4021,6 +4143,62 @@ def _retry_replied(events: Sequence[TicketEvent], flag: TicketEvent) -> bool:
         if _RETRY_REPLY.search(text) and not _NOT_A_RETRY.search(text):
             return True
     return False
+
+
+#: The marker of the line saying a worker is past the permission prompt it was paused on.
+PROMPT_PAST_KIND = "prompt_past"
+#: Marks the ask the watch raised for a worker's permission prompt: ``<worker>:<position>``
+#: of the paused line, so taking it back leaves anyone else's question alone.
+PROMPT_ASK_LABEL = "prompt-ask"
+#: How that ask's question starts.
+_PROMPT_ASK_QUESTION = "The worker is waiting on a permission prompt"
+
+
+def _prompt_action(worker_id: str) -> str:
+    """`` to <what the prompt asks>`` when this replica holds the prompt, else empty."""
+    from omnigent.factory.task_approvals import approval_action
+    from omnigent.runtime import pending_elicitations
+
+    pending = pending_elicitations.snapshot_for(worker_id)
+    return f" to {approval_action(pending[0])}" if pending else ""
+
+
+def _prompt_line(action: str) -> str:
+    """The paused line: what the prompt asks, when known, and where to answer it."""
+    return (
+        f"Paused: the worker is waiting on a permission prompt{action}. It's under Needs you, "
+        "with Approve and Decline; nobody needs to open the worker's session."
+    )
+
+
+def _prompt_ask_label(label: dict[str, Any]) -> bool:
+    """*label* is the watch's prompt ask or its marker, not a question someone else asked."""
+    key, value = label.get("key"), str(label.get("value") or "")
+    return key == PROMPT_ASK_LABEL or (
+        key == NEEDS_HUMAN_LABEL and value.startswith(_PROMPT_ASK_QUESTION)
+    )
+
+
+def _marker_kind(event: TicketEvent) -> str | None:
+    marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+    return marker.get("kind") if isinstance(marker, dict) else None
+
+
+def _unpassed_prompt(events: Sequence[TicketEvent], worker_id: str) -> TicketEvent | None:
+    """The first paused line for *worker_id* since its last past-the-prompt line, if any.
+
+    The first, since the pause began there: the line is written again after other activity.
+    """
+    first = None
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if not isinstance(marker, dict) or marker.get("session_id") != worker_id:
+            continue
+        if marker.get("kind") == PROMPT_PAST_KIND:
+            break
+        if marker.get("kind") == "prompt":
+            first = event
+    return first
 
 
 def _waits_on_someone(ticket: Ticket) -> bool:
