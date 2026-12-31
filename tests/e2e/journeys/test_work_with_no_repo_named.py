@@ -7,10 +7,10 @@ existing repo it can't find asks, and a local path in the reply gets it going.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
-from omnigent.factory.worker_repos import NO_REPOSITORY_ASK
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import AgentStack
 
@@ -21,9 +21,16 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+_REPO_WORD = re.compile(r"\brepo(sitor(y|ies))?\b", re.IGNORECASE)
+
+
+def _is_a_repo_ask(ask: object) -> bool:
+    # Whoever asks words it themselves, so match the subject rather than a fixed question.
+    return isinstance(ask, dict) and bool(_REPO_WORD.search(str(ask.get("question", ""))))
+
+
 def _asks_for_a_repo(ticket: dict[str, object]) -> bool:
-    ask = ticket.get("ask")
-    return isinstance(ask, dict) and str(ask.get("question", "")).startswith(NO_REPOSITORY_ASK)
+    return _is_a_repo_ask(ticket.get("ask"))
 
 
 def _finished_without_a_repo_ask(agent: AgentStack, ticket_id: str) -> dict[str, object]:
@@ -68,9 +75,11 @@ def test_a_job_to_build_a_new_local_repo_commits_in_it_with_no_repo_ask(
 
     _finished_without_a_repo_ask(agent, ticket_id)
 
-    # Made where the worker started: the agent's own folder.
-    made = [repo for repo in _repos_under(agent.stack.workspace) if repo.name == "notes-app"]
-    assert len(made) == 1, made
+    # Made where the worker started: the folder of whichever agent took the job.
+    agents_home = agent.host_home(OWNER) / "omni-agents"
+    made = [repo for repo in _repos_under(agents_home) if repo.name == "notes-app"]
+    folders = sorted(str(path.relative_to(agents_home)) for path in agents_home.glob("*/*"))
+    assert len(made) == 1, (made, folders)
     assert "README.md" in _git(made[0], "log", "--name-only", "--format=")
 
 
@@ -92,7 +101,7 @@ def test_a_local_path_in_the_reply_to_a_repo_ask_gets_the_worker_going(
     )
 
     ask = agent.wait_asked(OWNER, ticket_id)
-    assert str(ask.get("question", "")).startswith(NO_REPOSITORY_ASK), ask
+    assert _is_a_repo_ask(ask), ask
     agent.comment(OWNER, ticket_id, f"It's {repo}")
 
     agent.wait_done(OWNER, ticket_id)
