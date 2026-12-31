@@ -48,6 +48,12 @@ from omnigent.omni_agents.automations import agent_level
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
+from omnigent.omni_agents.launch_defaults import (
+    DEFAULTS_APPLIED,
+    DEFAULTS_APPLIED_LABEL_KEY,
+    resolve_launch_defaults,
+    saved_for_project,
+)
 from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
@@ -249,6 +255,8 @@ _NEEDS = {LEVEL_EDIT: "an Editor can chat with it", LEVEL_MANAGE: "a Manager can
 
 #: A warm start older than this was left behind: the composer discards its own after 5 min.
 WARM_STALE_S = 6 * 60
+#: Chats read per page when looking for an agent's unsent ones.
+_UNSENT_SCAN_PAGE = 256
 
 
 def create_omni_agents_router(
@@ -436,6 +444,12 @@ def create_omni_agents_router(
             validate_session_model_metadata(
                 model_override=body.model, reasoning_effort=body.effort
             )
+        saved_before: tuple[str | None, str | None] | None = None
+        if launch_changes:
+            try:
+                saved_before = await asyncio.to_thread(saved_for_project, agent_id)
+            except Exception:
+                _logger.warning("Couldn't read an agent's saved defaults", exc_info=True)
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -487,6 +501,8 @@ def create_omni_agents_router(
         announce_projects_changed(user_id)
         if agent.project.user_id != user_id:
             announce_projects_changed(agent.project.user_id)
+        if launch_changes and saved_before is not None:
+            start_unsent_chat_move(request, agent, saved_before)
         return agent.to_response()
 
     def refuse_agent_ownership_change(request: Request) -> None:
@@ -735,6 +751,203 @@ def create_omni_agents_router(
         if discarded:
             announce_projects_changed(user_id)
         return {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": discarded}
+
+    def _once_per_harness(model_options: Any) -> Any:
+        """Wrap a host's model-options factory so each harness's rows are listed once."""
+        rows: dict[str, Any] = {}
+
+        async def listed(launch_harness: str) -> Any:
+            if launch_harness not in rows:
+                rows[launch_harness] = await model_options(launch_harness)
+            return rows[launch_harness]
+
+        return listed
+
+    def start_unsent_chat_move(
+        request: Request, agent: OmniAgent, before: tuple[str | None, str | None]
+    ) -> None:
+        """Move the agent's unsent chats to its saved defaults in the background.
+
+        Never raises: the save has already happened, and the move must not fail the PATCH.
+        """
+        coroutine = move_unsent_chats(
+            getattr(request.app.state, "host_registry", None),
+            getattr(request.app.state, "runner_router", None),
+            agent.id,
+            before,
+        )
+        try:
+            conversation_store.create_background_task(
+                coroutine, name=f"omni-agent-unsent-chats-{agent.id}"
+            )
+        except Exception:
+            coroutine.close()
+            _logger.warning("Couldn't start moving an agent's unsent chats", exc_info=True)
+
+    async def move_unsent_chats(
+        host_registry: Any,
+        runner_router: Any,
+        agent_id: str,
+        before: tuple[str | None, str | None],
+    ) -> None:
+        """Re-pin the agent's chats that no person has sent to, from the defaults they had.
+
+        A chat pins the defaults it finds when it launches, and a warm start launches at
+        create, before the agent's model is saved. A field the chat still holds at the
+        old resolved default is moved; a field someone picked, or a chat someone sent
+        to, is left alone. Each write re-reads the chat and checks it has no message.
+        The live runner is told the moved fields, best effort.
+        """
+        try:
+            from omnigent.harnesses.codex_native.timeouts import (
+                SETTINGS_FORWARD_TIMEOUT_SECONDS as codex_timeout_s,
+            )
+            from omnigent.server.routes._sessions.common import (
+                _CLAUDE_NATIVE_WRAPPER_LABEL_KEY,
+                _CODEX_NATIVE_WRAPPER_LABEL_VALUE,
+            )
+            from omnigent.server.routes._sessions.helpers import (
+                _TUI_INJECT_FORWARD_TIMEOUT_S,
+                _agent_model_options,
+                _forward_session_change_to_runner,
+                _resolve_harness,
+            )
+
+            if host_registry is None:
+                return
+            after = await asyncio.to_thread(saved_for_project, agent_id)
+            if after == before:
+                return
+
+            def unsent_candidates() -> list[Any]:
+                found: list[Any] = []
+                after_id: str | None = None
+                while True:
+                    ids = conversation_store.list_project_conversation_ids_page(
+                        agent_id, after=after_id, limit=_UNSENT_SCAN_PAGE
+                    )
+                    if not ids:
+                        break
+                    batch = conversation_store.get_conversations(
+                        ids, label_keys=(DEFAULTS_APPLIED_LABEL_KEY,)
+                    )
+                    for chat in batch.values():
+                        if (
+                            not chat.archived
+                            and chat.parent_conversation_id is None
+                            and chat.labels.get(DEFAULTS_APPLIED_LABEL_KEY) == DEFAULTS_APPLIED
+                        ):
+                            found.append(chat)
+                    if len(ids) < _UNSENT_SCAN_PAGE:
+                        break
+                    after_id = ids[-1]
+                return found
+
+            def by_harness_and_host(chats: list[Any]) -> dict[tuple[str, str | None], list[Any]]:
+                groups: dict[tuple[str, str | None], list[Any]] = {}
+                for chat in chats:
+                    harness = _resolve_harness(chat)
+                    if harness is not None:
+                        groups.setdefault((harness, chat.host_id), []).append(chat)
+                return groups
+
+            def sent_to(chat_id: str) -> bool:
+                page = conversation_store.list_items(chat_id, limit=50, type="message")
+                return any(getattr(i.data, "role", None) == "user" for i in page.data)
+
+            def write_if_unsent(
+                chat_id: str,
+                old: tuple[str | None, str | None],
+                new: tuple[str | None, str | None],
+            ) -> dict[str, str]:
+                fresh = conversation_store.get_conversation(chat_id)
+                if fresh is None or fresh.archived or sent_to(chat_id):
+                    return {}
+                (old_model, old_effort), (new_model, new_effort) = old, new
+                moves: dict[str, str] = {}
+                model_after = fresh.model_override
+                if (
+                    old_model is not None
+                    and fresh.model_override == old_model
+                    and new_model is not None
+                    and new_model != old_model
+                ):
+                    moves["model_override"] = new_model
+                    model_after = new_model
+                # Effort follows only when the chat ends up on the new resolved model.
+                if (
+                    old_effort is not None
+                    and fresh.reasoning_effort == old_effort
+                    and new_effort is not None
+                    and new_effort != old_effort
+                    and model_after == new_model
+                ):
+                    moves["reasoning_effort"] = new_effort
+                if moves:
+                    conversation_store.update_conversation_with_changes(chat_id, **moves)
+                return moves
+
+            candidates = await asyncio.to_thread(unsent_candidates)
+            groups = await asyncio.to_thread(by_harness_and_host, candidates)
+            for (harness, host_id), chats in groups.items():
+                conn = host_registry.get(host_id) if host_id else None
+                if conn is None:
+                    continue
+                # Both resolutions read the host's rows once, so a save costs one host round trip.
+                model_options = _once_per_harness(_agent_model_options(host_registry, conn))
+                old = await resolve_launch_defaults(
+                    agent_id, harness, model_options, host_id=host_id, saved=before
+                )
+                new = await resolve_launch_defaults(
+                    agent_id, harness, model_options, host_id=host_id, saved=after
+                )
+                old_model, old_effort = old
+                for chat in chats:
+                    # A chat that holds no old value can't move, so skip its message read.
+                    if not (
+                        (old_model is not None and chat.model_override == old_model)
+                        or (old_effort is not None and chat.reasoning_effort == old_effort)
+                    ):
+                        continue
+                    try:
+                        moves = await asyncio.to_thread(write_if_unsent, chat.id, old, new)
+                        if not moves:
+                            continue
+                        codex = (
+                            chat.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY)
+                            == _CODEX_NATIVE_WRAPPER_LABEL_VALUE
+                        )
+                        timeout_s = codex_timeout_s if codex else _TUI_INJECT_FORWARD_TIMEOUT_S
+                        final_effort = moves.get("reasoning_effort", chat.reasoning_effort)
+                        events: list[dict[str, Any]] = []
+                        if codex and "model_override" in moves:
+                            # The composer sends a Codex model change with its effort in one event.
+                            events.append(
+                                {
+                                    "type": "model_change",
+                                    "model": moves["model_override"],
+                                    "effort": final_effort,
+                                }
+                            )
+                        else:
+                            if "model_override" in moves:
+                                events.append(
+                                    {"type": "model_change", "model": moves["model_override"]}
+                                )
+                            if "reasoning_effort" in moves:
+                                events.append(
+                                    {"type": "effort_change", "effort": moves["reasoning_effort"]}
+                                )
+                        for event in events:
+                            await _forward_session_change_to_runner(
+                                chat.id, runner_router, event, timeout_s=timeout_s
+                            )
+                    except Exception:
+                        _logger.warning(
+                            "Couldn't move chat %s to the saved defaults", chat.id, exc_info=True
+                        )
+        except Exception:
+            _logger.warning("Couldn't move an agent's unsent chats", exc_info=True)
 
     def unused(deleting: AgentDeletion, agent: OmniAgent) -> bool:
         """Whether *agent* is an unclaimed, unnamed warm start with no person's message."""

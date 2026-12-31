@@ -45,7 +45,7 @@ from omnigent.factory.identity_store import (
 )
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
-from omnigent.factory.stages import project_stages, review_stage
+from omnigent.factory.stages import Stage, project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.factory.worker_repos import (
     agent_repository,
@@ -851,6 +851,21 @@ def _ended(project: Project, ticket: Ticket) -> bool:
     return stage is not None and stage.is_complete
 
 
+def opening_stage(project: Project) -> Stage | None:
+    """Where a standing job's task goes when its worker starts: the one stage between the
+    initial stage and the first review or end stage, or ``None`` when there isn't exactly one.
+    """
+    settings = factory_settings(project.config)
+    stages = project_stages(settings)
+    review = review_stage(settings, stages)
+    between: list[Stage] = []
+    for stage in stages.stages[1:]:
+        if stage.is_complete or (review is not None and stage.id == review.id):
+            break
+        between.append(stage)
+    return between[0] if len(between) == 1 else None
+
+
 def _in_review(project: Project, ticket: Ticket) -> bool:
     settings = factory_settings(project.config)
     stage = review_stage(settings, project_stages(settings))
@@ -886,6 +901,7 @@ def kickoff_text(
     own_folder: bool = False,
     categories: list[str] | None = None,
     ships_prs: bool = False,
+    keep_stage: bool = False,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
     own *branch* when it has one, or, in a *shared_folder*, that it has none. In its
@@ -893,13 +909,20 @@ def kickoff_text(
 
     *categories*, the board's, is given only for a ticket with no category of its own: the
     worker names one, since whoever filed the ticket may not have. *ships_prs*: its
-    project's owner pre-authorized pushing and merging its own PR.
+    project's owner pre-authorized pushing and merging its own PR. With *keep_stage*, for a
+    task a standing job filed, it leaves the stage alone until the work is done: no one
+    watches to answer the move's prompt, and the server makes the opening move itself.
     """
+    moving = (
+        "post progress on it, and leave its stage as it is until the work is done"
+        if keep_stage
+        else "move it to the stage that fits, and post progress on it"
+    )
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
-        f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
-        "that fits, and post progress on it. Comments and answers on it come to this "
+        f"Work only T-{number}, end to end. Read it with ticket_get, {moving}. "
+        "Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
     )
@@ -1858,6 +1881,11 @@ class TicketWorkers:
         elif office:
             kickoff = back_office_kickoff_text(ticket.number, ticket.title, ticket.priority)
         else:
+            standing_job = await asyncio.to_thread(
+                filed_by_standing_job, self._factory, project, ticket
+            )
+            if standing_job:
+                await self._make_opening_move(project, ticket)
             started_session = (
                 await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
                 if self._factory._sessions is not None
@@ -1873,11 +1901,15 @@ class TicketWorkers:
                 shared_folder=shared_folder,
                 own_folder=own_folder,
                 ships_prs=project_ships_prs(factory_settings(project.config)),
+                # A category label is an edit that would ask, with no one there to answer.
                 categories=(
                     await asyncio.to_thread(self._board_categories, project)
-                    if is_task(ticket) and ticket_category(ticket.labels) is None
+                    if not standing_job
+                    and is_task(ticket)
+                    and ticket_category(ticket.labels) is None
                     else None
                 ),
+                keep_stage=standing_job,
             )
         await self._deliver(project, session_id, kickoff, "start", ticket.id)
         await asyncio.to_thread(
@@ -2125,6 +2157,46 @@ class TicketWorkers:
             actor=EventActor(user_id=project.user_id),
             edit=edit,
         )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _make_opening_move(self, project: Project, ticket: Ticket) -> None:
+        """Move a standing job's task out of the initial stage for its worker, whose own move
+        would wait on a prompt no one watches; only where the board has one stage to go to.
+        """
+        from omnigent.factory.system_actors import TASK_START_AGENT_ID
+        from omnigent.factory.ticket_store import EventActor, TicketChange
+
+        target = opening_stage(project)
+        if target is None:
+            return
+        initial = project_stages(factory_settings(project.config)).initial.id
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if locked.stage_id != initial:
+                return TicketChange()
+            return TicketChange(
+                stage_id=target.id,
+                payload={
+                    "text": f"Moved to {target.name} as its worker started.",
+                    "system_actor": KICKOFF_ACTOR_NAME,
+                },
+            )
+
+        try:
+            written = await asyncio.to_thread(
+                self._factory.tickets.edit_ticket,
+                project.id,
+                ticket.id,
+                actor=EventActor(agent_id=TASK_START_AGENT_ID),
+                edit=edit,
+            )
+        except Exception:
+            # The worker still starts; its ticket just stays where it was.
+            _logger.warning(
+                "Couldn't move T-%s as its worker started", ticket.number, exc_info=True
+            )
+            return
         if written is not None and written[1]:
             self._factory.ticket_events_written(written[0], written[1])
 

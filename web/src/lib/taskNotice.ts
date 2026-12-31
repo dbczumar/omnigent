@@ -77,6 +77,8 @@ export interface TaskProgressCard {
   next: string | null;
   /** Questions waiting on the person. */
   questions: number;
+  /** A task chat's head: the task waits on the person now, so its status says so. */
+  waitingOnYou?: boolean;
   /** A question's card's question: waiting, answered, or no longer needed. */
   ask?: TaskProgressAsk;
   /** The agent that did a handed-off task, on its Done card. */

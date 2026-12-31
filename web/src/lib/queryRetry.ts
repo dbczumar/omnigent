@@ -79,6 +79,64 @@ function ownRetryDelay(failureCount: number, error: unknown): number {
   return base / 2 + Math.random() * base;
 }
 
+/** Longest one attempt at a read the new-chat composer waits on may take. */
+export const CONFIG_READ_TIMEOUT_MS = 20_000;
+
+/**
+ * A deadline for one attempt at a read: `signal` aborts it with a retryable 504
+ * `ApiError` after *timeoutMs*, and follows *signal* when the caller has one.
+ * A request that hangs (a pod rolled mid-request) would otherwise hold its
+ * query pending for good, since retries only follow a failure. Call `clear`
+ * once the read settles so its timer and listener don't outlive it.
+ */
+export function startReadDeadline(
+  signal?: AbortSignal,
+  timeoutMs = CONFIG_READ_TIMEOUT_MS,
+): { signal: AbortSignal; clear: () => void } {
+  // A timer rather than AbortSignal.timeout, so fake timers in tests drive it too.
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new ApiError(`Request timed out after ${timeoutMs / 1000}s`, 504, null)),
+    timeoutMs,
+  );
+  // AbortSignal.any is missing on older Safari, so forward the caller's abort by hand.
+  const forward = () => {
+    clearTimeout(timer);
+    controller.abort(signal?.reason);
+  };
+  if (signal?.aborted) forward();
+  else signal?.addEventListener("abort", forward, { once: true });
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", forward);
+    },
+  };
+}
+
+/**
+ * Runs *read* under a {@link startReadDeadline}, body included, and clears the
+ * deadline once it settles.
+ */
+export async function withReadDeadline<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<T> {
+  const deadline = startReadDeadline(signal, timeoutMs);
+  try {
+    return await read(deadline.signal);
+  } catch (error) {
+    // A transport may reject a deadline abort with a plain AbortError, which reads
+    // as lasting; the deadline's own reason keeps it retryable. Any other error,
+    // such as a refusal read just as the deadline passed, stands.
+    const aborted = error instanceof DOMException && error.name === "AbortError";
+    throw deadline.signal.aborted && aborted ? deadline.signal.reason : error;
+  } finally {
+    deadline.clear();
+  }
+}
+
 /**
  * Default query options shared by the standalone app and the embed. Chat-tuned:
  * 30 s fresh, no window-focus refetch (noisy for chat), paced retries.

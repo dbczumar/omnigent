@@ -147,8 +147,13 @@ vi.mock("@/pages/settings/HarnessFixDialog", () => ({
 import { ComposerAddMenu } from "@/components/composer/ComposerAddMenu";
 import { SHELL_MENTION_REFUSAL } from "@/components/composer/composerHighlight";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
-import type { ServerInfo } from "@/lib/capabilities";
-import { SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
+import {
+  getCachedServerInfo,
+  resolveServerInfo,
+  SERVER_INFO_READ_TIMEOUT_MS,
+  type ServerInfo,
+} from "@/lib/capabilities";
+import { followServerInfo, SERVER_INFO_OFFLINE_FALLBACK } from "@/lib/bootCapabilities";
 import { authenticatedFetch, getCurrentUserId, resolveIdentity } from "@/lib/identity";
 import { sandboxSessionCatalogKey, writeModelCatalogCache } from "@/lib/modelCatalogCache";
 import { BACKGROUND_SESSION_TITLES_STORAGE_KEY } from "@/lib/backgroundSessionTitlesPreferences";
@@ -1202,6 +1207,20 @@ describe("describeCreateError", () => {
   it("uses FastAPI's detail string", async () => {
     const res = fakeResponse(400, async () => ({ detail: "host is offline" }));
     expect(await describeCreateError(res)).toBe("host is offline");
+  });
+
+  it("never shows a routing refusal's header detail", async () => {
+    const res = fakeResponse(400, async () => ({
+      error: {
+        code: "wrong_replica",
+        message:
+          "host 'laptop' is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: h1",
+        slice_key: "h1",
+      },
+    }));
+    expect(await describeCreateError(res)).toBe(
+      "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.",
+    );
   });
 
   it("uses a top-level message string", async () => {
@@ -2317,6 +2336,67 @@ describe("NewChatLandingScreen initial picker loading", () => {
       expect(text).toContain("Fable 5.1");
       expect(text).toContain("Max");
     }
+  });
+
+  it("readies the composer by itself once a hung server-info read is retried", async () => {
+    // The boot read hangs, as one sent to a pod that rolled away mid-request; the next answers.
+    let infoReads = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/v1/info")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) } as Response);
+      }
+      infoReads += 1;
+      if (infoReads === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => landingInfo({}),
+      } as Response);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+      random.mockRestore();
+      vi.unstubAllGlobals();
+    });
+    localStorage.setItem(
+      HARNESS_OPTIONS_KEY,
+      JSON.stringify({ "claude-native": { model: "fable", effort: "max" } }),
+    );
+    mockModelQueries(() => preferredModels);
+    expect(getCachedServerInfo()).toBeNull();
+    // What the page shows once the boot read outlasts its grace period; then it
+    // follows the read the way the app root does.
+    const view = renderLanding(SERVER_INFO_OFFLINE_FALLBACK);
+    const stopFollowing = followServerInfo(resolveServerInfo(), (info) => view.rerenderWith(info));
+    onTestFinished(stopFollowing);
+    editDraft("Start once the configuration loads");
+    expectLoading();
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
+
+    act(() => {
+      vi.advanceTimersByTime(SLOW_START_REASON_MS);
+    });
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
+    expect(notice.textContent).not.toMatch(/reload/i);
+
+    // The hung read is given up on and retried after the first backoff step.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SERVER_INFO_READ_TIMEOUT_MS - SLOW_START_REASON_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(infoReads).toBe(2);
+    expect(expectReadyPicker()).toHaveTextContent("Fable 5.1");
+    expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled();
+    expect(screen.queryByTestId("new-chat-landing-submit-reason")).toBeNull();
   });
 
   it("keeps ready cached selections visible during background refetches", () => {
@@ -4394,6 +4474,56 @@ describe("NewChatLandingScreen", () => {
     expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
   });
 
+  it("moves an automatic pick to an online host when its host goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2), host("online", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([host("offline", 1), host("online", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("moves a remembered host restored while nothing was online once another host connects", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+
+    mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+  });
+
+  it("keeps a host the user picked when it goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_2"));
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+
+    mockHosts([host("online", 1), host("offline", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-2, Offline");
+  });
+
   it("moves an automatic pick off a fallback-only host once an unmarked host connects", async () => {
     mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
     renderLanding();
@@ -4532,7 +4662,7 @@ describe("NewChatLandingScreen", () => {
     expect(menu).toHaveTextContent("No hosts online.");
   });
 
-  it.each(["offline", "missing"])(
+  it.each(["missing"])(
     "blocks creation when the selected host becomes %s and recovers when it returns",
     async (availability) => {
       localStorage.setItem("omnigent:last-host-choice", "host_1");
@@ -4558,6 +4688,24 @@ describe("NewChatLandingScreen", () => {
       );
     },
   );
+
+  it("moves a remembered host that goes offline to an online host, keeping the remembered pick", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    renderLanding();
+    const input = screen.getByTestId("new-chat-landing-input");
+    fireEvent.change(input, { target: { value: "Work on this repository" } });
+    const submit = screen.getByTestId("new-chat-landing-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    mockHosts([host("online", 2), host("online", 3), host("offline", 1)]);
+    fireEvent.change(input, { target: { value: "Keep working on this repository" } });
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
+  });
 
   it.each([
     {
@@ -6674,9 +6822,11 @@ describe("NewChatLandingScreen", () => {
       vi.advanceTimersByTime(SLOW_START_REASON_MS);
     });
 
-    expect(screen.getByTestId("new-chat-landing-submit-reason")).toHaveTextContent(
-      "Loading session configuration. This is taking longer than usual; reload the page if Start stays off.",
-    );
+    const notice = screen.getByTestId("new-chat-landing-submit-reason");
+    // The page keeps trying by itself, so the note never sends anyone to reload.
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
+    expect(notice.textContent).not.toMatch(/reload/i);
   });
 
   it("keeps the disabled reason tooltip on the new-chat submit button", async () => {
@@ -17120,10 +17270,11 @@ describe("NewChatLandingScreen new agent", () => {
   function callsTo(url: string): unknown[][] {
     return authenticatedFetchMock.mock.calls.filter(([called]) => called === url);
   }
+  const WARM_CREATE_BODY = { worker_harness: "claude-native", chat_agent_id: "a1", warm: true };
   /** Typing starts the agent early; leaving without a send must take back all it started. */
   async function expectNothingLeftBehind(): Promise<void> {
     for (const [, init] of agentCreateCalls()) {
-      expect(JSON.parse(String((init as RequestInit).body))).toEqual({ warm: true });
+      expect(JSON.parse(String((init as RequestInit).body))).toEqual(WARM_CREATE_BODY);
     }
     await waitFor(() =>
       expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toHaveLength(
@@ -17208,13 +17359,30 @@ describe("NewChatLandingScreen new agent", () => {
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
     // Started while the person typed, then kept by the send.
     expect(agentCreateCalls()).toHaveLength(1);
-    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify({ warm: true }) });
+    // The warm start saves the harness and agent picked, so the agent keeps them.
+    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify(WARM_CREATE_BODY) });
     expect(callsTo("/v1/sessions")).toHaveLength(1);
     expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
     expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toHaveLength(1);
     expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toEqual([]);
     expect(setPendingInitialPromptMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
+  });
+
+  it("saves the Codex pick on the agent, which starts cold", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const composer = await screen.findByTestId("new-chat-landing-input");
+    selectAgent("a2");
+    fireEvent.change(composer, { target: { value: "Review the open pull requests" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    // Only Claude Code starts warm, so this is the one create, from the send.
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toMatchObject({
+      worker_harness: "codex-native",
+      chat_agent_id: "a2",
+    });
   });
 
   it("stages the chat's first frame before it opens: the sent message, its agent, and an empty Tasks board", async () => {

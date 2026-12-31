@@ -201,6 +201,10 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
         own = (
             ("ticket_comment", {"ticket_id": ticket_id, "text": "Reading the diff."}),
             ("ticket_update", {"ticket_id": ticket_id, "comment": "Done reading."}),
+            (
+                "ticket_update",
+                {"ticket_id": ticket_id, "comment": "For the owner.", "audience": "human"},
+            ),
             ("ticket_link_session", {"ticket_id": ticket_id, "session_id": worker.id}),
             ("ticket_link_session", {"ticket_id": ticket_id}),
         )
@@ -225,6 +229,8 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
             ("ticket_update", {"ticket_id": ticket_id, "add_labels": [{"key": "approved"}]}),
             ("ticket_update", {"ticket_id": ticket_id, "title": "Something else"}),
             ("ticket_update", {"ticket_id": ticket_id, "stage_id": "done"}),
+            ("ticket_update", {"ticket_id": ticket_id, "comment": "Done.", "final": True}),
+            ("ticket_update", {"ticket_id": ticket_id, "comment": "Done.", "final": 0}),
             ("ticket_comment", {"ticket_id": ticket_id, "text": "All done.", "final": True}),
             ("ticket_link_session", {"ticket_id": ticket_id, "session_id": "a-persons-chat"}),
             ("omni_agent_create", {"name": "Code Review"}),

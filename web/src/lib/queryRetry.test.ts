@@ -6,6 +6,7 @@ import {
   isLastingRefusal,
   isRetryableRequestError,
   queryRetryDelay,
+  withReadDeadline,
 } from "./queryRetry";
 import { noteRateLimited, resetRateLimitWindowForTests } from "./throttleWindow";
 
@@ -106,5 +107,54 @@ describe("APP_QUERY_DEFAULTS", () => {
   it("paces retries for every query in both app roots, without changing retry counts", () => {
     expect(APP_QUERY_DEFAULTS.retryDelay).toBe(queryRetryDelay);
     expect(APP_QUERY_DEFAULTS).not.toHaveProperty("retry");
+  });
+});
+
+describe("withReadDeadline", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("leaves no timer or listener behind once a read answers", async () => {
+    vi.useFakeTimers();
+    const caller = new AbortController();
+    const removed = vi.spyOn(caller.signal, "removeEventListener");
+    await expect(withReadDeadline(async () => "answer", { signal: caller.signal })).resolves.toBe(
+      "answer",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
+  it("fails a read that hangs past the deadline with a retryable error, even from a plain abort", async () => {
+    vi.useFakeTimers();
+    const read = withReadDeadline(
+      (signal) =>
+        new Promise<never>((_resolve, reject) => {
+          // As a transport that drops the abort's reason.
+          signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+      { timeoutMs: 1_000 },
+    );
+    const settled = expect(read).rejects.toSatisfy(
+      (error) =>
+        error instanceof ApiError && error.status === 504 && isRetryableRequestError(error),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settled;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("follows the caller's abort", async () => {
+    const caller = new AbortController();
+    const read = withReadDeadline(
+      (signal) =>
+        new Promise<never>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+      { signal: caller.signal },
+    );
+    caller.abort(new Error("left the page"));
+    await expect(read).rejects.toThrow("left the page");
   });
 });

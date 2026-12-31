@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 from typing import Any
@@ -341,3 +342,78 @@ async def test_a_fresh_agent_lists_no_automations_for_its_owner(client: httpx.As
         "/v1/scheduled-tasks/shared", params={"project_id": agent_id}, headers=AS_BOB
     )
     assert hidden.status_code == 404, hidden.text
+
+
+@pytest.mark.asyncio
+async def test_run_now_on_a_copied_agents_automation_starts_under_the_copy(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh copy has no chat or saved host yet; its first run still starts as the copy."""
+    import omnigent.omni_agents.folders as folders
+    from omnigent.server.scheduled import fire
+    from omnigent.server.scheduled.dispatch_scheduler import PersistentTaskScheduler
+    from tests.server.scheduled.test_fire import FakeHostRegistry, FakeHostStore, _FakeHost
+
+    original = _agent(db_uri)
+    source = await _create_for_agent(client, db_uri, original, AS_ALICE)
+    assert source.status_code == 200, source.text
+    copy = uuid.uuid4().hex
+    SqlAlchemyProjectStore(db_uri).create(copy, "Triage copy", ALICE, config=AGENT_CONFIG)
+    settings = {k: source.json()[k] for k in ("name", "prompt", "rrule", "agent_id", "timezone")}
+    copied = await client.post(
+        "/v1/scheduled-tasks", json={**settings, "omni_agent_id": copy}, headers=AS_ALICE
+    )
+    assert copied.status_code == 200, copied.text
+    assert copied.json()["host_id"] is None
+
+    made: list[str] = []
+
+    # Making the folder needs a live host tunnel; this records which folder the run asks for.
+    async def _make(*, host_registry: Any, host_conn: Any, folder: str) -> str:
+        made.append(folder)
+        return "/home/alice/" + folder.removeprefix("~/")
+
+    monkeypatch.setattr(folders, "materialize_agent_folder", _make)
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append((conv, task))
+
+    host_id = uuid.uuid4().hex
+    generation = app.state.scheduled_task_store.get(copied.json()["id"]).account_generation
+    host = _FakeHost(host_id, ALICE, account_generation=generation, status="online")
+    registry = FakeHostRegistry(online={host_id})
+    registry.hosts = {host_id: host}
+    deps = fire.FireDeps(
+        scheduled_task_store=app.state.scheduled_task_store,
+        agent_store=app.state.agent_store,
+        conversation_store=app.state.factory.conversation_store,
+        permission_store=app.state.permission_store,
+        host_store=FakeHostStore({host_id: host}),
+        host_registry=registry,
+        app_state=app.state,
+        agent_cache=app.state.factory.agent_cache,
+        file_store=app.state.factory.file_store,
+        artifact_store=app.state.factory.artifact_store,
+        project_store=app.state.factory._project_store,
+    )
+    executor = fire.ClaimedRunExecutor(deps, launch_dispatch=_launch)
+    scheduler = PersistentTaskScheduler(
+        app.state.scheduled_task_store, executor.fire, executor.recover
+    )
+    app.state.scheduled_task_dispatch_enabled = True
+    app.state.scheduled_task_scheduler = scheduler
+
+    try:
+        ran = await client.post(f"/v1/scheduled-tasks/{copied.json()['id']}/run", headers=AS_ALICE)
+        assert ran.status_code == 202, ran.text
+        await scheduler.poll_once()
+        await asyncio.gather(*list(scheduler._startups.values()))
+    finally:
+        await scheduler.stop()
+
+    [(conv, task)] = launched
+    assert (task.project_id, task.host_id) == (copy, host_id)
+    assert made == [f"~/omni-agents/triage-copy-{copy[:8]}"]
+    assert task.workspace == f"/home/alice/omni-agents/triage-copy-{copy[:8]}"
+    assert conv.workspace == task.workspace

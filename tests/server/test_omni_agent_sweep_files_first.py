@@ -19,6 +19,7 @@ from omnigent.entities import MessageData, NewConversationItem
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     SOURCE_LINK_TICKET_LABEL_KEY,
+    SOURCE_UNREACHABLE_ERROR_CODE,
     agent_run_brief,
     install_match_run_requester,
     install_pull_request_title_reader,
@@ -31,6 +32,7 @@ from omnigent.omni_agents.automations import (
 )
 from omnigent.server import github_pr_status
 from omnigent.server.auth import LEVEL_OWNER
+from omnigent.stores.conversation_store import SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
@@ -232,6 +234,95 @@ async def test_a_sweep_stopped_before_it_listed_anything_says_it_filed_nothing(
         _outcome(db_uri, conversation_id, run_id)
         == "Stopped at its $1.00 cost budget. It filed no tasks."
     )
+    assert _board(app, agent_id) == []
+
+
+async def test_a_sweep_its_budget_stopped_from_checking_is_a_budget_stop_not_a_source_one(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """Guards how a budget stop reads when the agent says it couldn't check: the budget
+    stopped it, so the run fails at its budget and no source is named unreachable."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    reply = f"{BUDGET_LINE}\n\nNOT CHECKED: all connected sources."
+    conversation_id, run_id = _run_turn(db_uri, sweep, reply)
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+    line = "Stopped at its $1.00 cost budget. Couldn't check: all connected sources."
+    assert run.error == line
+    assert _outcome(db_uri, conversation_id, run_id) == line
+    assert _board(app, agent_id) == []
+
+
+# How the agent worded real budget stops, which never relayed the policy's own line.
+_LIMIT_WORDED = (
+    "Not checked: the $1.00 cost limit per run blocked every lookup before any source "
+    "could be read."
+)
+_BUDGET_WORDED = (
+    "The sweep stopped on its $1.00 cost budget before reading GitHub or Gmail, so new "
+    "work wasn't checked."
+)
+_STOPPED = "Stopped at its $1.00 cost budget. "
+# The run a deny's mark names: the one being recorded, or one before it.
+_THIS_RUN = "this run"
+_EARLIER_RUN = "run_earlier"
+
+
+@pytest.mark.parametrize(
+    ("reply", "marked_run", "error_code", "line"),
+    [
+        (
+            _LIMIT_WORDED,
+            _THIS_RUN,
+            COST_CAP_ERROR_CODE,
+            _STOPPED + "Couldn't check: the $1.00 cost limit per run blocked every lookup before "
+            "any source could be read.",
+        ),
+        (_BUDGET_WORDED, _THIS_RUN, COST_CAP_ERROR_CODE, _STOPPED + "It filed no tasks."),
+        # A deny made in an earlier run of the session isn't this run's.
+        (
+            _LIMIT_WORDED,
+            _EARLIER_RUN,
+            SOURCE_UNREACHABLE_ERROR_CODE,
+            "Couldn't check: the $1.00 cost limit per run blocked every lookup before any "
+            "source could be read.",
+        ),
+        # With no deny, a source the run couldn't read is what stopped it.
+        (
+            "NOT CHECKED: GitHub (it refused the read).",
+            None,
+            SOURCE_UNREACHABLE_ERROR_CODE,
+            "Couldn't check: GitHub (it refused the read).",
+        ),
+    ],
+)
+async def test_a_run_its_budget_denied_is_a_budget_stop_however_the_agent_words_it(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    reply: str,
+    marked_run: str | None,
+    error_code: str,
+    line: str,
+) -> None:
+    """Guards a budget stop the agent words in its own way: the session's mark of the
+    budget's deny, not the reply, says the budget stopped the run."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    conversation_id, run_id = _run_turn(db_uri, sweep, reply)
+    if marked_run is not None:
+        SqlAlchemyConversationStore(db_uri).set_labels(
+            conversation_id,
+            {
+                SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY: (
+                    run_id if marked_run == _THIS_RUN else marked_run
+                )
+            },
+        )
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == error_code
+    assert _outcome(db_uri, conversation_id, run_id) == line
     assert _board(app, agent_id) == []
 
 

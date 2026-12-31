@@ -573,6 +573,22 @@ def refused_claude_model(text: str | None) -> str | None:
     return next((model for model in named if _is_claude_family(model)), None)
 
 
+def forbidden_claude_model(status: int | None, launched: str | None) -> str | None:
+    """The launched Claude model a bare 403 refused.
+
+    The CLI's retry event carries only an error code, not the gateway's body, so this
+    names no caller or budget cause. The executor decides first that the credential works
+    (a fresh catalog read still lists *launched*).
+
+    :param status: The HTTP status the failure carried.
+    :param launched: The model the session launched with, e.g. ``"system.ai.claude-opus-5-6"``.
+    :returns: *launched* when it refused, else ``None``.
+    """
+    if status != 403 or not launched or not _is_claude_family(launched):
+        return None
+    return launched
+
+
 def _is_claude_family(model: str) -> bool:
     return bool(_CLAUDE_FAMILIES & set(re.split(r"[^a-z]+", model.lower())))
 

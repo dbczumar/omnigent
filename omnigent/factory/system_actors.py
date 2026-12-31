@@ -16,6 +16,8 @@ WAIT_ACTOR_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:factory-waits").hex
 FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: Asks on a task which repo its new worker should work in, and notes a stale clone.
 WORKER_REPO_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:worker-repo").hex
+#: Moves a standing job's task out of its first stage as the server starts its worker.
+TASK_START_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:task-start").hex
 #: Every writer above. Their entries carry the owner's user id, so views mark them as
 #: automatic instead of crediting the owner.
 SYSTEM_WRITER_AGENT_IDS = frozenset(
@@ -25,5 +27,6 @@ SYSTEM_WRITER_AGENT_IDS = frozenset(
         WAIT_ACTOR_ID,
         FAILURE_WATCH_AGENT_ID,
         WORKER_REPO_AGENT_ID,
+        TASK_START_AGENT_ID,
     }
 )

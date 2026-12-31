@@ -76,7 +76,7 @@ import {
   RoutingDecisionCard,
   TaskNotice,
 } from "@/components/blocks/StatusBlocks";
-import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { AutomationRunLine, SystemMessageView } from "@/components/blocks/SystemMessage";
 import { TaskProgressCard } from "@/components/blocks/TaskProgressCard";
 import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
@@ -86,6 +86,7 @@ import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
   isSystemUserContent,
   parseSystemMessage,
+  agentRunAutomationName,
   stripAgentRunBrief,
   stripAutomationContext,
 } from "@/lib/systemMessage";
@@ -1676,6 +1677,21 @@ function UserBubble({
     const parsed = parseSystemMessage(text, { origin: bubble.origin });
     if (parsed?.kind === "interrupted") return <StoppedTurnLine itemId={bubble.itemId} />;
     if (parsed) return <SystemMessageView message={parsed} />;
+    // An agent's automation sent this, not the person, so it reads as a run, not their bubble.
+    const automationName = isShellCommand
+      ? null
+      : agentRunAutomationName(stripAutomationContext(joinTextBlocks(bubble.content)));
+    if (automationName !== null) {
+      return (
+        <div data-message-id={bubble.itemId}>
+          <AutomationRunLine
+            name={automationName || null}
+            prompt={text}
+            createdAtS={bubble.createdAtS}
+          />
+        </div>
+      );
+    }
   }
   if (ticketUpdate) {
     return (

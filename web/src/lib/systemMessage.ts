@@ -438,6 +438,17 @@ const SWEEP_LINE =
   "since the previous run and needs your owner: one it lists as connected through what its " +
   "`via` names, any other with your own tools if they can read it. On GitHub, open pull " +
   "requests waiting on their review; on a calendar, invites still waiting on their reply; in " +
+  "chat, messages that ask something of them; in mail, review requests from any code host and " +
+  "mail that asks something of them; elsewhere, work for them. Each such item is " +
+  "one item below: list it from what the source shows, without reading further into it, as " +
+  "each gets its own task and run. Name any source you couldn't read.\n";
+// Sweep runs saved before the line named mail.
+const SWEEP_LINE_BEFORE_MAIL =
+  "This is your sweep of every source your owner connected, whatever this automation's " +
+  "instructions name. First call omni_sources_check, then check each source for what's new " +
+  "since the previous run and needs your owner: one it lists as connected through what its " +
+  "`via` names, any other with your own tools if they can read it. On GitHub, open pull " +
+  "requests waiting on their review; on a calendar, invites still waiting on their reply; in " +
   "chat, messages that ask something of them; elsewhere, work for them. Each such item is " +
   "one item below: list it from what the source shows, without reading further into it, as " +
   "each gets its own task and run. Name any source you couldn't read.\n";
@@ -556,7 +567,7 @@ const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(ACT_ONLY_WHEN_ASKED_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*(?:${escapeRegExp(PREVIOUS_HANDLED_HEAD)}(?:  - [^\\n]*\\n)+)?${escapeRegExp(PREVIOUS_TAIL)}(?:${escapeRegExp(PREVIOUS_UNREPORTED_HEAD)}(?:  - [^\\n]*\\n)+)?)?` +
-    `(?:${escapeRegExp(SWEEP_LINE)}|${escapeRegExp(SWEEP_LINE_BEFORE_LISTING)})?` +
+    `(?:${escapeRegExp(SWEEP_LINE)}|${escapeRegExp(SWEEP_LINE_BEFORE_MAIL)}|${escapeRegExp(SWEEP_LINE_BEFORE_LISTING)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
@@ -567,6 +578,34 @@ export function stripAgentRunBrief(text: string): string {
   const trimmed = text.trimEnd();
   const found = AGENT_RUN_BRIEF_RE.exec(trimmed);
   return found ? trimmed.slice(0, found.index) : text;
+}
+
+/** A Python ``repr`` of a str, as the brief quotes the automation's name, read back. */
+function unquotePythonRepr(quoted: string): string {
+  const quote = quoted[0];
+  if ((quote !== "'" && quote !== '"') || quoted.length < 2 || !quoted.endsWith(quote)) {
+    return quoted;
+  }
+  return quoted.slice(1, -1).replace(/\\(.)/g, (escape, char: string) => {
+    if (char === "\\" || char === "'" || char === '"') return char;
+    if (char === "n" || char === "t") return " ";
+    return escape;
+  });
+}
+
+/**
+ * The automation's name when ``text`` (after the run-context note is removed) ends with
+ * the agent-run brief, or ``null`` when it carries none, which tells an agent's run from a
+ * person's message.
+ */
+export function agentRunAutomationName(text: string): string | null {
+  const trimmed = text.trimEnd();
+  const found = AGENT_RUN_BRIEF_RE.exec(trimmed);
+  if (!found) return null;
+  const intro = found[0].slice(BRIEF_OPEN.length);
+  // The name sits on one line that ends with the intro's tail, which the regex checked.
+  const quoted = intro.slice(0, intro.indexOf("\n") + 1 - BRIEF_INTRO_TAIL.length);
+  return unquotePythonRepr(quoted).trim();
 }
 
 const TRAILER_OUTCOME_RE = /^\s*OUTCOME:\s*(.+?)\s*$/i;

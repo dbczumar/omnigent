@@ -47,7 +47,7 @@ import type * as AgentLabelsModule from "@/lib/agentLabels";
 import type * as OmniAgentsApiModule from "@/lib/omniAgentsApi";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { authenticatedFetch } from "@/lib/identity";
@@ -1046,6 +1046,74 @@ describe("NewChatLandingScreen project prefill", () => {
       "aria-checked",
       "true",
     );
+  });
+
+  it("offers a Retry, not a reload, when an agent's launch defaults keep failing, and shows it working", async () => {
+    setClaudeAgentAndModels();
+    vi.mocked(useHostModelOptions).mockReturnValue({
+      data: [
+        { id: "opus", model: "gw-claude-opus-5", displayName: "Opus 5", isDefault: true },
+        { id: "sonnet", model: "gw-claude-sonnet-5", displayName: "Sonnet 5" },
+      ],
+    } as ReturnType<typeof useHostModelOptions>);
+    setProjects([
+      { id: "proj_alpha", name: "Alpha", omni_agent_id: "agent_alpha" } as {
+        id: string;
+        name: string;
+      },
+    ]);
+    setProjectConfig({ host_id: "host_1", agent_id: CLAUDE_AGENT_ID });
+    // Set once the server is back: the next read waits on it until the test answers.
+    let recovered: Promise<Response> | null = null;
+    let answer: (response: Response) => void = () => {};
+    vi.mocked(authenticatedFetch).mockImplementation(async (url) => {
+      if (!String(url).includes("/agent-defaults?project_id=proj_alpha")) {
+        return { ok: true, json: async () => ({}) } as Response;
+      }
+      return recovered
+        ? recovered
+        : ({
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            headers: new Headers(),
+            json: async () => ({}),
+          } as Response);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      renderLanding();
+      // Past every automatic retry's backoff.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      const failure = await screen.findByTestId("new-chat-landing-config-error");
+      expect(failure).toHaveTextContent("Couldn't get this chat ready.");
+      expect(failure.textContent).not.toMatch(/reload/i);
+
+      recovered = new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+      const retry = within(failure).getByRole("button", { name: "Retry" });
+      expect(retry).not.toHaveAttribute("aria-busy");
+      fireEvent.click(retry);
+      // The Button's own loading state while the read is out, so a click visibly did something.
+      await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+      expect(retry).toBeDisabled();
+      // The read reads as pending again, but the error stays up around its working Retry.
+      expect(screen.getByTestId("new-chat-landing-config-error")).toContainElement(retry);
+      expect(screen.queryByTestId("new-chat-landing-submit-reason")).toBeNull();
+
+      answer({ ok: true, json: async () => ({ model: "sonnet", effort: "medium" }) } as Response);
+      await waitFor(() =>
+        expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
+          /Sonnet 5.*Medium/,
+        ),
+      );
+      expect(screen.queryByTestId("new-chat-landing-config-error")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not clobber a user's committed model pick when the project config arrives late", async () => {

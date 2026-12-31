@@ -61,6 +61,23 @@ describe("taskChatCard", () => {
     });
   });
 
+  it("waits on the person while a step or the task itself asks them", () => {
+    const plan = subtasks(subtask("Write it", "not_started"), subtask("Test it", "not_started"));
+    expect(taskChatCard(TICKET, plan).waitingOnYou).toBe(false);
+    const asked = subtasks(
+      subtask("Write it", "in_progress", { needs_you: true }),
+      subtask("Test it", "not_started"),
+    );
+    expect(taskChatCard(TICKET, asked)).toMatchObject({ state: "new", waitingOnYou: true });
+    const ownAsk = {
+      ...TICKET,
+      ask: { reason: "question", responders: ["me"], raised_by_user_id: "agent" },
+    } as unknown as Ticket;
+    expect(taskChatCard(ownAsk, plan, "me").waitingOnYou).toBe(true);
+    expect(taskChatCard(ownAsk, plan, "someone-else").waitingOnYou).toBe(false);
+    expect(taskChatCard({ ...TICKET, completed_at: 1 }, asked).waitingOnYou).toBe(false);
+  });
+
   it("lists what's finished once work is under way, and nothing next once done", () => {
     const going = subtasks(subtask("Write it", "done"), subtask("Test it", "in_progress"));
     expect(taskChatCard(TICKET, going)).toMatchObject({
