@@ -463,6 +463,7 @@ class TaskBriefs:
             if family.parent is not None:
                 tasks.append((family.parent, None))
             await self._tell_doer_changes(tasks, workspace)
+            await self._tell_finished_again(project_id, ticket_id, workspace)
             # A question on the task, or on one of its sub-tasks, is the task's to show.
             asking = family.parent or TicketRef(project_id, ticket_id)
             await self.sync_cards(asking.project_id, asking.ticket_id, workspace_id=workspace)
@@ -499,6 +500,20 @@ class TaskBriefs:
                         self._doers_told[request.stable_id] = None
                         while len(self._doers_told) > _DOERS_TOLD_MAX:
                             self._doers_told.popitem(last=False)
+
+    async def _tell_finished_again(self, project_id: str, ticket_id: str, workspace: int) -> None:
+        """Tell the chat that asked for *ticket_id* when it finishes again after a reopen."""
+        from omnigent.omni_agents.task_outcomes import finish_wakes
+
+        with background_scope(workspace):
+            wakes = await asyncio.to_thread(
+                finish_wakes, self._factory, project_id, ticket_id, workspace
+            )
+        for chat_id, request in wakes:
+            if request.stable_id not in self._doers_told and await self._wake(chat_id, request):
+                self._doers_told[request.stable_id] = None
+                while len(self._doers_told) > _DOERS_TOLD_MAX:
+                    self._doers_told.popitem(last=False)
 
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None

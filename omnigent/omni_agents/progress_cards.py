@@ -167,9 +167,13 @@ def _listed_ids(store: ConversationStore, chats: list[str], ticket_id: str) -> s
 
 
 def shows_done_card(store: ConversationStore, chat_id: str, ticket_id: str) -> bool:
-    """Whether the chat's last card for the task is its Done card."""
+    """Whether the chat's last card for the task is its Done card from the task's own close.
+
+    A Done card naming the agent that did the task is the chat's copy of that agent's finish;
+    a finish after a reopen is news beside it, so it doesn't count.
+    """
     card = _last_progress_card(store, chat_id, ticket_id)
-    return card is not None and card.get("state") == "done"
+    return card is not None and card.get("state") == "done" and "doer" not in card
 
 
 def _last_progress_card(
@@ -570,7 +574,7 @@ _OUTCOMES_TRIED: dict[str, None] = {}
 _OUTCOMES_TRIED_MAX = 4096
 
 
-def _done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
+def done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
     """The event that moved *task* into its done stage, when the task is done now."""
     stage = project_stages(factory_settings(project.config)).get(task.stage_id)
     if stage is None or not stage.is_complete or stage.outcome != DONE:
@@ -792,7 +796,7 @@ def sync_task_cards(
                     factory, project, chat_id, (chat, item_id, card), False, None, None
                 )
         written += _settle_card(factory, project, chat_id, live, answered, answer, author)
-    closing = _done_event(factory, project, task)
+    closing = done_event(factory, project, task)
     if closing is not None and closing.id not in _OUTCOMES_TRIED:
         # The notifier writes this line too, under the same id, so whichever pass runs first
         # writes it and the other finds it there. Without this, a task closed while the
