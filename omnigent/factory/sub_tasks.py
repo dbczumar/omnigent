@@ -108,7 +108,7 @@ class SubTask:
     def named(self) -> bool:
         """Whether its title may be shown: on the task's own boards, the project it realized
         or another board of the task's owner, never another person's agent's board."""
-        return self.editable or self.realized or self.same_owner
+        return (self.editable or self.realized or self.same_owner) and not self.hidden
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -275,7 +275,8 @@ def read_sub_tasks(
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
                     realized=realized,
-                    same_owner=project.user_id == task_project.user_id,
+                    same_owner=task_project.user_id is not None
+                    and project.user_id == task_project.user_id,
                 )
             )
         sub_tasks[task_id] = rows

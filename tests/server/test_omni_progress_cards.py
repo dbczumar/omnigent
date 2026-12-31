@@ -1227,6 +1227,11 @@ def test_a_step_on_another_board_of_the_same_person_shows_its_title_without_its_
     # Someone else's agent's board still shows only the placeholder.
     others = SubTask(ref, ticket, None, False, None, editable=False)
     assert sub_task_title(others) == "A sub-task on another board"
+    # Nor does a board of the same owner that the reader can't open.
+    unreadable = SubTask(
+        ref, ticket, None, False, None, editable=False, hidden=True, same_owner=True
+    )
+    assert _title(unreadable) == "a sub-task on another board"
     assert shown_title("Plan (for the launch)") == "Plan (for the launch)"
     assert shown_title("(for Ship T-1)") == "(for Ship T-1)"
 
