@@ -567,6 +567,8 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
 export const SLOW_START_REASON_MS = 10_000;
 const SESSION_CONFIG_LOADING_REASON = "Loading session configuration…";
+/** Below the composer once session configuration outlasts SLOW_START_REASON_MS. */
+const SESSION_CONFIG_SLOW_NOTICE = "Still getting ready…";
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -7280,10 +7282,9 @@ function NewChatLandingContent({
   const submitReasonNotice =
     loadingReason !== null
       ? slowLoadingReason === loadingReason
-        ? `Still ${loadingReason.charAt(0).toLowerCase()}${loadingReason.slice(1, -1)}${
-            // Its reads give up on a hung request and try again; others just wait.
-            loadingReason === SESSION_CONFIG_LOADING_REASON ? "; retrying" : ""
-          }…`
+        ? loadingReason === SESSION_CONFIG_LOADING_REASON
+          ? SESSION_CONFIG_SLOW_NOTICE
+          : `Still ${loadingReason.charAt(0).toLowerCase()}${loadingReason.slice(1)}`
         : null
       : submitDisabledReason !== null &&
           !creating &&
@@ -7294,7 +7295,7 @@ function NewChatLandingContent({
         : null;
   // Reads whose retries ran out. The composer goes on without them, so say so and
   // offer another try rather than leave the person to reload.
-  const failedConfigReads = [
+  const failedConfigReads: (() => Promise<unknown>)[] = [
     agentLaunchDefaultsFailed ? retryAgentLaunchDefaults : null,
     projectParam !== "" && projectListFailed && isRetryableRequestError(projectListError)
       ? refetchProjectList
@@ -7302,7 +7303,26 @@ function NewChatLandingContent({
     configProjectId !== null && projectConfigFailed && isRetryableRequestError(projectConfigError)
       ? refetchProjectConfig
       : null,
-  ].filter((retry): retry is () => unknown => typeof retry === "function");
+  ].filter((retry) => retry !== null);
+  // A query with no data reads as pending again while it refetches, so the error
+  // stays up until the retry settles and its button can show that it is working.
+  // Keyed to what the reads were for, so switching agent, host or project mid-retry
+  // doesn't carry the old reads' error over.
+  const configReadsKey = [
+    selectedHostId,
+    selectedNativeHarness,
+    projectParam,
+    configProjectId,
+  ].join("\u0000");
+  const [retryingConfigReadsKey, setRetryingConfigReadsKey] = useState<string | null>(null);
+  const retryingConfigReads = retryingConfigReadsKey === configReadsKey;
+  const retryConfigReads = () => {
+    const key = configReadsKey;
+    setRetryingConfigReadsKey(key);
+    void Promise.allSettled(failedConfigReads.map((retry) => retry())).finally(() =>
+      setRetryingConfigReadsKey((current) => (current === key ? null : current)),
+    );
+  };
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -10669,29 +10689,30 @@ function NewChatLandingContent({
                 {pickerSelectionError}
               </p>
             )}
-            {submitReasonNotice !== null && (
-              <p
-                className="pl-2 text-xs text-muted-foreground"
-                role="status"
-                data-testid="new-chat-landing-submit-reason"
-              >
-                {submitReasonNotice}
-              </p>
-            )}
-            {failedConfigReads.length > 0 && (
+            {submitReasonNotice !== null &&
+              // The error and its working Retry already say the composer isn't ready.
+              !(retryingConfigReads && submitReasonNotice === SESSION_CONFIG_SLOW_NOTICE) && (
+                <p
+                  className="pl-2 text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="new-chat-landing-submit-reason"
+                >
+                  {submitReasonNotice}
+                </p>
+              )}
+            {(failedConfigReads.length > 0 || retryingConfigReads) && (
               <div
                 className="flex items-center gap-1 pl-2 text-xs text-destructive"
                 role="alert"
                 data-testid="new-chat-landing-config-error"
               >
-                <span>Couldn’t load session configuration.</span>
+                <span>Couldn't get this chat ready.</span>
                 <Button
                   size="sm"
                   variant="link"
                   className="h-auto p-0 text-xs"
-                  onClick={() => {
-                    for (const retry of failedConfigReads) void retry();
-                  }}
+                  loading={retryingConfigReads}
+                  onClick={retryConfigReads}
                 >
                   Retry
                 </Button>
