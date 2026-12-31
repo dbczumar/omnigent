@@ -10767,8 +10767,9 @@ function NewChatLandingContent({
                 </p>
               )}
             {(failedConfigReads.length > 0 || retryingConfigReads) && (
+              // On a phone, Retry's 44px hit area would reach into the composer's edge above.
               <div
-                className="flex items-center gap-1 pl-2 text-xs text-destructive"
+                className="flex items-center gap-1 pl-2 text-xs text-destructive max-md:mt-2"
                 role="alert"
                 data-testid="new-chat-landing-config-error"
               >
@@ -10776,7 +10777,7 @@ function NewChatLandingContent({
                 <Button
                   size="sm"
                   variant="link"
-                  className="h-auto p-0 text-xs"
+                  className="mobile-hit-area h-auto p-0 text-xs"
                   loading={retryingConfigReads}
                   onClick={retryConfigReads}
                 >
