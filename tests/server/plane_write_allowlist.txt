@@ -731,7 +731,7 @@ worker/hook [omnigent.server.app:create_app._lifespan] | omnigent.stores.schedul
 worker/hook [omnigent.server.app:create_app._lifespan] | omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.update.write | scheduled_tasks
 worker/hook [omnigent.server.app:create_app._lifespan] | omnigent.stores.scheduled_task_store.sqlalchemy_store:_purge_finished_deleted_task | scheduled_tasks
 
-# Reading Omni by its built-in id creates the caller's Omni on first use; the agent list also purges, after the response, warm starts a page left behind without discarding.
+# Listing agents (and standing approvals) ensures the caller's Omni: it creates it on first use and restores its marker if a config write dropped it. The list also stores icons for agents that lack one, and purges, after the response, warm starts a page left behind without discarding. Each write is idempotent and stops once the state is repaired.
 GET /v1/omni-agents [omnigent.server.routes.omni_agents:create_omni_agents_router.list_omni_agents] | omnigent.factory.file_lifecycle:FactoryFileLifecycle.finish_delete | files
 GET /v1/omni-agents [omnigent.server.routes.omni_agents:create_omni_agents_router.list_omni_agents] | omnigent.factory.file_lifecycle:FactoryFileLifecycle.mark_project_deleting.write | projects
 GET /v1/omni-agents [omnigent.server.routes.omni_agents:create_omni_agents_router.list_omni_agents] | omnigent.factory.file_lifecycle:FactoryFileLifecycle.queue_delete.write | files
@@ -763,7 +763,7 @@ GET /v1/omni-agents [omnigent.server.routes.omni_agents:create_omni_agents_route
 GET /v1/standing-approvals [omnigent.server.routes.omni_agents:create_omni_agents_router.list_my_standing_approvals] | omnigent.stores.project_store.sqlalchemy_store:SqlAlchemyProjectStore.create.write | projects
 GET /v1/standing-approvals [omnigent.server.routes.omni_agents:create_omni_agents_router.list_my_standing_approvals] | omnigent.stores.project_store.sqlalchemy_store:SqlAlchemyProjectStore.update.write | projects
 
-# Opening an agent's thread turns the agent on and arms its check-in; peek=true only reads.
+# Opening an agent's thread ensures Omni, upgrades its stored block and mandate, marks it opened, turns the agent on and arms its check-in; peek=true skips activation.
 GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create_omni_agents_router.get_thread] | omnigent.factory.identity_store:SqlAlchemyProjectIdentityStore.create_identity.write | agents
 GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create_omni_agents_router.get_thread] | omnigent.factory.identity_store:SqlAlchemyProjectIdentityStore.create_identity.write | project_identities
 GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create_omni_agents_router.get_thread] | omnigent.factory.identity_store:insert_lead_if_missing | project_identities
@@ -774,7 +774,7 @@ GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create
 GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create_omni_agents_router.get_thread] | omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore._refresh_schedule | scheduled_tasks
 GET /v1/omni-agents/{agent_id}/thread [omnigent.server.routes.omni_agents:create_omni_agents_router.get_thread] | omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.create.write | scheduled_tasks
 
-# Reads that resolve an agent by id create the caller's Omni on first use when the id is the built-in Omni; the Slack OAuth callback is a GET by protocol and resolves the agent the same way.
+# Reads that resolve an agent by id ensure the caller's Omni when the id is the built-in Omni: create it on first use, or restore its marker if a config write dropped it. The Slack OAuth callback is a GET by protocol and records the installed app on the agent's project.
 GET /v1/omni-agents/slack/oauth/callback [omnigent.server.routes.omni_agents:create_omni_agents_router.slack_app_installed] | omnigent.stores.project_store.sqlalchemy_store:SqlAlchemyProjectStore.create.write | projects
 GET /v1/omni-agents/slack/oauth/callback [omnigent.server.routes.omni_agents:create_omni_agents_router.slack_app_installed] | omnigent.stores.project_store.sqlalchemy_store:SqlAlchemyProjectStore.update.write | projects
 GET /v1/omni-agents/{agent_id} [omnigent.server.routes.omni_agents:create_omni_agents_router.get_omni_agent] | omnigent.stores.project_store.sqlalchemy_store:SqlAlchemyProjectStore.create.write | projects
