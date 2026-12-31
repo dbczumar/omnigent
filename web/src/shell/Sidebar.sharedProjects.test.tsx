@@ -1267,6 +1267,7 @@ it.each(["all", "mine"] as const)(
       name: `Project actions for ${other.name}`,
     });
     expect(actions.closest("a")).toBeNull();
+    expect(actions).toHaveClass("mobile-touch-target");
     fireEvent.pointerDown(actions, { button: 0, ctrlKey: false });
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual(["Copy link"]);
