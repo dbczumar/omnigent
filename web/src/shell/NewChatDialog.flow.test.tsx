@@ -266,6 +266,31 @@ vi.mock("@/lib/agentLabels", async (importOriginal) => ({
   useHarnessSetupSteps: () => ({}),
 }));
 
+/** Open the picker on its entry list: the menu itself, or the list behind its Harness row. */
+/**
+ * The checked model's effort list: inline on a phone, else in the flyout the
+ * checked model row opens.
+ */
+function pickerEfforts(): HTMLElement {
+  const inline = screen.queryByTestId("new-chat-landing-agent-efforts");
+  if (inline) return inline;
+  const checkedModel = screen
+    .getAllByRole("menuitemcheckbox", { checked: true })
+    .find((item) => item.dataset.testid?.startsWith("new-chat-landing-agent-model-"))!;
+  fireEvent.keyDown(checkedModel, { key: "ArrowRight" });
+  return screen.getByTestId("new-chat-landing-agent-efforts");
+}
+
+function pickerEffort(value: string): HTMLElement {
+  return within(pickerEfforts()).getByTestId(`new-chat-landing-agent-effort-${value}`);
+}
+
+function openEntryList(): void {
+  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  const harnessRow = screen.queryByTestId("new-chat-landing-harness-row");
+  if (harnessRow) fireEvent.click(harnessRow);
+}
+
 function host(overrides: Partial<Host> = {}): Host {
   return {
     host_id: "host_1",
@@ -405,28 +430,28 @@ function openWorktree(): void {
  * drill in when the row isn't already listed.
  */
 function selectAgent(agentId: string): void {
-  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  openEntryList();
   if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
     fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
   }
   fireEvent.click(screen.getByTestId(`new-chat-landing-agent-${agentId}`));
 }
 
-/** Select <agentId> and open its model and effort submenu. */
+/** Select <agentId> and open the menu on its models. */
 function openAgentModels(agentId: string): void {
   const picker = screen.getByTestId("new-chat-landing-agent-select");
-  fireEvent.pointerDown(picker, { button: 0 });
+  openEntryList();
   if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
     fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
   }
-  if (screen.queryByTestId(`new-chat-landing-agent-config-${agentId}`) == null) {
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-${agentId}`));
-    fireEvent.pointerDown(picker, { button: 0 });
-    if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
-      fireEvent.click(screen.getByTestId("new-chat-landing-harness-more"));
-    }
+  const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
+  if (entry.dataset.active === "true") {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  } else {
+    fireEvent.click(entry);
   }
-  fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${agentId}`));
+  // The models-first menu opens on the selected entry's models.
+  fireEvent.pointerDown(picker, { button: 0 });
 }
 
 /** Open a configurable agent's advanced brain-harness settings. */
@@ -3771,13 +3796,13 @@ describe("NewChatLandingScreen create flow", () => {
       "aria-checked",
       "true",
     );
-    expect(screen.getByTestId("new-chat-landing-agent-effort-high")).toHaveAttribute(
+    expect(pickerEffort("high")).toHaveAttribute(
       "aria-checked",
       "true",
     );
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-default"));
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-default"));
+    fireEvent.click(pickerEffort("default"));
     const stored = JSON.parse(localStorage.getItem("omnigent:last-mode-by-harness") ?? "{}")[
       "claude-native"
     ];
@@ -4250,7 +4275,7 @@ describe("NewChatLandingScreen create flow", () => {
     await waitForWorkspaceSeed();
     // Pick the non-default agent (Radix opens on pointerdown). "second_agent"
     // is a custom agent, so it lives in the "Other..." submenu.
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    openEntryList();
     fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-ag_two"));
     // The explicit pick persists immediately — no session has to be created

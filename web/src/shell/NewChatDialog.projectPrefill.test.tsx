@@ -162,6 +162,47 @@ vi.mock("@/lib/agentLabels", async (importOriginal) => ({
   useHarnessSetupSteps: () => ({}),
 }));
 
+/** Open the picker on its entry list: the menu itself, or the list behind its Harness row. */
+/**
+ * The checked model's effort list: inline on a phone, else in the flyout the
+ * checked model row opens.
+ */
+function pickerEfforts(): HTMLElement {
+  const inline = screen.queryByTestId("new-chat-landing-agent-efforts");
+  if (inline) return inline;
+  const checkedModel = screen
+    .getAllByRole("menuitemcheckbox", { checked: true })
+    .find((item) => item.dataset.testid?.startsWith("new-chat-landing-agent-model-"))!;
+  fireEvent.keyDown(checkedModel, { key: "ArrowRight" });
+  return screen.getByTestId("new-chat-landing-agent-efforts");
+}
+
+function pickerEffort(value: string): HTMLElement {
+  return within(pickerEfforts()).getByTestId(`new-chat-landing-agent-effort-${value}`);
+}
+
+/** Select <agentId> if it isn't already, and reopen the menu on its models. */
+function clickAgentConfig(agentId: string): void {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  openEntryList();
+  if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
+    fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
+  }
+  const entry = screen.getByTestId(`new-chat-landing-agent-${agentId}`);
+  if (entry.dataset.active === "true") {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  } else {
+    fireEvent.click(entry);
+  }
+  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+}
+
+function openEntryList(): void {
+  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  const harnessRow = screen.queryByTestId("new-chat-landing-harness-row");
+  if (harnessRow) fireEvent.click(harnessRow);
+}
+
 function host(overrides: Partial<Host> = {}): Host {
   return {
     host_id: "host_1",
@@ -342,7 +383,7 @@ function renderRoutingLanding(): { rerender: (ui: ReactNode) => void; unmount: (
  * submenu, so drill in when the row isn't already listed inline.
  */
 function selectAgent(agentId: string): void {
-  fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+  openEntryList();
   if (screen.queryByTestId(`new-chat-landing-agent-${agentId}`) == null) {
     fireEvent.click(screen.getByTestId("new-chat-landing-custom-agents"));
   }
@@ -1033,8 +1074,8 @@ describe("NewChatLandingScreen project prefill", () => {
         /Sonnet 5.*Medium/,
       ),
     );
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
+    openEntryList();
+    clickAgentConfig(CLAUDE_AGENT_ID);
     const models = await screen.findByTestId("new-chat-landing-agent-models");
     const checked = Array.from(
       models.querySelectorAll(
@@ -1042,7 +1083,7 @@ describe("NewChatLandingScreen project prefill", () => {
       ),
     ).map((row) => row.getAttribute("data-testid"));
     expect(checked).toEqual(["new-chat-landing-agent-model-sonnet"]);
-    expect(screen.getByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
+    expect(pickerEffort("medium")).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -1132,9 +1173,9 @@ describe("NewChatLandingScreen project prefill", () => {
     );
 
     // Commit "Sonnet" through the agent-config modal (the user's explicit pick).
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    openEntryList();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-select"));
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
+    clickAgentConfig(CLAUDE_AGENT_ID);
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Sonnet" }));
     fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
 
@@ -1163,9 +1204,9 @@ describe("NewChatLandingScreen project prefill", () => {
 
     // Turn Smart Routing on via the config modal, then park the draft by
     // unmounting (submittedRef stays false → landingDraft keeps routing "on").
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    openEntryList();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-select"));
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
+    clickAgentConfig(CLAUDE_AGENT_ID);
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Smart Routing" }));
     fireEvent.keyDown(screen.getByTestId("new-chat-landing-agent-models"), { key: "Escape" });
     unmount();
@@ -1189,9 +1230,9 @@ describe("NewChatLandingScreen project prefill", () => {
   // pick (→ create-body reasoning_effort) on the project's configured agent,
   // validated against that harness's ladder like the model.
   function openAgentConfig(agentId: string): void {
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    openEntryList();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-select"));
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${agentId}`));
+    clickAgentConfig(agentId);
   }
 
   function closeAgentConfig(): void {
@@ -1318,7 +1359,7 @@ describe("NewChatLandingScreen project prefill", () => {
     await waitForClaudeAgent();
 
     openAgentConfig(CLAUDE_AGENT_ID);
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-medium"));
+    fireEvent.click(pickerEffort("medium"));
     closeAgentConfig();
 
     setProjectConfig({ host_id: "host_1", agent_id: CLAUDE_AGENT_ID, effort: "max" });
@@ -1354,7 +1395,7 @@ describe("NewChatLandingScreen project prefill", () => {
     await waitForClaudeAgent();
 
     openAgentConfig(CLAUDE_AGENT_ID);
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-medium"));
+    fireEvent.click(pickerEffort("medium"));
     closeAgentConfig();
 
     const body = await submitAndReadBody();
@@ -1498,7 +1539,7 @@ describe("NewChatLandingScreen project prefill", () => {
   function pickCodexModelAndEffort(model: string, effort: string): void {
     openAgentConfig(CODEX_AGENT_ID);
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: model }));
-    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-effort-${effort}`));
+    fireEvent.click(pickerEffort(`${effort}`));
     closeAgentConfig();
   }
 
@@ -1574,7 +1615,7 @@ describe("NewChatLandingScreen project prefill", () => {
     setClaudeAndCodexAgents();
     const pick = (choice: string) => {
       if (choice === "Smart Routing") {
-        fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+        openEntryList();
         fireEvent.click(screen.getByTestId("new-chat-landing-harness-smart-routing"));
         return;
       }
