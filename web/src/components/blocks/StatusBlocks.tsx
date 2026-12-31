@@ -1246,7 +1246,8 @@ function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
   const alternatives = [...hrefByName.keys()]
     .sort((a, b) => b.length - a.length)
     .map((name) => name.replace(ATTACHED_FILE_NAME_PATTERN_ESCAPE, "\\$&"));
-  const pattern = new RegExp(`(?<![\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`);
+  // The boundary before a name is captured, not a lookbehind, which Safari 15 can't parse.
+  const pattern = new RegExp(`(^|[^\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`, "g");
   const visit = (parent: Root | Element) => {
     const children = parent.children as ElementContent[];
     parent.children = children.flatMap((child): ElementContent[] => {
@@ -1263,17 +1264,22 @@ function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
         return [child];
       }
       if (child.type !== "text") return [child];
-      return child.value.split(pattern).flatMap((part, index): ElementContent[] => {
-        if (index % 2 === 0) return part ? [{ type: "text", value: part }] : [];
-        return [
-          {
-            type: "element",
-            tagName: "a",
-            properties: { href: hrefByName.get(part) ?? "" },
-            children: [{ type: "text", value: part }],
-          },
-        ];
-      });
+      const parts: ElementContent[] = [];
+      let end = 0;
+      for (const match of child.value.matchAll(pattern)) {
+        const [, boundary = "", name = ""] = match;
+        const start = match.index + boundary.length;
+        if (start > end) parts.push({ type: "text", value: child.value.slice(end, start) });
+        parts.push({
+          type: "element",
+          tagName: "a",
+          properties: { href: hrefByName.get(name) ?? "" },
+          children: [{ type: "text", value: name }],
+        });
+        end = start + name.length;
+      }
+      if (end < child.value.length) parts.push({ type: "text", value: child.value.slice(end) });
+      return parts;
     });
   };
   return () => (tree: Root) => visit(tree);
