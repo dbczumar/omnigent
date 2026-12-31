@@ -140,6 +140,29 @@ def _branch_after(following: Sequence[str], link: str) -> str:
     return f"#{name}" if name and _SAFE_PATH.match(name) and not name.startswith("-") else ""
 
 
+#: Code hosts a repo link may be on whether or not a git provider claims them.
+_FORGE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+
+
+def _on_forge_host(url: str) -> bool:
+    """Whether *url* is on a code host: a well-known one or one a git provider claims."""
+    from omnigent.git_providers import EnvInstances, host_of, providers
+
+    host = host_of(url)
+    if host is None:
+        return False
+    if host in _FORGE_HOSTS:
+        return True
+    instances = EnvInstances()
+    for provider in providers():
+        try:
+            if provider.matches_host(host, instances):
+                return True
+        except Exception:  # a broken provider plugin claims nothing
+            _logger.debug("Git provider %s failed to match a host", provider.id, exc_info=True)
+    return False
+
+
 def _parse(spec: str) -> tuple[RepoWorkspace | None, str | None]:
     """*spec* (``url[#branch]``) as a repo the host may clone, else why it can't be."""
     from omnigent.server.managed_hosts import parse_repo_workspace
@@ -345,19 +368,10 @@ def task_repository(
         if (repo := _parse(word)[0]) is not None
     }
     if len(named) > 1:
-        # A link written in full outweighs bare ``host/owner/repo`` words, which are as
-        # often a docs path as a repo.
-        written_in_full = " ".join(
-            word
-            for word in (ticket.description or "").split()
-            if "://" in word or "git@" in word
-        )
-        explicit = {
-            repo.url
-            for word in _clone_url_candidates(written_in_full)
-            if (repo := _parse(word)[0]) is not None
-        }
-        named = {url: repo for url, repo in named.items() if url in explicit} or named
+        # A description names docs pages and other sites as often as repos, so a repo on a
+        # code host is the one meant. Two of those, or none, leave it to the ask.
+        on_forge = {url: repo for url, repo in named.items() if _on_forge_host(url)}
+        named = on_forge or named
     # Two repos in the description name neither one.
     return (next(iter(named.values())), None) if len(named) == 1 else (None, unusable)
 

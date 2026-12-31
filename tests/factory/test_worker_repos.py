@@ -180,6 +180,33 @@ def test_a_full_repo_link_outweighs_a_bare_path_in_a_description() -> None:
 @pytest.mark.parametrize(
     "description",
     [
+        "Follow https://docs.example.com/guides/export and fix github.com/team/app.",
+        "Fix git@github.com:team/app.git as https://wiki.example.com/team/notes says.",
+        "Per https://docs.example.com/a/b, update gitlab.com/team/app.",
+    ],
+)
+def test_a_forge_repo_outweighs_a_full_link_elsewhere_in_a_description(description: str) -> None:
+    repo, why = task_repository(_Ticket(description=description), [])  # type: ignore[arg-type]
+
+    assert why is None and repo is not None
+    assert repo.repo_name == "app"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Port github.com/team/app to gitlab.com/team/new per https://docs.example.com/a/b.",
+        "Port github.com/team/app to https://gitlab.com/team/new per https://docs.example.com/a/b.",
+        "Compare https://docs.example.com/guides/export with https://wiki.example.com/team/notes.",
+    ],
+)
+def test_two_forge_repos_or_two_links_off_any_forge_name_neither(description: str) -> None:
+    assert task_repository(_Ticket(description=description), []) == (None, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
         "See github.com/team/app/pull/3 for context.",
         "It's team/app.",
         "Read docs/guide/setup.md first.",
