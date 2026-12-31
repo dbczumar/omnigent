@@ -231,6 +231,22 @@ def worker_still_on(
     return False
 
 
+def worker_set_aside(
+    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str
+) -> bool:
+    """Whether the role's newest worker for the ticket was archived to be replaced or moved.
+
+    :func:`worker_still_on` counts such a worker as on, though no worker runs until its
+    replacement starts.
+    """
+    for session, involvement in _workers(factory, project, ticket_id):
+        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id and not _reviews(
+            involvement
+        ):
+            return session.archived and involvement in (_REPLACED, _MOVED)
+    return False
+
+
 def open_ticket_worker(
     factory: FactoryRuntime,
     project: Project,

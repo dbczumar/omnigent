@@ -362,6 +362,7 @@ def _watch(board: _NewRoleBoard, db_uri: str, clock: list[float]) -> Any:
         SqlAlchemyConversationStore(db_uri),
         board.app.state.turn_delivery,
         reconcile=board.workers.reconcile,
+        replace_worker=board.workers.replace_worker,
         retry_start=board.retries,
         start_under_way_for=board.workers.start_under_way_for,
         start_role=board.workers.start_role,
@@ -427,8 +428,9 @@ async def test_a_sub_task_whose_start_fails_is_flagged_within_five_minutes_and_s
     assert len(board.failed) > 1
 
     # Once a start works, the next try starts the worker, and the pass after lifts the flag.
+    # The flag's own write was a try, so the next is a stall window after it.
     board.fail_starts = False
-    clock[0] = filed_at + 119 + 300
+    clock[0] = flagged_at + 300
     await watch.check_once()
     await _settled(board.workers)
     assert board.retries.began == [child_id, child_id]
@@ -455,9 +457,12 @@ async def test_a_hung_start_on_a_free_lock_never_holds_up_the_pass_or_its_flag(
     try:
         await asyncio.wait_for(_watch(board, db_uri, clock).check_once(), timeout=30)
         assert board.stuck(child_id) == _NOT_PICKED_UP
-        # The pass left the start running in the background.
-        assert board.retries.began == [child_id]
-        await asyncio.sleep(0)
+        # The flag's write left a start running in the background, and none other began.
+        assert board.retries.began == []
+        for _ in range(100):
+            if board.workers.start_under_way_for(board.project_id, child_id) is not None:
+                break
+            await asyncio.sleep(0.01)
         assert board.workers.start_under_way_for(board.project_id, child_id) is not None
     finally:
         board.hang.set()
@@ -558,6 +563,7 @@ async def test_a_worker_with_no_host_is_flagged_and_its_no_host_reason_shown_ove
     db_uri: str,
 ) -> None:
     from omnigent.factory.ticket_workers import STRANDED_AFTER_SECONDS
+    from omnigent.omni_agents.failure_watch import RESTART_COOLDOWN_S
     from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
     from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 
@@ -567,14 +573,67 @@ async def test_a_worker_with_no_host_is_flagged_and_its_no_host_reason_shown_ove
     worker = board.worker(child_id)
     assert worker is not None
     # Its host binding is gone and it never got a runner, so it can't run.
-    SqlAlchemyConversationStore(db_uri).clear_host_binding(worker.id)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.clear_host_binding(worker.id)
+    conversations.set_session_live_status(worker.id, "running")
     board.fail_starts = True
     clock = [_filed_at(board, child_id) + max(299, STRANDED_AFTER_SECONDS + 60)]
-    await _watch(board, db_uri, clock).check_once()
+    watch = _watch(board, db_uri, clock)
+    await watch.check_once()
     await _settled(board.workers)
     assert board.stuck(child_id) == _NOT_PICKED_UP
+
+    # The flag doesn't stop the usual restarts of a worker that can't run.
+    restarts = [line for line in board.lines(child_id) if line.startswith("Restarting")]
+    clock[0] += RESTART_COOLDOWN_S + 60
+    await watch.check_once()
+    await _settled(board.workers)
+    again = [line for line in board.lines(child_id) if line.startswith("Restarting")]
+    assert len(again) > len(restarts), board.lines(child_id)
 
     # Placement finding no host says why, in place of the flag.
     project = board.factory.project(board.project_id)
     await board.workers._mark_unplaced(project, child_id, unplaced=True)
     assert board.stuck(child_id) == OWN_WORK_NO_HOST_REASON
+
+
+@pytest.mark.parametrize("left", ["moved on", "given to another role", "held for a go"])
+async def test_a_not_picked_up_flag_lifts_once_no_one_is_to_pick_it_up(
+    new_role_board: _NewRoleBoard,
+    db_uri: str,
+    left: str,
+) -> None:
+    from omnigent.factory.project_settings import factory_settings
+    from omnigent.factory.stages import project_stages
+    from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
+
+    board = new_role_board
+    board.fail_starts = True
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    clock = [_filed_at(board, child_id) + 299]
+    watch = _watch(board, db_uri, clock)
+    await watch.check_once()
+    await _settled(board.workers)
+    assert board.stuck(child_id) == _NOT_PICKED_UP
+
+    if left == "moved on":
+        project = board.factory.project(board.project_id)
+        stages = project_stages(factory_settings(project.config)).stages
+        change: dict[str, Any] = {
+            "stage_id": next(stage.id for stage in stages[1:] if not stage.is_complete)
+        }
+    elif left == "given to another role":
+        back_office = identity_assignee(BACK_OFFICE_IDENTITY_UUID)
+        change = {"add_labels": [{"key": "assignee", "value": back_office}]}
+    else:
+        change = {"add_labels": [{"key": WAITING_LABEL, "value": WAIT_FOR_GO}]}
+    moved = await board.tools.call(
+        board.office, "ticket_update", {"ticket_id": child_id, **change}, None
+    )
+    assert not moved.get("isError"), moved
+    await _settled(board.workers)
+    clock[0] += 60
+    await watch.check_once()
+    await _settled(board.workers)
+    assert board.stuck(child_id) is None

@@ -86,6 +86,7 @@ from omnigent.factory.ticket_workers import (
     role_placed_at_start,
     ticket_worker_id,
     ticket_workers_on,
+    worker_set_aside,
     worker_still_on,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
@@ -1018,6 +1019,8 @@ class FailureWatch:
                             "No longer retrying: no worker here picks it up.",
                         )
                         continue
+                    # A worker that can't run is the usual checks' to restart, flag or not.
+                    stranded = False
                     if (
                         not unworked
                         and ticket.stage_id == initial
@@ -1029,13 +1032,30 @@ class FailureWatch:
                         and identity_key(role) != LEAD_IDENTITY_UUID
                     ):
                         try:
-                            on = await self._unstarted(workspace, project, roles, ticket, role)
+                            state = await self._unstarted(workspace, project, roles, ticket, role)
                         except Exception:
                             _logger.warning(
                                 "Failure watch skipped an unstarted ticket", exc_info=True
                             )
                             continue
-                        if not on:
+                        if state == "off":
+                            continue
+                        stranded = state == "stranded"
+                    elif _unpicked_flag(ticket) is not None:
+                        # Moved on, or no longer its role's: no one is left to pick it up.
+                        try:
+                            ticket = await self._lift_unpicked(
+                                workspace,
+                                project,
+                                ticket,
+                                "Work on it has started."
+                                if ticket.stage_id != initial
+                                else _UNPICKED_LIFTED,
+                            )
+                        except Exception:
+                            _logger.warning(
+                                "Failure watch couldn't lift a not-picked-up flag", exc_info=True
+                            )
                             continue
                     if unworked or (
                         has_label(ticket, STUCK_LABEL)
@@ -1043,6 +1063,7 @@ class FailureWatch:
                         # Read on, only so the flag lifts once its worker is back.
                         and not _restart_flagged(ticket)
                         and not _retrying(ticket)
+                        and not stranded
                     ):
                         continue
                     # A first-stage ticket nobody started has no worker to keep up yet.
@@ -1869,7 +1890,7 @@ class FailureWatch:
 
     async def _unstarted(
         self, workspace: int, project: Project, roles: Roles, ticket: Ticket, role: str
-    ) -> bool:
+    ) -> str:
         """Flag a first-stage ticket Stuck while its role hasn't picked it up, and start it again.
 
         Its start is only tried on a ticket write, and a failed one is only logged, so a
@@ -1878,7 +1899,8 @@ class FailureWatch:
         its host for an hour. The next pass reads what it did, and lifts the flag once a worker
         is on the ticket.
 
-        :returns: Whether a worker is on the ticket, for the usual checks to go on.
+        :returns: ``"off"`` with no worker on the ticket, for the usual checks to skip it;
+            ``"stranded"`` with one that can't run, for their restart; else ``"on"``.
         """
         key = (project.id, ticket.id)
         on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
@@ -1887,46 +1909,44 @@ class FailureWatch:
             if on
             else None
         )
-        # A worker that never got a host can't run, so it hasn't started either.
-        hostless = (
-            worker is not None
-            and worker.host_id is None
-            and worker.runner_id is None
-            and self._clock() - worker.created_at >= STRANDED_AFTER_SECONDS
+        # A worker that never got a host can't run, and one set aside to be replaced or moved
+        # runs no more, so neither has picked it up.
+        stranded = on and (
+            (
+                worker is not None
+                and worker.host_id is None
+                and worker.runner_id is None
+                and self._clock() - worker.created_at >= STRANDED_AFTER_SECONDS
+            )
+            or await asyncio.to_thread(worker_set_aside, self._factory, project, ticket.id, role)
         )
+        on_state = "stranded" if stranded else "on" if on else "off"
         stuck = label_value(ticket, STUCK_LABEL)
         ours = stuck is not None and is_role_unstarted_reason(stuck)
-        if (
-            held_for_go(ticket.labels)
-            # Unplaced, or flagged by a person or another check: that flag says why.
-            or (stuck is not None and not ours)
-            or (
-                not on
-                and await asyncio.to_thread(
-                    ticket_worker_id, self._factory, project, ticket.id, role
-                )
-            )
+        name = roles.names.get(role) or "Its role"
+        if ours and stuck is not None and not stuck.startswith(f"{name}{_ROLE_UNSTARTED_LEAD}"):
+            # Flagged for a role it has left: this role's wait starts afresh.
+            ticket = await self._lift_unpicked(workspace, project, ticket, _UNPICKED_LIFTED)
+            stuck = label_value(ticket, STUCK_LABEL)
+            ours = stuck is not None and is_role_unstarted_reason(stuck)
+        if held_for_go(ticket.labels) or (
+            not on
+            and await asyncio.to_thread(ticket_worker_id, self._factory, project, ticket.id, role)
         ):
-            # Not started because it may not be yet, or a worker was here and its part ended.
-            self._unstarted_retried_at.pop(key, None)
-            return on
-        if on and not hostless:
+            # Not to be started yet, or a worker was here and its part ended.
             self._unstarted_retried_at.pop(key, None)
             if ours:
-                await self._start_flag(
-                    workspace,
-                    project,
-                    ticket,
-                    started=True,
-                    flag_prefix=stuck or "",
-                    reason=stuck or "",
-                    applies=lambda locked: assignee_role(locked.labels) == role,
-                    started_text="Work on it has started.",
-                    marker=("role_picked_up", "role_not_picked_up"),
-                    notice="",
-                    seed="omni-role-picked-up",
-                )
-            return True
+                await self._lift_unpicked(workspace, project, ticket, _UNPICKED_LIFTED)
+            return on_state
+        if stuck is not None and not ours:
+            # Unplaced, or flagged by a person or another check: that flag says why.
+            self._unstarted_retried_at.pop(key, None)
+            return on_state
+        if on and not stranded:
+            self._unstarted_retried_at.pop(key, None)
+            if ours:
+                await self._lift_unpicked(workspace, project, ticket)
+            return on_state
         waited = self._clock() - await asyncio.to_thread(self._ready_since, project, ticket, role)
         under_way = (
             self._start_under_way_for(project.id, ticket.id)
@@ -1939,8 +1959,8 @@ class FailureWatch:
             # A start under way may yet work, unless it has itself run that long.
             and (under_way is None or under_way >= UNSTARTED_FLAG_SECONDS)
         ):
-            reason = role_unstarted_reason(roles.names.get(role) or "Its role", waited)
-            await self._start_flag(
+            reason = role_unstarted_reason(name, waited)
+            flagged = await self._start_flag(
                 workspace,
                 project,
                 ticket,
@@ -1964,11 +1984,14 @@ class FailureWatch:
                 ),
                 seed="omni-role-not-picked-up",
             )
+            if flagged:
+                # The flag's write starts the worker too, so it's this window's try.
+                self._unstarted_retried_at[key] = self._clock()
         # The write's own start gets a pass first, then a try every stall window. A worker
-        # with no host is the usual checks' to restart.
+        # that can't run is the usual checks' to restart.
         last = self._unstarted_retried_at.get(key)
         if (
-            not hostless
+            not stranded
             and under_way is None
             and self._retry_start is not None
             and waited >= _CHECK_SECONDS
@@ -1976,7 +1999,34 @@ class FailureWatch:
             and self._retry_start(project.id, ticket.id)
         ):
             self._unstarted_retried_at[key] = self._clock()
-        return on
+        return on_state
+
+    async def _lift_unpicked(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        text: str = "Work on it has started.",
+    ) -> Ticket:
+        """Lift *ticket*'s not-picked-up flag, saying *text*; returns the ticket after."""
+        stuck = _unpicked_flag(ticket)
+        if stuck is None:
+            return ticket
+        await self._start_flag(
+            workspace,
+            project,
+            ticket,
+            started=True,
+            flag_prefix=stuck,
+            reason=stuck,
+            applies=lambda _locked: True,
+            started_text=text,
+            marker=("role_picked_up", "role_not_picked_up"),
+            notice="",
+            seed="omni-role-picked-up",
+        )
+        current = await asyncio.to_thread(self._factory.tickets.get_ticket, project.id, ticket.id)
+        return current if current is not None else ticket
 
     def _ready_since(self, project: Project, ticket: Ticket, role: str) -> float:
         """When *ticket* last became *role*'s to start: filed, assigned to it, or let go.
@@ -2134,8 +2184,10 @@ class FailureWatch:
         notice: str,
         seed: str,
         replaces: tuple[str, ...] = (),
-    ) -> None:
+    ) -> bool:
         """Clear our Stuck flag on a task that started, else set it and tell its chat.
+
+        Returns whether the ticket was written.
 
         *applies* re-checks the locked ticket; *notice* is the chat's note, with
         ``{details}`` where the task's fenced title goes. A flag starting with one of
@@ -2177,11 +2229,11 @@ class FailureWatch:
             self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
         )
         if written is None or not written[1]:
-            return
+            return False
         self._factory.ticket_events_written(written[0], written[1])
         chat = label_value(ticket, HAND_OFF_CHAT_LABEL)
         if started or chat is None:
-            return
+            return True
         # The chat's stuck line states the stall; the note below only prompts the agent.
         from omnigent.omni_agents.task_outcomes import post_stuck
 
@@ -2189,6 +2241,7 @@ class FailureWatch:
         await self._notify_chat(
             workspace, project, ticket, notice, f"{seed}:{ticket.id}:{written[1][-1].position}"
         )
+        return True
 
     async def _notify_chat(
         self, workspace: int, project: Project, ticket: Ticket, notice: str, stable: str
@@ -3716,7 +3769,16 @@ class FailureWatch:
             # early ask gives way to the flag that follows it, which says what happened since.
             urgent_ask = has_label(locked, URGENT_ASK_LABEL)
             # A retry's flag gives way to what happened since, with a new ask.
-            current = [label for label in locked.labels if not _retrying_label(label)]
+            # So does a not-picked-up flag, once a restart of its stranded worker has news.
+            current = [
+                label
+                for label in locked.labels
+                if not _retrying_label(label)
+                and not (
+                    label.get("key") == STUCK_LABEL
+                    and is_role_unstarted_reason(str(label.get("value") or ""))
+                )
+            ]
             if not urgent_ask and any(
                 label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in current
             ):
@@ -3907,6 +3969,18 @@ def _wait_ended_since(events: Sequence[TicketEvent], cycle: Cycle) -> str | None
 
 def _ended_sentence(reason: str | None) -> str:
     return f"Its wait ended: {reason}. " if reason else ""
+
+
+#: What a not-picked-up flag says right after its role's name.
+_ROLE_UNSTARTED_LEAD = role_unstarted_reason("", 0).rsplit(" after ", 1)[0]
+#: A not-picked-up flag's lift when no worker is due to pick the ticket up any more.
+_UNPICKED_LIFTED = "It's no longer waiting to be picked up."
+
+
+def _unpicked_flag(ticket: Ticket) -> str | None:
+    """*ticket*'s Stuck reason when it's the one for a role that hasn't picked it up."""
+    stuck = label_value(ticket, STUCK_LABEL)
+    return stuck if stuck is not None and is_role_unstarted_reason(stuck) else None
 
 
 def _own_work(ticket: Ticket) -> bool:
