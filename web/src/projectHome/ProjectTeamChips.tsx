@@ -30,7 +30,7 @@ const TEAM_CHIPS_SHOWN = 3;
 const TEAM_CHIP_TOUCH = "relative mobile-hit-area";
 // A narrow desktop header has no room for a member's chip beside a whole title, so there the
 // team folds into one chip that lists everyone. The phone row isn't in this container.
-const NARROW_HEADER_HIDDEN = "@max-3xl/project-header:hidden";
+const NARROW_HEADER_HIDDEN = "@max-3xl/project-title:hidden";
 // A member chip gives way before the title, down to its icon and an ellipsis.
 const MEMBER_CHIP_WIDTH = "min-w-10 max-w-40";
 
@@ -124,7 +124,7 @@ export function ProjectTeamChips({
         <TeamOverflowChip
           members={members}
           byBoard={byBoard}
-          className="hidden @max-3xl/project-header:inline-flex"
+          className="hidden @max-3xl/project-title:inline-flex"
           testId="project-team-all"
         />
       )}

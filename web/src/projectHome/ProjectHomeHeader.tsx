@@ -280,7 +280,11 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   return (
     <div
       data-factory-project-title={factoryProjectId !== null ? "" : undefined}
-      className={cn("flex min-w-0 items-center gap-3", factoryProjectId !== null && "flex-1")}
+      // The row, not the whole header, is what the team chips must fit beside the title.
+      className={cn(
+        "flex min-w-0 items-center gap-3",
+        factoryProjectId !== null && "@container/project-title flex-1",
+      )}
     >
       <ProjectLandingIcon
         projectId={projectId}

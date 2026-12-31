@@ -198,9 +198,9 @@ it("on a narrow desktop header, folds the whole team into one chip that lists ev
   // Container queries don't run in jsdom: the member chips hide and the team chip shows
   // below the header's 3xl width, and the phone row, outside that container, keeps the chips.
   const memberChip = await screen.findByTestId("project-team-member-code-review");
-  expect(memberChip).toHaveClass("@max-3xl/project-header:hidden");
+  expect(memberChip).toHaveClass("@max-3xl/project-title:hidden");
   const all = screen.getByTestId("project-team-all");
-  expect(all).toHaveClass("hidden", "@max-3xl/project-header:inline-flex");
+  expect(all).toHaveClass("hidden", "@max-3xl/project-title:inline-flex");
   expect(all).toHaveAccessibleName("Team: 2 members");
   fireEvent.click(all);
   const list = await screen.findByRole("dialog", { name: "Team members" });
