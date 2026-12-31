@@ -7725,9 +7725,8 @@ function NewChatLandingContent({
     if (effectiveAgentId == null || effectiveAgentId === PENDING_AGENT_ID) return null;
     const agent = agentList.find((entry) => entry.id === effectiveAgentId);
     const labels = nativeWrapperLabelsForAgent(agent);
-    if (labels == null || nativeCodingAgentForAvailableAgent(agent)?.harness !== "claude-native") {
-      return null;
-    }
+    const workerHarness = nativeCodingAgentForAvailableAgent(agent)?.harness;
+    if (labels == null || workerHarness !== "claude-native") return null;
     // As in the agent's own composer: its automatic reviewer and the host's default model,
     // unless the person picked otherwise here.
     const picked = pickerEdits?.agentId === effectiveAgentId ? pickerEdits.options : null;
@@ -7738,6 +7737,7 @@ function NewChatLandingContent({
       hostId: selectedHostId,
       agentId: effectiveAgentId,
       labels,
+      workerHarness,
       ...(pickedHarness ? { harness: pickedHarness } : {}),
       ...(mode ? { terminalLaunchArgs: ["--permission-mode", mode] } : {}),
       ...(picked !== null && model ? { model } : {}),
