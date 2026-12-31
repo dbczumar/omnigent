@@ -76,7 +76,7 @@ def _make_sweep(stack: AgentStack) -> str:
             "workspace": str(stack.stack.workspace),
             "session_mode": "new",
             "mcp_services": ["github", "gmail"],
-            "max_cost_usd": 1.0,
+            "max_cost_usd": 2.0,
         },
     )
     assert created.status_code == 200, created.text
