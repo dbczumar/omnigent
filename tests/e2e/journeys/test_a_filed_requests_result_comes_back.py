@@ -16,6 +16,7 @@ specialist's mark word.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -103,8 +104,8 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
         "Find out why the export tool starts slowly",
         f"File a request on {_SPECIALIST}'s board (a ticket on its board, not a hand-off "
         "to its chat) asking why a tool that reads a 2 GB folder at startup takes 10 s to "
-        "start. Then wait for its answer and finish this task with it, keeping the word "
-        f"{_MARK} it ends with.",
+        "start. Then wait for its answer and finish this task with it; mention the word "
+        f"{_MARK} from its answer somewhere in your final update.",
     )
 
     asked: list[bool] = []
@@ -159,7 +160,9 @@ def test_a_specialists_finished_request_reports_back_to_the_requesting_task(
     final = finals[0]
     text = str(final.get("text") or "").strip()
     assert comments[-1] is final, ("a note came after the final update", comments[-1])
-    assert text[:1].isupper(), text
+    # The first letter, past any markdown a structured update opens with.
+    first = re.search(r"[A-Za-z]", text)
+    assert first is not None and first.group().isupper(), text
     assert text.rstrip(_CLOSERS).endswith("."), text
     # The specialist's substance, not a promise to share it.
     assert _MARK in text, text
