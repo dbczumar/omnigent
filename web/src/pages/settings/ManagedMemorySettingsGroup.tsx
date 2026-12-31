@@ -6,7 +6,13 @@ import {
   type MemoryPage,
   type MemoryOperations,
   type MemoryDeleteResult,
+  type MemoryManagerProps,
 } from "@/components/memory/MemoryManager";
+import {
+  AgentMemoryLabel,
+  agentOfFolder,
+  parseAgentMemoryPath,
+} from "@/pages/settings/AgentMemoryLabel";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { SettingsLabel } from "@/components/SettingsLabel";
 import { Button } from "@/components/ui/button";
@@ -144,6 +150,19 @@ const personalMemoryOperations: MemoryOperations = {
   delete: deleteSelectedMemories,
 };
 
+/** Rows name an agent's memories by the agent, not its id; other memories read as before. */
+const personalMemoryPresentation: MemoryManagerProps["presentation"] = {
+  folderLabel: (path) => {
+    const agentId = agentOfFolder(path);
+    return agentId ? <AgentMemoryLabel agentId={agentId} /> : null;
+  },
+  entryLabel: (entry) => {
+    const agentPath = parseAgentMemoryPath(entry.path);
+    return agentPath ? <AgentMemoryLabel {...agentPath} /> : null;
+  },
+  excerpts: (entry) => parseAgentMemoryPath(entry.path) !== null,
+};
+
 const searchPersonalMemories: MemoryOperations["search"] = async ({ query, signal }) => {
   const result = await readResponse<{ hits: { entry: MemoryEntry; score: number }[] }>(
     await authenticatedFetch("/v1/memory/search", {
@@ -271,6 +290,7 @@ function MemorySettings({ server, viewer, searchAvailable }: MemorySettingsProps
         <MemoryManager
           scopeKey={baseKey}
           canEdit
+          presentation={personalMemoryPresentation}
           operations={{
             ...personalMemoryOperations,
             search: searchAvailable ? searchPersonalMemories : undefined,
