@@ -418,6 +418,11 @@ class TaskBriefs:
                 targets.append(family.parent)
             for target in targets:
                 await self.reconcile(target.project_id, target.ticket_id, workspace_id=workspace)
+            # The written ticket and its parent: a re-assigned task, or a new sub-task.
+            tasks = [TicketRef(project_id, ticket_id)]
+            if family.parent is not None:
+                tasks.append(family.parent)
+            await self._tell_doer_changes(tasks, workspace)
             # A question on the task, or on one of its sub-tasks, is the task's to show.
             asking = family.parent or TicketRef(project_id, ticket_id)
             await self.sync_cards(asking.project_id, asking.ticket_id, workspace_id=workspace)
@@ -425,6 +430,18 @@ class TaskBriefs:
             raise
         except Exception:
             _logger.warning("Task progress for %s/%s failed", project_id, ticket_id, exc_info=True)
+
+    async def _tell_doer_changes(self, tasks: list[TicketRef], workspace: int) -> None:
+        """Tell the chat that recorded each of *tasks* when another agent does it now."""
+        from omnigent.omni_agents.task_outcomes import post_doer_changes
+
+        for task in tasks:
+            with background_scope(workspace):
+                wakes = await asyncio.to_thread(
+                    post_doer_changes, self._factory, task.project_id, task.ticket_id, workspace
+                )
+                for chat_id, request in wakes:
+                    await self._wake(chat_id, request)
 
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
