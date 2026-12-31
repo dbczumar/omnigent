@@ -24,7 +24,7 @@ from omnigent.server.auth import LEVEL_MANAGE
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.factory.ticket_store import TicketEvent
+    from omnigent.planes.project_records import TicketEvent
 
 #: On a task whose back office asked: the id of the agent the question is about.
 AGENT_USE_ASK_LABEL = "agent-use-ask"

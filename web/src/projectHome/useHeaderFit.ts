@@ -122,7 +122,7 @@ export function useHeaderFit(rowRef: RefObject<HTMLElement | null>): HeaderFit {
   const mutations = useRef<{ row: Element; observer: MutationObserver } | null>(null);
   const observed = useRef(new Set<Element>());
   const measure = useRef(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- measures after every commit by design
+  // Measures after every commit by design.
   useLayoutEffect(() => {
     const row = rowRef.current;
     if (!row) return;
