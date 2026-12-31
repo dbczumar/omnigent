@@ -60,9 +60,19 @@ FORGET_GRACE_SECONDS = 2.0
 _changed_at: dict[str, float] = {}
 #: How long a change is remembered: longer than any scan it could overlap.
 CHANGE_MEMORY_SECONDS = 120.0
+
+
+class _Scan:
+    """A board scan under way: its answer, once ``done`` is set."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.read: _BoardRead | None = None
+
+
 #: The scan under way for each (board, caller); a read that misses the cache while one
 #: runs waits for it, so a burst of polls holds one worker thread on the board, not one each.
-_scans: dict[tuple[str, str | None], threading.Event] = {}
+_scans: dict[tuple[str, str | None], _Scan] = {}
 #: Longest a read waits on another's scan before scanning itself.
 SCAN_WAIT_SECONDS = 30.0
 
@@ -166,27 +176,31 @@ def _board_read(
     if factory is None:
         return _IDLE
     key = (agent.project.id, user_id)
-    with _busy_lock:
-        cached = _busy.get(key)
-        running = _scans.get(key)
-    if cached is not None and cached[0] > time.monotonic():
-        return cached[1]
-    if running is not None and running.wait(SCAN_WAIT_SECONDS):
+    deadline = time.monotonic() + SCAN_WAIT_SECONDS
+    while True:
         with _busy_lock:
             cached = _busy.get(key)
-        if cached is not None and cached[0] > time.monotonic():
-            return cached[1]
-    with _busy_lock:
-        mine = _scans.get(key) is None
-        done = _scans.setdefault(key, threading.Event())
-    try:
+            if cached is not None and cached[0] > time.monotonic():
+                return cached[1]
+            running = _scans.get(key)
+            if running is None:
+                mine = _scans[key] = _Scan()
+                break
+        # Another poll is scanning this board: take its answer rather than scanning too,
+        # however long the scan runs, since a slow scan is when a second one costs most.
+        if running.done.wait(max(0.0, deadline - time.monotonic())):
+            if running.read is not None:
+                return running.read
+            continue
         return _scan_board(factory, agent, user_id, key)
+    try:
+        mine.read = _scan_board(factory, agent, user_id, key)
+        return mine.read
     finally:
-        if mine:
-            with _busy_lock:
-                if _scans.get(key) is done:
-                    del _scans[key]
-            done.set()
+        with _busy_lock:
+            if _scans.get(key) is mine:
+                del _scans[key]
+        mine.done.set()
 
 
 def _scan_board(
@@ -230,12 +244,14 @@ def _scan_board(
         asks=tuple(dict.fromkeys(key for row in waiting for key in _ask_keys(row))),
     )
     with _busy_lock:
-        until = current + BUSY_CACHE_SECONDS
+        ended = time.monotonic()
+        # Fresh from when the answer arrived, so a slow scan still leaves one to share.
+        until = ended + BUSY_CACHE_SECONDS
         changed = _changed_at.get(key[0])
         # The board changed while this scan ran, so its answer may predate the change.
         if changed is not None and changed >= current:
             until = min(until, changed + FORGET_GRACE_SECONDS)
-        for stale in [k for k, (expiry, _) in _busy.items() if expiry <= current]:
+        for stale in [k for k, (expiry, _) in _busy.items() if expiry <= ended]:
             del _busy[stale]
         _busy[key] = (until, read)
         while len(_busy) > BUSY_CACHE_MAX:

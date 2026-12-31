@@ -26,7 +26,12 @@ def _agent(project_id: str) -> Any:
     )
 
 
-def test_a_burst_of_polls_on_one_board_scans_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+# A scan that outlasts the cache's lifetime is when a second scan costs most.
+@pytest.mark.parametrize("cache_seconds", [10.0, 0.1], ids=["scan-shorter", "scan-longer"])
+def test_a_burst_of_polls_on_one_board_scans_it_once(
+    monkeypatch: pytest.MonkeyPatch, cache_seconds: float
+) -> None:
+    monkeypatch.setattr(working, "BUSY_CACHE_SECONDS", cache_seconds)
     scans = 0
     entered = threading.Event()
 

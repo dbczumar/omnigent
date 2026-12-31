@@ -1255,7 +1255,8 @@ export function onSignInLost(listener: () => void): () => void {
 function checkSignInLost(): void {
   if (signInLost || signInLostCheck !== null) return;
   if (Date.now() - signInCheckedAt < SIGN_IN_RECHECK_MS) return;
-  signInLostCheck = isSignInExpired().then((expired) => {
+  // A gateway 403 may be lifted, and the signed-out page stays until a reload.
+  signInLostCheck = isSignInExpired(undefined, { countGatewayRefusal: false }).then((expired) => {
     signInLostCheck = null;
     signInCheckedAt = Date.now();
     if (!expired || signInLost) return;
@@ -1276,7 +1277,10 @@ const SIGN_IN_PROBE_PATH = "/v1/me";
  * so a 200 (such as a maintenance page) reads as not expired. A failed probe also
  * reads as not expired, and the caller keeps retrying.
  */
-export async function isSignInExpired(signal?: AbortSignal): Promise<boolean> {
+export async function isSignInExpired(
+  signal?: AbortSignal,
+  { countGatewayRefusal = true }: { countGatewayRefusal?: boolean } = {},
+): Promise<boolean> {
   try {
     const res = await observeServerResponse(
       () =>
@@ -1287,7 +1291,11 @@ export async function isSignInExpired(signal?: AbortSignal): Promise<boolean> {
         ),
       signal,
     );
-    return res.type === "opaqueredirect" || res.status === 401 || res.status === 403;
+    return (
+      res.type === "opaqueredirect" ||
+      res.status === 401 ||
+      (countGatewayRefusal && res.status === 403)
+    );
   } catch {
     return false;
   }

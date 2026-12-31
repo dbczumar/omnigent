@@ -1396,19 +1396,22 @@ describe("onSignInLost", () => {
     expect(lost).toHaveBeenCalledOnce();
   });
 
-  it("keeps the page when /v1/me still answers, and doesn't re-ask on every 401", async () => {
-    answer(200);
-    const { authenticatedFetch, isSignInLost, onSignInLost } = await import("./identity");
-    const lost = vi.fn();
-    onSignInLost(lost);
+  it.each([200, 403])(
+    "keeps the page when /v1/me answers %i, and doesn't re-ask on every 401",
+    async (me) => {
+      answer(me);
+      const { authenticatedFetch, isSignInLost, onSignInLost } = await import("./identity");
+      const lost = vi.fn();
+      onSignInLost(lost);
 
-    await authenticatedFetch("/v1/sessions");
-    await vi.waitFor(() => expect(meCalls()).toHaveLength(1));
-    await authenticatedFetch("/v1/sessions");
-    await authenticatedFetch("/v1/hosts");
+      await authenticatedFetch("/v1/sessions");
+      await vi.waitFor(() => expect(meCalls()).toHaveLength(1));
+      await authenticatedFetch("/v1/sessions");
+      await authenticatedFetch("/v1/hosts");
 
-    expect(meCalls()).toHaveLength(1);
-    expect(isSignInLost()).toBe(false);
-    expect(lost).not.toHaveBeenCalled();
-  });
+      expect(meCalls()).toHaveLength(1);
+      expect(isSignInLost()).toBe(false);
+      expect(lost).not.toHaveBeenCalled();
+    },
+  );
 });
