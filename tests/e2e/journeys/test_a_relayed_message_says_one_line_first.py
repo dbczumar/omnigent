@@ -92,7 +92,6 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
 
     first = agent.send(OWNER, chat, _ASK)
     assert first.status != "failed", f"the first turn failed\n{agent.stack.log_tail()}"
-    first_end = before + len(first.items)
     calls = [str(call["name"]) for call in agent.tool_calls(OWNER, chat)]
 
     assert _OTHER_AGENT.lower() in first.text.lower(), (
@@ -125,9 +124,15 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
         "the chat waited on the other agent's answer before telling the person anything: "
         f"{[items[at] for at in waits]}"
     )
-    lines = [line for line in first.text.splitlines() if line.strip()]
-    assert len(lines) <= 2, f"the first reply is more than one short line: {first.text!r}"
+    # The answer may come back while the turn is still open, and the chat passes it on there,
+    # so the reply is what the chat says up to its first line after passing the message on.
+    assert said is not None, f"the chat said nothing once it passed the message on: {items}"
+    cut = said + 1
+    reply = assistant_text(items[:cut])
+    lines = [line for line in reply.splitlines() if line.strip()]
+    assert len(lines) <= 2, f"the first reply is more than one short line: {reply!r}"
 
-    answer = _wait_later_answer(agent, chat, first_end)
+    answer_from = before + cut
+    answer = _wait_later_answer(agent, chat, answer_from)
     assert answer.strip(), "the answer came in with no text"
-    assert len(_chat_items(agent, chat)) > first_end, "the answer didn't come as its own message"
+    assert len(_chat_items(agent, chat)) > answer_from, "the answer didn't come as its own message"
