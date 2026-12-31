@@ -2672,9 +2672,10 @@ async def _resolve_fire_target(deps: FireDeps, task: ScheduledTask) -> tuple[Sch
         target = await _resolve_connected_target(deps, task, agent_placed=False, harness=harness)
         return target, False
     # Runs aimed at an agent go where its chat runs, so they see the chat's files.
-    task = replace(task, host_id=placement[0], workspace=task.workspace or placement[1])
+    host_id = placement[0]
+    task = replace(task, host_id=host_id, workspace=task.workspace or placement[1])
     try:
-        await _authorize_pinned_host(deps, task.user_id, task.account_generation, task.host_id)
+        await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
         target = await _resolve_connected_target(deps, task, agent_placed=True, harness=harness)
         return target, True
     except _CannotLaunchScheduledFire as exc:

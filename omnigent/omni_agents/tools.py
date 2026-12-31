@@ -54,7 +54,6 @@ from omnigent.db.utils import now_epoch
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id, identity_key
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.role_memory import copy_role_memory
@@ -157,8 +156,11 @@ from omnigent.omni_agents.scope import (
 )
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    LEAD_IDENTITY_UUID,
+    api_identity_id,
     factory_enabled,
     factory_settings,
+    identity_key,
     validate_mandate,
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, level_satisfies

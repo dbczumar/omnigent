@@ -304,7 +304,7 @@ def _project_role(
     on first use with the same name and instructions; ``None`` for no role or a person."""
     from omnigent.factory import identities
     from omnigent.factory.assignees import assigned_identity
-    from omnigent.factory.identity_store import IDENTITY_PAGE_MAX
+    from omnigent.planes.project_records import IDENTITY_PAGE_MAX
 
     identity_id = assigned_identity(assignee)
     if identity_id is None:
@@ -493,7 +493,7 @@ class _Mover:
 
     def move(self, task: Ticket) -> None:
         """Swap each open sub-task of *task* for its copy, in its place, then finish it."""
-        from omnigent.factory.ticket_store import TicketRef
+        from omnigent.planes.project_records import TicketRef
 
         family = self.factory.tickets.get_family(self.board.id, task.id)
         if family is None or self.dropped is None:
@@ -536,7 +536,7 @@ class _Mover:
         those moved and was dropped itself; a later call finishes one left open.
         """
         from omnigent.factory import tickets
-        from omnigent.factory.ticket_store import FAMILY_DEPTH_MAX
+        from omnigent.planes.project_records import FAMILY_DEPTH_MAX
 
         family = self.factory.tickets.get_family(self.board.id, original.id)
         copies_family = self.factory.tickets.get_family(new.project_id, new.ticket_id)
@@ -564,7 +564,7 @@ class _Mover:
             self._finish(child, placed, depth=depth + 1)
             complete = complete and self._open(child.id) is None
         # One that ended meanwhile, done or dropped by someone else, keeps its own end.
-        if not complete or self._open(original.id) is None:
+        if not complete or self.dropped is None or self._open(original.id) is None:
             return
         copy = self.factory.tickets.get_ticket(new.project_id, new.ticket_id)
         try:
@@ -589,7 +589,7 @@ class _Mover:
 
     def _file_under(self, child: Ticket, new: Any) -> Any:
         """File *child*'s copy last under *new*: its ref, or ``None`` if that failed."""
-        from omnigent.factory.ticket_store import TicketRef
+        from omnigent.planes.project_records import TicketRef
 
         moved = self._copy(child)
         if moved is None:

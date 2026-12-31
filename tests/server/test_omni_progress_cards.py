@@ -76,7 +76,7 @@ class _Delivery:
     def __init__(self) -> None:
         self.sent: list[tuple[str, Any]] = []
         #: What the next delivery does: started (True), nothing saved (None), or deferred.
-        self.result: bool | None | type[Exception] = True
+        self.result: bool | type[Exception] | None = True
 
     async def deliver(self, session_id: str, request: Any) -> bool | None:
         self.sent.append((session_id, request))

@@ -66,10 +66,9 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.factory.ticket_store import TicketFamily
     from omnigent.omni_agents.budget import Budget
     from omnigent.planes.api import TurnDeliveryRequest
-    from omnigent.planes.project_records import Ticket, TicketEvent
+    from omnigent.planes.project_records import Ticket, TicketEvent, TicketFamily
     from omnigent.stores.conversation_store import ConversationStore
 
 _logger = logging.getLogger(__name__)
@@ -1298,7 +1297,7 @@ def post_doer_changes(
         return _post_doer_changes(
             factory, project_id, ticket_id, workspace_id, family, memo or DoerMemo()
         )
-    except Exception:  # noqa: BLE001 -- The task and its own update stand either way.
+    except Exception:
         _logger.warning("Could not tell a chat who does its task now", exc_info=True)
         return []
 
@@ -1346,7 +1345,8 @@ def _post_doer_changes(
             if not wake_saved(factory, chat_id, wake_id):
                 # Shown but not yet taken by the chat's agent: sent again on this write.
                 said = store.get_item(chat_id, stable_id)
-                line = str(((said.data.resource or {}) if said else {}).get("text") or line)
+                resource = getattr(said.data, "resource", None) if said else None
+                line = str((resource or {}).get("text") or line)
                 wakes.append((chat_id, _doer_wake(workspace_id, project, wake_id, line)))
             continue
         if doer.ref is not None and _placed_by(factory, project, task, doer.ref, chat_id):
@@ -1378,8 +1378,8 @@ def _candidate_doers(
     memo: DoerMemo,
 ) -> list[_Doer]:
     """Other agents the task's labels and sub-tasks name, read without any session."""
-    from omnigent.factory.ticket_store import TICKET_READ_MAX
     from omnigent.omni_agents.task_projects import TASK_PROJECT_LABEL
+    from omnigent.planes.project_records import TICKET_READ_MAX
 
     doers: list[_Doer] = []
     via = _label(task, HANDED_OFF_LABEL)
@@ -1431,7 +1431,9 @@ def _receives_another_hand_off(
 ) -> bool:
     """Whether the sub-task *ref* is the receiver of another of *chat_id*'s hand-offs."""
     child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
-    source = reference_of(child) if child is not None else None
+    if child is None:
+        return False
+    source = reference_of(child)
     if source is None or source[0] != project.id or source[1] == task.id:
         return False
     sender = factory.tickets.get_ticket(project.id, source[1])

@@ -37,7 +37,7 @@ async def test_a_cancelled_waiter_keeps_later_deliveries_behind_the_running_one(
 
     assert queue.busy("s")
     later = queue.enqueue("s", _delivery(order, "later"))
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.05)  # custom-lint: disable=sleep-then-assert -- held while busy
     assert order == ["waiting failed"]
 
     gate.set()

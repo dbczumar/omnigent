@@ -37,7 +37,6 @@ from omnigent.factory.list_executor import WORKING_POLLS, single_flight
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
-from omnigent.factory.ticket_store import Ticket
 from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
 from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
@@ -60,6 +59,7 @@ from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_sc
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    Ticket,
     factory_enabled,
     validate_mandate,
 )
@@ -902,7 +902,8 @@ def create_omni_agents_router(
                 ):
                     moves["reasoning_effort"] = new_effort
                 if moves:
-                    conversation_store.update_conversation_with_changes(chat_id, **moves)
+                    changes: dict[str, Any] = dict(moves)
+                    conversation_store.update_conversation_with_changes(chat_id, **changes)
                 return moves
 
             candidates = await asyncio.to_thread(unsent_candidates)

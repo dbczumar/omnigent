@@ -86,7 +86,10 @@ def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:
         "A sweep run that finds nothing ends in one short turn",
     )
     assert_lives_in("skill:omni-automations", "Pass `max_cost_usd` 1, the default per run")
-    assert_lives_in("skill:omni-standing-jobs", "and `max_cost_usd` 2, its default per run as it reads every source")
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "and `max_cost_usd` 2, its default per run as it reads every source",
+    )
 
 
 def test_a_one_off_review_given_to_a_specialist_sets_up_no_automation() -> None:

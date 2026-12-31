@@ -23,6 +23,7 @@ from omnigent.server.schemas import SessionEventInput
 from omnigent.server.startup_inputs import ManagedStartupInputs, StartupInputContext
 from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests._helpers.polling import poll_until_async
 
 RUNNER = "runner-1"
 HOST = "e" * 32
@@ -144,8 +145,9 @@ async def test_the_waiting_line_ends_on_time_when_nothing_tries_again(
     try:
         await inputs._deliver_scoped(app, session_id, item)
         assert _session_sandbox_status_cache[session_id].stage == "reconnecting"
-        await asyncio.sleep(0.2)
-        assert session_id not in _session_sandbox_status_cache
+        await poll_until_async(
+            lambda: session_id not in _session_sandbox_status_cache, timeout_s=1
+        )
         # The host came back too late: the next try fails the message.
         await inputs._deliver_scoped(app, session_id, item)
         assert [i.status for i in store.list_pending_inputs(session_id)] == ["failed"]

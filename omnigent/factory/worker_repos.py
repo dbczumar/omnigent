@@ -348,9 +348,7 @@ def task_repository(
         # A link written in full outweighs bare ``host/owner/repo`` words, which are as
         # often a docs path as a repo.
         written_in_full = " ".join(
-            word
-            for word in (ticket.description or "").split()
-            if "://" in word or "git@" in word
+            word for word in (ticket.description or "").split() if "://" in word or "git@" in word
         )
         explicit = {
             repo.url
