@@ -456,6 +456,22 @@ describe("quick pin/unpin hover button", () => {
     expect(screen.getByTestId("conversation-actions")).toHaveClass("size-6");
   });
 
+  it("gives the project-folder kebab the agent-row kebab's phone tap target", () => {
+    // Agent rows' "…" carries mobile-touch-target (44px floor below md); the project's matches.
+    mocks.projects = ["Sprint 42"];
+    renderSidebar(undefined, undefined, { header: <CurrentPath /> });
+
+    const projectActions = screen.getByTestId("project-actions");
+    expect(projectActions).toHaveClass("mobile-touch-target", "size-6");
+    const before = screen.getByTestId("current-path").textContent;
+
+    fireEvent.pointerDown(projectActions, { button: 0, ctrlKey: false });
+
+    expect(projectActions).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("current-path").textContent).toBe(before);
+  });
+
   it("tints the new-project icon selector with the active theme accent", () => {
     mocks.projects = ["Sprint 42"];
     renderSidebar(undefined, FACTORY_INFO);

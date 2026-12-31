@@ -9487,7 +9487,7 @@ function SharedProjectMenu({ projectName, projectId }: { projectName: string; pr
           size="icon-xs"
           aria-label={`Project actions for ${projectName}`}
           data-testid="shared-project-actions"
-          className="text-muted-foreground transition-opacity md:opacity-0 md:focus-visible:opacity-100 md:group-hover/header:opacity-100 md:group-has-[[data-state=open]]/header:opacity-100"
+          className="mobile-touch-target text-muted-foreground transition-opacity md:opacity-0 md:focus-visible:opacity-100 md:group-hover/header:opacity-100 md:group-has-[[data-state=open]]/header:opacity-100"
           onClick={(event) => event.stopPropagation()}
         >
           <MoreHorizontalIcon className="size-3.5" data-icon-size="14" />
@@ -10110,7 +10110,7 @@ function ProjectFolderMenu({
           size="icon-xs"
           aria-label={`Project actions for ${projectName}`}
           data-testid="project-actions"
-          className="text-muted-foreground"
+          className="mobile-touch-target text-muted-foreground"
           onClick={(e) => e.stopPropagation()}
         >
           <MoreHorizontalIcon className="size-3.5" data-icon-size="14" />
