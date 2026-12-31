@@ -1,18 +1,19 @@
-"""A watch's findings show on the Tasks page, each with its trigger and source, to someone new.
+"""A watch's findings show as task rows on the agent's board, tied to the watch, to someone new.
 
-A person asks the agent in chat to watch their Slack, and presses Run now on the watch it
-sets up. The first run finds two direct messages that need a reply and answers each in one
-line. Each finding must leave a task row on the agent's board that links the message and
-names the watch that found it. A second person, who never chatted with the agent, reads
-the Tasks page and finds both rows.
+A person asks the agent in chat to watch their Slack, then presses Run now on that watch.
+The fake Slack account holds two direct messages from another person, each with a
+permalink, that need a reply. A second person, who never chatted with the agent, reads the
+board's Tasks page and must find one task row per message. Each row links its message and
+names the watch that found it in its source.
 
-The case runs on a real model, and the outside Slack account is faked. It asserts the rows
-a reader sees, never the model's wording, and skips without a real model like the rest of
-the suite.
+The case runs on a real model with the outside Slack account faked. It asserts the rows a
+reader sees, never the model's wording, and skips without a real model like the rest of the
+suite.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -29,32 +30,38 @@ from tests.e2e.learning._stack import (
 _POLL_S = 5.0
 _CHANNEL = "D0JOURNEYS02"
 _SENDER = "U0JOURNEYS02"
+#: The workspace URL the watch builds message links from; a reserved, non-Slack host.
+_WORKSPACE_URL = "https://journeys.slack.example/"
 #: Two messages from someone else, each unlike anything the model could know beforehand.
 _MARKERS = ("journeys-watch-alpha-5521", "journeys-watch-bravo-5522")
-_LINK_HOST = "https://journeys.example.slack.com/archives"
+_SOURCE_LABEL = "source"
+_SOURCE_LINK_LABEL = "source_link"
+_SOURCE_META_LABEL = "task-source-meta"
+_SOURCE_KIND_LABEL = "task-source"
 
 
-def _message_link(ts: str) -> str:
-    return f"{_LINK_HOST}/{_CHANNEL}/p{ts.replace('.', '')}"
+def _permalink(ts: str) -> str:
+    return f"{_WORKSPACE_URL}archives/{_CHANNEL}/p{ts.replace('.', '')}"
 
 
 def _slack_service(now: float) -> tuple[FakeMcpService, dict[str, str]]:
     """Slack's Web API with two recent direct messages that need a reply.
 
-    Returns the service and each message's link, keyed by its marker.
+    Returns the service and each message's permalink, keyed by its marker.
     """
     messages: list[dict[str, Any]] = []
     links: dict[str, str] = {}
     for index, marker in enumerate(_MARKERS):
         ts = f"{now - 300 + index * 60:.6f}"
-        links[marker] = _message_link(ts)
+        links[marker] = _permalink(ts)
         messages.append(
             {
                 "type": "message",
                 "user": _SENDER,
                 "channel": _CHANNEL,
                 "ts": ts,
-                "text": f"{marker}: can you look at this before Friday? {links[marker]}",
+                "text": f"{marker}: can you look at this before Friday?",
+                "permalink": links[marker],
             }
         )
     service = FakeMcpService(
@@ -79,7 +86,12 @@ def _slack_service(now: float) -> tuple[FakeMcpService, dict[str, str]]:
                     {"ok": True, "messages": {"matches": []}}, {"endpoint": "search.messages"}
                 ),
                 FakeMcpRule(
-                    {"ok": True, "user_id": "U0JOURNEYS00", "team_id": "T0JOURNEYS02"},
+                    {
+                        "ok": True,
+                        "url": _WORKSPACE_URL,
+                        "user_id": "U0JOURNEYS00",
+                        "team_id": "T0JOURNEYS02",
+                    },
                     {"endpoint": "auth.test"},
                 ),
             ]
@@ -98,25 +110,30 @@ def _automations(stack: AgentStack, who: str) -> list[dict[str, Any]]:
 def _board_rows_by_link(
     stack: AgentStack, who: str, links: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """The board's tasks as *who* reads them, keyed by the message link each one's source names."""
+    """The agent's board tasks as *who* reads them, keyed by the message link each one carries.
+
+    Rows from other boards are skipped, so only this agent's tasks count.
+    """
     response = stack.client(who).get(
         "/v1/factory/tasks", params={"show": "all", "project": stack.project_id}
     )
     assert response.status_code == 200, response.text
     found: dict[str, dict[str, Any]] = {}
     for row in response.json()["data"]:
+        if row.get("project_id") != stack.project_id:
+            continue
         ticket = stack.ticket(who, str(row["id"]))
         labels = {label["key"]: str(label["value"]) for label in ticket.get("labels", [])}
         for link in links:
-            if link in labels.get("source_link", ""):
-                found[link] = {**ticket, "labels_by_key": labels}
+            if link in labels.get(_SOURCE_LINK_LABEL, ""):
+                found[link] = {"ticket": ticket, "labels": labels}
     return found
 
 
 def test_a_watch_run_findings_show_as_task_rows_a_new_reader_finds(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
-    # Just before the stack starts, so both messages fall inside the first run's look-back.
+    # Just before the stack starts, so both messages fall inside the watch's look-back.
     service, links = _slack_service(time.time() - 60)
     with agent_stack(
         tmp_path,
@@ -135,15 +152,16 @@ def test_a_watch_run_findings_show_as_task_rows_a_new_reader_finds(
         )
         assert turn.status == "idle", turn.text
 
-        # The person presses Run now on the automation the chat set up.
+        # The person presses Run now on the one Slack watch the chat set up.
         watches = [t for t in _automations(stack, OWNER) if "slack" in t.get("mcp_services", [])]
-        assert watches, [
+        assert len(watches) == 1, [
             (t.get("name"), t.get("mcp_services")) for t in _automations(stack, OWNER)
         ]
-        run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watches[0]['id']}/run")
+        [watch] = watches
+        run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watch['id']}/run")
         assert run.status_code == 202, run.text
 
-        # A fresh reader, who never chatted with the agent, reads the Tasks page.
+        # A fresh reader, who never chatted with the agent, reads the board's Tasks page.
         deadline = time.monotonic() + TASK_TIMEOUT_S
         found: dict[str, dict[str, Any]] = {}
         while time.monotonic() < deadline:
@@ -157,10 +175,14 @@ def test_a_watch_run_findings_show_as_task_rows_a_new_reader_finds(
             f"no task row for the findings {missing} on the Tasks page, as a reader sees it\n"
             f"{stack.stack.log_tail()}"
         )
+        expected_source = f"via Slack · {watch['name']}"[:256]
         for marker, link in links.items():
-            ticket = found[link]
-            source = ticket["labels_by_key"].get("source", "")
-            assert source.startswith("via "), (marker, ticket["labels_by_key"])
+            labels = found[link]["labels"]
+            assert labels.get(_SOURCE_KIND_LABEL) == "slack", (marker, labels)
+            assert labels.get(_SOURCE_LABEL) == expected_source, (marker, labels)
+            meta = json.loads(labels.get(_SOURCE_META_LABEL) or "{}")
+            assert meta.get("automation_id") == watch["id"], (marker, meta)
+            assert meta.get("automation_name") == watch["name"], (marker, meta)
 
         assert stack.mcp is not None
         reads = [
