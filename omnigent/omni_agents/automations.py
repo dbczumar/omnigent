@@ -816,8 +816,36 @@ def sweep_item_title(item: str) -> str:
     if len(words) > _TITLE_MAX_CHARS:
         head = words[: _TITLE_MAX_CHARS + 1]
         words = head.rsplit(" ", 1)[0] if " " in head else words[:_TITLE_MAX_CHARS]
-    words = words.rstrip(" -–—:|,;(").strip()
+    words = _paired_quotes(
+        words.rstrip(" -–—:|,;(").strip(), item, whole=words == item_words(item)
+    )
     return as_sentence(words) if words else SWEEP_ITEM_FALLBACK_TITLE
+
+
+def _paired_quotes(words: str, item: str, *, whole: bool) -> str:
+    """*words* with the quotes and brackets trimming took off its ends put back, and none
+    left open.
+
+    A quote or bracket just before the words always comes back; one just after them only
+    when the title holds all of the item's words. One still unpaired after that goes.
+    """
+    unlinked = " ".join(_ITEM_LINK.sub(" ", item).split())
+    at = unlinked.find(words)
+    if at >= 0:
+        after = unlinked[at + len(words) : at + len(words) + 1]
+        if at > 0 and unlinked[at - 1] in '"(':
+            words = unlinked[at - 1] + words
+        if whole and after in ('"', ")"):
+            words += after
+    for opening, closing in (('"', '"'), ("“", "”"), ("(", ")")):
+        opens, closes = words.count(opening), words.count(closing)
+        if opening == closing and opens % 2 == 1:
+            at = words.rfind(opening)
+            words = (words[:at] + words[at + 1 :]).strip()
+        elif opening != closing and opens != closes:
+            at = words.rfind(opening) if opens > closes else words.find(closing)
+            words = (words[:at] + words[at + 1 :]).strip()
+    return words
 
 
 def item_task_title(item: str | None, pull_request_title: str | None = None) -> str | None:
