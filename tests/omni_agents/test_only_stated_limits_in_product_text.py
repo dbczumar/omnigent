@@ -72,6 +72,11 @@ def test_starting_rules_keep_a_stated_limit_and_add_none(model: type) -> None:
     help_text = model.model_json_schema()["properties"]["instructions"]["description"]
     assert "only when the person stated it, in their words" in help_text
     assert "the app's own approval rules apply without being written here" in help_text
+    # A review or final-call step it picked itself was saved as the person's rule.
+    assert "a step where they review or make the final call" in help_text
+    assert "a step you'd only suggest is never saved here: you may offer it" in help_text
+    # Offered only in the reply, it was still stated as fact: "You'll make the final call".
+    assert "in your reply as a question, never state it as how you'll work" in help_text
 
 
 def test_a_standing_job_saves_only_what_the_person_said() -> None:
@@ -79,4 +84,37 @@ def test_a_standing_job_saves_only_what_the_person_said() -> None:
     assert "Save the job as the person gave it." in text
     assert "a limit only when they stated it, in their words" in text
     assert 'Never add a "never …" or "without their OK" rule of your own' in text
+    assert "or a step where they review, approve or make the final call" in text
+    assert (
+        "(you may offer one in the chat as a question; never save it or state it as how "
+        "you'll work)" in text
+    )
     assert "Don't promise such a limit in the chat either." in text
+
+
+def test_a_hand_off_states_no_review_step_the_person_never_asked_for() -> None:
+    # A first reply recorded the grading job and still told the person "You'll make the final
+    # call on every grade", a step they never asked for.
+    text = (Path(_system_skills.__file__).parent / "omni-hand-off" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "The task's details and your reply carry only the steps the person asked for." in text
+    assert (
+        'may be offered as a question ("Want to see a few first?"), never stated as the plan.'
+        in text
+    )
+    assert '"I\'ll draft it for you to approve first"' in text
+    assert '"I\'ll do a few so you can check them"' in text
+
+
+def test_recording_a_task_states_no_check_step_the_person_never_asked_for() -> None:
+    # With the hand-off skill loaded, a first reply still said "You'll check my draft grades
+    # and make the final call before anything goes to students" right after recording it.
+    from omnigent.omni_agents.tools import _SCHEMA
+
+    description = " ".join(str(_SCHEMA["description"]).split())
+    assert (
+        "The task and your reply hold only the steps the person asked for: a check or "
+        "final-call step they didn't ask for" in description
+    )
+    assert "is a question you may ask, never stated as the plan." in description

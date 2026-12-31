@@ -427,7 +427,10 @@ _SCHEMA = {
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
         "send back as is, adding no task number. Never say the task exists before this "
-        "returns its number. An open-ended ask, to find what's wrong somewhere and fix it "
+        "returns its number. The task and your reply hold only the steps the person asked "
+        "for: a check or final-call step they didn't ask for (\"you'll check each grade and "
+        'make the final call") is a question you may ask, never stated as the plan. '
+        "An open-ended ask, to find what's wrong somewhere and fix it "
         "with no list yet, even when that is your whole job, is recorded as its first "
         'concrete look, never as the ask or your own job restated: "Initial investigation: '
         'which checkout errors fire and why", with '
@@ -508,9 +511,11 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting standing rules, drawn only from what the person asked or clearly "
-            'implied: what you do and how. A limit, such as a "never" '
-            'or a "without my OK", only when the person stated it, in their words: the '
-            "app's own approval rules apply without being written here. Write each job as "
+            'implied: what you do and how. A limit, such as a "never", a "without my OK" '
+            "or a step where they review or make the final call, only when the person "
+            "stated it, in their words: the app's own approval rules apply without being "
+            "written here, and a step you'd only suggest is never saved here: you may offer it "
+            "in your reply as a question, never state it as how you'll work. Write each job as "
             'one line with the limits given for that job on the same line ("- Each weekday '
             "at 9, summarize new incidents; don't page anyone after 10pm\"), not on a line "
             "of their own, so they cover only that job. A rule given for all your work gets "
@@ -609,8 +614,11 @@ class AgentCreate(BaseModel):
         max_length=16_000,
         description=(
             "Its starting mandate: what it does and how, from what the person asked. A "
-            "limit only when the person stated it, in their words: the app's own approval "
-            "rules apply without being written here. Write each job as one line with the "
+            "limit, or a step where they review or make the final call, only when the "
+            "person stated it, in their words: the app's own approval rules apply without "
+            "being written here, and a step you'd only suggest is never saved here: you may "
+            "offer it in your reply as a question, never state it as how you'll work. "
+            "Write each job as one line with the "
             'limits given for that job on the same line ("- Each weekday at 9, summarize new '
             "incidents; don't page anyone after 10pm\"), not on a line of their own, so they "
             "cover only that job. A rule given for all its work gets its own line. With "
