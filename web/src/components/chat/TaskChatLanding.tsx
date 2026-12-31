@@ -71,8 +71,8 @@ function taskChatChange(
   started: string | undefined,
 ): { change?: string } {
   if (state === "done") return { change: "Finished the task" };
-  if (started) return { change: `Started: ${started}` };
   if (done > 0) return { change: `Finished ${steps(done)}` };
+  if (started) return { change: `Started: ${started}` };
   return total > 0 ? { change: `Planned ${steps(total)}` } : {};
 }
 
