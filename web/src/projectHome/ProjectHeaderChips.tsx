@@ -15,6 +15,7 @@ export function ProjectHeaderChips({
   targetDate,
   leadId,
   now,
+  collapsed = false,
 }: {
   /** The stored `config.target_date`; anything but a `YYYY-MM-DD` day shows no chip. */
   targetDate: unknown;
@@ -22,31 +23,44 @@ export function ProjectHeaderChips({
   leadId: string | null;
   /** The clock, for tests. */
   now?: Date;
+  /** The header can't fit even truncated labels, so each chip shows only its icon. */
+  collapsed?: boolean;
 }) {
+  const labelClass = cn("truncate", collapsed && "max-w-0");
   const target = parseTargetDate(targetDate);
   const lead = leadId === null ? null : personName(leadId);
   if (target === null && lead === null) return null;
   return (
-    <div className="flex min-w-0 items-center gap-1.5" data-testid="project-header-chips">
+    // Each chip truncates down to its icon; past that the row clips them, and what it clips
+    // counts against the header's fit.
+    <div
+      className="flex min-w-0 items-center gap-1.5 overflow-x-clip"
+      data-testid="project-header-chips"
+      data-fit-squeeze
+    >
       {target !== null && (
         <span
-          className={CHIP_CLASS}
+          className={cn(CHIP_CLASS, "min-w-9")}
           title={`Target date: ${target.toLocaleDateString(undefined, { dateStyle: "long" })}`}
           data-testid="project-target-date"
         >
           <CalendarIcon aria-hidden />
-          <span className="truncate">{targetDateChipLabel(target, now)}</span>
+          <span className={labelClass} data-fit-squeeze data-fit-give>
+            {targetDateChipLabel(target, now)}
+          </span>
         </span>
       )}
       {lead !== null && leadId !== null && (
         <span
-          className={cn(CHIP_CLASS, "max-w-48 pl-0.5")}
+          className={cn(CHIP_CLASS, "max-w-48 min-w-8 pl-0.5")}
           title={`Project lead: ${lead}`}
           aria-label={`Project lead: ${lead}`}
           data-testid="project-lead-chip"
         >
           <FactoryAvatar name={lead} colorKey={leadId} className="size-4 text-[0.5rem]" />
-          <span className="truncate">{lead.split(" ", 1)[0]} leads</span>
+          <span className={labelClass} data-fit-squeeze data-fit-give>
+            {lead.split(" ", 1)[0]} leads
+          </span>
         </span>
       )}
     </div>

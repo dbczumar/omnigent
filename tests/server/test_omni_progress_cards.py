@@ -35,7 +35,6 @@ from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_out
 from omnigent.planes.project_records import EventActor, factory_settings
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
-from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -123,7 +122,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
 ) -> None:
     """Guards the cards' content: the New card as it's recorded, a progress card the agent
     posts only after a part finished, and the Done card in place of the done line."""
-    client = client_for("factory", scheduled_tasks=SqlAlchemyScheduledTaskStore(db_uri))
+    client = client_for("factory")
     unregister = _register(client)
     try:
         board = _agent_project(db_uri)
@@ -140,7 +139,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert not failed, receipt
         assert receipt["reply"] == (
             'I\'ve added "Turn off the export ramp" to your tasks. '
-            "I'll check in every 15 minutes with what's new."
+            "I'll post an update here as parts of it finish."
         )
         task = receipt["id"]
         # Nothing is planned yet: the New card waits for the plan, so it's posted once.
