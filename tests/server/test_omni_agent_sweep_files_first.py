@@ -234,6 +234,47 @@ async def test_a_routed_item_is_filed_once_across_two_sweep_runs(
     assert note is not None and "aren't reported yet" not in note, note
 
 
+async def test_an_item_a_budget_stopped_sweep_routed_stays_handled_for_the_next_sweep(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """The back office still does an item its sweep filed before the budget stopped it, so a
+    later sweep skips it even after its task is closed."""
+    _agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        _, run_id = _run_turn(db_uri, sweep, f"MATCH: {REVIEW_ONE}\n\n{BUDGET_LINE}")
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+    handled = earlier_handled_items(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert handled == [REVIEW_ONE_LINK]
+
+
+async def test_a_task_a_retired_back_office_had_runs_its_item_on_its_own(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """With the back office retired, no worker starts on its open task, so a later sweep
+    listing the item again runs it rather than leaving it to nobody."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        _, first_run = _run_turn(db_uri, sweep, f"MATCH: {INVITE}")
+        _record(app, db_uri, sweep, first_run)
+        assert requested == []
+        retire_back_office(app, agent_id)
+        _, second_run = _run_turn(db_uri, sweep, f"MATCH: {INVITE}")
+        _record(app, db_uri, sweep, second_run)
+    finally:
+        install_match_run_requester(None)
+    assert len(_board(app, agent_id)) == 1
+    assert len(requested) == 1
+
+
 async def test_a_task_a_sweep_files_is_the_back_offices_to_route(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:

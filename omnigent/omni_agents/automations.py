@@ -940,12 +940,17 @@ def earlier_handled_items(
     """The item links this automation's earlier succeeded runs finished, newest first.
 
     A repeat of one of these is skipped: a closed pull request a check lists again is
-    not new. Raises when the runs can't be read, so the caller decides what that means.
+    not new. A run its cost budget stopped counts too, since what it finished, such as
+    an item it gave the back office, stays finished. Raises when the runs can't be read,
+    so the caller decides what that means.
     """
     runs, _ = task_store.list_runs(task.id, limit=_HANDLED_RUN_SCAN)
     handled: list[str] = []
     for run in runs:  # newest first
-        if run.id == current_run_id or run.status != "succeeded" or run.conversation_id is None:
+        finished = run.status == "succeeded" or (
+            run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+        )
+        if run.id == current_run_id or not finished or run.conversation_id is None:
             continue
         labels = conversation_store.get_labels(run.conversation_id, handled_label_keys(run.id))
         for key in handled_label_keys(run.id):
@@ -1202,7 +1207,6 @@ def _file_task(
     """
     from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
     from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
-    from omnigent.omni_agents.back_office import ensure_back_office
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.omni_agents.scope import TASK_LABEL_KEY
     from omnigent.omni_agents.task_source import automation_source
@@ -1211,7 +1215,8 @@ def _file_task(
     assert outcome.task_title is not None
     stage_id = _task_stage_id(project, finished=outcome.finished is not None)
     labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
-    if routed and outcome.finished is None and ensure_back_office(factory, project):
+    # The caller checked the back office is there, so the task is routed only as it says.
+    if routed and outcome.finished is None:
         labels.append({"key": TASK_LABEL_KEY, "value": ""})
         labels.append(
             {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
@@ -1946,10 +1951,13 @@ def matches_line(found: int, running: int, filed: int | None = None, *, routed: 
     else:
         head = f"Found {count} and filed {filed} task{'s' if filed > 1 else ''}"
     if routed:
-        if running == 0:
+        if running == 0 and routed == found:
             return f"{head}."
-        verb, whose = ("runs", "its") if running == 1 else ("run", "their")
-        return f"{head}; {running} {verb} on {whose} own."
+        rest = found - routed
+        if running == rest:
+            verb, whose = ("runs", "its") if running == 1 else ("run", "their")
+            return f"{head}; {running} {verb} on {whose} own."
+        return f"{head}; {running} of the other {rest} run on their own."
     if running == found:
         return f"{head}; {'each runs' if found > 1 else 'it runs'} on its own."
     if running == 0:
@@ -1966,15 +1974,13 @@ def _routes_to_back_office(factory: FactoryRuntime, project: Project) -> bool:
 
 
 def _with_back_office(ticket: Ticket) -> bool:
-    """Whether *ticket* is assigned to its board's back office."""
-    from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
-    from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+    """Whether *ticket* is a task its board's back office has, which a worker starts on.
 
-    return any(
-        label.get("key") == ASSIGNEE_LABEL
-        and assigned_identity(label.get("value")) == BACK_OFFICE_IDENTITY_UUID
-        for label in ticket.labels
-    )
+    The same test the failure watch uses for the back office's own work.
+    """
+    from omnigent.omni_agents.failure_watch import _own_work
+
+    return _own_work(ticket)
 
 
 def _file_item_tasks(
@@ -2021,10 +2027,8 @@ def _file_item_tasks(
         try:
             open_task = _find_open_task(factory, project, task, thread, None if thread else title)
             # An open task the back office has, such as an earlier sweep's, is routed too.
-            routed = (
-                _routes_to_back_office(factory, project)
-                if open_task is None
-                else _with_back_office(open_task)
+            routed = _routes_to_back_office(factory, project) and (
+                open_task is None or _with_back_office(open_task)
             )
             ticket_id = (
                 open_task.id
@@ -2039,7 +2043,7 @@ def _file_item_tasks(
                     link,
                     run=run,
                     item=item,
-                    routed=True,
+                    routed=routed,
                 )
             )
             index = int(key.rsplit(":", 1)[-1])
