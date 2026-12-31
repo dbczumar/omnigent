@@ -2543,18 +2543,22 @@ class HostProcess:
                 ),
             )
             started = time.monotonic()
-            result = await self._handle_launch_impl(frame)
-            _logger.info(
-                "Runner launch handled",
-                extra=debug_event(
-                    "runner_launch_handled",
-                    stage="runner_launch",
-                    host_request_id=frame.request_id,
-                    status=result.status,
-                    duration_ms=round((time.monotonic() - started) * 1000),
-                ),
-            )
-            return result
+            status = "raised"
+            try:
+                result = await self._handle_launch_impl(frame)
+                status = result.status
+                return result
+            finally:
+                _logger.info(
+                    "Runner launch handled",
+                    extra=debug_event(
+                        "runner_launch_handled",
+                        stage="runner_launch",
+                        host_request_id=frame.request_id,
+                        status=status,
+                        duration_ms=round((time.monotonic() - started) * 1000),
+                    ),
+                )
 
     async def _handle_launch_impl(
         self,

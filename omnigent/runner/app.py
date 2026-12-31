@@ -7484,7 +7484,7 @@ def create_runner_app(
                 "claude_mcp_connect_waited",
                 session_id=session_id,
                 stage="turn_start",
-                connected=claude_connected_to_bridge(bridge_dir),
+                timed_out=loop.time() >= deadline,
                 duration_ms=round((loop.time() - waited_from) * 1000),
             ),
         )
