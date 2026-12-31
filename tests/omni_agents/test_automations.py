@@ -1555,7 +1555,7 @@ def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:
     store = _Labels()
     requested: list[str] = []
     run = SimpleNamespace(id="run", conversation_id="check")
-    task = SimpleNamespace(id="task")
+    task = SimpleNamespace(id="task", name="Triage incidents")
     _start_match_runs(
         task,  # type: ignore[arg-type]
         run,  # type: ignore[arg-type]
@@ -1839,3 +1839,116 @@ def test_a_run_after_only_failed_runs_treats_everything_as_unreported(db_uri: st
     )
     note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, None)
     assert note is not None and "treat everything you find as not yet reported" in note
+
+
+def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    """A sweep starts a new session each run; each item it lists still gets its own task."""
+    from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME, SWEEP_LINE
+
+    conversation_id = _conversation_with_reply(
+        db_uri,
+        "Two new items.\n"
+        "MATCH: https://github.com/example-org/widgets/pull/4417 review requested\n"
+        "MATCH: Uploader design review invite, waiting on a reply",
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    sweep = _task(name=SWEEP_AUTOMATION_NAME, prompt="Sweep my Slack for new work.")
+    brief = agent_run_brief(sweep)
+    assert SWEEP_LINE in brief and "MATCH: <" in brief
+    # Any other plain automation still reports one outcome.
+    assert SWEEP_LINE not in agent_run_brief(_task()) and "MATCH: <" not in agent_run_brief(
+        _task()
+    )
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=sweep,
+            run=check,
+            conversation_store=store,
+            factory=factory_app.state.factory,
+            project=agent_project,
+        )
+        assert (
+            run_outcome_fields(store, factory_app.state.factory, check, agent_project.id)[
+                "agent_outcome"
+            ]
+            == "Found 2 items; each runs on its own."
+        )
+        first = match_source(requested[0])
+        assert first is not None and first.conversation_id == conversation_id
+        assert store.get_labels(conversation_id, (first.label_key,))[first.label_key].startswith(
+            "https://github.com/example-org/widgets/pull/4417"
+        )
+    finally:
+        install_match_run_requester(None)
+
+
+def test_a_sweep_starts_more_of_its_items_on_their_own_than_a_check() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.automations import (
+        MAX_SWEEP_MATCH_RUNS,
+        SWEEP_AUTOMATION_NAME,
+        _start_match_runs,
+    )
+
+    labels: dict[str, str] = {}
+    store = SimpleNamespace(set_labels=lambda _id, new: labels.update(new))
+    _start_match_runs(
+        SimpleNamespace(id="task", name=SWEEP_AUTOMATION_NAME),  # type: ignore[arg-type]
+        SimpleNamespace(id="run", conversation_id="check"),  # type: ignore[arg-type]
+        store,  # type: ignore[arg-type]
+        [f"PR {number}" for number in range(400, 413)],
+        lambda _task, _key: None,
+        "outcome",
+    )
+    assert labels["outcome"] == (
+        f"Found 13 items; the first {MAX_SWEEP_MATCH_RUNS} run on their own."
+    )
+
+
+def test_a_sweeps_previous_run_is_its_last_check_not_an_item_run_after_it(db_uri: str) -> None:
+    """Item runs finish after the check that listed them; the check's list is the baseline."""
+    from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME, match_trigger_key
+
+    check_conversation = _conversation_with_reply(
+        db_uri, "MATCH: review requested on widgets#4417\nMATCH: design review invite"
+    )
+    check = ScheduledTaskRun(
+        id="c" * 32,
+        scheduled_task_id="a" * 32,
+        status="succeeded",
+        scheduled_at=1798669800,
+        fired_at=1798669810,
+        finished_at=1798669900,
+        conversation_id=check_conversation,
+    )
+    item = ScheduledTaskRun(
+        id="d" * 32,
+        scheduled_task_id="a" * 32,
+        status="succeeded",
+        scheduled_at=1798669950,
+        fired_at=1798669960,
+        finished_at=1798670100,
+        conversation_id=_conversation_with_reply(db_uri, "TASK: Reply to the design review"),
+        trigger_key=match_trigger_key(check_conversation, check.id, 1),
+    )
+
+    class _Runs:
+        def list_runs(self, *_args: Any, **_kwargs: Any) -> tuple[list[ScheduledTaskRun], None]:
+            # Newest first, as the store lists them.
+            return [item, check], None
+
+    note = previous_run_note(
+        _Runs(),
+        SqlAlchemyConversationStore(db_uri),
+        _task(name=SWEEP_AUTOMATION_NAME),
+        "e" * 32,
+    )
+    assert note is not None
+    assert "review requested on widgets#4417" in note and "design review invite" in note
+    assert "Reply to the design review" not in note
