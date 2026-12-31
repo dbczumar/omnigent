@@ -773,7 +773,8 @@ function AgentRowMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
-        align="start"
+        align="end"
+        collisionPadding={8}
         className={cn("min-w-44", SIDEBAR_PHONE_MENU)}
         onCloseAutoFocus={(event) => {
           if (!changeIconOnCloseRef.current) return;
