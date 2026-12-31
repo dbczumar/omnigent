@@ -604,3 +604,15 @@ def test_an_agent_keeps_the_machines_storage_notes_to_itself() -> None:
     ) in mandate_block("Rules.", agent=True)
     assert "Separately, the machine's own notes" in mandate_block("Rules.", agent=True)
     assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
+
+
+def test_an_asked_for_sources_check_leaves_the_mandate_as_it_is() -> None:
+    # Set up as the job's sweep, an asked-for check was also written into the standing rules.
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "It's an automation they asked for, not a job given to you: make only the automation "
+        "and leave your mandate and description as they are.",
+        "An automation the person asked for, such as a check on a schedule, isn't a job: it "
+        "changes no mandate.",
+    )
+    assert_lives_in("skill:omni-automations", "it leaves your mandate as it is.")
