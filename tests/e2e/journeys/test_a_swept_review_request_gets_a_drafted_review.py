@@ -312,12 +312,17 @@ def _workers(stack: AgentStack, ticket_id: str, sweep_session: str) -> list[str]
     return sessions + handed
 
 
-def _agent_updates(stack: AgentStack, ticket_id: str) -> list[str]:
-    """What the task's worker wrote on it, oldest first: its comments, then its summary."""
+def _agent_updates(stack: AgentStack, ticket_id: str, sweep_session: str = "") -> list[str]:
+    """What the task's workers wrote on it, oldest first: their comments, then its summary.
+
+    Only comments from the task's own sessions count, so the coordinator's routing note
+    isn't read as the worker's update.
+    """
+    workers = set(stack.task_sessions(OWNER, ticket_id)) - {sweep_session}
     texts = [
         str(comment.get("text") or "")
         for comment in stack.comments(OWNER, ticket_id)
-        if str(comment.get("author") or comment.get("actor") or "") != OWNER
+        if comment.get("session_id") in workers
     ]
     latest = str(stack.ticket(OWNER, ticket_id).get("latest_update") or "")
     if latest and latest not in texts and not _BOOKKEEPING_UPDATE.match(latest.strip()):
@@ -372,6 +377,7 @@ def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
                 }
                 for e in _events(stack, ticket_id)
             ],
+            "server_log_tail": stack.stack.log_tail()[-4000:],
         },
         indent=1,
         default=str,
@@ -426,7 +432,7 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
     print(f"[journey] workers: {workers}", flush=True)
 
     updates = _wait(
-        lambda: _agent_updates(stack, ticket_id),
+        lambda: _agent_updates(stack, ticket_id, sweep_session),
         TASK_TIMEOUT_S,
         "wrote an update on the review task",
         lambda: _dump(stack, ticket_id, first),
@@ -447,7 +453,11 @@ def _assert_review_drafted(stack: AgentStack, services: list[str], link: str) ->
         lambda t: t.get("completed_at") is not None or bool(t.get("ask")),
         "finished or asked",
     )
-    everything = "\n".join(_agent_updates(stack, ticket_id))
+    # Anyone's comment counts here, so no agent hands the review back either.
+    everything = "\n".join(
+        [str(c.get("text") or "") for c in stack.comments(OWNER, ticket_id)]
+        + [str(done.get("latest_update") or "")]
+    )
     ask = done.get("ask") or {}
     print(f"[journey] ask: {ask}", flush=True)
     assert not _asks_to_review(everything), (
