@@ -3502,6 +3502,8 @@ function NewChatLandingContent({
   const onboardingHost = useOnboardingRunnerHost(hosts);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
+  // The host the user last picked; it stays selected even while it is offline.
+  const explicitHostIdRef = useRef<string | null>(null);
   // When the automatic pick first started waiting for a host on the server's build.
   const buildWaitStartedAtRef = useRef<number | null>(null);
   const [connectingThisMachine, setConnectingThisMachine] = useState(false);
@@ -4144,7 +4146,9 @@ function NewChatLandingContent({
       if (hostsLoading) return;
       const stored = (hosts ?? []).find((h) => h.host_id === lastChoice);
       storedYields =
-        stored?.status === "offline" && (hosts ?? []).some((h) => h.status === "online");
+        stored !== undefined &&
+        stored.status !== "online" &&
+        (hosts ?? []).some((h) => h.status === "online");
       if (stored && !storedYields && (!floating || panelAllowsHost(panelHostId, stored))) {
         autoPickedHostRef.current = null;
         setSelectedHostId(stored.host_id);
@@ -4214,6 +4218,43 @@ function NewChatLandingContent({
     workspaceFromConfigRef.current = false;
     seededHostRef.current = null;
   }, [hosts, selectedHostId, sandboxSelected, floating]);
+
+  // A host the default, a remembered pick or a saved setting chose that is listed offline gives
+  // way to the online default as soon as one exists, so a new chat never opens on an unavailable
+  // host. A host the user picked stays, and so does a fork's source host. A host missing from
+  // the list is left alone, since a reconnecting host can drop out of one fetch.
+  useEffect(() => {
+    if (selectedHostId === null || sandboxSelected || hostsLoading) return;
+    if (floating && panel.pending) return;
+    if (selectedHostId === explicitHostIdRef.current) return;
+    if (siblingSourceId && selectedHostId === siblingSource?.hostId) return;
+    const current = (hosts ?? []).find((h) => h.host_id === selectedHostId);
+    if (current === undefined || current.status === "online") return;
+    const online = (hosts ?? []).filter((h) => h.status === "online");
+    const best =
+      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ??
+      defaultOnlineHost(online);
+    if (best === undefined) return;
+    autoPickedHostRef.current = best.host_id;
+    setSelectedHostId(best.host_id);
+    seededHostRef.current = null;
+    // An agent's own folder is home-relative, so it stays put on any host.
+    if (!(workspaceFromConfigRef.current && isAgentFolder(workspace.trim()))) {
+      setWorkspace("");
+      workspaceFromConfigRef.current = false;
+    }
+  }, [
+    hosts,
+    hostsLoading,
+    selectedHostId,
+    sandboxSelected,
+    siblingSourceId,
+    siblingSource?.hostId,
+    floating,
+    panel.pending,
+    panelHostId,
+    workspace,
+  ]);
 
   // A host's reconnect is pushed only to update streams on the replica that
   // holds its tunnel, so this page may never hear of it before the slow
@@ -7535,6 +7576,7 @@ function NewChatLandingContent({
 
   function selectHost(hostId: string) {
     autoPickedHostRef.current = null;
+    explicitHostIdRef.current = hostId;
     // Persist the explicit pick even when it matches the current selection, so
     // clicking the auto-selected host still records it as the sticky default
     // for the next visit.
