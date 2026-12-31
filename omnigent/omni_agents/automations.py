@@ -1090,11 +1090,13 @@ def _comment_as_run(
     comment_on_ticket(factory, caller, ticket_id, text=text[:COMMENT_MAX_CHARS])
 
 
-def _task_stage_id(project: Project, *, finished: bool) -> str:
-    """The stage a new task starts in: an item the run finished starts Done, others open.
+def _task_stage_id(project: Project, *, finished: bool, started: bool = False) -> str:
+    """The stage a new task starts in: an item the run finished starts Done, one *started*
+    for a worker in progress, others open.
 
     A board without a Done end stage starts it open, since another end stage (such as
-    Cancelled) would misstate what the run did.
+    Cancelled) would misstate what the run did; one without an in-progress lane starts a
+    started one open too.
     """
     from omnigent.factory.stages import DONE, project_stages
     from omnigent.planes.project_records import factory_settings
@@ -1104,6 +1106,18 @@ def _task_stage_id(project: Project, *, finished: bool) -> str:
         done = next((stage for stage in stages.end_stages if stage.outcome == DONE), None)
         if done is not None:
             return done.id
+    if started:
+        lane = next(
+            (
+                stage
+                for stage in stages.stages
+                if not stage.is_complete
+                and (stage.id == "in_progress" or stage.name.casefold() == "in progress")
+            ),
+            None,
+        )
+        if lane is not None:
+            return lane.id
     return stages.initial.id
 
 
@@ -1169,17 +1183,31 @@ def _file_task(
     *,
     run: ScheduledTaskRun | None = None,
     item: str | None = None,
+    routed: bool = False,
 ) -> str:
     """File the run's task on the agent's board, noting its *thread* and *link*; returns the
     ticket id. Its source is *task*'s service, quoting the *item* the run handled. A finished
-    item's task starts Done, with the run's line as its result."""
+    item's task starts Done, with the run's line as its result.
+
+    A *routed* task, an item a sweep found, goes to the back office and starts in progress,
+    as a task the chat records does, so a worker does the item: a pull request waiting on
+    the person's review gets its review drafted, not handed back to them.
+    """
+    from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+    from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+    from omnigent.omni_agents.back_office import ensure_back_office
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.omni_agents.task_source import automation_source
     from omnigent.planes.project_records import EventActor
 
     assert outcome.task_title is not None
-    stage_id = _task_stage_id(project, finished=outcome.finished is not None)
+    back_office = routed and outcome.finished is None and ensure_back_office(factory, project)
+    stage_id = _task_stage_id(project, finished=outcome.finished is not None, started=back_office)
     labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
+    if back_office:
+        labels.append(
+            {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
+        )
     if thread is not None:
         labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
     if link is not None:
@@ -1954,6 +1982,7 @@ def _file_item_tasks(
                     link,
                     run=run,
                     item=item,
+                    routed=True,
                 )
             )
             index = int(key.rsplit(":", 1)[-1])

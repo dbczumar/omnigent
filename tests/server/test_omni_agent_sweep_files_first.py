@@ -16,6 +16,8 @@ import pytest
 from fastapi import FastAPI
 
 from omnigent.entities import MessageData, NewConversationItem
+from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     SOURCE_LINK_TICKET_LABEL_KEY,
@@ -195,6 +197,28 @@ async def test_two_review_requests_and_an_invite_are_three_tasks_after_one_sweep
     run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
     assert run is not None and run.status == "succeeded"
     assert len(requested) == 1
+
+
+async def test_a_task_a_sweep_files_goes_to_the_back_office_and_starts_in_progress(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A review request the sweep found gets a worker, as a task the chat records does, so
+    its review is drafted rather than left on the board for the person to do."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        _conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+    finally:
+        install_match_run_requester(None)
+    tickets = _board(app, agent_id)
+    assert len(tickets) == 3
+    for ticket in tickets:
+        assert ticket.stage_id == "in_progress", ticket.title
+        assert {
+            "key": ASSIGNEE_LABEL,
+            "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID),
+        } in [{"key": label["key"], "value": label["value"]} for label in ticket.labels]
 
 
 async def test_a_sweep_its_budget_stopped_fails_and_keeps_what_it_listed_as_tasks(
