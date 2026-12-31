@@ -698,6 +698,20 @@ def _lead_handed_to_person(tickets: Sequence[Ticket]) -> bool:
     )
 
 
+def _never_placed(session: Conversation | None, now: float) -> bool:
+    """Whether a board role's *session* never got a host or a runner, past its start's wait.
+
+    It reads idle, but nothing runs it: no later launch places a session started without one.
+    """
+    return (
+        session is not None
+        and not session.archived
+        and session.host_id is None
+        and session.runner_id is None
+        and now - session.created_at >= IDENTITY_START_TIMEOUT_SECONDS
+    )
+
+
 def _assignee_is(ticket: Ticket, identity_id: str) -> bool:
     role = assignee_role(ticket.labels)
     return bool(role) and identity_key(role) == identity_key(identity_id)
@@ -2440,9 +2454,14 @@ class FailureWatch:
                     session_id, session = runnable.id, runnable
                     revived = True
             # The same judgement a worker gets: a missing, closed, archived or disconnected
-            # session is down; an idle one is fine.
+            # session is down; an idle one is fine, unless it never got a host to run on.
             now = self._clock()
-            found = assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
+            unplaced = _never_placed(session, now)
+            found = (
+                Assessment("dead", "its session never got a host")
+                if unplaced
+                else assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
+            )
             mid_turn = found.health == "dead" and await self._still_at_work(session, now)
             if mid_turn:
                 found = Assessment("ok")
@@ -2533,6 +2552,7 @@ class FailureWatch:
                 # is started again, which resumes the session when it can.
                 errored = (
                     session is not None
+                    and not unplaced
                     and not session.archived
                     and runner_error is None
                     and cut_at is None
@@ -2548,6 +2568,8 @@ class FailureWatch:
                     anchor,
                     existing=session.id if errored and session is not None else None,
                     cut_at=None if counted else cut_at,
+                    # Resuming a session that has no host would only hand it back.
+                    replacing=session.id if unplaced and session is not None else None,
                 )
             except Exception:
                 _logger.warning("Failure watch skipped a board role", exc_info=True)
@@ -2935,6 +2957,12 @@ class FailureWatch:
             return None
         self._revived[key] = (now, started)
         self._no_host_asked.discard(key)
+        if existing is None and label == "coordinator":
+            # A fresh start was told nothing yet: tickets named to its predecessor are
+            # named to it once its brief has had the cooldown to move them.
+            self._lead_woken.pop(key, None)
+            for named_key in [k for k in self._lead_named_at if k[0] == project.id]:
+                del self._lead_named_at[named_key]
         attempt = f"cut{cut_at}" if cut_at is not None else str(len(self._revive_times[key]))
         stable_id = hashlib.sha256(
             f"failure-watch-revive-v1:{project.id}:{started}:{attempt}".encode()

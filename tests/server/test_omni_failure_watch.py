@@ -210,12 +210,19 @@ class _RecordingDelivery:
         return True
 
 
-def _role_session(db_uri: str, project_id: str, role: str) -> str:
+#: The host a role's session runs on in these tests.
+ROLE_HOST = uuid.uuid4().hex
+
+
+def _role_session(db_uri: str, project_id: str, role: str, *, placed: bool = True) -> str:
+    """A role's session made its active one; *placed* puts it on a host, as a start does."""
     conversations = SqlAlchemyConversationStore(db_uri)
     session = conversations.create_conversation(
         title="Role", agent_id=IDENTITY_AGENT_ID, project_id=project_id
     )
     conversations.set_labels(session.id, {PROJECT_IDENTITY_LABEL_KEY: role})
+    if placed:
+        conversations.set_host_id(session.id, ROLE_HOST, workspace="/work/role")
     assert SqlAlchemyProjectIdentityStore(db_uri).set_active_session(project_id, role, session.id)
     return session.id
 
@@ -3010,7 +3017,7 @@ async def test_a_back_office_that_lost_its_role_gets_its_running_session_back_no
     if lost == "pointer":
         assert identities.set_active_session(board.project_id, BACK_OFFICE_IDENTITY_UUID, None)
     else:
-        hostless = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
+        hostless = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID, placed=False)
         permissions.grant(ALICE, hostless, LEVEL_OWNER)
     # A ticket's worker for the role, newer and on a host, is still not the role's session.
     worker = _ticket_worker(db_uri, board.project_id, board.ticket.id, BACK_OFFICE_IDENTITY_UUID)
@@ -3049,7 +3056,7 @@ async def test_a_fresh_start_keeps_the_role_and_a_quiet_session_with_a_host_does
     board.conversations.set_host_id(sibling, uuid.uuid4().hex, workspace="/work")
     _say(board.conversations, sibling, "assistant")
     permissions.grant(ALICE, sibling, LEVEL_OWNER)
-    starting = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
+    starting = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID, placed=False)
     permissions.grant(ALICE, starting, LEVEL_OWNER)
     watch = FailureWatch(
         board.factory,
@@ -3066,17 +3073,20 @@ async def test_a_fresh_start_keeps_the_role_and_a_quiet_session_with_a_host_does
     kept = board.conversations.get_conversation(starting)
     assert kept is not None and not kept.archived
 
-    # Once the sibling has gone quiet, a host alone doesn't give it the role.
+    # Once the sibling has gone quiet, a host alone doesn't give it the role. The start
+    # that never got a host is replaced by a fresh one instead.
+    starts = _RoleStarts(db_uri)
     late = FailureWatch(
         board.factory,
         board.conversations,
         _RecordingDelivery(),
-        start_role=_RoleStarts(db_uri),
+        start_role=starts,
         clock=lambda: time.time() + BOARD_BUSY_WITHIN_S + 1,
     )
     await late.check_once()
     role = identities.get_identity(board.project_id, BACK_OFFICE_IDENTITY_UUID)
-    assert role is not None and role.active_session_id == starting
+    assert starts.replacing == [starting]
+    assert role is not None and role.active_session_id == starts.started[0] != sibling
 
 
 @pytest.mark.asyncio
@@ -5159,3 +5169,96 @@ async def test_a_coordinator_no_connected_host_can_replace_keeps_one_flag_until_
     await watch.check_once()
     await watch.check_once()
     assert flag() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["connected", "none"])
+async def test_a_coordinator_that_never_got_a_host_is_started_again_or_flagged_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    host: str,
+) -> None:
+    """A coordinator session with no host and no runner reads idle, but nothing runs it."""
+    board = await _board_with_work(client_for, db_uri)
+    hostless = _role_session(db_uri, board.project_id, board.roles.router, placed=False)
+    waiting = _lead_ticket(board, db_uri, "Triage the import errors")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    starts.no_host = host == "none"
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    # While its start may still be binding a host, it's left alone.
+    await watch.check_once()
+    assert starts.calls == []
+
+    # Past that wait it's started again in its place, not woken: a wake would only queue.
+    clock[0] += IDENTITY_START_TIMEOUT_SECONDS + 1
+    await watch.check_once()
+    assert starts.replacing == [hostless]
+    assert [target for target, _ in delivery.sent if target == hostless] == []
+
+    def stuck_lines() -> list[Any]:
+        return [
+            event
+            for ticket in (board.ticket, waiting)
+            for event in _watch_events(board.tickets, board.project_id, ticket.id)
+            if event.payload[MARKER_KEY]["kind"] == "stuck"
+        ]
+
+    if host == "connected":
+        assert len(starts.started) == 1
+        assert stuck_lines() == []
+        return
+    # No host can take it: one question, however many passes follow, and no wake meanwhile.
+    for _ in range(3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert len(stuck_lines()) == 1
+    assert stuck_lines()[0].payload[MARKER_KEY]["cause"] == "no_host"
+    assert _lead_wakes(delivery) == []
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_coordinator_is_woken_for_the_tickets_its_predecessor_left(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    waiting = _lead_ticket(board, db_uri, "Mitigate the failing export")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+    clock[0] += LEAD_BACKLOG_S + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [board.coordinator]
+
+    # Its runner drops before the wake runs: the coordinator is started again.
+    board.conversations.set_labels(
+        board.coordinator, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected"}
+    )
+    clock[0] += 1
+    await watch.check_once()
+    assert len(starts.started) == 1
+    fresh = starts.started[0]
+
+    # Its brief didn't move the ticket, so once it has had the cooldown it's woken for it.
+    for _ in range(2):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    wakes = [
+        r.text for target, r in delivery.sent if target == fresh and "Tickets waiting" in r.text
+    ]
+    assert len(wakes) == 1
+    assert f"T-{waiting.number} “Mitigate the failing export”" in wakes[0]

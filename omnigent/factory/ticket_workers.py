@@ -646,6 +646,38 @@ class NoConnectedHostForRole(RuntimeError):
     """
 
 
+def _role_saves_placement(factory: FactoryRuntime, project: Project, role_id: str) -> bool:
+    """Whether the role or its board names the role's host, or runs it in a sandbox."""
+    from omnigent.factory.session_overlay import uses_sandbox_placement
+
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    return bool(
+        overrides.get("host_id") or project.config.get("host_id")
+    ) or uses_sandbox_placement(overrides, project.config)
+
+
+def _role_placement(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
+) -> tuple[str, str | None] | None:
+    """The owned host, and folder, a board role with no saved host starts on.
+
+    ``None`` when the role's own placement applies: it or its board names a host, it runs
+    in a sandbox, or the board isn't placed on the owner's hosts.
+
+    :raises NoConnectedHostForRole: when none of the owner's connected hosts can run it.
+        A session started with no host is never placed later, so it would never run.
+    """
+    if not _runs_on_owned_hosts(project) or _role_saves_placement(factory, project, role_id):
+        return None
+    if getattr(app.state, "host_store", None) is None:
+        return None
+    placement = _task_placement(app, factory, project, None, harness)
+    if placement is None:
+        raise NoConnectedHostForRole(role_id)
+    return placement
+
+
 def _no_connected_host_for_role(
     app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
 ) -> bool:
@@ -1258,6 +1290,12 @@ class TicketWorkers:
         replaced, and the caller's brief is what brings a disconnected runner back. With
         *replacing*, that session is retired first, once a host can run the role, so a new
         one starts.
+
+        A role and board that save no host start where the board's tasks do, as the
+        coordinator's own restart does; a session of theirs that never got a host is
+        replaced, not resumed.
+
+        :raises NoConnectedHostForRole: when no connected host can run the role.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import start_identity_session
@@ -1268,19 +1306,36 @@ class TicketWorkers:
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):
             raise NoConnectedHostForRole(identity_id)
+        placement = await asyncio.to_thread(
+            _role_placement, self._app, self._factory, project, identity_id, harness
+        )
+        previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
+        if replacing is None and placement is not None and previous is not None:
+            current = await asyncio.to_thread(self._session, previous)
+            if current is not None and current.host_id is None and current.runner_id is None:
+                # Never placed, so it never runs: resuming it would only hand it back.
+                replacing = previous
         if replacing is not None:
             await self._retire_role_session(project, replacing)
-        previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
-            request, self._factory, caller, identity_id, trigger="board_watch"
+            request,
+            self._factory,
+            caller,
+            identity_id,
+            trigger="board_watch",
+            chat_placement=placement,
         )
         session_id = started.get("session_id")
         if previous is not None and session_id is not None and session_id != previous:
             # A role has one session: the one this start replaced stops, even if it still runs.
             await self._retire_role_session(project, previous)
         return session_id
+
+    def _session(self, session_id: str) -> Conversation | None:
+        sessions = self._factory._sessions
+        return sessions.get_conversation(session_id) if sessions is not None else None
 
     async def _retire_role_session(self, project: Project, session_id: str) -> None:
         archive = getattr(self._app.state, "session_archive", None)
