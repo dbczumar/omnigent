@@ -1,8 +1,8 @@
 """A sweep files a task for each item it lists, and a run its cost budget stopped fails.
 
 Run against the real server's stores: the sweep is made through the scheduled-tasks API,
-as the skills make it, and each sweep run is recorded as the server records it. A source's items reach the
-sweep as the lines its reply lists them on; no real source is read.
+as the skills make it, and each sweep run is recorded as the server records it. A source's
+items reach the sweep as the lines its reply lists them on; no real source is read.
 """
 
 from __future__ import annotations
@@ -52,6 +52,9 @@ COST_CAP_ERROR_CODE = "cost_budget_reached"
 REVIEW_ONE = "https://github.com/example-org/widgets/pull/4417 review requested: Fix the retry"
 REVIEW_TWO = "https://github.com/example-org/widgets/pull/4420 review requested: Add metrics"
 INVITE = "Uploader design review invite on Friday, waiting on your reply"
+# What the sweep files each item's task under: its words, without its link.
+REVIEW_ONE_TITLE = "review requested: Fix the retry"
+REVIEW_TWO_TITLE = "review requested: Add metrics"
 LISTED = f"Three new items.\nMATCH: {REVIEW_ONE}\nMATCH: {REVIEW_TWO}\nMATCH: {INVITE}"
 # What the cost-budget policy has the agent relay once a run's spend reaches its cap.
 BUDGET_LINE = (
@@ -173,7 +176,9 @@ async def test_two_review_requests_and_an_invite_are_three_tasks_after_one_sweep
         install_match_run_requester(None)
     # Filed when the sweep listed them, before any item's own run has started.
     tickets = _board(app, agent_id)
-    assert sorted(ticket.title for ticket in tickets) == sorted([REVIEW_ONE, REVIEW_TWO, INVITE])
+    assert sorted(ticket.title for ticket in tickets) == sorted(
+        [REVIEW_ONE_TITLE, REVIEW_TWO_TITLE, INVITE]
+    )
     assert _links(tickets) == {
         "https://github.com/example-org/widgets/pull/4417",
         "https://github.com/example-org/widgets/pull/4420",
@@ -258,15 +263,132 @@ async def test_an_items_run_adds_its_work_to_the_task_the_sweep_filed(
         install_match_run_requester(None)
     tickets = _board(app, agent_id)
     assert len(tickets) == 3
-    (filed,) = [ticket for ticket in tickets if ticket.title == REVIEW_ONE]
+    # The run named the work, so its task carries that name now.
+    (filed,) = [ticket for ticket in tickets if ticket.title == "Review the retry fix"]
     events = app.state.factory.tickets.list_events_of_kind(agent_id, filed.id, "comment").items
     assert [event.payload["text"] for event in events] == [
         "Worked on it: Review the retry fix\n\nIt changes the backoff; two tests to read."
     ]
-    assert _outcome(db_uri, conversation_id, item_run) == f"Added to {REVIEW_ONE}"
+    assert _outcome(db_uri, conversation_id, item_run) == "Added to Review the retry fix"
     # The next item runs once this one is recorded.
     second = match_source(requested[1])
     assert second is not None and second.index == 1
+
+
+# A calendar invite as a sweep lists it: a long event link, then what it asks, cut to fit.
+INVITE_LINK = "https://calendar.example.com/calendar/event?eid=" + "Q2FsZW5kYXJFdmVudA" * 4
+INVITE_ITEM = (
+    f"{INVITE_LINK} Invite to the Platform Offsite (Wed, Jan 6), waiting on your reply since "
+    "Monday; the organizer asked everyone to answer by Friday so the venue headcount is final "
+    "and catering can be ordered"
+)
+
+
+async def test_a_sweep_filed_task_is_titled_by_its_task_line_never_its_link(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, f"MATCH: {INVITE_ITEM}")
+        _record(app, db_uri, sweep, run_id)
+        (filed,) = _board(app, agent_id)
+        assert "http" not in filed.title
+        assert filed.title.startswith("Invite to the Platform Offsite (Wed, Jan 6)")
+        # The item reached the sweep cut mid-word; the title ends on a whole one.
+        assert filed.title.split()[-1] in INVITE_ITEM.split()
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            f"THREAD: {INVITE_LINK}\nHANDLED: {INVITE_LINK}\n"
+            "TASK: RSVP to the Platform Offsite (Wed, Jan 6)\nIt needs a yes or no by Friday.",
+            conversation_id=conversation_id,
+            match=INVITE_ITEM,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+    (task,) = _board(app, agent_id)
+    assert task.id == filed.id
+    assert task.title == "RSVP to the Platform Offsite (Wed, Jan 6)"
+    assert _links([task]) == {INVITE_LINK}
+    assert (
+        _outcome(db_uri, conversation_id, item_run)
+        == "Added to RSVP to the Platform Offsite (Wed, Jan 6)"
+    )
+
+
+async def test_a_sweep_filed_task_someone_renamed_keeps_their_title(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, f"MATCH: {INVITE_ITEM}")
+        _record(app, db_uri, sweep, run_id)
+        (filed,) = _board(app, agent_id)
+        renamed = await client.patch(
+            f"/v1/projects/{agent_id}/tickets/{filed.id}",
+            json={"title": "Offsite RSVP"},
+            headers=AS_ALICE,
+        )
+        assert renamed.status_code == 200, renamed.text
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            "TASK: RSVP to the Platform Offsite (Wed, Jan 6)",
+            conversation_id=conversation_id,
+            match=INVITE_ITEM,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+    (task,) = _board(app, agent_id)
+    assert task.title == "Offsite RSVP"
+    assert _outcome(db_uri, conversation_id, item_run) == "Added to Offsite RSVP"
+
+
+async def test_an_item_without_a_link_keeps_one_task_after_its_run_names_the_work(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, f"MATCH: {INVITE}")
+        _record(app, db_uri, sweep, run_id)
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            "TASK: Reply to the uploader design review invite",
+            conversation_id=conversation_id,
+            match=INVITE,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+        _, again = _run_turn(db_uri, sweep, f"MATCH: {INVITE}")
+        _record(app, db_uri, sweep, again)
+    finally:
+        install_match_run_requester(None)
+    # Its title is how a later sweep finds it, so the item's own words stay.
+    assert [ticket.title for ticket in _board(app, agent_id)] == [INVITE]
 
 
 async def test_an_item_a_later_sweep_lists_again_keeps_its_one_open_task(
@@ -281,7 +403,7 @@ async def test_an_item_a_later_sweep_lists_again_keeps_its_one_open_task(
     finally:
         install_match_run_requester(None)
     titles = sorted(ticket.title for ticket in _board(app, agent_id))
-    assert titles == sorted([REVIEW_ONE, INVITE])
+    assert titles == sorted([REVIEW_ONE_TITLE, INVITE])
 
 
 async def test_a_sweep_that_finished_with_its_outcome_stays_succeeded(
@@ -336,7 +458,7 @@ async def _item_run(
     try:
         conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
         _record(app, db_uri, sweep, run_id)
-        (filed,) = [ticket for ticket in _board(app, agent_id) if ticket.title == REVIEW_ONE]
+        (filed,) = [ticket for ticket in _board(app, agent_id) if ticket.title == REVIEW_ONE_TITLE]
         if close:
             stages = await client.get(f"/v1/projects/{agent_id}/factory", headers=AS_ALICE)
             listed = stages.json()["stages"]
@@ -372,7 +494,7 @@ async def test_an_items_run_its_budget_stopped_adds_what_it_found_and_fails(
     assert len(_board(app, agent_id)) == 3
     events = app.state.factory.tickets.list_events_of_kind(agent_id, filed.id, "comment").items
     assert len(events) == 1 and "one test to read" in events[0].payload["text"]
-    line = f"Stopped at its $1.00 cost budget. Added to {REVIEW_ONE}"
+    line = f"Stopped at its $1.00 cost budget. Added to {REVIEW_ONE_TITLE}"
     assert _outcome(db_uri, conversation_id, item_run) == line
     run = SqlAlchemyScheduledTaskStore(db_uri).get_run(item_run)
     assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
@@ -453,7 +575,8 @@ async def test_an_item_finished_before_is_neither_filed_again_nor_named_as_unrep
     assert _outcome(db_uri, conversation_id, run_id) == (
         "Found 2 items and filed a task for each; each runs on its own."
     )
-    assert sorted(ticket.title for ticket in _board(app, agent_id)) == sorted([REVIEW_TWO, INVITE])
+    titles = sorted(ticket.title for ticket in _board(app, agent_id))
+    assert titles == sorted([REVIEW_TWO_TITLE, INVITE])
     note = previous_run_note(
         SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
     )
