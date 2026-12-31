@@ -48,6 +48,13 @@ _NOT_JUST_READS = (
     "git log --output=x",
     "GH_PAGER=x gh pr view 12",
     "git -c core.fsmonitor=x status",
+    "gh pr view 12 -cw",
+    "gh pr view 12 -w=true",
+    "gh pr list -dw",
+    "gh pr view 12 --web=true",
+    "git blame --contents=/etc/passwd HEAD -- README.md",
+    "git blame --contents /etc/passwd HEAD -- README.md",
+    "git blame --ignore-revs-file=/etc/passwd README.md",
     "git statusx",
     "gh pr viewer 12",
     "git\tstatus",
@@ -171,6 +178,14 @@ async def test_a_worker_whose_task_cannot_be_found_gets_nothing_unasked(
 @pytest.mark.parametrize("command", _NOT_JUST_READS)
 def test_a_read_with_shell_syntax_or_a_writing_option_is_not_a_read(command: str) -> None:
     assert not is_read_only_command(command)
+
+
+def test_a_read_outside_the_sandbox_is_left_to_a_person() -> None:
+    from omnigent.factory.worker_reads import answers_read_prompt
+
+    # The command check comes before any lookup, so no factory or session is needed.
+    tool_input = {"command": "gh pr diff 12", "dangerouslyDisableSandbox": True}
+    assert not answers_read_prompt(None, None, "Bash", tool_input)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("command", _REVIEW_COMMANDS)

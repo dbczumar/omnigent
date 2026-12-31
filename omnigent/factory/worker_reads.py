@@ -52,8 +52,16 @@ READ_ONLY_COMMANDS: tuple[tuple[str, ...], ...] = (
 
 # Anything the shell acts on: redirects, pipes, chaining, substitution, expansion, globs.
 _SHELL_SYNTAX = re.compile(r"[<>|;&`$(){}\[\]*?~!#\\\n\r]")
-# Options that open a browser or hand off to another program.
-_REFUSED_OPTIONS = frozenset({"--web", "-w", "--browse"})
+# Options that open a browser or hand off to another program, or read a file named outside
+# the repo (``git blame --contents``).
+_REFUSED_OPTIONS = frozenset({"--web", "--browse", "--contents", "--ignore-revs-file"})
+
+
+def _refused_option(word: str) -> bool:
+    if word.startswith("--"):
+        return word.partition("=")[0] in _REFUSED_OPTIONS
+    # Short options combine (``-cw`` is ``-c -w``) and take ``=``: refuse any with a ``w``.
+    return word.startswith("-") and "w" in word.partition("=")[0]
 
 
 def is_read_only_command(command: object) -> bool:
@@ -68,7 +76,7 @@ def is_read_only_command(command: object) -> bool:
         words = shlex.split(command)
     except ValueError:
         return False
-    if any(word in _REFUSED_OPTIONS or word.startswith("--web=") for word in words):
+    if any(_refused_option(word) for word in words):
         return False
     # Whole words: ``git statusx`` could be a configured alias that runs anything.
     return any(tuple(words[: len(prefix)]) == prefix for prefix in READ_ONLY_COMMANDS)
@@ -118,7 +126,11 @@ def answers_read_prompt(
     Only for a standing job's worker, and only a Bash call that's a read with no shell
     syntax. Fails closed: the prompt shows.
     """
-    if tool_name != "Bash" or not is_read_only_command((tool_input or {}).get("command")):
+    tool_input = tool_input or {}
+    if tool_name != "Bash" or not is_read_only_command(tool_input.get("command")):
+        return False
+    # Running outside the sandbox is a person's call, whatever the command.
+    if tool_input.get("dangerouslyDisableSandbox"):
         return False
     try:
         return filed_by_standing_job_worker(factory, conversation)
