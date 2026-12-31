@@ -199,8 +199,10 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
         agent_id = await _setup(client, db_uri)
         worker, ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=True)
         own = (
-            ("ticket_comment", {"ticket_id": ticket_id, "body": "Reading the diff."}),
+            ("ticket_comment", {"ticket_id": ticket_id, "text": "Reading the diff."}),
             ("ticket_update", {"ticket_id": ticket_id, "comment": "Done reading."}),
+            ("ticket_update", {"ticket_id": ticket_id, "stage_id": "review"}),
+            ("ticket_link_session", {"ticket_id": ticket_id, "session_id": worker.id}),
             ("ticket_link_session", {"ticket_id": ticket_id}),
         )
         for name, tool_input in own:
@@ -217,9 +219,14 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
         other = await _task(client, chat, "Rotate the keys")
         waits = (
             ("ticket_update", {"ticket_id": other, "comment": "Moving it."}),
-            ("ticket_comment", {"ticket_id": other, "body": "Hi."}),
+            ("ticket_comment", {"ticket_id": other, "text": "Hi."}),
             ("ticket_link_session", {"ticket_id": other}),
-            ("ticket_comment", {"body": "No ticket named."}),
+            ("ticket_comment", {"text": "No ticket named."}),
+            ("ticket_update", {"ticket_id": ticket_id, "remove_labels": ["needs-human"]}),
+            ("ticket_update", {"ticket_id": ticket_id, "add_labels": [{"key": "approved"}]}),
+            ("ticket_update", {"ticket_id": ticket_id, "title": "Something else"}),
+            ("ticket_comment", {"ticket_id": ticket_id, "text": "All done.", "final": True}),
+            ("ticket_link_session", {"ticket_id": ticket_id, "session_id": "a-persons-chat"}),
             ("omni_agent_create", {"name": "Code Review"}),
             ("ticket_create", {"title": "More work"}),
         )

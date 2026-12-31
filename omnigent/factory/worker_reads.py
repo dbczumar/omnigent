@@ -33,10 +33,19 @@ _logger = logging.getLogger(__name__)
 #: A stopgap: once a standing job's workers run in Auto with one batched question for what
 #: they'd otherwise ask, delete this, :func:`answers_own_ticket_prompt` and its use in the
 #: permission hook route.
-OWN_TICKET_FACTORY_TOOLS = frozenset(
-    f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}"
-    for name in ("ticket_comment", "ticket_update", "ticket_link_session")
-)
+#: Each tool's arguments that stay bookkeeping. A label, title, priority or related-ticket
+#: change, a final update or another session's link still asks.
+OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
+    f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}": frozenset(fields)
+    for name, fields in (
+        (
+            "ticket_comment",
+            ("ticket_id", "text", "audience", "outputs", "final", "expected_last_position"),
+        ),
+        ("ticket_update", ("ticket_id", "comment", "stage_id", "expected_last_position")),
+        ("ticket_link_session", ("ticket_id", "session_id", "involvement")),
+    )
+}
 #: Tools that only read and take no shell, allowed when the worker starts.
 READ_ONLY_CLAUDE_RULES: tuple[str, ...] = (
     "mcp__github__github_read_api_call",
@@ -163,13 +172,20 @@ def answers_own_ticket_prompt(
     ticket, so nobody's asked.
 
     Any other ticket, or another board, still asks: these tools act on the session's own
-    project, and the ticket they name must be the one the worker works. Fails closed.
+    project, and the ticket they name must be the one the worker works. So does any argument
+    past a comment, a stage move or its own link. Fails closed.
     """
     from omnigent.factory.ticket_workers import worker_ticket_id
 
-    if tool_name not in OWN_TICKET_FACTORY_TOOLS:
+    fields = OWN_TICKET_FACTORY_TOOLS.get(tool_name)
+    if fields is None or not isinstance(tool_input, dict) or not set(tool_input) <= fields:
         return False
-    named = (tool_input or {}).get("ticket_id")
+    # A final update speaks for the ticket to the human; another session's link isn't its own.
+    if tool_input.get("final") not in (None, False):
+        return False
+    if tool_input.get("session_id") not in (None, conversation.id):
+        return False
+    named = tool_input.get("ticket_id")
     own = worker_ticket_id(conversation.labels)
     if not isinstance(named, str) or not named or own is None or conversation.project_id is None:
         return False
