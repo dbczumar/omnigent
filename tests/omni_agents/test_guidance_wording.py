@@ -263,9 +263,12 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     ) in text
     assert '("I checked your tasks")' in text and "I checked your board" not in text
     # People see tasks by their titles; numbers are the board's.
-    assert "naming a task by its title, never its number" in text
+    assert "Name a task by its title" in text
     assert "task numbers like T-4 are fine" not in text
-    assert "Replies never name tools, ids, labels, task numbers or other internals" in text
+    assert (
+        "Replies never name tools, ids, labels, task numbers, wake-up notices or other internals"
+        in text
+    )
     assert "a line or two" not in text
     # The voice is a default: a person's own preferences and the agent's rules win.
     assert "4. **Your defaults** come last, including how you talk." in CONFLICT_ORDER
