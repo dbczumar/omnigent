@@ -3714,6 +3714,28 @@ async def test_mcp_services_the_owner_cannot_use_are_rejected(
     assert kept.json()["mcp_services"] == ["github"]
 
 
+async def test_a_host_task_on_a_server_without_a_registry_keeps_the_hosts_own_mcps(
+    auth_app: FastAPI, auth_client: httpx.AsyncClient
+) -> None:
+    # A host's own MCP servers have no registry entry; every run there starts with them.
+    auth_app.state.mcp_registry = None
+    created = await auth_client.post(
+        "/v1/scheduled-tasks",
+        json=_create_body(mcp_services=["workspace-sql"]),
+        headers=_headers(),
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["mcp_services"] == []
+    assert created.json()["state"] == "active"
+    patched = await auth_client.patch(
+        f"/v1/scheduled-tasks/{created.json()['id']}",
+        json={"mcp_services": ["workspace-sql"]},
+        headers=_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["mcp_services"] == []
+
+
 class _ProviderSelection:
     """A sandbox provider that records its own system.ai.* services, accepting any."""
 

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
+import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { Toaster } from "@/components/ui/sonner";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentsSection, nestAgents } from "./AgentsSection";
@@ -31,6 +32,11 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...api,
+}));
+const scheduled = vi.hoisted(() => ({ listScheduledTasks: vi.fn() }));
+vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...scheduled,
 }));
 
 function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
@@ -76,6 +82,7 @@ beforeEach(() => {
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "x", conversation_id: null });
   api.listDeletedOmniAgents.mockResolvedValue([]);
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
+  scheduled.listScheduledTasks.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -92,7 +99,7 @@ it("nests agents under their creator and lifts orphans to the top level", () => 
   ]);
 });
 
-it("shows a new agent under its creator, marked new, with a caret on the creator", async () => {
+it("opens a creator that has a new agent under it, with a caret on the creator", async () => {
   api.listOmniAgents.mockResolvedValue([
     omni,
     agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true }),
@@ -100,40 +107,28 @@ it("shows a new agent under its creator, marked new, with a caret on the creator
   renderSection();
 
   expect(await screen.findByTestId("sidebar-agent-deploys")).toBeTruthy();
-  expect(screen.getByTestId("sidebar-agent-deploys-new").textContent).toBe("new");
   const caret = screen.getByTestId("sidebar-agent-omni-caret");
   expect(caret.getAttribute("aria-expanded")).toBe("true");
   fireEvent.click(caret);
   expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
 });
 
-it("marks a collapsed creator new while it hides a new agent", async () => {
+it("renders no 'new' text on a new agent's row, top-level or nested", async () => {
   api.listOmniAgents.mockResolvedValue([
     omni,
+    agent("authoring", { is_new: true }),
     agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true }),
   ]);
-  renderSection();
+  const { container } = renderSection();
 
-  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
-  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
-  fireEvent.click(caret);
-  expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
-  expect(screen.getByTestId("sidebar-agent-omni-new").textContent).toBe("new");
-  fireEvent.click(caret);
-  expect(screen.getByTestId("sidebar-agent-deploys-new").textContent).toBe("new");
-  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
-});
-
-it("leaves a collapsed creator unmarked once its agents have been opened", async () => {
-  api.listOmniAgents.mockResolvedValue([
-    omni,
-    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
-  ]);
-  renderSection();
-
-  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
-  expect(caret.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+  expect(await screen.findByTestId("sidebar-agent-deploys")).toBeTruthy();
+  const topLevel = screen.getByTestId("sidebar-agent-authoring");
+  const nested = screen.getByTestId("sidebar-agent-deploys");
+  for (const row of [topLevel, nested]) {
+    expect(row.textContent).not.toMatch(/\bnew\b/i);
+  }
+  expect(screen.queryByText("new", { exact: true })).toBeNull();
+  expect(container.textContent).not.toMatch(/\bnew\b/);
 });
 
 it("reports each page it opens, after navigating, so a phone's drawer can close", async () => {
@@ -165,7 +160,6 @@ it("collapses a creator by default once its agents aren't new", async () => {
   expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
   fireEvent.click(caret);
   expect(screen.getByTestId("sidebar-agent-deploys")).toBeTruthy();
-  expect(screen.queryByTestId("sidebar-agent-deploys-new")).toBeNull();
 });
 
 it("gives an agent row's actions phone-size tap targets side by side", async () => {
@@ -915,7 +909,7 @@ it("keeps the open, working, and new agents listed past the cap", async () => {
   );
 
   expect(await screen.findByTestId("sidebar-agent-agent15-working")).toBeTruthy();
-  expect(screen.getByTestId("sidebar-agent-agent20-new")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent20")).toBeTruthy();
   expect(screen.getByTestId("sidebar-agent-agent25").getAttribute("aria-current")).toBe("page");
   expect(screen.queryByTestId("sidebar-agent-agent12")).toBeNull();
   expect(screen.getByTestId("agent-show-more")).toBeTruthy();
@@ -985,4 +979,29 @@ it("keeps Omni's spinner in the same column as other agents' spinners", async ()
     expect(omniRow).toHaveClass(cls);
     expect(otherRow).toHaveClass(cls);
   }
+});
+
+it("spins an agent's row while one of its automations' runs is going, and no other", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("billing")]);
+  const automation = (id: string, projectId: string, lastRunStatus: string) =>
+    ({
+      id,
+      name: `${projectId} sweep`,
+      prompt: "Post the status summary.",
+      sessionMode: "new",
+      rrule: "FREQ=MINUTELY;INTERVAL=15",
+      projectId,
+      omniAgentId: projectId,
+      lastRunStatus,
+      checking: false,
+    }) as unknown as ScheduledTask;
+  scheduled.listScheduledTasks.mockResolvedValue([
+    automation("sweep-1", "deploys", "running"),
+    automation("sweep-2", "billing", "succeeded"),
+  ]);
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-deploys-working");
+  expect(within(working).getByTestId("running-dot")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-billing-working")).toBeNull();
 });

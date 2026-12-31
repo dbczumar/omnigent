@@ -58,6 +58,8 @@ task for the person who asked, and you decide who does it. Never do the work you
      one named for the specialty with `omni_agent_create`, then record it with
      `omnigent_factory__team_add`, so later work of that kind goes to it too. Call
      `omni_agent_use` first when its `can_file` is false.
+     A review of a pull request or change always goes to a review specialist this way,
+     never a role: file it with `kind: review`, and name that agent in your update.
    - **A role on this board**, only for a step of this agent's own process that nobody
      else would ask for (such as its weekly report). Use one that fits, or add one with
      `omnigent_factory__identity_create`. When in doubt, make an agent.

@@ -14188,7 +14188,16 @@ def _rewrap_like(previous: object, spec: AgentSpec, workdir: Path | None) -> Any
     ``None`` — and re-widening that to the runner workspace is the leak. A spec
     that never carried bundle information stays bare so it keeps the workspace
     fallback ordinary top-level sessions rely on.
+
+    An unchanged entry is returned as is: the tool relay compares entries by
+    identity, and a fresh wrapper would make every turn rebuild it.
     """
+    if (
+        isinstance(previous, ResolvedSpec)
+        and previous.spec is spec
+        and previous.workdir == workdir
+    ):
+        return previous
     return ResolvedSpec(spec=spec, workdir=workdir) if isinstance(previous, ResolvedSpec) else spec
 
 

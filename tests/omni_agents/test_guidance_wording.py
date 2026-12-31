@@ -130,7 +130,7 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     # The person doesn't know the word; a task's whereabouts is its own Tasks view.
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
-    assert "It'll report back when it's done." in skill_text("omni-hand-off")
+    assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
@@ -418,11 +418,12 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
     assert "keep it to one friendly line" in text
-    # Sends as the person happen only inside a job, and senior or unknown recipients get a draft.
-    rule = text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
+    # Sends as the person happen only inside a job, limited only by what the person set.
+    rule = flat(
+        text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
+    )
     assert (
-        "To a director, VP, Senior Staff or above, or anyone of unknown level, draft it on its "
-        "task." in rule
+        "Send to anyone it covers unless their words, preferences or the mandate limit it." in rule
     )
 
 

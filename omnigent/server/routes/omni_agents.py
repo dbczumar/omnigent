@@ -68,6 +68,7 @@ from omnigent.server.omni_agents import (
     shared_agent,
     shared_agent_projects,
 )
+from omnigent.server.omni_default_text import upgrade_omni_block, upgrade_omni_mandate
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
 from omnigent.server.routes._session_create_validation import validate_session_model_metadata
@@ -931,12 +932,15 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         made: list[ScheduledTask | None] = []
+        opened: list[OmniAgent] = []
 
         def read() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id)
             if not peek:
+                agent = upgrade_omni_block(service, user_id, agent)
                 activate(request, user_id, agent)
                 service.mark_opened(user_id, agent)
+                opened.append(agent)
             current = threads.current(user_id, agent)
             if current is not None and not peek:
                 ensure_thread_presentation(
@@ -951,6 +955,15 @@ def create_omni_agents_router(
 
         response = await asyncio.to_thread(read)
         arm_check_in(request, made[0] if made else None)
+        if opened and opened[0].builtin == OMNI_BUILTIN:
+            # Reread: activating may have just seeded the mandate from the instructions.
+            try:
+                agent = await asyncio.to_thread(service.get, user_id, opened[0].id)
+            except Exception:  # the thread is open; an old opening can wait for next time
+                _logger.exception("Could not reread Omni %s", opened[0].id)
+                agent = None
+            if agent is not None:
+                await upgrade_omni_mandate(request.app, user_id, agent)
         return response
 
     @router.put("/omni-agents/{agent_id}/thread")

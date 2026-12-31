@@ -37,6 +37,7 @@ import { useSaveOmniAgentOrder } from "@/hooks/useOmniAgentOrder";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
+import { useAgentsWithRunningAutomation } from "@/shell/agentTasks/useAgentAutomationRuns";
 import { cn } from "@/lib/utils";
 import {
   NEW_AGENT_CHAT_PATH,
@@ -149,9 +150,16 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   });
   // A warm start is a New agent page's, still being typed; it's listed once sent.
   const agents = useMemo(() => listed.filter((agent) => !agent.warm), [listed]);
-  const { agentWorking, agentNeedsYou, questionsWaiting } = useOmniAgentsWorking({
+  const {
+    agentWorking: taskWorking,
+    agentNeedsYou,
+    questionsWaiting,
+  } = useOmniAgentsWorking({
     enabled: agents.length > 0,
   });
+  // An agent spins while a turn or task is in hand, or one of its automations' runs is going.
+  const automationRunning = useAgentsWithRunningAutomation(agents);
+  const agentWorking = (agentId: string) => taskWorking(agentId) || automationRunning.has(agentId);
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
@@ -331,7 +339,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                         {...rowActions(agent)}
                         onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                         onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
-                        hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                         caret={
                           children.length > 0
                             ? {
@@ -501,7 +508,6 @@ function AgentRow({
   nested = false,
   active = false,
   caret,
-  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
@@ -523,8 +529,6 @@ function AgentRow({
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
-  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
-  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
@@ -583,17 +587,6 @@ function AgentRow({
               className={cn("flex shrink-0 items-center pl-1", needsYou === 0 && "ml-auto")}
             >
               <RunningDot />
-            </span>
-          )}
-          {(agent.is_new || hidesNewAgent) && (
-            <span
-              data-testid={`${testId}-new`}
-              className={cn(
-                !working && needsYou === 0 && "ml-auto",
-                "shrink-0 rounded px-1 text-xs font-medium text-primary",
-              )}
-            >
-              new
             </span>
           )}
         </button>

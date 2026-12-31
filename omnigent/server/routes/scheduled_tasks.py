@@ -187,6 +187,7 @@ from omnigent.server.session_mcp_selection import (
     MAX_SESSION_MCP_SERVICES,
     SessionMcpSelection,
     mcp_selection_for,
+    registry_service_ids,
     run_sandbox,
     session_mcp_services,
 )
@@ -2098,8 +2099,18 @@ def create_scheduled_tasks_router(
         execution_target: str,
         host_id: str | None = None,
     ) -> tuple[str, ...]:
-        """Check *services* with the selection of where the task's next run lands."""
+        """Check *services* with the selection of where the task's next run lands.
+
+        A connected host on a server with no MCP registry has only its own MCP servers,
+        which every run there starts with, so the names select nothing and are dropped.
+        """
         if not services:
+            return ()
+        if (
+            execution_target == "connected_host"
+            and getattr(request.app.state, "mcp_registry", None) is None
+        ):
+            registry_service_ids(services)
             return ()
         spec = None
         if agent_cache is not None:

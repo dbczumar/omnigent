@@ -3371,7 +3371,19 @@ async def _create_session_resources(
     if agent is None:
         agent = await asyncio.to_thread(deps.agent_store.get, task.agent_id)
     project = await _fire_project(deps, task)
-    omni_agent_automations.note_agent_run(project, task)
+    # A fresh session has no history, so it's told what the previous run found.
+    previous = (
+        await asyncio.to_thread(
+            omni_agent_automations.previous_run_note,
+            deps.scheduled_task_store,
+            deps.conversation_store,
+            task,
+            labels.get(SCHEDULED_TASK_RUN_LABEL_KEY),
+        )
+        if omni_agent_automations.wants_agent_brief(project)
+        else None
+    )
+    omni_agent_automations.note_agent_run(project, task, previous=previous)
     source = (
         await asyncio.to_thread(deps.conversation_store.get_conversation, task.source_session_id)
         if task.source_session_id is not None
