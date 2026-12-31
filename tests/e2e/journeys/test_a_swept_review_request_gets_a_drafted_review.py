@@ -360,7 +360,28 @@ def _session_work(stack: AgentStack, session_id: str) -> dict[str, Any]:
         "status": body.get("status"),
         "calls": [str(call.get("name")) for call in stack.tool_calls(OWNER, session_id)][-40:],
         "reply_tail": stack.session_text(OWNER, session_id)[-1500:],
+        "refused": _refused_calls(body.get("items") or []),
     }
+
+
+#: What a tool's output says when the call was refused or failed.
+_REFUSAL = re.compile(r"error|refus|denied|not allowed|only the|may only|permission", re.I)
+
+
+def _refused_calls(items: list[dict[str, Any]]) -> list[str]:
+    """Each tool call whose output reads as a refusal, with the call's name and arguments."""
+    calls: dict[str, str] = {}
+    refused = []
+    for item in items:
+        data = item.get("data") if isinstance(item.get("data"), dict) else item
+        call_id = str(data.get("call_id") or "")
+        if item.get("type") == "function_call":
+            calls[call_id] = f"{data.get('name')} {str(data.get('arguments'))[:300]}"
+        elif item.get("type") == "function_call_output":
+            output = json.dumps(data.get("output"), default=str)
+            if _REFUSAL.search(output):
+                refused.append(f"{calls.get(call_id, '?')} -> {output[:500]}")
+    return refused[-10:]
 
 
 def _dump(stack: AgentStack, ticket_id: str, first: dict[str, Any]) -> str:
