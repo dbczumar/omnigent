@@ -207,6 +207,19 @@ class TicketWorker:
     #: The mode of the session that asked for the work, which the worker never exceeds:
     #: a chat that asks before changes doesn't hand them to a worker that doesn't.
     permission_ceiling: str | None = None
+    #: Refuse the start, with :class:`NoWorktreeForWorker`, rather than run a worker meant
+    #: to have a *branch_name* in its host's shared folder, as a moved worker that had one.
+    require_worktree: bool = False
+
+
+class NoWorktreeForWorker(OmnigentError):
+    """A worker that must have a git worktree of its own can't get one where it would start."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(f"No git worktree can be made for this worker: {cause}")
+        #: Why, in plain words, e.g. ``"its folder /home/a/notes on host b can't be branched
+        #: from: not a git repository: /home/a/notes"``.
+        self.cause = cause
 
 
 #: How long a worker's start waits to learn whether its host folder is a git repo.
@@ -215,24 +228,25 @@ _WORKTREE_PROBE_TIMEOUT_S = 15.0
 
 async def _ticket_worktree_branch(
     request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
-) -> str | None:
-    """*ticket*'s branch when its worker can get a worktree: a host folder in a git repo.
+) -> tuple[str | None, str | None]:
+    """*ticket*'s branch when its worker can get a worktree, else why it can't.
 
     A sandbox already gives each worker its own clone. A folder the host reports isn't a
-    git repo can't have a worktree, so its worker starts there as before. A host that's
-    unreachable or slow to answer keeps the branch: the start then makes the worktree or
-    fails as any start on that host would, never falling back to the shared folder.
+    git repo can't have a worktree, so its worker starts there as before, and the cause,
+    in plain words, is what its ticket says. A host that's unreachable or slow to answer
+    keeps the branch: the start then makes the worktree or fails as any start on that host
+    would, never falling back to the shared folder.
     """
     if ticket.branch_name is None or fields.get("host_type") == "managed":
-        return None
+        return None, None
     host_id = fields.get("host_id") or project.config.get("host_id")
     workspace = fields.get("workspace") or project.config.get("workspace")
     if not isinstance(host_id, str) or not isinstance(workspace, str) or not workspace:
-        return None
+        return None, "it has no host folder to make one from"
     registry = getattr(request.app.state, "host_registry", None)
     conn = registry.get(host_id) if registry is not None else None
     if registry is None or conn is None:
-        return ticket.branch_name
+        return ticket.branch_name, None
     from omnigent.server.routes._host_worktree import (
         WorktreeHostUnavailableError,
         WorktreeProxyError,
@@ -247,12 +261,12 @@ async def _ticket_worktree_branch(
     except (WorktreeHostUnavailableError, TimeoutError):
         # Slow or gone, not a plain folder: the start goes on to the host with the branch.
         _logger.info("Could not check %s for a worktree; making one", workspace)
-    except WorktreeProxyError:
-        _logger.info(
-            "The worker for ticket %s starts in %s: not a git repo", ticket.ticket_id, workspace
-        )
-        return None
-    return ticket.branch_name
+    except WorktreeProxyError as exc:
+        _logger.info("The worker for ticket %s starts in %s: %s", ticket.ticket_id, workspace, exc)
+        name = getattr(conn.hello, "name", None) or host_id
+        detail = str(exc).removeprefix("worktree listing failed: ")
+        return None, f"its folder {workspace} on host {name} can't be branched from: {detail}"
+    return ticket.branch_name, None
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1487,11 +1501,13 @@ async def _start_identity_session(
             "The role's host changed while its agent was being copied; retry",
             code=ErrorCode.CONFLICT,
         )
-    worktree_branch = (
+    worktree_branch, no_worktree_cause = (
         await _ticket_worktree_branch(request, project, validated.start.fields, ticket)
         if validated is not None and ticket is not None
-        else None
+        else (None, None)
     )
+    if ticket is not None and ticket.require_worktree and no_worktree_cause is not None:
+        raise NoWorktreeForWorker(no_worktree_cause)
     client_surface = resolve_session_surface(request.headers)
     browser_labels = (
         browser_agent_tools_creation_labels(request.headers) if started_by is None else {}
@@ -1800,6 +1816,8 @@ async def _start_identity_session(
     ):
         # A worker meant to get its own branch starts in its host's folder instead.
         result["shared_folder"] = True
+        if no_worktree_cause is not None:
+            result["no_worktree_cause"] = no_worktree_cause
     return result
 
 
