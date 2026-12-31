@@ -1,9 +1,10 @@
 """Journeys: a message passed to another agent gets one line back first, and the answer later.
 
-The person asks their chat to put a question to another of their agents and tell them what
-it says. The chat sends the question on, says in one short line that it has, and ends its
-turn: it doesn't sit checking the other agent's history while the person waits. When the
-other agent answers, that answer comes into the chat as a message of its own.
+The person asks their chat to put a question to another of their agents, or to pass on a
+remark about how that agent works, and tell them what it says. The chat sends the message
+on, says in one short line that it has, and ends its turn: it doesn't sit checking the
+other agent's history while the person waits. When the other agent answers, that answer
+comes into the chat as a message of its own.
 """
 
 from __future__ import annotations
@@ -20,6 +21,11 @@ _OTHER_AGENT = "Research Notes"
 _ASK = (
     "Ask my Research Notes agent whether it can run its research in parallel, "
     "and tell me what it says."
+)
+#: A remark on how the other agent works, which the chat passes on as feedback.
+_FEEDBACK = (
+    "Tell Research Notes that from now on it should always split its research into parts "
+    "that run in parallel, and let me know what it says."
 )
 _POLL_S = 10.0
 #: Past the first turn: the other agent's own turn, then the chat's turn passing it on.
@@ -61,13 +67,15 @@ def _says_something(item: dict[str, Any]) -> bool:
 
 
 def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
-    """The assistant text that comes into the chat past item *after*, once it mentions the
+    """The assistant text that comes into the chat past item *after*, once it passes on the
     other agent's answer."""
     deadline = time.monotonic() + _ANSWER_WITHIN_S
     text = ""
     while time.monotonic() < deadline:
         text = assistant_text(_chat_items(agent, chat_id)[after:])
-        if "parallel" in text.lower():
+        # A remark may come back as a rule waiting for the person's OK, which needn't
+        # repeat the word, so the other agent's name counts too.
+        if any(word in text.lower() for word in ("parallel", _OTHER_AGENT.lower())):
             return text
         time.sleep(_POLL_S)
     raise AssertionError(
@@ -77,8 +85,9 @@ def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
 
 
 @pytest.mark.timeout(int(TURN_TIMEOUT_S + _ANSWER_WITHIN_S) + 300)
+@pytest.mark.parametrize("message", [_ASK, _FEEDBACK], ids=["question", "feedback"])
 def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
-    agent: AgentStack,
+    agent: AgentStack, message: str
 ) -> None:
     _create_agent(
         agent,
@@ -90,7 +99,7 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
     chat = agent.chat(OWNER)
     before = len(_chat_items(agent, chat))
 
-    first = agent.send(OWNER, chat, _ASK)
+    first = agent.send(OWNER, chat, message)
     assert first.status != "failed", f"the first turn failed\n{agent.stack.log_tail()}"
     first_end = before + len(first.items)
     calls = [str(call["name"]) for call in agent.tool_calls(OWNER, chat)]
