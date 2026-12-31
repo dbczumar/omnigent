@@ -52,7 +52,7 @@ import { useBoardAgent } from "./useBoardAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
 
 /** The Filter menu's facets on an agent's own list; Omni's spans agents, as the Tasks page does. */
-const AGENT_PANEL_FILTER_KEYS: FilterKey[] = ["category", "label"];
+const AGENT_PANEL_FILTER_KEYS: FilterKey[] = ["category", "label", "source"];
 
 /** Refetched with the tasks so a task cost catches up after its snapshot is rebuilt. */
 const AGENT_SPEND_REFETCH_MS = 30_000;

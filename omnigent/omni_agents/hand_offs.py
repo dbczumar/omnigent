@@ -46,6 +46,9 @@ HAND_OFF_REF_LABEL = "omni-hand-off-ref"
 HAND_OFF_HELD_LABEL = "omni-via-held"
 #: On a held hand-off once sent: when, in epoch seconds, so its stall wait starts then.
 HAND_OFF_SENT_AT_LABEL = "omni-via-sent-at"
+#: On a stalled hand-off the chat took over for its own workers: when, in epoch seconds, so
+#: its own-work wait starts then rather than when it was handed off.
+TAKEN_OVER_AT_LABEL = "omni-taken-over-at"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -67,6 +70,11 @@ def hand_off_named_item_id(ticket_id: str, receiver_id: str) -> str:
     """The id of the chat item that records the person naming *receiver_id* for *ticket_id*."""
     seed = f"omni-hand-off-named:{ticket_id}:{receiver_id}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def hand_off_still_stalled_reason(agent: str, waited_seconds: float) -> str:
+    """Why a hand-off sent again that still hasn't started is flagged Stuck."""
+    return f"{agent} still hasn't started it after {max(int(waited_seconds // 60), 1)} min"
 
 
 def hand_off_stall_reason(agent: str, waited_seconds: float) -> str:

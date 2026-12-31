@@ -29,6 +29,7 @@ from omnigent.omni_agents.guidance import (
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
+    TASK_TOOL_NAME,
     agent_purpose,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
@@ -417,7 +418,7 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     assert "Don't delete with a glob or a path held in a variable." in text
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
-    assert "keep it to one friendly line" in text
+    assert "say in one friendly line what you'll do" in text
     # Sends as the person happen only inside a job, limited only by what the person set.
     rule = flat(
         text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
@@ -452,7 +453,7 @@ def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> N
     )
     hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
     assert "a change to work you handed off to any agent: load the" in hand_off
-    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert f"`{TASK_TOOL_NAME}` as the first tool call" in hand_off
     assert_lives_in(
         "skill:omni-agent-chats",
         "A change to a task you already handed to that agent is neither a new job nor feedback",
@@ -478,7 +479,8 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
-        "what you never do, one rule per line",
+        "what you do and how, one rule per line",
+        "only when the person stated it, in their words",
     )
 
 

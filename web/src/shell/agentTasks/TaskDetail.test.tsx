@@ -535,6 +535,55 @@ it("shows a task tagged in Slack as requested via Slack, linked to its thread", 
   expect(panel).not.toHaveTextContent(SLACK_THREAD_LABEL);
 });
 
+it("shows where the task came from after Updated, with its quote and a link to it", async () => {
+  const thread = "https://chat.example.test/archives/C1/p1700000000000200";
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      { key: "task-source", value: "slack" },
+      {
+        key: "task-source-meta",
+        value: JSON.stringify({
+          name: "Slack",
+          where: "#deploys",
+          who: "Sam",
+          when: Math.floor(Date.now() / 1000) - 3 * 3600,
+        }),
+      },
+      { key: "task-source-url", value: thread },
+      { key: "task-source-quote", value: "Can someone look at the failing deploy?" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const row = await within(panel).findByTestId("factory-ticket-source");
+  expect(within(row).getByText("Source").tagName).toBe("DT");
+  const updated = within(panel).getByText("Updated").parentElement as HTMLElement;
+  expect(updated.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(row).getByTestId("factory-ticket-source-line")).toHaveTextContent(
+    "Slack · #deploys · Sam, 3 hours ago",
+  );
+  expect(row.querySelector("[data-source-kind='slack'] svg")).not.toBeNull();
+  const quote = within(row).getByTestId("factory-ticket-source-quote");
+  expect(quote).toHaveTextContent("Can someone look at the failing deploy?");
+  expect(quote).toHaveClass("line-clamp-4", "border-l-2");
+  const open = within(row).getByRole("link", { name: "Open in Slack" });
+  expect(open).toHaveAttribute("href", thread);
+  expect(open).toHaveAttribute("target", "_blank");
+  expect(open.getAttribute("rel")).toContain("noopener");
+  // The labels it's read from aren't shown as labels.
+  expect(panel).not.toHaveTextContent("task-source");
+});
+
+it("shows no Source row for a task filed before sources were kept", async () => {
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  await within(panel).findByText("Updated");
+  expect(within(panel).queryByTestId("factory-ticket-source")).toBeNull();
+  expect(within(panel).queryByText("Source")).toBeNull();
+});
+
 it("expands each pull request to its changed files, and lists the files it made after them", async () => {
   server.madeFiles = [
     {

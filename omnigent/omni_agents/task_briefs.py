@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +44,7 @@ from omnigent.factory.sub_tasks import (
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.progress_cards import (
+    FiledChats,
     progress_wake,
     sub_task_title,
     sync_task_cards,
@@ -56,9 +58,14 @@ from omnigent.planes.project_records import (
     factory_settings,
 )
 
+#: Change-of-plan turns remembered as told.
+_DOERS_TOLD_MAX = 4096
+
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
+    from omnigent.factory.ticket_store import TicketFamily
+    from omnigent.omni_agents.task_outcomes import DoerMemo
     from omnigent.planes.api import TurnDelivery
     from omnigent.planes.project_records import TicketEvent
 
@@ -348,8 +355,13 @@ class TaskBriefs:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._filed = FiledChats()
         self._remove: Callable[[], None] | None = None
         self._stopped = False
+        # Change-of-plan turns the chat is done with, newest last, so a refused one isn't
+        # sent on every write; the chat's saved turn covers the rest after a restart.
+        self._doers_told: OrderedDict[str, None] = OrderedDict()
+        self._doer_memo: DoerMemo | None = None
 
     def start(self) -> None:
         """Listen for ticket writes; call on the server's loop."""
@@ -416,6 +428,13 @@ class TaskBriefs:
                 targets.append(family.parent)
             for target in targets:
                 await self.reconcile(target.project_id, target.ticket_id, workspace_id=workspace)
+            # The written ticket and its parent: a re-assigned task, or a new sub-task.
+            tasks: list[tuple[TicketRef, TicketFamily | None]] = [
+                (TicketRef(project_id, ticket_id), family)
+            ]
+            if family.parent is not None:
+                tasks.append((family.parent, None))
+            await self._tell_doer_changes(tasks, workspace)
             # A question on the task, or on one of its sub-tasks, is the task's to show.
             asking = family.parent or TicketRef(project_id, ticket_id)
             await self.sync_cards(asking.project_id, asking.ticket_id, workspace_id=workspace)
@@ -423,6 +442,35 @@ class TaskBriefs:
             raise
         except Exception:
             _logger.warning("Task progress for %s/%s failed", project_id, ticket_id, exc_info=True)
+
+    async def _tell_doer_changes(
+        self, tasks: list[tuple[TicketRef, TicketFamily | None]], workspace: int
+    ) -> None:
+        """Tell the chat that recorded each of *tasks* when another agent does it now."""
+        from omnigent.omni_agents.task_outcomes import DoerMemo, post_doer_changes
+
+        if self._doer_memo is None:
+            self._doer_memo = DoerMemo()
+
+        for task, family in tasks:
+            with background_scope(workspace):
+                wakes = await asyncio.to_thread(
+                    post_doer_changes,
+                    self._factory,
+                    task.project_id,
+                    task.ticket_id,
+                    workspace,
+                    family,
+                    self._doer_memo,
+                )
+                for chat_id, request in wakes:
+                    # Done with stays done: one refused for good isn't sent on every write.
+                    if request.stable_id not in self._doers_told and await self._wake(
+                        chat_id, request
+                    ):
+                        self._doers_told[request.stable_id] = None
+                        while len(self._doers_told) > _DOERS_TOLD_MAX:
+                            self._doers_told.popitem(last=False)
 
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
@@ -542,7 +590,7 @@ class TaskBriefs:
         if project is None or agent_block(project.config) is None:
             return 0
         task = factory.tickets.get_ticket(project.id, ticket_id)
-        return sync_task_cards(factory, project, task) if task is not None else 0
+        return sync_task_cards(factory, project, task, self._filed) if task is not None else 0
 
     def _reconcile(
         self,

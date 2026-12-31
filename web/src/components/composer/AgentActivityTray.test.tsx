@@ -767,6 +767,10 @@ describe("AgentActivityTray", () => {
         "Gmail emails2 min ago",
         "BusyChecking now",
       ]);
+      fireEvent.pointerEnter(sources[0], { pointerType: "mouse" });
+      const card = await screen.findByTestId("agent-activity-watch-card");
+      expect(card).toHaveTextContent("Gmail emails");
+      expect(card).toHaveTextContent("Last checked 2 min ago");
       await clicker.click(within(menu).getByRole("menuitem", { name: "Manage in Automations" }));
       expect(navigate).toHaveBeenCalledWith("/automations");
     });
@@ -1054,6 +1058,53 @@ describe("AgentActivityTray", () => {
     const card = await screen.findByTestId("agent-activity-watch-card");
     expect(card).toHaveTextContent("Omnigent PagerDuty on-call investigator");
     expect(card).toHaveTextContent("4 min ago");
+  });
+
+  it("shows an idle automation's schedule, last check, next run and a link in its hover card", async () => {
+    mockAutomations([
+      scheduled({
+        id: "s1",
+        name: "Summarize pasted list",
+        lastRunAt: NOW_S - 120,
+        nextRunAt: new Date((NOW_S + 600) * 1000).toISOString(),
+      }),
+    ]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("Summarize pasted list");
+    expect(card).toHaveTextContent("Every 15 minutes");
+    expect(card).toHaveTextContent("Last checked 2 min ago · next run in 10 mins");
+    expect(card.querySelector(".lucide-clock")).not.toBeNull();
+    expect(card).not.toHaveTextContent("New matches");
+    fireEvent.click(within(card).getByRole("button", { name: "Open automation" }));
+    expect(navigate).toHaveBeenCalledWith("/automations/s1");
+  });
+
+  it("says Checking now in a running automation's hover card, with no next run", async () => {
+    mockAutomations([scheduled({ id: "s1", name: "Busy sweep", lastRunStatus: "running" })]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("Checking now");
+    expect(card).not.toHaveTextContent("next run");
+    expect(within(card).getByTestId("running-dot")).toBeInTheDocument();
+  });
+
+  it("says where a watch's matches go, and why its last check failed", async () => {
+    mockAutomations([
+      automation({
+        id: "g1",
+        lastRunStatus: "failed",
+        lastRunErrorCode: null,
+        omniAgent: { id: BOARD, name: "Inbox Helper", builtin: null, canManage: true },
+      }),
+    ]);
+    renderTray();
+    fireEvent.pointerEnter(screen.getByTestId("agent-activity-watch"), { pointerType: "mouse" });
+    const card = await screen.findByTestId("agent-activity-watch-card");
+    expect(card).toHaveTextContent("New matches become tasks on Inbox Helper's board");
+    expect(card).toHaveTextContent("Last check failed: Run failed.");
   });
 
   it("gives a scheduled sweep of several sources the clock, and a sweep of one its source", () => {

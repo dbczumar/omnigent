@@ -3160,6 +3160,18 @@ async def _agent_revision(deps: FireDeps, conv: Conversation) -> str | None:
     )
 
 
+def _ran_in(
+    scheduled_task_store: Any, task: ScheduledTask, source: omni_agent_automations.MatchSource
+) -> bool:
+    """Whether *source*'s check was a run of *task* in *source*'s session."""
+    check = scheduled_task_store.get_run(source.check_run_id)
+    return (
+        check is not None
+        and check.scheduled_task_id == task.id
+        and check.conversation_id == source.conversation_id
+    )
+
+
 async def _continued_agent_project(deps: FireDeps, task: ScheduledTask) -> Project | None:
     """The agent a continuing run runs as, or ``None``; a failed read sends no brief."""
     if task.project_id is None:
@@ -6109,8 +6121,11 @@ class ClaimedRunExecutor:
                         error_code="agent_match_paused",
                     )
                     return
-                # One item a trigger check found, kept on the check's session.
-                if match_source.conversation_id == task.session_id:
+                # One item a check found, kept on the check's session: the automation's
+                # own, or the new session its sweep run had.
+                if match_source.conversation_id == task.session_id or await asyncio.to_thread(
+                    _ran_in, deps.scheduled_task_store, task, match_source
+                ):
                     match = (
                         await asyncio.to_thread(
                             deps.conversation_store.get_labels,

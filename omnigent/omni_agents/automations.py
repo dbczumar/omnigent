@@ -32,6 +32,7 @@ from omnigent.entities.scheduled_task import AGENT_REPORTED_ERROR_CODES
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.priority import priority_level, priority_name
 from omnigent.omni_agents import agent_block, agent_name
+from omnigent.omni_agents.guidance import SOURCES_TOOL_NAME
 from omnigent.runner.launch_failure import budget_exhausted_message, is_budget_exhausted_reply
 from omnigent.server.scheduled.schedule import (
     is_trigger_automation,
@@ -86,6 +87,10 @@ MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
 # A check's items each become a task with its own worker, so few run on their own; the
 # rest are named in the check's outcome for the person to pick up.
 MAX_MATCH_RUNS = 3
+#: A sweep covers every connected source at once, so it may find more items in one run.
+MAX_SWEEP_MATCH_RUNS = 10
+#: The automation the standing-jobs and new-agent skills set up to check every source.
+SWEEP_AUTOMATION_NAME = "Find work from connected sources"
 
 _LABEL_VALUE_MAX_CHARS = 256
 _TITLE_MAX_CHARS = 160
@@ -176,7 +181,10 @@ def previous_run_note(
                 run
                 for run in runs
                 # A run that failed may not have checked, so what it saw isn't a baseline.
+                # An item run handled one thing its check listed; the check's list is the
+                # baseline.
                 if run.id != current_run_id
+                and match_source(run.trigger_key) is None
                 and run.status == "succeeded"
                 and run.conversation_id is not None
                 and run.finished_at is not None
@@ -430,6 +438,27 @@ def source_label(task: ScheduledTask) -> str:
     return f"via {service} · {task.name}"[:_LABEL_VALUE_MAX_CHARS]
 
 
+# The prompt the agent wrote may name only the source the person mentioned.
+SWEEP_LINE = (
+    "This is your sweep of every source your owner connected, whatever this automation's "
+    f"instructions name. First call {SOURCES_TOOL_NAME}, then check each source it lists as "
+    "connected for what's new since the previous run and needs your owner: on GitHub, open "
+    "pull requests waiting on their review; on a calendar, invites still waiting on their "
+    "reply; in chat, messages that ask something of them; elsewhere, work for them. Each "
+    "such item is one item below. Name any source you couldn't read.\n"
+)
+
+
+def is_sweep(task: ScheduledTask) -> bool:
+    """Whether *task* is an agent's sweep of every source its owner connected."""
+    return task.name.strip().casefold() == SWEEP_AUTOMATION_NAME.casefold()
+
+
+def lists_items(task: ScheduledTask) -> bool:
+    """Whether a run of *task* may list the items it found, so each runs on its own."""
+    return is_trigger_automation(task) or is_sweep(task)
+
+
 def agent_run_brief(
     task: ScheduledTask,
     *,
@@ -450,7 +479,7 @@ def agent_run_brief(
             f"only this one:\n  {match}\n"
             "Don't check for other items, and don't list items with MATCH lines.\n"
         )
-    elif is_trigger_automation(task):
+    elif lists_items(task):
         scope = (
             "If this check finds one or more separate items, don't handle them here: "
             "list each on its own line,\n"
@@ -482,6 +511,7 @@ def agent_run_brief(
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
         "up to two minutes in all; only then say the service is unreachable.\n"
         + (previous or "")
+        + (SWEEP_LINE if match is None and is_sweep(task) else "")
         + could_not
         + scope
         + "Finish your final reply with exactly one of these:\n"
@@ -980,6 +1010,54 @@ def resolve_run_outcome(
         asks for, so a turn still running isn't closed on an intermediate message.
     :returns: Whether this call recorded the outcome.
     """
+    recorded = _record_run_outcome(
+        task=task,
+        run=run,
+        conversation_store=conversation_store,
+        factory=factory,
+        project=project,
+        wait_s=wait_s,
+        require_reply=require_reply,
+        error_code=error_code,
+        task_store=task_store,
+        require_outcome_line=require_outcome_line,
+    )
+    if recorded and run.status == "succeeded" and task_store is not None and factory is not None:
+        # A board's first watch run that did its check gives it the sweep of every source.
+        from omnigent.omni_agents.sweep import ensure_sweep
+
+        project_store = factory.project_store
+        try:
+            # A run the budget stopped is marked failed while it's recorded.
+            current = task_store.get_run(run.id)
+            if project_store is not None and current is not None and current.status == "succeeded":
+                ensure_sweep(
+                    task_store=task_store,
+                    project_store=project_store,
+                    conversation_store=conversation_store,
+                    factory=factory,
+                    project=project,
+                    task=task,
+                )
+        except Exception:
+            _logger.exception("omni agent: could not add agent %s's sweep", project.id)
+    return recorded
+
+
+def _record_run_outcome(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    factory: FactoryRuntime | None,
+    project: Project,
+    wait_s: float = 0.0,
+    require_reply: bool = False,
+    error_code: str | None = None,
+    task_store: ScheduledTaskStore | None = None,
+    require_outcome_line: bool = False,
+) -> bool:
+    """The outcome recording itself; see :func:`resolve_run_outcome`."""
     conversation_id = run.conversation_id
     if conversation_id is None:
         return False
@@ -1031,7 +1109,7 @@ def resolve_run_outcome(
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
         source = match_source(run.trigger_key)
-        matches = parse_matches(reply) if is_trigger_automation(task) and source is None else []
+        matches = parse_matches(reply) if lists_items(task) and source is None else []
         requester = _match_run_requester
         if matches and requester is not None:
             _start_match_runs(task, run, conversation_store, matches, requester, outcome_key)
@@ -1194,7 +1272,7 @@ def _start_match_runs(
     instead of recording them twice.
     """
     assert run.conversation_id is not None
-    kept = matches[:MAX_MATCH_RUNS]
+    kept = matches[: MAX_SWEEP_MATCH_RUNS if is_sweep(task) else MAX_MATCH_RUNS]
     count = f"{len(matches)} items" if len(matches) > 1 else "1 item"
     line = f"Found {count}; each runs on its own."
     if len(matches) > len(kept):

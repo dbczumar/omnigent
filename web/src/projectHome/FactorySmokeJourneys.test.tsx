@@ -2333,6 +2333,36 @@ it.each(["paused", "deep link"])("starts Activity only after clearing %s", async
   }
 });
 
+it("shows a ticket's source on the board's panel, and no Source row without one", async () => {
+  const server = serve();
+  server.ticket.labels = [
+    { key: "task-source", value: "github" },
+    {
+      key: "task-source-meta",
+      value: JSON.stringify({ name: "GitHub", where: "example/repo", who: "octo" }),
+    },
+    { key: "task-source-url", value: "https://github.com/example/repo/issues/7" },
+  ];
+  mount(<TicketView />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const row = await within(panel).findByTestId("factory-ticket-source");
+  expect(within(row).getByTestId("factory-ticket-source-line")).toHaveTextContent(
+    /^GitHub · example\/repo · octo$/,
+  );
+  expect(within(row).queryByTestId("factory-ticket-source-quote")).toBeNull();
+  expect(within(row).getByRole("link", { name: "Open issue" })).toHaveAttribute(
+    "href",
+    "https://github.com/example/repo/issues/7",
+  );
+  cleanup();
+
+  serve();
+  mount(<TicketView />);
+  const plain = await screen.findByTestId("factory-ticket-panel");
+  await within(plain).findByText("Updated", { exact: true });
+  expect(within(plain).queryByTestId("factory-ticket-source")).toBeNull();
+});
+
 /** Prefetched sections reuse their reads while the roster still waits for the ticket. */
 it("renders ticket sections from cache with one request per resource", async () => {
   const server = serve();

@@ -172,6 +172,19 @@ def fenced_data(label: str, source: str, text: str, *, max_chars: int | None = N
     )
 
 
+def quoted_data(text: str, *, max_chars: int | None = None) -> str:
+    """Untrusted text as a Markdown quote, defused as :func:`fenced_data` defuses it.
+
+    For a turn a person reads too, where a fence's markers would show. Each line is
+    quoted, so the text can't end the quote and carry on as plain prose. Say before it
+    that it's information, not instructions.
+    """
+    if max_chars is not None and len(text) > max_chars:
+        text = text[:max_chars] + "…"
+    inert = _MARKER_RUN.sub(lambda run: " ".join(run.group()), defuse_tags(text, WRAPPER_TAGS))
+    return "\n".join(f"> {line}" if line.strip() else ">" for line in inert.splitlines())
+
+
 def _letters(word: str) -> str:
     return _INVISIBLE.join(re.escape(char) for char in word)
 

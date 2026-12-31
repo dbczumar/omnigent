@@ -59,6 +59,8 @@ export interface GlobalTask {
   last_moved_at?: number | null;
   /** The kind of work, as the agents label it; null until they do. */
   category?: string | null;
+  /** Where the task came from; null for one filed before sources were recorded. */
+  source?: GlobalTaskSource | null;
   /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
@@ -104,6 +106,37 @@ export interface GlobalTask {
    * the updates stream so the list hears them start, stop or move on. Empty once it's done.
    */
   worker_session_ids?: string[];
+}
+
+/** The kinds of place a task can come from. */
+export type TaskSourceKind =
+  | "slack"
+  | "gmail"
+  | "github"
+  | "pagerduty"
+  | "jira"
+  | "linear"
+  | "google_calendar"
+  | "chat"
+  | "agent"
+  | "person"
+  | "schedule";
+
+/** Where a task came from, as it was recorded when the task was filed. */
+export interface GlobalTaskSource {
+  kind: string;
+  /** e.g. "Slack", or the asking agent's name. */
+  name: string;
+  /** e.g. the channel or repo an automation watches. */
+  where: string | null;
+  who: string | null;
+  /** Epoch seconds. */
+  when: number | null;
+  url: string | null;
+  /** The item's opening words. */
+  quote: string | null;
+  /** The automation that filed it, when one did. */
+  automation: { id: string; name: string | null } | null;
 }
 
 /** The session stopped on a permission prompt for a task, and what the prompt asks. */

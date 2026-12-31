@@ -33,6 +33,7 @@ import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import { taskSource } from "@/pages/globalTasks/taskSource";
+import { TaskSourceMark } from "@/pages/globalTasks/TaskSourceMark";
 import {
   type GroupBy,
   hasProject,
@@ -89,13 +90,13 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, agent and date. Agent and date keep fixed widths at the right edge,
- * so they line up on every row; the category takes only its chip's width, up to 132px, and
- * gives the rest to the title. A narrow list moves category, agent and date to a second line
- * under the title.
+ * stretches), category, source, agent and date. Source, agent and date keep fixed widths at the
+ * right edge, so they line up on every row; the category takes only its chip's width, up to
+ * 132px, and gives the rest to the title. A narrow list moves category, source, agent and date
+ * to a second line under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
@@ -105,34 +106,42 @@ export const SUBTASK_INDENT_PX = 22;
 type RowState = "needs-you" | "in-progress" | "to-do" | "done" | "canceled";
 
 /** A row's or group's colored state icon. */
-export function TaskStateIcon({ state, className }: { state: RowState; className?: string }) {
+export function TaskStateIcon({
+  state,
+  className,
+  label,
+  decorative = false,
+}: {
+  state: RowState;
+  className?: string;
+  /** Read in place of the state's name, as "Finished" for a card's finished sub-task. */
+  label?: string;
+  /** Hidden from assistive tech, for a state the text beside it already names. */
+  decorative?: boolean;
+}) {
   const icon = cn("size-[15px] shrink-0", className);
+  const named = (name: string) =>
+    decorative ? { "aria-hidden": true } : { "aria-label": name, role: "img" };
   if (state === "needs-you")
     return (
-      <svg viewBox="0 0 16 16" className={icon} aria-label="Needs you" role="img">
+      <svg viewBox="0 0 16 16" className={icon} {...named("Needs you")}>
         <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
         <circle cx="8" cy="8" r="3" fill="var(--primary)" />
       </svg>
     );
   if (state === "in-progress")
     return (
-      <svg viewBox="0 0 16 16" className={icon} aria-label="In progress" role="img">
+      <svg viewBox="0 0 16 16" className={icon} {...named("In progress")}>
         <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--status-blue)" strokeWidth="1.5" />
         <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="var(--status-blue)" />
       </svg>
     );
   if (state === "to-do")
     // The board's own To do icon, so work nobody has picked up reads the same everywhere.
-    return (
-      <CircleDashedIcon
-        className={cn(icon, "text-muted-foreground")}
-        aria-label="To do"
-        role="img"
-      />
-    );
+    return <CircleDashedIcon className={cn(icon, "text-muted-foreground")} {...named("To do")} />;
   if (state === "canceled")
     return (
-      <svg viewBox="0 0 16 16" className={icon} aria-label="Canceled" role="img">
+      <svg viewBox="0 0 16 16" className={icon} {...named("Canceled")}>
         <circle cx="8" cy="8" r="7" fill="var(--muted-foreground)" />
         <path
           d="m5.5 5.5 5 5m0-5-5 5"
@@ -144,7 +153,7 @@ export function TaskStateIcon({ state, className }: { state: RowState; className
       </svg>
     );
   return (
-    <svg viewBox="0 0 16 16" className={icon} aria-label="Done" role="img">
+    <svg viewBox="0 0 16 16" className={icon} {...named(label ?? "Done")}>
       <circle cx="8" cy="8" r="7" fill="var(--status-green)" />
       <path
         d="m5 8.2 2 2 4-4.2"
@@ -726,6 +735,15 @@ export function TaskRow({
               <span className={CHIP_CLASS} title={task.category}>
                 {task.category}
               </span>
+            )}
+          </span>
+          <span
+            // Kept when empty, so the agents line up; a narrow row's second line drops it.
+            className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
+            data-testid={`task-row-source-cell-${task.id}`}
+          >
+            {task.source && (
+              <TaskSourceMark taskId={task.id} source={task.source} viewerId={viewerId} />
             )}
           </span>
           <span

@@ -280,7 +280,11 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   return (
     <div
       data-factory-project-title={factoryProjectId !== null ? "" : undefined}
-      className={cn("flex min-w-0 items-center gap-3", factoryProjectId !== null && "flex-1")}
+      // The row, not the whole header, is what the chips and spend must fit beside the title.
+      className={cn(
+        "flex min-w-0 items-center gap-3",
+        factoryProjectId !== null && "@container/project-title flex-1",
+      )}
     >
       <ProjectLandingIcon
         projectId={projectId}
@@ -310,29 +314,30 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
         restoreFocus={restoreTitleFocus}
         factory={factoryProjectId !== null}
       />
-      <div
-        className={cn(
-          "flex items-center gap-2",
-          factoryProjectId !== null ? "ml-auto min-w-0 pl-3" : "shrink-0",
-        )}
-      >
-        {factoryProjectId !== null && (
-          <ProjectHeaderChips
-            targetDate={config?.target_date ?? sharedConfig?.target_date}
-            leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
-          />
-        )}
-        {factoryProjectId !== null && (
-          <ProjectTeamChips
-            projectId={factoryProjectId}
-            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
-          />
-        )}
-        {factoryProjectId !== null && betaAvailable && (
-          <FactoryProjectSpend projectId={factoryProjectId} />
-        )}
-        <ProjectHomeActions projectName={projectName} />
-      </div>
+      {factoryProjectId !== null ? (
+        <>
+          {/* Shrinks far ahead of the title, so the chips and spend truncate first; clipped, so
+              chips at their narrowest never draw over the actions. The padding keeps focus rings. */}
+          <div className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3">
+            <ProjectHeaderChips
+              targetDate={config?.target_date ?? sharedConfig?.target_date}
+              leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
+            />
+            <ProjectTeamChips
+              projectId={factoryProjectId}
+              canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+            />
+            {betaAvailable && <FactoryProjectSpend projectId={factoryProjectId} />}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <ProjectHomeActions projectName={projectName} />
+          </div>
+        </>
+      ) : (
+        <div className="flex shrink-0 items-center gap-2">
+          <ProjectHomeActions projectName={projectName} />
+        </div>
+      )}
     </div>
   );
 }
@@ -400,7 +405,13 @@ function ProjectHomeName({
     if (await onRename(savedName, newName)) setSavedName(newName);
   };
   return (
-    <div className={cn("min-w-0 flex-1", factory && "min-w-16 @3xl/project-header:min-w-24")}>
+    <div
+      className={cn(
+        "min-w-0 flex-1",
+        // A board's title keeps its full width: the chips and spend beside it give way first.
+        factory && "min-w-16 flex-auto @3xl/project-header:min-w-24",
+      )}
+    >
       <h1 title={savedName} className="min-w-0 truncate text-xl font-medium text-foreground">
         {canRename && editing ? (
           <InlineRenameInput

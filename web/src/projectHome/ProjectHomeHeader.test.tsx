@@ -1545,6 +1545,17 @@ describe("ProjectHomeTitle", () => {
     expect(screen.getByTestId("project-header-chips")).toHaveTextContent(/Jan 31/);
   });
 
+  it("sizes the team chips by the board's title row, not the whole header", async () => {
+    serveProject({ ownerId: "sam.lee@example.com", sharedConfig: { target_date: "2099-01-31" } });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    renderTitle({ factoryAvailable: true });
+    await screen.findByTestId("project-header-chips");
+    expect(document.querySelector("[data-factory-project-title]")).toHaveClass(
+      "@container/project-title",
+    );
+  });
+
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
     const state = serveProject({ leadSession: "session-lead" });
     mocks.factoryFeature = true;

@@ -3116,6 +3116,7 @@ function WorkspacePanelImpl({
                   <ProjectFileTabViewer
                     {...frontProjectFile}
                     onClose={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
+                    mobileOverlay={isMobile}
                   />
                 ) : (
                   <FileViewer
