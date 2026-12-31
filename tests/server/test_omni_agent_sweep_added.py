@@ -16,18 +16,21 @@ import pytest
 from fastapi import FastAPI
 
 from omnigent.entities import MessageData, NewConversationItem
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.automations import (
     SWEEP_AUTOMATION_NAME,
     SWEEP_LINE,
     agent_run_brief,
+    handled_label_keys,
     install_match_run_requester,
     match_label_key,
-    match_source,
+    match_routed_label_key,
     read_agent_project,
     resolve_run_outcome,
 )
+from omnigent.omni_agents.back_office import ensure_back_office
 from omnigent.omni_agents.sweep import SWEEP_PROMPT, SWEEP_RRULE
 from omnigent.runtime.agent_cache import AgentCache
 from omnigent.server.app import create_app
@@ -179,6 +182,21 @@ def _finish_run(app: FastAPI, db_uri: str, task_id: str, reply: str) -> str:
 NOTHING_NEW = "OUTCOME: Nothing new."
 
 
+def retire_back_office(app: FastAPI, agent_id: str) -> None:
+    """Retire the board's back office, so the tasks its sweep files are left unrouted."""
+    project = read_agent_project(app.state.factory, agent_id, owner=ALICE)
+    assert project is not None
+    # Retiring needs the office to exist, as a Manager retires one that was made.
+    assert ensure_back_office(app.state.factory, project)
+    retired = app.state.factory.settings.set_retired(
+        agent_id,
+        BACK_OFFICE_IDENTITY_UUID,
+        actor_user_id=ALICE,
+        retirement={"retired_at": 1, "reason": "Retired by the test"},
+    )
+    assert retired is not None
+
+
 async def make_sweep(client: httpx.AsyncClient, db_uri: str, agent_id: str) -> str:
     """The sweep made as the skills make it when asked: its id."""
     made = await client.post(
@@ -285,9 +303,11 @@ async def test_a_managers_watch_adds_no_sweep_as_the_owner(
     assert await _sweeps(client, agent_id) == []
 
 
-async def test_a_github_or_calendar_item_from_the_sweep_runs_as_its_own_task(
+async def test_a_github_or_calendar_item_from_the_sweep_is_routed_and_starts_no_run(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:
+    """The back office's worker does a task the sweep files, so the item starts no run here;
+    the item's link is handled so a later sweep skips it."""
     agent_id = _agent(db_uri)
     sweep = app.state.scheduled_task_store.get(await make_sweep(client, db_uri, agent_id))
     assert sweep is not None
@@ -307,17 +327,17 @@ async def test_a_github_or_calendar_item_from_the_sweep_runs_as_its_own_task(
     run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
     assert run is not None and run.conversation_id is not None
     conversations = SqlAlchemyConversationStore(db_uri)
-    # Items run one after another: the first starts now, each kept for its own run.
-    (first_key,) = requested
-    first = match_source(first_key)
-    assert first is not None and first.conversation_id == run.conversation_id
+    assert requested == []
     keys = tuple(match_label_key(run.id, index) for index in (0, 1))
     labels = conversations.get_labels(run.conversation_id, keys)
     assert [labels[key] for key in keys] == [
         "https://github.com/example-org/widgets/pull/4417 review requested",
         "Uploader design review invite, waiting on a reply",
     ]
-    assert first.label_key == keys[0]
+    routed = tuple(match_routed_label_key(run.id, index) for index in (0, 1))
+    assert set(conversations.get_labels(run.conversation_id, routed)) == set(routed)
+    handled = conversations.get_labels(run.conversation_id, handled_label_keys(run.id))
+    assert list(handled.values()) == ["https://github.com/example-org/widgets/pull/4417"]
 
 
 async def test_a_sweep_the_agent_made_and_the_person_deleted_isnt_added_back(

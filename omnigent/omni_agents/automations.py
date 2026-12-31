@@ -94,6 +94,9 @@ MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
 # The task a sweep filed for each item it listed, before the item's own run, so what it found
 # is on the board even when that run never starts.
 MATCH_TASK_LABEL_PREFIX = "omni_agent.match_task:"
+# An item whose task the sweep gave the back office, whose worker does the item, so the
+# item starts no run of its own.
+MATCH_ROUTED_LABEL_PREFIX = "omni_agent.match_routed:"
 # A check's items each become a task with its own worker, so few run on their own; the
 # rest are named in the check's outcome for the person to pick up.
 MAX_MATCH_RUNS = 3
@@ -399,6 +402,10 @@ def match_label_key(run_id: str, index: int) -> str:
 
 def match_task_label_key(run_id: str, index: int) -> str:
     return f"{MATCH_TASK_LABEL_PREFIX}{run_id}:{index}"
+
+
+def match_routed_label_key(run_id: str, index: int) -> str:
+    return f"{MATCH_ROUTED_LABEL_PREFIX}{run_id}:{index}"
 
 
 @dataclass(frozen=True)
@@ -1143,6 +1150,19 @@ def _record_handled_items(
         )
 
 
+def _add_handled_items(
+    conversation_store: ConversationStore, run_id: str, conversation_id: str, links: list[str]
+) -> None:
+    """Add *links* to the items *run_id* finished, after any its reply already named."""
+    keys = handled_label_keys(run_id)
+    held = conversation_store.get_labels(conversation_id, keys)
+    known = set(held.values())
+    fresh = [link for link in dict.fromkeys(links) if link not in known]
+    free = [key for key in keys if key not in held]
+    if fresh and free:
+        conversation_store.set_labels(conversation_id, dict(zip(free, fresh, strict=False)))
+
+
 def _item_text(conversation_store: ConversationStore, source: MatchSource) -> str | None:
     """The item a check listed for this match run, as the check recorded it."""
     return conversation_store.get_labels(source.conversation_id, (source.label_key,)).get(
@@ -1653,9 +1673,11 @@ def _record_run_outcome(
                 prefix=stopped,
             )
             if cap is not None:
-                kept = MAX_SWEEP_MATCH_RUNS if is_sweep(task) else MAX_MATCH_RUNS
-                running = min(len(matches), kept)
-                fail_at_cap(line=(stopped + matches_line(len(matches), running, filed))[:256])
+                # The line _start_match_runs just recorded, so the run's error says the same.
+                line = conversation_store.get_labels(conversation_id, (outcome_key,)).get(
+                    outcome_key, ""
+                )
+                fail_at_cap(line=line[:256])
             return True
         if matches:
             _logger.warning(
@@ -1887,16 +1909,33 @@ def _start_match_runs(
     """
     assert run.conversation_id is not None
     kept = matches[: MAX_SWEEP_MATCH_RUNS if is_sweep(task) else MAX_MATCH_RUNS]
-    line = prefix + matches_line(len(matches), len(kept), filed)
+    # Only a sweep files its items' tasks, so only its items can be routed.
+    routed = (
+        _routed_indices(conversation_store, run.conversation_id, run.id, len(matches))
+        if filed is not None
+        else set()
+    )
+    running = [index for index in range(len(kept)) if index not in routed]
+    line = prefix + matches_line(len(matches), len(running), filed, routed=len(routed))
     labels = {outcome_key: line[:_LABEL_VALUE_MAX_CHARS]}
     labels.update({match_label_key(run.id, index): item for index, item in enumerate(kept)})
     conversation_store.set_labels(run.conversation_id, labels)
-    _request_match(task, MatchSource(run.conversation_id, run.id, 0), requester)
+    if running:
+        _request_match(task, MatchSource(run.conversation_id, run.id, running[0]), requester)
 
 
-def matches_line(found: int, running: int, filed: int | None = None) -> str:
+def _routed_indices(
+    conversation_store: ConversationStore, conversation_id: str, run_id: str, count: int
+) -> set[int]:
+    """The items of *run_id*'s list whose task the back office assigns."""
+    keys = [match_routed_label_key(run_id, index) for index in range(count)]
+    held = conversation_store.get_labels(conversation_id, tuple(keys))
+    return {index for index, key in enumerate(keys) if key in held}
+
+
+def matches_line(found: int, running: int, filed: int | None = None, *, routed: int = 0) -> str:
     """The outcome of a check that listed *found* items, *running* of which run on their own,
-    after it filed a task for *filed* of them."""
+    after it filed a task for *filed* of them, *routed* of which the back office assigns."""
     count = f"{found} items" if found > 1 else "1 item"
     if filed is None:
         head = f"Found {count}"
@@ -1906,12 +1945,36 @@ def matches_line(found: int, running: int, filed: int | None = None) -> str:
         head = f"Found {count} but couldn't file {'their tasks' if found > 1 else 'its task'}"
     else:
         head = f"Found {count} and filed {filed} task{'s' if filed > 1 else ''}"
+    if routed:
+        if running == 0:
+            return f"{head}."
+        verb, whose = ("runs", "its") if running == 1 else ("run", "their")
+        return f"{head}; {running} {verb} on {whose} own."
     if running == found:
         return f"{head}; {'each runs' if found > 1 else 'it runs'} on its own."
     if running == 0:
         who, whose = ("they", "their") if found > 1 else ("it", "its")
         return f"{head}; {who} couldn't run on {whose} own."
     return f"{head}; the first {running} run on their own."
+
+
+def _routes_to_back_office(factory: FactoryRuntime, project: Project) -> bool:
+    """Whether the tasks a sweep files on *project* go to its back office to assign."""
+    from omnigent.omni_agents.back_office import ensure_back_office
+
+    return ensure_back_office(factory, project)
+
+
+def _with_back_office(ticket: Ticket) -> bool:
+    """Whether *ticket* is assigned to its board's back office."""
+    from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
+    from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+
+    return any(
+        label.get("key") == ASSIGNEE_LABEL
+        and assigned_identity(label.get("value")) == BACK_OFFICE_IDENTITY_UUID
+        for label in ticket.labels
+    )
 
 
 def _file_item_tasks(
@@ -1957,6 +2020,12 @@ def _file_item_tasks(
             title = as_sentence(item.strip()[:_TITLE_MAX_CHARS])
         try:
             open_task = _find_open_task(factory, project, task, thread, None if thread else title)
+            # An open task the back office has, such as an earlier sweep's, is routed too.
+            routed = (
+                _routes_to_back_office(factory, project)
+                if open_task is None
+                else _with_back_office(open_task)
+            )
             ticket_id = (
                 open_task.id
                 if open_task is not None
@@ -1975,9 +2044,13 @@ def _file_item_tasks(
             )
             index = int(key.rsplit(":", 1)[-1])
             # The item's text goes with its task so the next run's note can tell which it was.
-            conversation_store.set_labels(
-                run.conversation_id, {key: ticket_id, match_label_key(run.id, index): item}
-            )
+            labels = {key: ticket_id, match_label_key(run.id, index): item}
+            if routed:
+                labels[match_routed_label_key(run.id, index)] = ticket_id
+            conversation_store.set_labels(run.conversation_id, labels)
+            if routed and link is not None:
+                # Its worker does it, so a later sweep skips it as one this run finished.
+                _add_handled_items(conversation_store, run.id, run.conversation_id, [link])
         except Exception:
             _logger.warning(
                 "omni agent: couldn't file the task for item %s of run %s",
@@ -2064,9 +2137,16 @@ def _request_next_match(
     requester: MatchRunRequester,
 ) -> None:
     """Record the run for the item after *finished*, if the check found one."""
-    following = MatchSource(finished.conversation_id, finished.check_run_id, finished.index + 1)
-    if conversation_store.get_labels(following.conversation_id, (following.label_key,)):
-        _request_match(task, following, requester)
+    index = finished.index + 1
+    while True:
+        following = MatchSource(finished.conversation_id, finished.check_run_id, index)
+        if not conversation_store.get_labels(following.conversation_id, (following.label_key,)):
+            return
+        routed = match_routed_label_key(finished.check_run_id, index)
+        if not conversation_store.get_labels(following.conversation_id, (routed,)):
+            _request_match(task, following, requester)
+            return
+        index += 1
 
 
 def _request_match(task: ScheduledTask, source: MatchSource, requester: MatchRunRequester) -> None:

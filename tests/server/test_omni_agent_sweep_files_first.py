@@ -23,6 +23,7 @@ from omnigent.omni_agents.automations import (
     SOURCE_LINK_TICKET_LABEL_KEY,
     SOURCE_UNREACHABLE_ERROR_CODE,
     agent_run_brief,
+    earlier_handled_items,
     install_match_run_requester,
     install_pull_request_title_reader,
     match_source,
@@ -46,6 +47,7 @@ from tests.server.test_omni_agent_sweep_added import (
     AS_ALICE,
     _agent,
     make_sweep,
+    retire_back_office,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -57,8 +59,10 @@ client = sweep_added.client
 # The run history names this failure by its code (web/src/lib/scheduleText.ts).
 COST_CAP_ERROR_CODE = "cost_budget_reached"
 
-REVIEW_ONE = "https://github.com/example-org/widgets/pull/4417 review requested: Fix the retry"
-REVIEW_TWO = "https://github.com/example-org/widgets/pull/4420 review requested: Add metrics"
+REVIEW_ONE_LINK = "https://github.com/example-org/widgets/pull/4417"
+REVIEW_TWO_LINK = "https://github.com/example-org/widgets/pull/4420"
+REVIEW_ONE = f"{REVIEW_ONE_LINK} review requested: Fix the retry"
+REVIEW_TWO = f"{REVIEW_TWO_LINK} review requested: Add metrics"
 INVITE = "Uploader design review invite on Friday, waiting on your reply"
 # What the sweep files each item's task under while GitHub isn't read (tests/conftest.py):
 # its words as a sentence, without its link.
@@ -188,17 +192,46 @@ async def test_two_review_requests_and_an_invite_are_three_tasks_after_one_sweep
     assert sorted(ticket.title for ticket in tickets) == sorted(
         [REVIEW_ONE_TITLE, REVIEW_TWO_TITLE, INVITE]
     )
-    assert _links(tickets) == {
-        "https://github.com/example-org/widgets/pull/4417",
-        "https://github.com/example-org/widgets/pull/4420",
-    }
-    assert (
-        _outcome(db_uri, conversation_id, run_id)
-        == "Found 3 items and filed a task for each; each runs on its own."
-    )
+    assert _links(tickets) == {REVIEW_ONE_LINK, REVIEW_TWO_LINK}
+    assert _outcome(db_uri, conversation_id, run_id) == "Found 3 items and filed a task for each."
     run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
     assert run is not None and run.status == "succeeded"
-    assert len(requested) == 1
+    # The back office's worker does each routed item, so none starts a run of its own.
+    assert requested == []
+    # The linked items are handled, so a later sweep skips them.
+    assert set(
+        earlier_handled_items(
+            SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+        )
+    ) == {REVIEW_ONE_LINK, REVIEW_TWO_LINK}
+
+
+async def test_a_routed_item_is_filed_once_across_two_sweep_runs(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A routed item is handled by the sweep that filed it, so a later sweep that lists it
+    again finds its one task and starts no run for it."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        _, first_run = _run_turn(db_uri, sweep, f"MATCH: {REVIEW_ONE}")
+        _record(app, db_uri, sweep, first_run)
+        assert requested == []
+        _, second_run = _run_turn(db_uri, sweep, f"MATCH: {REVIEW_ONE}")
+        _record(app, db_uri, sweep, second_run)
+    finally:
+        install_match_run_requester(None)
+    assert [ticket.title for ticket in _board(app, agent_id)] == [REVIEW_ONE_TITLE]
+    assert requested == []
+    handled = earlier_handled_items(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert handled == [REVIEW_ONE_LINK]
+    note = previous_run_note(
+        SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
+    )
+    assert note is not None and "aren't reported yet" not in note, note
 
 
 async def test_a_task_a_sweep_files_is_the_back_offices_to_route(
@@ -240,15 +273,12 @@ async def test_a_sweep_its_budget_stopped_fails_and_keeps_what_it_listed_as_task
     run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
     assert run is not None and run.status == "failed"
     assert run.error_code == COST_CAP_ERROR_CODE
-    line = (
-        "Stopped at its $1.00 cost budget. Found 3 items and filed a task for each; "
-        "each runs on its own."
-    )
+    line = "Stopped at its $1.00 cost budget. Found 3 items and filed a task for each."
     assert run.error == line
     assert _outcome(db_uri, conversation_id, run_id) == line
     assert len(_board(app, agent_id)) == 3
-    # Each item's work still runs, under its own run's budget.
-    assert len(requested) == 1
+    # The back office's workers do the routed items, so the budget stop starts no item run.
+    assert requested == []
 
 
 async def test_a_sweep_stopped_before_it_listed_anything_says_it_filed_nothing(
@@ -358,7 +388,10 @@ async def test_a_run_its_budget_denied_is_a_budget_stop_however_the_agent_words_
 async def test_an_items_run_adds_its_work_to_the_task_the_sweep_filed(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:
+    """With no back office to route to, each item keeps its own run, which adds its work to
+    the task the sweep filed for it."""
     agent_id, sweep = await _sweep(app, client, db_uri)
+    retire_back_office(app, agent_id)
     requested: list[str] = []
     install_match_run_requester(lambda _task, key: requested.append(key))
     try:
@@ -689,15 +722,17 @@ async def test_an_item_finished_before_is_neither_filed_again_nor_named_as_unrep
     first = REVIEW_ONE.split()[0]
     _, done_run = _run_turn(db_uri, sweep, f"HANDLED: {first}\nOUTCOME: Reviewed it")
     _record(app, db_uri, sweep, done_run)
-    install_match_run_requester(lambda _task, _key: None)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
     try:
         conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
         _record(app, db_uri, sweep, run_id)
     finally:
         install_match_run_requester(None)
     assert _outcome(db_uri, conversation_id, run_id) == (
-        "Found 2 items and filed a task for each; each runs on its own."
+        "Found 2 items and filed a task for each."
     )
+    assert requested == []
     titles = sorted(ticket.title for ticket in _board(app, agent_id))
     assert titles == sorted([REVIEW_TWO_TITLE, INVITE])
     note = previous_run_note(

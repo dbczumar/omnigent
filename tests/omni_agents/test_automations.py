@@ -14,7 +14,8 @@ import pytest
 
 import omnigent.omni_agents.automations as automations
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, LEAD_IDENTITY_UUID
+from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
 from omnigent.native.unprompted_tools import UNPROMPTED_OMNIGENT_TOOLS
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
@@ -27,10 +28,12 @@ from omnigent.omni_agents.automations import (
     earlier_handled_items,
     event_thread,
     finding_outcome,
+    handled_label_keys,
     has_outcome_line,
     install_match_run_requester,
     item_link,
     match_label_key,
+    match_routed_label_key,
     match_source,
     match_trigger_key,
     outcome_label_keys,
@@ -39,6 +42,7 @@ from omnigent.omni_agents.automations import (
     parse_outcome,
     parse_thread,
     previous_run_note,
+    read_agent_project,
     resolve_run_outcome,
     run_outcome_fields,
     source_label,
@@ -46,6 +50,7 @@ from omnigent.omni_agents.automations import (
     task_agent_fields,
     turn_ended_hook,
 )
+from omnigent.omni_agents.back_office import ensure_back_office
 from omnigent.omni_agents.notice import BUDGET_STOP_NOTICE_EVENT_TYPE
 from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_OWNER
@@ -175,6 +180,29 @@ def agent_project(db_uri: str, factory_app: Any) -> Any:
     return SqlAlchemyProjectStore(db_uri).create(
         uuid.uuid4().hex, "Triage agent", ALICE, config=AGENT_CONFIG
     )
+
+
+def _retire_back_office(db_uri: str, factory: Any, project: Any) -> Any:
+    """Retire the board's back office, so the tasks a sweep files are left unrouted.
+
+    Returns the project as read again, since the retirement is in its settings now.
+    """
+    # Retiring needs the office to exist, as a Manager retires one that was made.
+    assert ensure_back_office(factory, project)
+    # Enabling the Factory makes a Lead, which takes routed events, so the office can go.
+    SqlAlchemyFactorySettingsStore(db_uri).update(
+        project.id, actor_user_id=ALICE, changes={"enabled": True}
+    )
+    retired = factory.settings.set_retired(
+        project.id,
+        BACK_OFFICE_IDENTITY_UUID,
+        actor_user_id=ALICE,
+        retirement={"retired_at": 1, "reason": "Retired by the test"},
+    )
+    assert retired is not None
+    reread = read_agent_project(factory, project.id, owner=ALICE)
+    assert reread is not None
+    return reread
 
 
 def _conversation_with_reply(
@@ -1583,6 +1611,8 @@ def test_a_sweep_files_a_pr_item_s_task_by_the_pr_s_title_and_its_run_agrees(
     )
     store = SqlAlchemyConversationStore(db_uri)
     factory = factory_app.state.factory
+    # With no back office, the items stay unrouted, so each one's own run is started.
+    agent_project = _retire_back_office(db_uri, factory, agent_project)
     sweep = _task(name=SWEEP_AUTOMATION_NAME, prompt="Sweep my Slack for new work.")
     calls, reader = _title_reader({PR_LINK: PR_TITLE})
     requested: list[str] = []
@@ -2327,10 +2357,11 @@ def test_a_run_after_only_failed_runs_treats_everything_as_unreported(db_uri: st
     assert note is not None and "treat everything you find as not yet reported" in note
 
 
-def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
+def test_a_sweep_in_its_own_session_routes_each_item_it_files_and_starts_no_run(
     db_uri: str, factory_app: Any, agent_project: Any
 ) -> None:
-    """A sweep starts a new session each run; each item it lists still gets its own task."""
+    """A sweep starts a new session each run; each item it lists gets a task for the back
+    office, whose worker does it, so no item starts a run here."""
     from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME, SWEEP_LINE
 
     conversation_id = _conversation_with_reply(
@@ -2362,15 +2393,45 @@ def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
             run_outcome_fields(store, factory_app.state.factory, check, agent_project.id)[
                 "agent_outcome"
             ]
-            == "Found 2 items and filed a task for each; each runs on its own."
+            == "Found 2 items and filed a task for each."
         )
-        first = match_source(requested[0])
-        assert first is not None and first.conversation_id == conversation_id
-        assert store.get_labels(conversation_id, (first.label_key,))[first.label_key].startswith(
-            "https://github.com/example-org/widgets/pull/4417"
-        )
+        assert requested == []
+        routed = (match_routed_label_key(check.id, 0), match_routed_label_key(check.id, 1))
+        assert set(store.get_labels(conversation_id, routed)) == set(routed)
+        # The item with a link is handled, so a later sweep skips it.
+        handled = store.get_labels(conversation_id, handled_label_keys(check.id))
+        assert list(handled.values()) == ["https://github.com/example-org/widgets/pull/4417"]
     finally:
         install_match_run_requester(None)
+
+
+def test_a_sweep_runs_the_first_unrouted_item_and_skips_the_routed_ones_after_it(
+    db_uri: str,
+) -> None:
+    """Once an item's run finishes, the next run is for the item after it that no back
+    office routed, so a routed item's work isn't started twice."""
+    conversation_id = _conversation_with_reply(db_uri, None)
+    store = SqlAlchemyConversationStore(db_uri)
+    check_run_id = "f" * 32
+    store.set_labels(
+        conversation_id,
+        {match_label_key(check_run_id, index): f"INC-{index} thing" for index in range(4)},
+    )
+    store.set_labels(
+        conversation_id,
+        {
+            match_routed_label_key(check_run_id, 1): "ticket-1",
+            match_routed_label_key(check_run_id, 2): "ticket-2",
+        },
+    )
+    requested: list[str] = []
+    automations._request_next_match(
+        _task(prompt=TRIGGER_PROMPT),
+        automations.MatchSource(conversation_id, check_run_id, 0),
+        store,
+        lambda _task, key: requested.append(key),
+    )
+    assert [automations.match_source(key).index for key in requested] == [3]
 
 
 def test_a_sweep_starts_more_of_its_items_on_their_own_than_a_check() -> None:
