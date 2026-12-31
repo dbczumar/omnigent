@@ -118,6 +118,25 @@ def test_more_agents_on_a_task_splits_it_rather_than_scaling_it_up() -> None:
     assert_lives_in(f"tool:{SCALE_UP_TOOL_NAME}", "never because the person wants more agents")
 
 
+def test_a_new_job_already_that_large_is_scaled_up_right_after_its_recorded() -> None:
+    """A big multi-week ask is a project from the start, not only once a task grows."""
+    assert_lives_in(
+        "tool:omni_task_record",
+        "A new job that's already a large effort over weeks",
+        "make it a project with `omni_task_scale_up` too",
+        "Wanting more agents or parallel work never counts.",
+    )
+    assert_lives_in(
+        "skill:omni-tasks",
+        "A new job that's already that large when it's asked for",
+        "record it with `omni_task_record`, then scale it up the same way right away",
+        "Don't call that scaling it up.",
+    )
+    assert_lives_in(
+        f"tool:{SCALE_UP_TOOL_NAME}", "or one just recorded that already is that large"
+    )
+
+
 def test_the_tool_is_served() -> None:
     tools = OmniTaskTools(SimpleNamespace())  # type: ignore[arg-type]
     names = [tool["name"] for tool in tools.tools()]
