@@ -26,6 +26,7 @@ from omnigent.runner.transports.ws_tunnel.frames import (
 )
 from omnigent.runtime import session_stream
 from omnigent.runtime.agent_cache import AgentCache
+from omnigent.server import session_live_state
 from omnigent.server.app import create_app
 from omnigent.server.feature_flags import resolve_feature_flags
 from omnigent.stores.artifact_store.local import LocalArtifactStore
@@ -371,6 +372,9 @@ async def test_http_delta_runs_have_a_fixed_read_budget(
     ]
     # Warm the existing permission cache, whose cost is separate from session hydration.
     assert (await auth_client.post(path, json=events[0])).status_code == 202
+    # The warm-up delta queues a throttled scheduled-run output check on the ordered
+    # live-state worker; let it land before the measured window opens.
+    await asyncio.wrap_future(session_live_state.submit("drain_test_writes", lambda: None))
     if split_run:
         events.insert(4, {"type": "external_session_interrupted", "data": {}})
     stream = session_stream.subscribe(session_id, ready_event={"type": "session.heartbeat"})
@@ -417,6 +421,10 @@ async def test_tunnel_delta_budget_rechecks_binding_on_the_next_batch(
         timeout=budget(3),
     )
     assert store.set_runner_id(session_id, _RUNNER_ID)
+    # A session's first delta queues a throttled scheduled-run output check on the live-state
+    # worker, off the delta path; run it now so it can't land inside the measured window.
+    session_live_state.note_scheduled_run_output(session_id)
+    await asyncio.wrap_future(session_live_state.submit("drain_test_writes", lambda: None))
     stream = session_stream.subscribe(session_id, ready_event={"type": "session.heartbeat"})
     await anext(stream)
     events = [{"type": "external_output_text_delta", "data": {"delta": str(i)}} for i in range(10)]
