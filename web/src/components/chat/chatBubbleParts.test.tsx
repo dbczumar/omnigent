@@ -9,6 +9,7 @@ import {
   type ElicitationBlock,
   isPendingBlockingElicitation,
   orderedTranscriptItemIds,
+  type ToolExecution,
 } from "@/lib/blocks";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
@@ -2804,13 +2805,14 @@ describe("AssistantBubble in an Omni Agent thread", () => {
 });
 
 describe("AssistantBubble when a native turn ends before its last items land", () => {
-  const writeCall = {
+  const writeCall: ToolExecution = {
     name: "Write",
     arguments: {},
     argsSummary: "",
     callId: "c_write",
     agentName: "claude",
-    executedBy: "server" as const,
+    executedBy: "server",
+    output: null,
   };
   const working: Extract<Bubble, { kind: "assistant" }> = {
     kind: "assistant",
