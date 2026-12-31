@@ -556,6 +556,11 @@ def phase_for_code(code: str) -> ErrorPhase:
     return _CODE_TO_PHASE.get(code, ErrorPhase.UNKNOWN)
 
 
+#: Set in ``details`` of a ``RUNNER_UNAVAILABLE`` error when the runner's tunnel was lost
+#: before anything was sent, so a new runner on the same host can still take the input.
+RUNNER_LOST_DETAIL = "runner_lost"
+
+
 class OmnigentError(Exception):
     """
     Application-level error with a machine-readable code.

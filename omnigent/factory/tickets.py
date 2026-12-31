@@ -77,11 +77,15 @@ from omnigent.factory.assignees import (
 )
 from omnigent.factory.board_scan import SYSTEM_ACTOR
 from omnigent.factory.decisions import (
+    DECISIONS_CHECKED_LABEL,
     RULE_CONFLICT_LABEL,
     is_open_rule_conflict,
+    is_standing_answer,
     open_rule_conflicts,
+    project_decisions,
     record_rule_conflict_decision,
     repeat_conflict_refusal,
+    settled_question_refusal,
 )
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
@@ -1033,7 +1037,8 @@ class _Settled:
     cleared_by: str | None = None
     previous: Ask | None = None
     acted: bool = False
-    #: The rule-conflict question a person settled with a comment, to keep as a decision.
+    #: The question a person settled with a comment, to keep as a decision: a rule-conflict
+    #: one, or any one answered with a standing "don't ask again".
     decided: Ask | None = None
 
 
@@ -1151,7 +1156,7 @@ def _settle(
     decided = (
         current
         if cleared_by == "comment"
-        and current.rule_conflict
+        and (current.rule_conflict or is_standing_answer(comment))
         and current.reason == QUESTION
         and caller.source_session_id is None
         and caller.user_id is not None
@@ -1208,13 +1213,75 @@ def _keep_decision(
         answer=text,
         answered_by=caller.user_id,
         answered_at=answer.created_at,
+        rule_conflict=ask.rule_conflict,
     )
 
 
-def _end_conflict_waits(
-    factory: FactoryRuntime, caller: FactoryCaller, ticket: Ticket, *, answered: bool
+def _refuse_settled_question(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    raised: Ask | None,
+    added: Sequence[Mapping[str, Any]],
 ) -> None:
-    """Release the workers waiting on a rule-conflict question that just closed.
+    """Refuse an agent's new question while the project holds answers a person settled.
+
+    A session that started before an answer doesn't have it in its startup text, so the
+    refusal shows the answers; the agent decides whether one covers its question.
+    """
+    if (
+        raised is None
+        or raised.reason != QUESTION
+        or caller.source_session_id is None
+        or DECISIONS_CHECKED_LABEL in label_values(added)
+    ):
+        return
+    try:
+        decisions = project_decisions(factory.beta, caller.project)
+    except Exception:
+        logger.warning("Couldn't read the decisions of %s", caller.project.id, exc_info=True)
+        return
+    if decisions:
+        raise _invalid(settled_question_refusal(decisions))
+
+
+def _without_decisions_checked(labels: list[dict[str, str]]) -> list[dict[str, str]]:
+    """*labels* without the one-write `decisions-checked` flag, which is never stored."""
+    return [label for label in labels if label.get("key") != DECISIONS_CHECKED_LABEL]
+
+
+def _refuse_wait_on_no_question(
+    caller: FactoryCaller,
+    added: Sequence[Mapping[str, Any]],
+    after: Sequence[Mapping[str, Any]],
+) -> None:
+    """Refuse an agent's ``waiting: question`` on a ticket with no open question of its own.
+
+    Nothing can end that wait, so a worker that means another ticket's question is told to
+    name it.
+    """
+    if caller.source_session_id is None or NEEDS_HUMAN_LABEL in label_values(after):
+        return
+    if any(
+        label.get("key") == WAITING_LABEL and str(label.get("value", "")).strip() == "question"
+        for label in added
+    ):
+        raise _invalid(
+            "`waiting: question` waits on this ticket's own open question, and it has none. "
+            "To wait on another ticket's question, set `waiting` to `on T-<number>` for that "
+            "ticket; its answer releases you."
+        )
+
+
+def _end_conflict_waits(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket: Ticket,
+    *,
+    answered: bool,
+    conflict: bool = True,
+) -> None:
+    """Release the workers waiting on a settled question that just closed: a rule-conflict
+    one, or one a person answered for good.
 
     The write that closed it is already committed, so a failure here is logged, not raised.
     """
@@ -1227,7 +1294,8 @@ def _end_conflict_waits(
             caller.project,
             _stages(caller.project),
             ticket.number,
-            f"the rule-conflict question on T-{ticket.number} was {outcome}",
+            f"the {'rule-conflict ' if conflict else ''}question on T-{ticket.number} "
+            f"was {outcome}",
         )
     except Exception:
         logger.warning("Couldn't end the waits on T-%s's question", ticket.number, exc_info=True)
@@ -1349,7 +1417,8 @@ def create_ticket(
         labels = escalation.with_defaults(caller.project, labels)
     labels = _with_parent_source(factory, caller, labels, source_ticket_id or parent_ticket_id)
     validated_labels = _labels(factory, caller.project, labels)
-    stored = _scanned_labels(caller, validated_labels, found)
+    filed = _scanned_labels(caller, validated_labels, found)
+    stored = _without_decisions_checked(filed)
     from omnigent.omni_agents import task_projects
 
     task_projects.check_label_edit(factory, caller.project.id, None, stored)
@@ -1398,6 +1467,8 @@ def create_ticket(
             explicit=True,
             original_labels=validated_labels,
         )
+        _refuse_settled_question(factory, current, settled.raised, filed)
+        _refuse_wait_on_no_question(current, stored, stored)
         return [*_ask_events(settled), *linked]
 
     events = (
@@ -1617,6 +1688,8 @@ def update_ticket(
     decided: list[Ask] = []
     # Whether the ticket had an open rule-conflict ask before this write, set by that edit.
     conflict_was_open = [False]
+    # Whether a person's comment answered an open question, set by that edit.
+    question_answered = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         _check_position(ticket, expected_last_position)
@@ -1662,7 +1735,15 @@ def update_ticket(
                 raise _invalid("ask_options requires a comment with the question")
             settled = replace(settled, raised=replace(settled.raised, options=options))
         comment_payload = _marked(posted, settled, audience, caller)
+        _refuse_settled_question(factory, caller, settled.raised, added)
+        _refuse_wait_on_no_question(caller, added, settled.labels)
+        settled = replace(settled, labels=_without_decisions_checked(settled.labels))
         decided[:] = [settled.decided] if settled.decided is not None else []
+        question_answered[0] = (
+            settled.cleared_by == "comment"
+            and settled.previous is not None
+            and settled.previous.reason == QUESTION
+        )
         # A wait the closing edit sets itself is the one it means to keep.
         sets_wait = any(label["key"] == WAITING_LABEL for label in added)
         after = (
@@ -1765,8 +1846,16 @@ def update_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
-    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
-        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
+    if (
+        conflict_was_open[0] or decided or question_answered[0]
+    ) and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(
+            factory,
+            caller,
+            ticket,
+            answered=bool(decided) or (question_answered[0] and not conflict_was_open[0]),
+            conflict=conflict_was_open[0],
+        )
     if any(event.kind == "updated" for event in events):
         changes = {
             {"stage_id": "stage", "related_ids": "related"}.get(field, field)
@@ -1860,6 +1949,8 @@ def comment_on_ticket(
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
     conflict_was_open = [False]
+    # Whether a person's comment answered an open question, set by that edit.
+    question_answered = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         _check_position(ticket, expected_last_position)
@@ -1878,6 +1969,11 @@ def comment_on_ticket(
             explicit=False,
         )
         decided[:] = [settled.decided] if settled.decided is not None else []
+        question_answered[0] = (
+            settled.cleared_by == "comment"
+            and settled.previous is not None
+            and settled.previous.reason == QUESTION
+        )
         comment_payload = _marked(posted, settled, audience, caller)
         settles = _settles_handoffs(caller, comment_payload, answering)
         # An agent's task reads its agent's latest update; a person's comment or answer is
@@ -1922,8 +2018,16 @@ def comment_on_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
-    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
-        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
+    if (
+        conflict_was_open[0] or decided or question_answered[0]
+    ) and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(
+            factory,
+            caller,
+            ticket,
+            answered=bool(decided) or (question_answered[0] and not conflict_was_open[0]),
+            conflict=conflict_was_open[0],
+        )
     factory.queue_usage(
         "ticket.commented",
         project_id=caller.project.id,

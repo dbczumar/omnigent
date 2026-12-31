@@ -17709,9 +17709,16 @@
             "title": "Link Back"
           },
           "scope": {
-            "maxLength": 2000,
-            "title": "Scope",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           },
           "scope_operator": {
             "anyOf": [
@@ -17758,7 +17765,6 @@
         "required": [
           "source",
           "event",
-          "scope",
           "instructions"
         ],
         "title": "TriggerTemplateInput",

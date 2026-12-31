@@ -2599,3 +2599,71 @@ def test_a_workers_task_change_that_skips_approval_still_asks() -> None:
     reminder, checks = _worker_task_review(ask_on_scheduled_task_change, "check_updates")
     assert reminder(_tool_event("sys_reminder_set", _REMINDER_ARGS))["result"] == "ASK"
     assert checks == []
+
+
+@pytest.mark.parametrize("event", ["dm_to_me", "mention"])
+@pytest.mark.parametrize("scope_args", [{}, {"scope": ""}], ids=["left-out", "empty"])
+def test_a_hidden_scope_watch_asks_without_a_scope(
+    event: str, scope_args: dict[str, object]
+) -> None:
+    template = {"source": "slack", "event": event, "instructions": "Answer them.", **scope_args}
+    result = _ask_to_create(
+        {"name": "Slack to me", "permission_mode": None, "trigger_template": template}
+    )
+    assert result["result"] == "ASK", result
+
+
+@pytest.mark.parametrize("event", ["dm_to_me", "mention"])
+def test_a_hidden_scope_watch_with_a_scope_is_refused_to_leave_it_out(event: str) -> None:
+    from omnigent.policies.builtins.safety import check_scheduled_task_change
+
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "Slack to me",
+                    "permission_mode": None,
+                    "trigger_template": {
+                        "source": "slack",
+                        "event": event,
+                        "scope": "me",
+                        "instructions": "Answer them.",
+                    },
+                },
+            },
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] == "DENY", result
+    assert f"scope isn't used for {event}: leave it out" in str(result["reason"])
+
+
+def test_a_scoped_watch_without_a_scope_is_refused_with_the_scope_it_needs() -> None:
+    from omnigent.policies.builtins.safety import check_scheduled_task_change
+
+    result = check_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_create",
+            "data": {
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "Channel posts",
+                    "permission_mode": None,
+                    "trigger_template": {
+                        "source": "slack",
+                        "event": "posted",
+                        "instructions": "Answer them.",
+                    },
+                },
+            },
+            "context": {"conversation_id": "conv_1"},
+        }
+    )
+    assert result["result"] == "DENY", result
+    reason = str(result["reason"])
+    assert "missing scope" in reason
+    assert "leave it out" not in reason

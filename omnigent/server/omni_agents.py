@@ -35,6 +35,7 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.harness_aliases import canonicalize_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_harness
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
@@ -97,6 +98,9 @@ def upgraded_omni_instructions(text: str) -> str | None:
 
 
 THREAD_LABEL_KEY = "omni_agent_thread"
+#: The ``omni_agent`` block key of the native harness an agent's workers start on; the
+#: same key :mod:`omnigent.factory.agent_worker_harness` reads.
+WORKER_HARNESS_KEY = "worker_harness"
 #: Set by the server on a person's chat about one task on the agent's board: its ticket id.
 TASK_CHAT_LABEL_KEY = "omni_agent_task_chat"
 #: Project members read per page while looking for a thread.
@@ -544,18 +548,32 @@ class OmniAgentService:
         chosen_name: str | None = None,
         icon: str | None = None,
         warm_at: int | None = None,
+        worker_harness: str | None = None,
+        chat_agent_id: str | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
         Without *name* it's a person's new agent from their first message: it gets a free
         "New agent" name until its first turn names it. Its first turn still introduces it,
         but keeps a *chosen_name* or *icon* the person picked before sending.
+
+        *worker_harness* is the native harness the person picked for the new agent, which
+        its settings show; *chat_agent_id* is the agent they picked for it, which its chats
+        start on. Both are saved at create, so neither reads as the default afterwards.
         """
         if name is not None and chosen_name is not None:
             raise OmnigentError(
                 "Give a name or a chosen name, not both", code=ErrorCode.INVALID_INPUT
             )
         _check_icon(icon)
+        if worker_harness is not None:
+            native = native_coding_agent_for_harness(canonicalize_harness(worker_harness))
+            if native is None:
+                raise OmnigentError(
+                    f"{worker_harness!r} isn't a native harness workers can start on",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            worker_harness = native.harness
         creator = None
         if created_by is not None:
             creator = self.get(user_id, created_by)
@@ -584,6 +602,8 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
+        if worker_harness is not None:
+            config[OMNI_AGENT_CONFIG_KEY][WORKER_HARNESS_KEY] = worker_harness
         if unnamed:
             config[OMNI_AGENT_CONFIG_KEY][UNNAMED_KEY] = True
             if chosen_name is not None:
@@ -599,6 +619,9 @@ class OmniAgentService:
         )
         # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
         config["workspace"] = agent_folder(clean_name, project_id)
+        # The project's saved chat agent, which its composer starts a new chat on.
+        if chat_agent_id is not None:
+            config["agent_id"] = chat_agent_id
         if unnamed and chosen_name is None:
             project = self._create_unnamed(project_id, clean_name, user_id, config)
             created = OmniAgent.from_project(project)

@@ -326,6 +326,7 @@ from omnigent.server.routes._sessions.helpers import (
     require_filesystem_attachment_runtime,
 )
 from omnigent.server.routes._sessions.orchestration import (
+    _NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
     WAKE_LABEL_KEYS,
     NativeDeliveryProgress,
     _await_exit_report,
@@ -3009,13 +3010,15 @@ def register_events_routes(
                 )
                 raise OmnigentError("Slack forwarding is not available", code=ErrorCode.FORBIDDEN)
 
-        async def unless_forward_unavailable[T](attempt: Awaitable[T]) -> T:
+        async def unless_forward_unavailable[T](
+            attempt: Awaitable[T], *, budget_s: float = _RUNNER_SESSION_INIT_TIMEOUT_S
+        ) -> T:
             """Ready the Lead for a forward, refusing the forward if that fails or stalls."""
             try:
                 if forwarding_source_id is None:
                     return await attempt
                 # Each step gets the setup request's own budget, which the tunnel doesn't enforce.
-                async with asyncio.timeout(_RUNNER_SESSION_INIT_TIMEOUT_S):
+                async with asyncio.timeout(budget_s):
                     return await attempt
             except WrongReplicaError:
                 raise  # The sender re-addresses the replica that holds the host.
@@ -3428,6 +3431,8 @@ def register_events_routes(
         codex_child = conv.kind == "sub_agent" and _is_codex_native_subagent(conv)
         runner_client = None
         resolved_early = False
+        # Pending ids this Stop cancelled, returned so the client clears only those bubbles.
+        cancelled_pending_ids: list[str] = []
         if body.type in (_INTERRUPT_TYPE, _STOP_SESSION_TYPE):
             if internal_interrupt and not codex_child:
                 # Use the loaded target now and read it fresh after cancelling inputs.
@@ -3456,7 +3461,7 @@ def register_events_routes(
                 await asyncio.to_thread(recoverer.stop_recovery, conv)
             startup = session_inputs(request.app)
             if startup is not None:
-                await startup.cancel(session_id)
+                cancelled_pending_ids = await startup.cancel(session_id)
         stop_codex_side_chat = (
             body.type == _STOP_SESSION_TYPE
             and _is_codex_native_subagent(conv)
@@ -3466,7 +3471,7 @@ def register_events_routes(
             conv.labels, conv.title, conversation_id=conv.id
         ):
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False}
+            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
         if body.type == _INTERRUPT_TYPE or stop_codex_side_chat:
             target_session_id = session_id
             interrupt_payload: dict[str, Any] = {"type": "interrupt"}
@@ -3499,7 +3504,7 @@ def register_events_routes(
                             {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                         )
                     activity.attributes["outcome"] = "accepted"
-                    return {"queued": False}
+                    return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
                 if (
                     not isinstance(response_id, str)
                     or not response_id.startswith("codex_")
@@ -3565,7 +3570,7 @@ def register_events_routes(
                     ):
                         # A newer turn started meanwhile; an Escape now would stop it.
                         activity.attributes["outcome"] = "accepted"
-                        return {"queued": False}
+                        return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
                     stopped_by_hook = stopped_turn_id is not None and current_turn_id is None
                 if internal_interrupt:
                     runner_client = await _get_runner_client(
@@ -3639,7 +3644,9 @@ def register_events_routes(
                 # Fence left as is: it was set for this Stop (the stopped turn's own end
                 # may have lifted it while its hook's verdict landed).
                 _publish_interrupted(session_id, response_id=stopped_turn_id)
-                pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+                cancelled_pending_ids.extend(
+                    pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+                )
             if not codex_child and not superseded and stopped_elicitation_ids:
                 await _cancel_elicitations_for_interrupt(
                     session_id,
@@ -3658,7 +3665,7 @@ def register_events_routes(
                     {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                 )
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False}
+            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
         if body.type == _STOP_SESSION_TYPE:
             control_runner = await _get_runner_client(
                 session_id, runner_router, conversation=conv, for_control=True
@@ -5832,8 +5839,11 @@ def register_events_routes(
                 and await native_terminal(conv)
             ):
                 # Ready the terminal once, without the reconnect wait: a forward is retried instead.
+                # The runner checks the harness's settings before the terminal starts,
+                # which can outlast the setup budget on a loaded host.
                 terminal = await unless_forward_unavailable(
-                    _ensure_native_terminal_ready(runner_client, session_id, conv)
+                    _ensure_native_terminal_ready(runner_client, session_id, conv),
+                    budget_s=_NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
                 )
                 if terminal.error is not None:
                     await refuse_forwarding_unavailable()

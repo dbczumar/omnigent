@@ -1314,6 +1314,32 @@ def test_mark_interrupted_skips_held_and_unknown_entries() -> None:
     assert pending_inputs.pending_ids("conv_a") == [held, queued]
 
 
+def test_mark_interrupted_returns_only_the_ids_it_flagged() -> None:
+    """The interrupt response lists these ids, so held and unknown ones are left out."""
+    held = pending_inputs.record("conv_a", [_text_block("held")])
+    queued = pending_inputs.record("conv_a", [_text_block("queued")])
+    drained = pending_inputs.resolve_oldest("conv_a", hold=True)
+    assert drained is not None and drained.pending_id == held
+
+    flagged = pending_inputs.mark_interrupted("conv_a", [held, queued, "pending_unknown"])
+    pending_inputs.restore("conv_a", drained)
+
+    assert flagged == [queued]
+    assert pending_inputs.mark_interrupted("conv_unknown", [queued]) == []
+
+
+def test_mark_interrupted_flags_only_the_sends_queued_before_the_read() -> None:
+    """A send recorded after the Stop read is not reported as cancelled."""
+    before_stop = pending_inputs.record("conv_a", [_text_block("before stop")])
+    queued_at_stop = pending_inputs.pending_ids("conv_a")
+    after_stop = pending_inputs.record("conv_a", [_text_block("after stop")])
+
+    flagged = pending_inputs.mark_interrupted("conv_a", queued_at_stop)
+
+    assert flagged == [before_stop]
+    assert after_stop not in flagged
+
+
 def test_native_interrupt_cancels_only_inputs_the_agent_had_taken() -> None:
     """A turn interrupted outside web Stop cancels the steers it held, not later sends."""
     steered = pending_inputs.record("conv_a", [_text_block("steered")], stable_id="a" * 32)

@@ -7,6 +7,7 @@ tells it to follow the decision rather than ask again.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -561,3 +562,236 @@ async def test_a_rule_conflict_marker_added_to_an_open_ask_is_refused_while_one_
     )
     assert refused.status_code >= 400, refused.text
     assert "rule-conflict question is already open" in refused.text
+
+
+ATTRIBUTION_QUESTION = "@{bob} OK to publish with the required attribution lines?"
+
+
+async def _ask(
+    client: httpx.AsyncClient,
+    db_uri: str,
+    board: str,
+    ticket: str,
+    *,
+    extra: list[dict[str, str]] | None = None,
+) -> httpx.Response:
+    """A worker asks the attribution question, without the rule-conflict marker."""
+    return await client.patch(
+        f"/v1/projects/{board}/tickets/{ticket}",
+        headers=_from_agent(db_uri, ALICE),
+        json={
+            "add_labels": [
+                {"key": "needs-human", "value": "OK to publish with the attribution lines?"},
+                *(extra or []),
+            ],
+            "comment": ATTRIBUTION_QUESTION.format(bob=BOB),
+        },
+    )
+
+
+async def test_a_dont_ask_again_answer_stops_the_same_question_on_every_task(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A plain question answered "don't ask again" holds for the project: a running worker
+    that asks it again, on the same task or another, is refused and shown the answer, and a
+    new worker gets it in its startup text."""
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Stale PRs, first pass")
+    second = await _ticket(client, board, "Stale PRs, second pass")
+    asked = await _ask(client, db_uri, board, first)
+    assert asked.status_code == 200, asked.text
+
+    answer = "Yes you can always push don\u2019t ask again"
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}", headers=AS_BOB, json={"comment": answer}
+    )
+    assert answered.status_code == 200, answered.text
+    [decision] = _decisions(app, db_uri, board)
+    assert answer in decision["text"]
+    assert "a question answered for good" in decision["text"]
+
+    for ticket in (first, second):
+        refused = await _ask(client, db_uri, board, ticket)
+        assert refused.status_code >= 400, refused.text
+        message = json.dumps(refused.json(), ensure_ascii=False)
+        assert answer in message
+        assert "act on it now and don't ask" in message
+        assert "needs-human" not in _labels(await _ticket_view(client, board, ticket))
+    assert answer in _guidance(app, db_uri, board, second)
+
+    # A question the answer doesn't cover still reaches the person once the worker says so.
+    other = await _ticket(client, board, "Docs page")
+    passed = await _ask(
+        client, db_uri, board, other, extra=[{"key": "decisions-checked", "value": ""}]
+    )
+    assert passed.status_code == 200, passed.text
+    assert "needs-human" in _labels(await _ticket_view(client, board, other))
+
+
+async def test_a_one_time_answer_is_not_kept_and_later_questions_still_reach_the_person(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "First")
+    second = await _ticket(client, board, "Second")
+    assert (await _ask(client, db_uri, board, first)).status_code == 200
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}",
+        headers=AS_BOB,
+        json={"comment": "Yes, this once. Ask me again next time."},
+    )
+    assert answered.status_code == 200, answered.text
+    assert _decisions(app, db_uri, board) == []
+    asked = await _ask(client, db_uri, board, second)
+    assert asked.status_code == 200, asked.text
+
+
+async def test_a_dont_ask_again_answer_releases_the_workers_waiting_on_that_task(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Permission chip")
+    joined = await _ticket(client, board, "Automation chip")
+    assert (await _ask(client, db_uri, board, first)).status_code == 200
+    first_number = (await _ticket_view(client, board, first))["number"]
+    await _patch(
+        client,
+        board,
+        joined,
+        {"add_labels": [{"key": "waiting", "value": f"on T-{first_number}"}]},
+        headers=_from_agent(db_uri, ALICE),
+    )
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}",
+        headers=AS_BOB,
+        json={"comment": "Yes don\u2019t ever ask me again you can just do it"},
+    )
+    assert answered.status_code == 200, answered.text
+    assert "waiting" not in _labels(await _ticket_view(client, board, joined))
+    events = (
+        await client.get(f"/v1/projects/{board}/tickets/{joined}/events", headers=AS_ALICE)
+    ).json()["data"]
+    assert f"No longer waiting: the question on T-{first_number} was answered" in _texts(events)
+
+
+async def test_a_worker_cant_wait_on_a_question_its_own_task_doesnt_have(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Nothing ends `waiting: question` on a task with no open question, so a worker joining
+    another task's ask is told to name that task."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    ticket = await _ticket(client, board, "Automation chip")
+    refused = await client.patch(
+        f"/v1/projects/{board}/tickets/{ticket}",
+        headers=_from_agent(db_uri, ALICE),
+        json={"add_labels": [{"key": "waiting", "value": "question"}]},
+    )
+    assert refused.status_code >= 400, refused.text
+    assert "`on T-<number>`" in refused.text
+    assert "waiting" not in _labels(await _ticket_view(client, board, ticket))
+
+    # With its own open question, the same wait is still accepted.
+    asked = await client.patch(
+        f"/v1/projects/{board}/tickets/{ticket}",
+        headers=_from_agent(db_uri, ALICE),
+        json={
+            "add_labels": [
+                {"key": "needs-human", "value": "Which icon?"},
+                {"key": "waiting", "value": "question"},
+            ],
+            "comment": f"@{BOB} Which icon should the chip use?",
+        },
+    )
+    assert asked.status_code == 200, asked.text
+    assert _labels(await _ticket_view(client, board, ticket))["waiting"] == "question"
+
+
+async def test_a_one_time_answer_also_releases_the_workers_waiting_on_that_task(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Permission chip")
+    joined = await _ticket(client, board, "Automation chip")
+    assert (await _ask(client, db_uri, board, first)).status_code == 200
+    first_number = (await _ticket_view(client, board, first))["number"]
+    await _patch(
+        client,
+        board,
+        joined,
+        {"add_labels": [{"key": "waiting", "value": f"on T-{first_number}"}]},
+        headers=_from_agent(db_uri, ALICE),
+    )
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}",
+        headers=AS_BOB,
+        json={"comment": "Yes, this once."},
+    )
+    assert answered.status_code == 200, answered.text
+    assert _decisions(app, db_uri, board) == []
+    assert "waiting" not in _labels(await _ticket_view(client, board, joined))
+    events = (
+        await client.get(f"/v1/projects/{board}/tickets/{joined}/events", headers=AS_ALICE)
+    ).json()["data"]
+    assert f"No longer waiting: the question on T-{first_number} was answered" in _texts(events)
+
+
+async def test_filing_a_task_holds_to_the_same_question_rules(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A worker filing a new task can't re-ask a settled question or set a wait nothing ends,
+    and the `decisions-checked` flag passes the ask without being stored."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Stale PRs, first pass")
+    assert (await _ask(client, db_uri, board, first)).status_code == 200
+    answer = "Yes you can always push don\u2019t ask again"
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}", headers=AS_BOB, json={"comment": answer}
+    )
+    assert answered.status_code == 200, answered.text
+
+    question = [{"key": "needs-human", "value": "OK to publish with the attribution lines?"}]
+    refused = await client.post(
+        f"/v1/projects/{board}/tickets",
+        headers=_from_agent(db_uri, ALICE),
+        json={"title": "Stale PRs, third pass", "labels": question},
+    )
+    assert refused.status_code >= 400, refused.text
+    assert answer in json.dumps(refused.json(), ensure_ascii=False)
+
+    passed = await client.post(
+        f"/v1/projects/{board}/tickets",
+        headers=_from_agent(db_uri, ALICE),
+        json={
+            "title": "Docs page",
+            "labels": [*question, {"key": "decisions-checked", "value": ""}],
+        },
+    )
+    assert passed.status_code == 200, passed.text
+    labels = _labels(await _ticket_view(client, board, passed.json()["id"]))
+    assert "needs-human" in labels
+    assert "decisions-checked" not in labels
+
+    waits = await client.post(
+        f"/v1/projects/{board}/tickets",
+        headers=_from_agent(db_uri, ALICE),
+        json={"title": "Icons", "labels": [{"key": "waiting", "value": "question"}]},
+    )
+    assert waits.status_code >= 400, waits.text
+    assert "`on T-<number>`" in waits.text

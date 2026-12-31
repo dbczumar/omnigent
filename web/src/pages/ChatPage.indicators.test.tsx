@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { StoppedResponsesProvider } from "@/components/chat/StoppedTurnLine";
-import { WorkingIndicatorRow, replyHandoff } from "@/components/chat/chatBubbleParts";
+import {
+  STARTING_LABEL_DELAY_MS,
+  WorkingIndicatorRow,
+  replyHandoff,
+} from "@/components/chat/chatBubbleParts";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import {
   TerminalFirstContextProvider,
@@ -381,6 +385,26 @@ describe("WorkingIndicator", () => {
     expect(screen.getByTestId("working-indicator")).toHaveTextContent("Stopping…");
     expect(screen.getByRole("status")).toHaveTextContent("Stopping…");
     expect(screen.queryByTestId("background-agents-indicator")).toBeNull();
+  });
+
+  it("says the agent is starting while its first message waits for a turn, then Working", () => {
+    vi.useFakeTimers();
+    try {
+      useChatStore.setState({ sessionStatus: "idle", status: "streaming", blockedOn: null });
+      const { rerender } = render(<WorkingIndicator />);
+      // A turn that starts at once never flashes it.
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Working…");
+
+      act(() => vi.advanceTimersByTime(STARTING_LABEL_DELAY_MS));
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Starting…");
+      expect(screen.getByRole("status")).toHaveTextContent("Starting…");
+
+      act(() => useChatStore.setState({ sessionStatus: "running" }));
+      rerender(<WorkingIndicator />);
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Working…");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says the turn is stopping while an Interrupt waits for the server", () => {
