@@ -647,8 +647,11 @@ def add_sub_task(
     It's related to the task too, so a person's chat with the agent reads it as theirs;
     the agent's team decides who does it.
     """
+    from omnigent.omni_agents.task_projects import refuse_agent_board_sub_task
+
     _person(caller)
     task = _task(factory, caller, task_id)
+    refuse_agent_board_sub_task(factory, caller.project, task.id)
     date = _valid_date(target_date)
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is not None and len(family.children) >= CHILDREN_MAX:
