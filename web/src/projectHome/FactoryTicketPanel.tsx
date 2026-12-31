@@ -590,7 +590,8 @@ function FactoryTicketPanelBody({
   // In its agent's chat, a task held by one of the agent's roles, or by no one, is the agent's.
   const assigneeLabel = ticketAssignee(ticket.labels);
   const slack = slackSource(ticket.labels);
-  const source = sourceFromLabels(ticket.labels);
+  // The server's source object when it sends one; a ticket's labels record it otherwise.
+  const source = ticket.source ?? sourceFromLabels(ticket.labels);
   const agentAssignee =
     agent &&
     (!assigneeLabel ||

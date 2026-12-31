@@ -49,6 +49,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.task_projects import linked_task, task_project_id
 from omnigent.omni_agents.task_source import inherited_source_labels
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
@@ -78,6 +79,8 @@ class SubTask:
         task's project or one of the agents that project created.
     :param hidden: Whether the reader can't see it: it's on another agent's board they
         can't read, so only its status shows.
+    :param realized: Whether it's on the project the task scaled up into, which the same
+        person owns; a step moved there keeps its title.
     """
 
     ref: TicketRef
@@ -88,6 +91,13 @@ class SubTask:
     editable: bool
     project: Project | None = None
     hidden: bool = False
+    realized: bool = False
+
+    @property
+    def named(self) -> bool:
+        """Whether its title may be shown: on the task's own boards or the project it
+        realized, never another agent's board."""
+        return self.editable or self.realized
 
     @property
     def status(self) -> SubTaskStatus | None:
@@ -217,6 +227,16 @@ def read_sub_tasks(
                 settings=settings,
             )
             found[TicketRef(project.id, ticket.id)] = (ticket, stages, project, ask)
+    task_links: dict[str, str | None] = {}
+
+    def names_project(task_id: str, project: Project) -> bool:
+        # Both ends must name each other, as elsewhere: the project's config alone
+        # could be set to point at any task.
+        if task_id not in task_links:
+            task = factory.tickets.get_tickets(task_project.id, [task_id]).get(task_id)
+            task_links[task_id] = task_project_id(task) if task is not None else None
+        return task_links[task_id] == project.id
+
     sub_tasks: dict[str, list[SubTask]] = {}
     for task_id, family in families.items():
         rows = []
@@ -227,6 +247,12 @@ def read_sub_tasks(
                 continue
             ticket, stages, project, ask = entry
             internal = _internal(task_project, project)
+            realized = (
+                project.id != task_project.id
+                and project.user_id == task_project.user_id
+                and linked_task(project) == (task_project.id, task_id)
+                and names_project(task_id, project)
+            )
             rows.append(
                 SubTask(
                     ref,
@@ -237,6 +263,7 @@ def read_sub_tasks(
                     internal,
                     project,
                     hidden=not internal and readable is not None and not readable(project.id),
+                    realized=realized,
                 )
             )
         sub_tasks[task_id] = rows
@@ -308,7 +335,7 @@ def _title(sub_task: SubTask) -> str:
     assert sub_task.ticket is not None
     # Everyone reading the task reads its brief; another agent's ticket isn't theirs
     # to name.
-    if not sub_task.editable:
+    if not sub_task.named:
         return "a sub-task on another board"
     return f"“{sub_task.ticket.title}”"
 
