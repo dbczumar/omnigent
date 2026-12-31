@@ -291,6 +291,9 @@ class OmniSkillTools:
             return _result(skill_view(skill, full=True))
         delete = name == DELETE_TOOL
         change = SkillChange.parse({"name": arguments.get("name")} if delete else arguments)
+        refusal = self._audit_refusal(conversation, home, change, delete=delete)
+        if refusal is not None:
+            return _error(refusal)
         scope = front_lead_scope(self._factory, conversation)
         if scope is not None:
             # A person's chat is private and skills are shared, so the person decides.
@@ -336,6 +339,36 @@ class OmniSkillTools:
             self._factory, project_id, change, by=f"session:{conversation.id}"
         )
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
+
+    def _audit_refusal(
+        self, conversation: Conversation, home: Project, change: SkillChange, *, delete: bool
+    ) -> str | None:
+        """Why the auditor or a helper may not make *change*; ``None`` for anyone else."""
+        from omnigent.omni_agents import audit_gate
+        from omnigent.omni_agents.auditor import audit_caller
+
+        caller = audit_caller(self._factory, conversation.id, home.id)
+        if caller is None:
+            return None
+        if change.files:
+            return audit_gate.SKILL_FILES_REFUSAL
+        skill = read_skill(self._factory, home.id, change.name)
+        if skill is None and (delete or change.description is None or change.instructions is None):
+            return None  # Nothing to change: the write itself says why.
+        current = (
+            None if skill is None else audit_gate.skill_text(skill.description, skill.instructions)
+        )
+        new_text = (
+            None
+            if delete
+            else audit_gate.skill_text(
+                change.description if change.description is not None else skill.description,  # type: ignore[union-attr]
+                change.instructions if change.instructions is not None else skill.instructions,  # type: ignore[union-attr]
+            )
+        )
+        return audit_gate.skill_refusal(
+            self._factory, home, caller, change.name, current=current, new_text=new_text
+        )
 
     def _acting(self, own: Project, home: Project, conversation: Conversation) -> ActingFor | None:
         """Whose rights a skill write from *conversation* uses; ``None`` for no task.

@@ -18,8 +18,10 @@ from omnigent.omni_agents.auditor_guardrails import (
     IsAuditAuthor,
     TextRevision,
     check_mandate_edit,
+    check_skill_edit,
 )
 from omnigent.omni_agents.mandate_edits import MandateEdit
+from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
 from omnigent.planes.project_records import AUDITOR_NAME, factory_settings
 
 if TYPE_CHECKING:
@@ -100,5 +102,46 @@ def mandate_refusal(
             result=result,
             evidence=evidence_for(caller),
             is_audit=audit_author(factory, project),
+        )
+    )
+
+
+#: Why the auditor can't change a skill's other files: there's no text of theirs to check.
+SKILL_FILES_REFUSAL = (
+    "Refused: Change a skill's steps, not its other files. Report the file that needs "
+    "changing instead."
+)
+
+
+def skill_text(description: str, instructions: str) -> str:
+    """What the auditor's skill edits are checked on: the description, then each step."""
+    return f"{description}\n\n{instructions}"
+
+
+def skill_refusal(
+    factory: FactoryRuntime,
+    project: Project,
+    caller: AuditCaller,
+    name: str,
+    *,
+    current: str | None,
+    new_text: str | None,
+) -> str | None:
+    """Why *caller* may not change skill *name* from *current* to *new_text*, if it may not.
+
+    Skills keep no history, so all of a skill's current text counts as a person's: the
+    auditor may add a skill or a step, but rewords and removals are theirs to make.
+    """
+    return refused(
+        check_skill_edit(
+            name,
+            kind=caller.kind,
+            scope="shared",
+            history=[],
+            current=current,
+            new_text=new_text,
+            evidence=evidence_for(caller),
+            is_audit=audit_author(factory, project),
+            system_skill_names=SYSTEM_SKILL_NAMES,
         )
     )
