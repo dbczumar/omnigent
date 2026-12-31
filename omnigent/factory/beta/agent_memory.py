@@ -21,6 +21,7 @@ Secrets are never saved: the tools say so, and nothing here asks for one.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -248,6 +249,15 @@ def agent_memory_change(
     if role is None or not in_prefix(path, "/project"):
         return None
     validate_path(path)
+    audit_check = _audit_check(call, options)
+    if audit_check is not None:
+        if not writing:
+            entry = memory.read(path)
+            if entry is None:
+                return _deleted(False)
+            audit_check(entry)
+        elif isinstance(options, MemoryWrite) and options.source is None:
+            raise OmnigentError(AUDIT_NO_SOURCE, code=ErrorCode.FORBIDDEN)
     # A role acts for the person its task is for, with their rights, not its owner's.
     requester = task_requester(factory, project.id, call.conversation)
     requester_level = factory.project_level(project, requester) if requester else None
@@ -292,8 +302,38 @@ def agent_memory_change(
         "from": requester,
     }
     _check_may_change(memory.read(path), may_change_level, may_change_person)
-    memory.write(path, options.text, source)
+    memory.write(path, options.text, source, check=audit_check)
     return f"Memory saved for everyone, citing {options.source.kind} {options.source.ref}."
+
+
+AUDIT_NO_SOURCE = "A shared entry from you cites a source everyone who uses the agent can open."
+
+
+def _audit_check(
+    call: BetaToolCall, options: MemoryWrite | MemoryRead
+) -> Callable[[Mapping[str, Any] | None], None] | None:
+    """For the auditor or a helper, what refuses its shared write or delete given the
+    entry there; ``None`` for anyone else.
+
+    Its write is checked first on no entry, so a refusal that doesn't depend on the
+    entry comes before anything else happens.
+
+    :raises OmnigentError: When the auditor can't make the change at all.
+    """
+    from omnigent.omni_agents import audit_gate
+
+    caller = audit_gate.audit_caller_of(call.runtime, call.project.id, call.conversation)
+    if caller is None:
+        return None
+    write = options if isinstance(options, MemoryWrite) else None
+    source = None if write is None else write.source
+    check = audit_gate.memory_checker(
+        caller,
+        text=None if write is None else write.text,
+        source_kind=None if source is None else source.kind,
+    )
+    check(None)
+    return check
 
 
 def _save_for(call: BetaToolCall, requester: str, path: str, text: str, why: str) -> str:

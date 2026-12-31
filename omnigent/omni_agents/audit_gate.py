@@ -10,23 +10,61 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.beta import text_history
-from omnigent.omni_agents.auditor import AuditCaller, audit_helpers
+from omnigent.omni_agents.auditor import (
+    AuditCaller,
+    audit_caller,
+    audit_caller_for_identity,
+    audit_helpers,
+)
 from omnigent.omni_agents.auditor_guardrails import (
     AuditRefusal,
     Evidence,
     IsAuditAuthor,
     TextRevision,
     check_mandate_edit,
+    check_memory_change,
     check_skill_edit,
 )
 from omnigent.omni_agents.mandate_edits import MandateEdit
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
 from omnigent.planes.project_records import AUDITOR_NAME, factory_settings
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
-    from omnigent.entities import Project
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
+
+
+def audit_caller_of(
+    factory: FactoryRuntime, project_id: str, conversation: Conversation
+) -> AuditCaller | None:
+    """The auditor or audit helper *conversation* works as on *project_id*, or ``None``.
+
+    A session labeled with an audit role counts even when it isn't that role's active
+    session, as a ticket's open worker isn't: what it may change follows its role.
+    """
+    caller = audit_caller(factory, conversation.id, project_id)
+    if caller is not None:
+        return caller
+    role = (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+    if not role or conversation.project_id != project_id:
+        return None
+    project = factory.project(project_id)
+    if project is None:
+        return None
+    return audit_caller_for_identity(role, factory_settings(project.config), project_id)
+
+
+def audit_role_names(factory: FactoryRuntime, project: Project) -> set[str]:
+    """The names of the auditor's role and its helpers' roles."""
+    names = {AUDITOR_NAME}
+    for identity_id in audit_helpers(factory_settings(project.config), project.id):
+        identity = factory.identities.get_identity(project.id, identity_id)
+        if identity is not None and identity.name:
+            names.add(identity.name)
+    return names
 
 
 def audit_author(factory: FactoryRuntime, project: Project) -> IsAuditAuthor:
@@ -34,11 +72,7 @@ def audit_author(factory: FactoryRuntime, project: Project) -> IsAuditAuthor:
 
     A session's revision records its role's name, so this matches by name.
     """
-    names = {AUDITOR_NAME}
-    for identity_id in audit_helpers(factory_settings(project.config), project.id):
-        identity = factory.identities.get_identity(project.id, identity_id)
-        if identity is not None and identity.name:
-            names.add(identity.name)
+    names = audit_role_names(factory, project)
 
     def is_audit(by: Mapping[str, Any]) -> bool:
         return by.get("via") == "session" and by.get("role") in names
@@ -144,5 +178,48 @@ def skill_checker(
                 system_skill_names=SYSTEM_SKILL_NAMES,
             )
         )
+
+    return check
+
+
+#: Why the auditor can't replace or delete a shared entry a person saved.
+MEMORY_PERSONS_ENTRY_REFUSAL = (
+    "A person saved this entry, so it isn't yours to replace or delete. Save "
+    "the lesson at a new path, or ask them one question instead."
+)
+
+#: Sources only a task's requester and Managers can open.
+_TASK_ONLY_SOURCES = frozenset({"ticket", "work_result"})
+
+
+def memory_checker(
+    caller: AuditCaller,
+    *,
+    text: str | None,
+    source_kind: str | None,
+) -> Callable[[Mapping[str, Any] | None], None]:
+    """What refuses *caller*'s shared memory write of *text* (``None`` deletes), given the
+    entry it replaces (``None`` when there's none).
+
+    Reads the agent's state once, so the check can run while the entry is being saved.
+    An entry a person saved stays theirs; one the agent's roles saved may be corrected.
+
+    :raises OmnigentError: From the returned check, when it refuses.
+    """
+    evidence = evidence_for(caller)
+    if source_kind is not None:
+        evidence.append(
+            Evidence("analysis", everyone_can_see=source_kind not in _TASK_ONLY_SOURCES)
+        )
+    refusal = check_memory_change(kind=caller.kind, scope="shared", evidence=evidence, text=text)
+
+    def check(entry: Mapping[str, Any] | None) -> None:
+        if refusal is not None:
+            raise OmnigentError(refusal.message, code=ErrorCode.FORBIDDEN)
+        if entry is None:
+            return
+        source = entry.get("source") or {}
+        if source.get("kind") == "person" or not source.get("by"):
+            raise OmnigentError(MEMORY_PERSONS_ENTRY_REFUSAL, code=ErrorCode.FORBIDDEN)
 
     return check

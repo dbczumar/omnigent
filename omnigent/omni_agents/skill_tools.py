@@ -360,9 +360,8 @@ class OmniSkillTools:
         :raises OmnigentError: When the auditor can't make the change at all.
         """
         from omnigent.omni_agents import audit_gate
-        from omnigent.omni_agents.auditor import audit_caller
 
-        caller = audit_caller(self._factory, conversation.id, home.id)
+        caller = audit_gate.audit_caller_of(self._factory, home.id, conversation)
         if caller is None:
             return None
         if change.files:
