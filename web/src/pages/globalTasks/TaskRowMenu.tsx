@@ -1,6 +1,6 @@
 // A task row's ⋯ menu: the state moves the viewer can make, with the same rules as the task's
-// State picker. The board's stages load only when the menu opens, as the task's detail loads them.
-import { useIsMutating, useQuery } from "@tanstack/react-query";
+// State picker. A list reads its boards' stages ahead, so the menu opens with its moves.
+import { useIsMutating, useQueries, useQuery } from "@tanstack/react-query";
 import { MoreHorizontalIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -38,11 +38,51 @@ const TOAST_TEXT: Record<TicketStateMoveKind, string> = {
   reopen: "Reopened",
 };
 
+function settingsQuery(projectId: string) {
+  return {
+    queryKey: factoryKeys.settings(projectId),
+    queryFn: () => getFactorySettings(projectId),
+  };
+}
+
+/** Stages change rarely, so a list's rows share one read of a board's for this long. */
+const BOARD_STAGES_FRESH_MS = 5 * 60_000;
+
+/**
+ * Reads the stages of every board a list's rows (sub-tasks' included) are on, so a row's menu
+ * opens with its moves instead of loading them on the tap. The list observes each read, so it
+ * stays cached for as long as the list shows and is read again only once it's stale.
+ */
+export function usePrefetchTaskRowMoves(tasks: readonly GlobalTask[]) {
+  const projectIds = new Set<string>();
+  for (const task of tasks) {
+    projectIds.add(task.project_id);
+    for (const subTask of task.sub_tasks ?? []) projectIds.add(subTask.project_id);
+  }
+  useQueries({
+    queries: [...projectIds].sort().map((projectId) => ({
+      ...settingsQuery(projectId),
+      staleTime: BOARD_STAGES_FRESH_MS,
+      // Only the cache matters here; the list doesn't re-render for these reads.
+      notifyOnChangeProps: [] as const,
+    })),
+  });
+}
+
 /**
  * The ⋯ beside a task row. Hidden until hover on a wide list, as the Spaces list's row menu is,
- * and always shown in the narrow layout. Clicks in it never reach the row, which opens the task.
+ * and always shown in the narrow layout, at the end of the row's second line. Clicks in it never
+ * reach the row, which opens the task.
  */
-export function TaskRowMenu({ task, viewerId }: { task: GlobalTask; viewerId: string | null }) {
+export function TaskRowMenu({
+  task,
+  viewerId,
+  className,
+}: {
+  task: GlobalTask;
+  viewerId: string | null;
+  className?: string;
+}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelStageId, setCancelStageId] = useState<string | null>(null);
@@ -57,7 +97,7 @@ export function TaskRowMenu({ task, viewerId }: { task: GlobalTask; viewerId: st
 
   return (
     <span
-      className="flex size-6 items-center justify-center"
+      className={cn("flex size-6 items-center justify-center", className)}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -79,7 +119,8 @@ export function TaskRowMenu({ task, viewerId }: { task: GlobalTask; viewerId: st
                   size="icon-xs"
                   aria-label={`Actions for ${task.title}`}
                   className={cn(
-                    "text-muted-foreground transition-opacity",
+                    // A 44px touch target on a phone, drawn at its usual size.
+                    "mobile-hit-area text-muted-foreground transition-opacity",
                     // Hidden until the row is hovered or focused on a wide list; always shown in
                     // the narrow layout, where there's no hover.
                     "@min-[641px]:opacity-0 @min-[641px]:group-hover/task-row:opacity-100 @min-[641px]:group-has-[:focus-visible]/task-row:opacity-100 @min-[641px]:aria-expanded:opacity-100",
@@ -108,7 +149,7 @@ export function TaskRowMenu({ task, viewerId }: { task: GlobalTask; viewerId: st
   );
 }
 
-/** The menu's items, which mount only while it's open, so a closed row loads nothing. */
+/** The menu's items, which mount only while it's open. */
 function TaskRowMoves({
   task,
   viewerId,
@@ -119,8 +160,8 @@ function TaskRowMoves({
   onCancel: (stageId: string) => void;
 }) {
   const settings = useQuery({
-    queryKey: factoryKeys.settings(task.project_id),
-    queryFn: () => getFactorySettings(task.project_id),
+    ...settingsQuery(task.project_id),
+    staleTime: BOARD_STAGES_FRESH_MS,
   });
   const stateMove = useTicketStateMove(task.project_id, task.id);
   // The row's stage only catches up after the write, so the moves wait for it.
@@ -159,8 +200,13 @@ function TaskRowMoves({
   }
 
   if (writing) return <DropdownMenuItem disabled>Saving…</DropdownMenuItem>;
-  if (settings.isPending) return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;
-  if (settings.isError) return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
+  // Stages already read still give the moves, even if a later read failed. A read that failed
+  // ahead of the tap is tried again here, so it shows as loading till then.
+  if (!settings.data) {
+    if (settings.isError && !settings.isFetching)
+      return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
+    return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;
+  }
   if (moves.length === 0) return <DropdownMenuItem disabled>No moves for you</DropdownMenuItem>;
   return (
     <>

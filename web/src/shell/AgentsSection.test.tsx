@@ -8,6 +8,12 @@ import type { OmniAgent } from "@/lib/omniAgentsApi";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { Toaster } from "@/components/ui/sonner";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { ApiError } from "@/lib/apiError";
+import {
+  getFocusedTask,
+  peekNextAgentThreadFocus,
+  resetTaskFocusForTesting,
+} from "@/store/taskFocus";
 import { AgentsSection, nestAgents } from "./AgentsSection";
 
 const navigate = vi.fn();
@@ -19,6 +25,7 @@ vi.mock("@/lib/routing", async (importOriginal) => {
 const api = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
+  getOmniAgentTaskChat: vi.fn(),
   promoteOmniAgent: vi.fn(),
   createOmniAgent: vi.fn(),
   listDeletedOmniAgents: vi.fn(),
@@ -32,6 +39,11 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...api,
+}));
+const factory = vi.hoisted(() => ({ getTicketByNumber: vi.fn(), getTicket: vi.fn() }));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...factory,
 }));
 const scheduled = vi.hoisted(() => ({ listScheduledTasks: vi.fn() }));
 vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
@@ -79,6 +91,10 @@ function renderSection(
 beforeEach(() => {
   navigate.mockReset();
   for (const fn of Object.values(api)) fn.mockReset();
+  for (const fn of Object.values(factory)) fn.mockReset();
+  resetTaskFocusForTesting();
+  // A task that can't be read opens the agent as before, naming the task in the link.
+  factory.getTicketByNumber.mockRejectedValue(new ApiError("Not found", 404, null));
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "x", conversation_id: null });
   api.listDeletedOmniAgents.mockResolvedValue([]);
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
@@ -723,6 +739,60 @@ it("opens an agent's thread on its oldest task waiting on the viewer", async () 
   await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-deploys?task=T-4"));
   fireEvent.click(screen.getByTestId("sidebar-agent-billing"));
   await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-billing"));
+});
+
+function waitingTask(number: number) {
+  factory.getTicketByNumber.mockImplementation(async (projectId: string, ref: string) => {
+    expect(ref).toBe(`T-${number}`);
+    return { id: `ticket-${number}`, project_id: projectId, number };
+  });
+  factory.getTicket.mockResolvedValue({ title: "Pick a color" });
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: [],
+    tasks: [],
+    needs_you: { deploys: [number] },
+  });
+}
+
+it("opens an agent on its waiting task's own chat, with the task shown", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  waitingTask(4);
+  api.getOmniAgentTaskChat.mockResolvedValue({ conversation_id: "task-chat-4" });
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/task-chat-4"));
+  expect(getFocusedTask("task-chat-4")).toMatchObject({ ticketId: "ticket-4", number: 4 });
+});
+
+it("opens an agent with no chat about its waiting task in the viewer's thread on it", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  waitingTask(4);
+  api.getOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
+  expect(getFocusedTask("thread-1")).toMatchObject({ ticketId: "ticket-4" });
+});
+
+it("opens an agent the viewer has no thread with on its new chat, queued on the waiting task", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  waitingTask(4);
+  api.getOmniAgentTaskChat.mockRejectedValue(new ApiError("No chat", 404, null));
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: null });
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/?project=Deploys&agent=deploys"));
+  expect(peekNextAgentThreadFocus("deploys")).toMatchObject({
+    ticketId: "ticket-4",
+    title: "Pick a color",
+  });
 });
 
 it("drops an agent's pill once nothing waits on the viewer", async () => {

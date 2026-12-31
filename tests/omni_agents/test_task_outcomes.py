@@ -45,6 +45,7 @@ def _factory(db_uri: str) -> SimpleNamespace:
     return SimpleNamespace(
         tickets=SqlAlchemyProjectTicketStore(db_uri),
         conversation_store=SqlAlchemyConversationStore(db_uri),
+        project_store=SqlAlchemyProjectStore(db_uri),
         ticket_activity_hinted=lambda *_args: None,
     )
 
@@ -593,6 +594,58 @@ def test_a_task_the_chat_re_routed_reads_as_moved_not_failed(db_uri: str, named:
         f"T-{first.number} moved to Helper B (T-{moved_to.number})."
     ]
     assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "rerouted"
+
+
+def _agent_board(db_uri: str, name: str) -> Any:
+    return SqlAlchemyProjectStore(db_uri).create(
+        uuid.uuid4().hex,
+        name=name,
+        user_id=_OWNER,
+        config={"omni_agent": {"v": 1, "instructions": "Help."}, "agent_id": uuid.uuid4().hex},
+    )
+
+
+@pytest.mark.parametrize(
+    ("said", "moved"),
+    [
+        ("Cancelled: the release note was moved to Docs Helper at the owner's request.", True),
+        ("Docs Helper will write it instead.", True),
+        # Naming an agent alone may say why the task ended, not where it went.
+        ("Not needed: Docs Helper already covered it.", False),
+        ("Moved off the plan.", False),
+        ("Moved to Docs Helper or Ops Helper, whichever is free.", False),
+        ("Moved back to Helper A.", False),
+        ("Moved to Helper A.", False),
+        ("Ops Helper says the API is gone; I'll answer from the docs instead.", False),
+        ("Moving on: Ops Helper confirmed it isn't reproducible.", False),
+        # Only the newest of the chat's comments says where the task went.
+        ("Handing off to Docs Helper.\nCancelled: not needed any more.", False),
+        ("Not needed yet.\nReassigned to Docs Helper.", True),
+    ],
+)
+def test_a_task_closed_before_its_new_hand_off_reads_as_moved_by_its_words(
+    db_uri: str, said: str, moved: bool
+) -> None:
+    project = _omni_project(db_uri)
+    # "Helper" sits inside the others' names but is never named on its own.
+    for name in ("Docs Helper", "Ops Helper", "Helper A", "Helper"):
+        _agent_board(db_uri, name)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    # Closed first, as the chat often does; the new hand-off is recorded after.
+    for words in said.split("\n"):
+        _comment(tickets, project.id, first.id, words, by=chat_id)
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    line = _texts(db_uri, chat_id)[-1]
+    if moved:
+        assert line == f"T-{first.number} moved to Docs Helper."
+        assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "rerouted"
+    else:
+        assert line.startswith(f"T-{first.number} couldn't be finished")
 
 
 @pytest.mark.parametrize(

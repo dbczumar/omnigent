@@ -22,6 +22,7 @@ pytest.importorskip("tests.e2e.learning._stack", reason="needs the real-agent st
 
 from omnigent.factory.stages import DONE
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, ModelGateway, agent_stack
 
@@ -61,6 +62,21 @@ def _events(stack: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
     return list(response.json()["data"])
 
 
+def _record_task(stack: AgentStack, title: str) -> str:
+    """A task on the agent's board, requested by the owner, that no worker is given.
+
+    A run reads only the tasks its person asked for, so a plain ticket would be invisible
+    to it; leaving it unassigned keeps a worker from acting on it before the run does.
+    """
+    stack.start_host(OWNER)
+    response = stack.client(OWNER).post(
+        f"/v1/projects/{stack.project_id}/tickets",
+        json={"title": title, "labels": [{"key": TASK_LABEL_KEY, "value": ""}]},
+    )
+    assert response.status_code in (200, 201), response.text
+    return str(response.json()["id"])
+
+
 def _update(stack: AgentStack, ticket_id: str, change: dict[str, Any]) -> None:
     response = stack.client(OWNER).patch(
         f"/v1/projects/{stack.project_id}/tickets/{ticket_id}", json=change
@@ -74,11 +90,10 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
     with agent_stack(
         tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys backlog agent"
     ) as stack:
-        # Filed straight on the board, so no worker runs them before the automation does.
-        done_ids = [stack.file_ticket(OWNER, title) for title in _DONE_TITLES]
+        done_ids = [_record_task(stack, title) for title in _DONE_TITLES]
         for ticket_id in done_ids:
             _update(stack, ticket_id, {"stage_id": DONE})
-        held_id = stack.file_ticket(OWNER, _HELD_TITLE)
+        held_id = _record_task(stack, _HELD_TITLE)
         _update(
             stack, held_id, {"add_labels": [{"key": NEEDS_HUMAN_LABEL, "value": _HELD_QUESTION}]}
         )
@@ -115,12 +130,30 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
             return runs[0]
 
         run = _wait(finished, TASK_TIMEOUT_S, "recorded the backlog run")
-        assert run["status"] == "succeeded", run
         session_id = str(run["conversation_id"])
+        if run["status"] != "succeeded":
+            try:
+                reply = stack.session_text(OWNER, session_id) if run["conversation_id"] else ""
+            except Exception as exc:  # The reason below matters more than the reply.
+                reply = f"<unavailable: {exc}>"
+            pytest.fail(
+                f"the backlog run ended {run['status']}: error_code={run.get('error_code')}"
+                f" conversation_status={run.get('conversation_status')}\n"
+                f"error_detail: {run.get('error_detail')}\nlast reply: {reply[-1500:]}\n"
+                f"{stack.stack.log_tail()}"
+            )
 
+        # What the run did, so a miss below says what it did instead.
+        calls = "\n".join(
+            f"- {call['name']}: {str(call['arguments'])[:300]}"
+            for call in stack.tool_calls(OWNER, session_id)
+        )
+        did = f"tool calls:\n{calls}\nreply:\n{stack.session_text(OWNER, session_id)[-3000:]}"
         for ticket_id in done_ids:
             new = _events(stack, ticket_id)[baseline[ticket_id] :]
-            assert any(event["kind"] in _CHASE_KINDS for event in new), (ticket_id, new)
+            assert any(event["kind"] in _CHASE_KINDS for event in new), (
+                f"{ticket_id} got no chase: {new}\n{did}"
+            )
 
         text = stack.session_text(OWNER, session_id).lower()
         assert _HELD_KEYWORD in text, text

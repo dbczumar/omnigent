@@ -2,8 +2,8 @@
 
 The person has the agent's chat hand a task to one helper agent, then says another helper
 should do it instead. The chat and its tasks must agree on who does the work: the chat
-shows the first task moved to the second helper, under its new task, and never says the
-first task couldn't be finished.
+shows the first task moved to the second helper (under its new task when the chat
+recorded that first) and never says the first task couldn't be finished.
 
 It runs the real server, host and Claude Code on a real model, and asserts the lines the
 app posts in the chat, never the model's wording.
@@ -82,8 +82,9 @@ def test_a_task_moved_to_another_helper_reads_as_moved(agent: AgentStack) -> Non
         f"Move it to {second} and close the one with {first}.",
     )
 
-    # Only the moved line's own shape: a "Change of plan" line is rerouted too.
-    shape = re.compile(rf"(T-\d+) moved to {re.escape(second)} \((T-\d+)\)\.")
+    # Only the moved line's own shape: a "Change of plan" line is rerouted too. It names
+    # the new task only when the chat recorded it before closing the old one.
+    shape = re.compile(rf"(T-\d+) moved to {re.escape(second)}(?: \((T-\d+)\))?\.")
     deadline = time.monotonic() + _LINE_S
     moved = None
     while moved is None:
@@ -104,7 +105,7 @@ def test_a_task_moved_to_another_helper_reads_as_moved(agent: AgentStack) -> Non
         f"no line moved the task to {second}\n{lines}\nThe chat said:\n{said}\n"
         f"{agent.stack.log_tail()}"
     )
-    assert moved.group(1) != moved.group(2), moved.group(0)
+    assert moved.group(2) is None or moved.group(1) != moved.group(2), moved.group(0)
     # The moved task must not also read as failed.
     assert not [
         line

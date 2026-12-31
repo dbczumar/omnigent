@@ -493,7 +493,8 @@ class AgentIntroduce(BaseModel):
             "Your starting standing rules, drawn only from what the person asked or clearly "
             'implied: what you do and how, one rule per line. A limit, such as a "never" '
             'or a "without my OK", only when the person stated it, in their words: the '
-            "app's own approval rules apply without being written here. Only on "
+            "app's own approval rules apply without being written here. A limit given for "
+            "one job goes on that job's line, so it covers only that job. Only on "
             "your first naming. They're saved as bullets under a heading, unless you give "
             f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
@@ -589,7 +590,8 @@ class AgentCreate(BaseModel):
         description=(
             "Its starting mandate: what it does and how, from what the person asked. A "
             "limit only when the person stated it, in their words: the app's own approval "
-            "rules apply without being written here. With from_role, leave it empty to start "
+            "rules apply without being written here. A limit given for one job goes on that "
+            "job's line, so it covers only that job. With from_role, leave it empty to start "
             "from the role's instructions."
         ),
     )
