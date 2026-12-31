@@ -12791,12 +12791,27 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     expect(card).toHaveTextContent("That folder isn't on this computer anymore.");
   });
 
-  it.each(["", "Internal Server Error", "HTTP 502", "Failed to fetch", '{"detail":"x"}'])(
-    "words a technical create failure %j plainly",
-    (message) => {
-      expect(plainCreateFailureText(message)).toBe("Your message is still here. Retry to send it.");
-    },
-  );
+  it.each([
+    "",
+    "bad request",
+    "Internal Server Error",
+    "HTTP 502",
+    "502 Bad Gateway",
+    "Failed to fetch",
+    "Couldn't create the session (HTTP 500).",
+    '{"detail":"x"}',
+  ])("words a technical create failure %j plainly", (message) => {
+    expect(plainCreateFailureText(message)).toBe("Your message is still here. Retry to send it.");
+  });
+
+  it.each([
+    "Conflict: a session already uses this workspace",
+    "Not found: the folder doesn't exist",
+    "Quota exceeded",
+    "Host offline",
+  ])("keeps a create failure's readable reason %j", (message) => {
+    expect(plainCreateFailureText(message)).toBe(message);
+  });
 
   it("drops a failed send's card when Retry has nothing left to send", async () => {
     authenticatedFetchMock.mockImplementation(async (url, init) => {

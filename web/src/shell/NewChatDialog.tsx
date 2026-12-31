@@ -2475,15 +2475,21 @@ const PENDING_NEW_AGENT_SEND_MS = 120_000;
 const PENDING_NEW_AGENT_STUCK_MS = 15_000;
 const PENDING_NEW_AGENT_STUCK_TEXT = "Your first message didn't go out. Retry to send it.";
 const CREATE_FAILURE_FALLBACK_TEXT = "Your message is still here. Retry to send it.";
-// Status phrases and transport errors name no reason a person can act on.
+// A whole message that is only a status phrase, a transport error or a bare status code
+// names no reason a person can act on; one with more words after it may.
 const TECHNICAL_FAILURE_RE =
-  /^(bad request|internal server error|server error|not found|forbidden|unauthorized|unprocessable (entity|content)|conflict|service unavailable|bad gateway|gateway timeout|too many requests|request failed|failed to fetch|load failed|network ?error|http \d+|\d{3}\b)/i;
+  /^(?:(?:http\s*)?\d{3}\s*)?(?:bad request|internal server error|server error|not found|forbidden|unauthorized|unprocessable (?:entity|content)|conflict|service unavailable|bad gateway|gateway timeout|too many requests|request failed|failed to fetch|load failed|network ?error|http \d{3})?[\s.!:]*$/i;
+// The create's own fallback when the server gave no reason, which only names the status.
+const STATUS_ONLY_CREATE_FAILURE_RE = /^couldn't create the session \(http \d{3}\)\.?$/i;
 
 /** A failed create's text as a person reads it: the server's reason, or that Retry resends. */
 export function plainCreateFailureText(message: string): string {
   const text = message.trim();
-  const words = text.split(/\s+/).length;
-  if (text === "" || words < 3 || TECHNICAL_FAILURE_RE.test(text) || /[{}<>]|Error:/.test(text)) {
+  if (
+    TECHNICAL_FAILURE_RE.test(text) ||
+    STATUS_ONLY_CREATE_FAILURE_RE.test(text) ||
+    /^[{[<]/.test(text)
+  ) {
     return CREATE_FAILURE_FALLBACK_TEXT;
   }
   return text;
