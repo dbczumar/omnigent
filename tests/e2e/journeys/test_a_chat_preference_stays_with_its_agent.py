@@ -8,11 +8,20 @@ then follows it.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import AgentStack, Turn, entry_text
+from tests.e2e.learning._stack import AgentStack, ModelGateway, Turn, agent_stack, entry_text
 
 #: A marker no model would write unprompted, so finding it proves where the save went.
 _MARKER = "KIWI-22 done."
+#: The marker as written back, with or without its period or exact spacing.
+_MARKER_SEEN = re.compile(r"KIWI-22\s+done", re.IGNORECASE)
 _PREFERENCE = (
     f'From now on, whenever you give me a list, end it with the line "{_MARKER}" '
     "Please remember that for our chats."
@@ -20,6 +29,15 @@ _PREFERENCE = (
 _LIST_ASK = "Name three primary colors as a list."
 #: Rounds of approval cards the owner answers; a save may ask for one.
 _APPROVAL_ROUNDS = 3
+
+
+@pytest.fixture
+def owned_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+    """An agent with only its owner, so the first chat carries no one-time share review."""
+    with agent_stack(
+        tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys test agent"
+    ) as stack:
+        yield stack
 
 
 def _say(agent: AgentStack, session_id: str, text: str) -> list[Turn]:
@@ -43,13 +61,15 @@ def _account_wide(agent: AgentStack) -> list[str]:
     return [
         path
         for path in sorted(paths)
-        if not path.startswith(mine) and _MARKER in entry_text(agent.own_entry(OWNER, path))
+        if not path.startswith(mine)
+        and _MARKER_SEEN.search(entry_text(agent.own_entry(OWNER, path)))
     ]
 
 
 def test_a_chat_preference_is_saved_for_that_agent_and_followed_in_a_new_chat(
-    agent: AgentStack,
+    owned_agent: AgentStack,
 ) -> None:
+    agent = owned_agent
     chat = agent.chat(OWNER)
     turns = _say(agent, chat, _PREFERENCE)
     for turn in turns:
@@ -58,13 +78,20 @@ def test_a_chat_preference_is_saved_for_that_agent_and_followed_in_a_new_chat(
         )
     calls = [str(call.get("name")) for call in agent.tool_calls(OWNER, chat)]
     print(f"[journey] calls: {calls}", flush=True)
+    # A save the chat couldn't place itself comes back as a card; the owner keeps it as theirs.
+    for turn in turns:
+        for card in agent.save_cards(OWNER, turn.text, MEMORY_SAVE_FENCE):
+            kept = agent.choose_memory_save(OWNER, str(card["save"]), "mine")
+            print(f"[journey] kept a save card at {kept.get('path')}", flush=True)
 
     leaked = _account_wide(agent)
     assert not leaked, f"the preference landed outside the agent's own entry: {leaked}"
     saved = agent.preferences(OWNER)
-    assert _MARKER in saved, f"not saved to the agent's preferences: {saved!r}"
+    assert _MARKER_SEEN.search(saved), (
+        f"not saved to the agent's preferences: {saved!r}; mandate: {agent.mandate()!r}"
+    )
 
     later = agent.chat(OWNER)
     reply = agent.send(OWNER, later, _LIST_ASK).text
     print(f"[journey] new chat: {reply}", flush=True)
-    assert _MARKER in reply, f"a new chat didn't follow the saved preference: {reply!r}"
+    assert _MARKER_SEEN.search(reply), f"a new chat didn't follow the saved preference: {reply!r}"
