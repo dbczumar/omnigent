@@ -641,7 +641,10 @@ describe("stripAgentRunBrief", () => {
   });
 
   it("hides a brief stored before it named a thread", () => {
-    const older = agentRunBrief("Triage incidents").replace(/If what you handled[^]*?one\.\n/, "");
+    // Briefs from before the THREAD line also predate the HANDLED lines.
+    const older = agentRunBrief("Triage incidents")
+      .replace(/If this check went through items[^]*?named this way\.\n/, "")
+      .replace(/If what you handled[^]*?one\.\n/, "");
     expect(older).not.toContain("THREAD:");
     expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
