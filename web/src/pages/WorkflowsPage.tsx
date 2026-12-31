@@ -12,7 +12,7 @@ import { useMemo, useState } from "react";
 import { Loader2Icon, SearchIcon, TriangleAlertIcon, WorkflowIcon } from "lucide-react";
 
 import {
-  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_LIST_MAX_WIDTH,
   PAGE_COLUMN_PADDING,
   PageHeader,
   PageHeaderNewButton,
@@ -80,7 +80,7 @@ export function WorkflowsPage() {
 
   return (
     <PageScroll
-      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      maxWidthClassName={PAGE_LIST_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
       contentClassName={PAGE_COLUMN_PADDING}
     >
