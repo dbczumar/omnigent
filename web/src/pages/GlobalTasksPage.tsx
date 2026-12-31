@@ -60,6 +60,8 @@ export function GlobalTasksPage() {
     const matching = applyTaskFilters(rows, filters);
     return query ? matching.filter((task) => task.title.toLowerCase().includes(query)) : matching;
   }, [rows, filters, search]);
+  const narrowed =
+    search.trim() !== "" || Object.values(filters).some((values) => values.length > 0);
   // Agent tasks belong to agents, not projects, so a list of only those has nothing to
   // group by project.
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
@@ -192,13 +194,21 @@ export function GlobalTasksPage() {
       {(tasks.isPending || retrying) && (
         <p className="py-6 text-sm text-muted-foreground">Loading tasks…</p>
       )}
-      {tasks.isSuccess && filtered.length === 0 && (
-        <p className="py-6 text-sm text-muted-foreground" data-testid="global-tasks-empty">
-          {search.trim() && rows.length > 0
-            ? "No tasks match your search."
-            : "No tasks here yet. Use New task to hand one off."}
-        </p>
-      )}
+      {/* Always on the page, so screen readers announce what a search or filter leaves. */}
+      <div role="status" aria-live="polite" data-testid="global-tasks-status">
+        {tasks.isSuccess && filtered.length === 0 && (
+          <p className="py-6 text-sm text-muted-foreground" data-testid="global-tasks-empty">
+            {search.trim() && rows.length > 0
+              ? "No tasks match your search."
+              : "No tasks here yet. Use New task to hand one off."}
+          </p>
+        )}
+        {tasks.isSuccess && filtered.length > 0 && narrowed && (
+          <span className="sr-only">
+            {filtered.length === 1 ? "1 task matches." : `${filtered.length} tasks match.`}
+          </span>
+        )}
+      </div>
       {tasks.data?.truncated && (
         <p className="pb-2 text-xs text-muted-foreground" data-testid="global-tasks-truncated">
           Showing the most recently updated tasks only. Filter by project to see older ones on a
