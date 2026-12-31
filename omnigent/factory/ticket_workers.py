@@ -969,11 +969,23 @@ class TicketWorkers:
         task.add_done_callback(self._tasks.discard)
 
     async def reconcile(
-        self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
+        self,
+        project_id: str,
+        ticket_id: str,
+        *,
+        workspace_id: int | None = None,
+        if_idle: bool = False,
     ) -> str | None:
-        """Bring the ticket's worker in line with the ticket; returns its session id."""
+        """Bring the ticket's worker in line with the ticket; returns its session id.
+
+        With *if_idle*, a ticket whose reconcile is already under way returns ``None`` at
+        once rather than waiting: a start can wait on its host for up to an hour.
+        """
         # One reconcile per ticket at a time, so two quick writes start one worker.
         key = (project_id, ticket_id)
+        busy = self._locks.get(key)
+        if if_idle and busy is not None and busy.locked():
+            return None
         lock = self._locks.setdefault(key, asyncio.Lock())
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
         try:

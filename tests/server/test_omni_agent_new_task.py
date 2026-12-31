@@ -158,3 +158,278 @@ async def test_new_task_says_why_when_the_agent_has_no_back_office(
         event.kind == "comment" and event.payload.get("text") == BACK_OFFICE_SETUP_FAILED
         for event in events
     )
+
+
+def _fake_owner_host(app: Any, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The owner's connected host, answering an agent folder's checks and a git worktree."""
+    from omnigent.host.frames import (
+        HostCreateDirFrame,
+        HostCreateWorktreeFrame,
+        HostListWorktreesFrame,
+        HostStatFrame,
+        decode_host_frame,
+    )
+    from tests.server.routes.test_factory_identity_sessions import _online_host
+
+    host = _online_host(app, monkeypatch)
+    answer = app.state.host_registry.send_text
+
+    def answer_agent_folder(connection: Any, payload: Any) -> None:
+        frame = decode_host_frame(payload)
+        if isinstance(frame, HostStatFrame):
+            connection.pending_stats[frame.request_id].set_result(
+                {
+                    "status": "ok",
+                    "exists": True,
+                    "type": "directory",
+                    "canonical_path": frame.path.replace("~", "/home/alice", 1),
+                }
+            )
+        elif isinstance(frame, HostCreateDirFrame):
+            connection.pending_create_dirs[frame.request_id].set_result(
+                {"status": "ok", "path": frame.path, "error": None}
+            )
+        elif isinstance(frame, HostListWorktreesFrame):
+            connection.pending_list_worktrees[frame.request_id].set_result(
+                {
+                    "status": "ok",
+                    "worktrees": [{"path": frame.repo_path, "branch": "main", "is_main": True}],
+                }
+            )
+        elif isinstance(frame, HostCreateWorktreeFrame):
+            connection.pending_create_worktrees[frame.request_id].set_result(
+                {
+                    "status": "ok",
+                    "worktree_path": f"{frame.repo_path}/.worktrees/{frame.branch_name}",
+                    "branch": frame.branch_name,
+                }
+            )
+        else:
+            answer(connection, payload)
+
+    monkeypatch.setattr(app.state.host_registry, "send_text", answer_agent_folder)
+    return host
+
+
+class _NewRoleBoard:
+    """An agent's board on the owner's connected host, where the back office has added a
+    role and is about to file a sub-task for it, as a back office session does."""
+
+    def __init__(self, app: Any, workers: TicketWorkers, monkeypatch: pytest.MonkeyPatch):
+        from omnigent.factory import identity_sessions
+
+        self.app = app
+        self.factory = app.state.factory
+        self.workers = workers
+        #: Whether a ticket worker's start fails, as a host dropping it does.
+        self.fail_starts = False
+        self.failed: list[str] = []
+        real_start = identity_sessions.start_identity_session
+
+        async def start(*args: Any, **kwargs: Any) -> Any:
+            ticket = kwargs.get("ticket")
+            if self.fail_starts and ticket is not None:
+                self.failed.append(ticket.ticket_id)
+                raise RuntimeError("the host dropped the start")
+            return await real_start(*args, **kwargs)
+
+        monkeypatch.setattr(identity_sessions, "start_identity_session", start)
+
+    async def set_up(self, client: Any, db_uri: str) -> None:
+        import json
+
+        from tests.server.routes.test_factory_identity_sessions import NATIVE_AGENT_ID
+
+        agent = await _created_agent(client)
+        self.project_id = agent["project_id"]
+        # A board that names its default agent, so a new role gets its own copy.
+        projects = SqlAlchemyProjectStore(db_uri)
+        stored = projects.get(self.project_id, user_id=ALICE)
+        assert stored is not None
+        projects.update(
+            self.project_id, config={**stored.config, "agent_id": NATIVE_AGENT_ID}, user_id=ALICE
+        )
+        filed = await client.post(
+            f"/v1/omni-agents/{agent['id']}/tasks", headers=HEADERS, json={"title": "Ship it"}
+        )
+        assert filed.status_code == 200, filed.text
+        self.task_id = filed.json()["id"]
+        await _settled(self.workers)
+        project = self.factory.project(self.project_id)
+        self.office = open_ticket_worker(
+            self.factory, project, self.task_id, BACK_OFFICE_IDENTITY_UUID
+        )
+        assert self.office is not None and self.office.host_id == self.host
+        self.tools = FactoryTools(self.factory)
+        role = await self.tools.call(
+            self.office,
+            "identity_create",
+            {"name": "Release notes writer", "instructions": "Write the release notes."},
+            None,
+        )
+        assert not role.get("isError"), role
+        self.role_id = json.loads(role["result"]["output"])["id"]
+
+    async def file_sub_task(self) -> str:
+        import json
+
+        child = await self.tools.call(
+            self.office,
+            "ticket_create",
+            {
+                "title": "Write the release notes",
+                "parent_ticket_id": self.task_id,
+                "labels": [
+                    {"key": "assignee", "value": "Release notes writer"},
+                    {"key": "task-source", "value": "chat"},
+                ],
+            },
+            None,
+        )
+        assert not child.get("isError"), child
+        return json.loads(child["result"]["output"])["id"]
+
+    def worker(self, ticket_id: str) -> Any:
+        project = self.factory.project(self.project_id)
+        return open_ticket_worker(self.factory, project, ticket_id, self.role_id)
+
+    def stuck(self, ticket_id: str) -> str | None:
+        ticket = self.factory.tickets.get_ticket(self.project_id, ticket_id)
+        assert ticket is not None
+        return next((lab["value"] for lab in ticket.labels if lab["key"] == "stuck"), None)
+
+    def lines(self, ticket_id: str) -> list[str]:
+        events = self.factory.tickets.list_events(self.project_id, ticket_id, limit=100).items
+        return [text for event in events if isinstance(text := event.payload.get("text"), str)]
+
+
+@pytest.fixture
+async def new_role_board(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    client = client_for("factory")
+    app = client._transport.app
+    factory = app.state.factory
+    stops = [
+        register_session_instructions_provider(FactoryInstructionsProvider(factory)),
+        factory.register_tool_provider(FactoryTools(factory)),
+        factory.register_tool_provider(OmniTaskTools(factory)),
+    ]
+    app.state.turn_delivery = _Turns()
+    host = _fake_owner_host(app, monkeypatch)
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    stops.append(workers.stop)
+    board = _NewRoleBoard(app, workers, monkeypatch)
+    board.host = host
+    try:
+        await board.set_up(client, db_uri)
+        yield board
+    finally:
+        await _stop(stops)
+
+
+def _watch(board: _NewRoleBoard, db_uri: str, clock: list[float]) -> Any:
+    """The board's failure watch, wired as the server wires it, on a clock the test moves."""
+    from functools import partial
+
+    from omnigent.omni_agents.failure_watch import FailureWatch
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    return FailureWatch(
+        board.factory,
+        SqlAlchemyConversationStore(db_uri),
+        board.app.state.turn_delivery,
+        reconcile=partial(board.workers.reconcile, if_idle=True),
+        start_role=board.workers.start_role,
+        clock=lambda: clock[0],
+    )
+
+
+async def test_a_role_added_while_the_lead_runs_gets_a_worker_within_a_minute_of_its_ticket(
+    new_role_board: _NewRoleBoard,
+) -> None:
+    import time
+
+    from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+
+    board = new_role_board
+    lead = board.factory.identities.get_identity(board.project_id, LEAD_IDENTITY_UUID)
+    assert lead is not None and lead.active_session_id is not None
+    began = time.monotonic()
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    worker = board.worker(child_id)
+    assert worker is not None, "no worker started for the back office's sub-task"
+    assert worker.host_id == board.host
+    assert time.monotonic() - began < 60
+
+
+async def test_a_sub_task_whose_start_fails_is_flagged_within_five_minutes_and_started_again(
+    new_role_board: _NewRoleBoard,
+    db_uri: str,
+) -> None:
+    board = new_role_board
+    board.fail_starts = True
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    assert board.failed == [child_id] and board.worker(child_id) is None
+    filed = board.factory.tickets.get_ticket(board.project_id, child_id)
+    assert filed is not None
+    clock = [float(filed.created_at)]
+    watch = _watch(board, db_uri, clock)
+
+    # A pass a minute, landing anywhere in the minute: the flag is up within five.
+    clock[0] += 59
+    flagged_at = None
+    while clock[0] <= filed.created_at + 300:
+        await watch.check_once()
+        await _settled(board.workers)
+        if board.stuck(child_id) is not None:
+            flagged_at = clock[0]
+            break
+        clock[0] += 60
+    assert flagged_at is not None, "nothing said within five minutes of the ticket"
+    assert board.stuck(child_id) == "Release notes writer hasn't started it after 4 min"
+    assert "Flagged Stuck: Release notes writer hasn't started it after 4 min." in board.lines(
+        child_id
+    )
+    # Each pass tried the start again.
+    assert len(board.failed) > 1
+
+    # Once a start works, the next pass starts the worker and lifts the flag.
+    board.fail_starts = False
+    clock[0] += 60
+    await watch.check_once()
+    await _settled(board.workers)
+    worker = board.worker(child_id)
+    assert worker is not None and worker.host_id == board.host
+    await watch.check_once()
+    assert board.stuck(child_id) is None
+    assert "Work on it has started." in board.lines(child_id)
+
+
+async def test_a_watch_pass_never_waits_on_a_start_already_under_way(
+    new_role_board: _NewRoleBoard,
+    db_uri: str,
+) -> None:
+    import asyncio
+
+    board = new_role_board
+    board.fail_starts = True
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    filed = board.factory.tickets.get_ticket(board.project_id, child_id)
+    assert filed is not None
+    # A start for the ticket holds its lock, as one waiting on a slow worktree does.
+    lock = board.workers._locks.setdefault((board.project_id, child_id), asyncio.Lock())
+    await lock.acquire()
+    try:
+        clock = [float(filed.created_at) + 240]
+        await asyncio.wait_for(_watch(board, db_uri, clock).check_once(), timeout=30)
+        # The flag still goes up while that start is under way.
+        assert board.stuck(child_id) == "Release notes writer hasn't started it after 4 min"
+    finally:
+        lock.release()

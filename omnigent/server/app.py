@@ -4098,7 +4098,12 @@ def create_app(
                 app.state.factory,
                 conversation_store,
                 app.state.turn_delivery,
-                reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                # A pass never waits behind a start already under way for the same ticket.
+                reconcile=(
+                    partial(ticket_workers.reconcile, if_idle=True)
+                    if ticket_workers is not None
+                    else None
+                ),
                 replace_worker=(
                     ticket_workers.replace_worker if ticket_workers is not None else None
                 ),

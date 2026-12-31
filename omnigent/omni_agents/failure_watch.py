@@ -116,8 +116,10 @@ from omnigent.omni_agents.hand_offs import (
     hand_off_sent_at,
     hand_off_stall_reason,
     hand_off_still_stalled_reason,
+    is_role_unstarted_reason,
     own_work_quiet_reason,
     own_work_stall_reason,
+    role_unstarted_reason,
     worker_last_active,
     worker_started,
 )
@@ -128,6 +130,7 @@ from omnigent.omni_agents.wakes import is_urgent_ticket
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    LEAD_IDENTITY_UUID,
     EventActor,
     Ticket,
     TicketChange,
@@ -184,6 +187,9 @@ _LEAD_GAVE_UP_REASON = f"the coordinator {_LEAD_GAVE_UP_CAUSE}"
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
 _CHECK_SECONDS = 60
+#: How long an assigned ticket may wait for its first worker before it's flagged Stuck: a
+#: pass short of the hand-off stall window, so the flag is up within that window.
+UNSTARTED_FLAG_SECONDS = HAND_OFF_STALL_SECONDS - _CHECK_SECONDS
 #: How often the projects with a hand-off that hasn't started are looked at again.
 _HOT_CHECK_SECONDS = 15
 #: A hand-off not taken up this long after it was sent is sent again.
@@ -1006,6 +1012,25 @@ class FailureWatch:
                             "No longer retrying: no worker here picks it up.",
                         )
                         continue
+                    if (
+                        not unworked
+                        and ticket.stage_id == initial
+                        and ticket_workers_on(project.config)
+                        # The back office's own work is started and flagged by its own check,
+                        # and the coordinator's tickets have no worker of their own.
+                        and not _own_work(ticket)
+                        and role != roles.router
+                        and identity_key(role) != LEAD_IDENTITY_UUID
+                    ):
+                        try:
+                            on = await self._unstarted(workspace, project, roles, ticket, role)
+                        except Exception:
+                            _logger.warning(
+                                "Failure watch skipped an unstarted ticket", exc_info=True
+                            )
+                            continue
+                        if not on:
+                            continue
                     if unworked or (
                         has_label(ticket, STUCK_LABEL)
                         and not has_label(ticket, URGENT_ASK_LABEL)
@@ -1835,6 +1860,64 @@ class FailureWatch:
             ),
             seed="omni-own-work-stalled",
         )
+
+    async def _unstarted(
+        self, workspace: int, project: Project, roles: Roles, ticket: Ticket, role: str
+    ) -> bool:
+        """Start a first-stage ticket's missing worker again, and flag it Stuck while none does.
+
+        Its start is only tried on a ticket write, and a failed one is only logged, so a
+        ticket whose worker never started would sit with nothing said. A start still under
+        way isn't waited on, since one can wait on its host for an hour; the flag goes up
+        regardless, and lifts once a worker is on the ticket.
+
+        :returns: Whether a worker is on the ticket, for the usual checks to go on.
+        """
+        stuck = label_value(ticket, STUCK_LABEL)
+        ours = stuck is not None and is_role_unstarted_reason(stuck)
+        on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
+        if not on and await asyncio.to_thread(
+            ticket_worker_id, self._factory, project, ticket.id, role
+        ):
+            # A worker was here and its part ended; it's not one that never started.
+            return False
+        held = held_for_go(ticket.labels)
+        if not on and not held and self._reconcile is not None:
+            try:
+                await self._reconcile(project.id, ticket.id)
+            except Exception:
+                _logger.warning("Failure watch could not start a ticket worker", exc_info=True)
+            on = await asyncio.to_thread(worker_still_on, self._factory, project, ticket.id, role)
+        waited = self._clock() - ticket.created_at
+        if on and not ours:
+            return True
+        if not on and (held or stuck is not None or waited < UNSTARTED_FLAG_SECONDS):
+            return False
+        reason = role_unstarted_reason(roles.names.get(role) or "Its role", waited)
+        await self._start_flag(
+            workspace,
+            project,
+            ticket,
+            started=on,
+            flag_prefix=stuck if on and stuck is not None else reason,
+            reason=reason,
+            applies=lambda locked: (
+                locked.stage_id == ticket.stage_id
+                and assignee_role(locked.labels) == role
+                and not _own_work(locked)
+            ),
+            started_text="Work on it has started.",
+            marker=("own_work_started", "own_work_stalled"),
+            notice=(
+                f"{watch_notice_header('Task not started', waited)}\n"
+                f"Work on {_reference(ticket)} hasn't started {_minutes(waited)} min after it "
+                "was filed, so the task is marked Stuck.\n\n{details}\n\nThe app has tried "
+                "to start it again. Don't do it here as well. Tell the person now, warmly and "
+                "in one line, what's happening."
+            ),
+            seed="omni-role-work-unstarted",
+        )
+        return on
 
     async def _may_go_quiet(self, project: Project, ticket: Ticket, worker: Any) -> bool:
         """Whether a quiet worker means its task stopped, not that it's busy or waiting.
