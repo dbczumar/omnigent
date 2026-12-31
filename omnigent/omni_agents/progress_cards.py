@@ -22,7 +22,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.asks import Ask, needs_human
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.signoffs import SIGN_OFFS
-from omnigent.factory.stages import project_stages
+from omnigent.factory.stages import DONE, project_stages
 from omnigent.factory.sub_tasks import SubTask, task_ask, task_progress
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
 from omnigent.planes.project_records import factory_settings
@@ -437,14 +437,16 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
 
 def _task_cards(
     store: ConversationStore, chat_id: str, ticket_id: str
-) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool]:
+) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool, bool]:
     """The chat's cards for the task: Waiting cards by question, the questions settled, the
-    newest New card with its item id, and whether any other progress card followed it."""
+    newest New card with its item id, whether any other progress card followed it, and
+    whether the chat already has the task's done line."""
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     waiting: dict[str, dict[str, Any]] = {}
     settled: set[str] = set()
     newest: tuple[str, dict[str, Any]] | None = None
     progressed = False
+    ended = False
     for item in page.data:
         data = item.data
         if getattr(data, "resource_id", None) != ticket_id or getattr(
@@ -452,6 +454,12 @@ def _task_cards(
         ) not in (PROGRESS_CARD_EVENT_TYPE, _OUTCOME_EVENT_TYPE):
             continue
         resource = getattr(data, "resource", None)
+        if (
+            getattr(data, "event_type", None) == _OUTCOME_EVENT_TYPE
+            and isinstance(resource, dict)
+            and resource.get("outcome") == "done"
+        ):
+            ended = True
         card = resource.get("card") if isinstance(resource, dict) else None
         if not isinstance(card, dict):
             continue
@@ -467,7 +475,20 @@ def _task_cards(
             settled.add(ask["key"])
         elif state == "waiting":
             waiting.setdefault(ask["key"], card)
-    return waiting, settled, newest, progressed
+    return waiting, settled, newest, progressed, ended
+
+
+def _done_event(factory: FactoryRuntime, project: Project, task: Ticket) -> TicketEvent | None:
+    """The event that moved *task* into its done stage, when the task is done now."""
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    if stage is None or not stage.is_complete or stage.outcome != DONE:
+        return None
+    events = factory.tickets.list_events(project.id, task.id, newest_first=True, limit=50).items
+    for event in events:
+        changes = event.payload.get("changes")
+        if event.kind == "updated" and isinstance(changes, dict) and "stage_id" in changes:
+            return event if changes["stage_id"] == task.stage_id else None
+    return None
 
 
 #: Pages of an asking ticket's activity read for what settled its question.
@@ -560,7 +581,7 @@ def sync_task_cards(
     store = factory.conversation_store
     if not chat_id or store is None:
         return 0
-    waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
+    waiting, settled, newest, progressed, ended = _task_cards(store, chat_id, task.id)
     written = 0
     # A question already carded is the task's first card; a New one after it would be late.
     if newest is None and not progressed and not waiting and not settled:
@@ -589,4 +610,12 @@ def sync_task_cards(
             by_you = author is not None and author == _chat_person(factory, chat_id)
             ask.update(answer=answer, answered_by_you=by_you)
         written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
+    closing = None if ended else _done_event(factory, project, task)
+    if closing is not None:
+        # The notifier writes this line too, under the same id, so whichever pass runs first
+        # writes it and the other finds it there. Without this, a task closed while the
+        # notifier skipped its event never gets a Done card.
+        from omnigent.omni_agents.task_outcomes import post_outcome
+
+        post_outcome(factory, project, closing)
     return written
