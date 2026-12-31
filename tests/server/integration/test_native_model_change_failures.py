@@ -564,6 +564,63 @@ async def test_refused_model_change_keeps_the_new_replicas_same_selection(
     )
 
 
+async def test_a_refusal_from_a_runner_still_tunnelled_here_answers_without_a_resend(
+    client: httpx.AsyncClient,
+    native_session: _NativeSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sibling's fresh stamp must not re-address a refusal from a runner tunnelled here."""
+    import time
+
+    from omnigent.runner.routing import RunnerRouter
+    from omnigent.server.routes.sessions import routes_events
+
+    session = native_session
+    monkeypatch.setattr(claude_bridge, "_capture_pane", lambda *_args: _QUESTION)
+    monkeypatch.setattr(claude_bridge, "_run_tmux", lambda *_args: None)
+    # Another replica stamped the runner, but its tunnel is still on this one.
+    monkeypatch.setattr(routes_events, "last_liveness_stamp", lambda _runner: None)
+    session.store.touch_runner_liveness(["runner_connected"], int(time.time()))
+    monkeypatch.setattr(
+        RunnerRouter, "runner_is_online", lambda _self, runner_id: runner_id == "runner_connected"
+    )
+
+    response = await _pick_model(client, session)
+
+    # A wrong_replica answer here makes the client resend, typing the switch again.
+    assert response.status_code == 503, response.text
+    assert len(session.runner_replies) == 1
+    session.assert_model(session.previous_model)
+
+
+async def test_a_lost_forward_still_re_addresses_when_a_sibling_holds_the_runner(
+    client: httpx.AsyncClient,
+    native_session: _NativeSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A local tunnel entry outlives a re-tunnel, so only a reply proves the runner is here."""
+    import time
+
+    from omnigent.runner.routing import RunnerRouter
+    from omnigent.server.routes import sessions as sessions_module
+    from omnigent.server.routes.sessions import routes_events
+
+    session = native_session
+    monkeypatch.setattr(routes_events, "last_liveness_stamp", lambda _runner: None)
+    session.store.touch_runner_liveness(["runner_connected"], int(time.time()))
+    monkeypatch.setattr(
+        RunnerRouter, "runner_is_online", lambda _self, runner_id: runner_id == "runner_connected"
+    )
+    monkeypatch.setattr(
+        sessions_module, "_forward_session_change_to_runner", AsyncMock(return_value=None)
+    )
+
+    response = await _pick_model(client, session)
+
+    assert response.status_code == 400, response.text
+    assert "wrong_replica" in response.text
+
+
 @pytest.mark.parametrize("screen", [_QUESTION, _PERMISSION], ids=["question", "permission"])
 async def test_claude_pending_prompt_blocks_model_pick_without_answering_it(
     client: httpx.AsyncClient,
@@ -600,6 +657,41 @@ async def test_claude_pending_prompt_blocks_model_pick_without_answering_it(
         for record in caplog.records
     )
     assert sent == []
+    assert session.tunnel.dispatch_errors == []
+
+
+@pytest.mark.parametrize(
+    ("screen", "next_step"),
+    [
+        (None, "The model wasn't switched. It's still running on its previous model."),
+        (_QUESTION, "Answer the question first, then switch models."),
+    ],
+    ids=["unconfirmed", "question"],
+)
+async def test_a_refused_switch_without_a_host_keeps_the_running_model(
+    client: httpx.AsyncClient,
+    native_session: _NativeSession,
+    monkeypatch: pytest.MonkeyPatch,
+    screen: str | None,
+    next_step: str,
+) -> None:
+    """With no host to wake, a refusal still restores the model and names its next step."""
+    session = native_session
+    assert session.claude is not None
+    session.store.clear_host_binding(session.session_id, keep_runner=True)
+    if screen is None:
+        session.claude.confirm = False
+        monkeypatch.setattr(claude_bridge, "inject_slash_command", session.claude.inject)
+    else:
+        monkeypatch.setattr(claude_bridge, "_capture_pane", lambda *_args: screen)
+        monkeypatch.setattr(claude_bridge, "_run_tmux", lambda *_args: None)
+
+    response = await _pick_model(client, session)
+
+    assert response.status_code == 503, response.text
+    shown = [item["message"] for item in [*session.errors, *session.notices]]
+    assert shown == [next_step]
+    session.assert_model(session.previous_model)
     assert session.tunnel.dispatch_errors == []
 
 

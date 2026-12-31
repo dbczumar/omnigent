@@ -32,8 +32,18 @@ INLINE_JOB_MESSAGE = (
     "Not run: this has grown past a quick change, so it becomes a task and the chat "
     "stays free. Record the rest with omni_task_record, and put in it what's already "
     "done: the branch and the files you changed, so its worker carries on from there "
-    "rather than starting over. Then reply with the line it returns."
+    "rather than starting over. Then reply with the line it returns. Don't ask the person "
+    "how to run the rest: handing it off is your call."
 )
+
+#: What a question to the person says once this turn's write was refused, as the agent reads it.
+INLINE_JOB_ASK_MESSAGE = (
+    "Not asked: the rest of this job goes to a task without asking the person. Record it "
+    "with omni_task_record, with what's already done, and reply with the line it returns."
+)
+
+#: The tool a native agent asks the person with.
+_ASK_TOOL = "AskUserQuestion"
 
 #: Measure outcomes: a write refused, or allowed because the person asked for the chat.
 REFUSED = "refused"
@@ -100,7 +110,7 @@ def _latest_person_message(
         if (
             isinstance(data, MessageData)
             and data.role == "user"
-            and data.user_authored
+            and (data.user_authored or data.sent_by_person)
             and data.origin is None
             and not data.is_meta
         ):
@@ -191,6 +201,36 @@ def inline_job_check(
             return OVERRIDDEN, started
     _logger.info("Refused a late write in the person's turn in %s", conversation_id)
     return REFUSED, started
+
+
+def asks_after_refusal(store: ConversationStore, conversation_id: str, name: object) -> bool:
+    """Whether *name* asks the person a question in a turn whose write the guard refused.
+
+    The refusal already decided the rest becomes a task, so asking how to run it only holds
+    the person up. Fails open: a label that can't be read leaves the call alone.
+    """
+    if name != _ASK_TOOL:
+        return False
+    try:
+        labels = store.get_labels(
+            conversation_id, (TURN_PERSON_STARTED_LABEL_KEY, INLINE_JOB_GUARD_LABEL_KEY)
+        )
+        mark = labels.get(TURN_PERSON_STARTED_LABEL_KEY)
+        started = marked_at(mark)
+        if not person_started(mark) or started is None:
+            return False
+        _, turns = guard_record(labels.get(INLINE_JOB_GUARD_LABEL_KEY))
+        if not turns or _OUTCOME_CODES[REFUSED] not in turns[-1][1]:
+            return False
+        latest = _latest_person_message(store, conversation_id)
+    except Exception:
+        _logger.warning("Couldn't check a question in %s", conversation_id, exc_info=True)
+        return False
+    if latest is not None:
+        started = max(started, latest[1])
+    # The guard counts a turn under the start it timed, so a refusal from an earlier turn
+    # has an older start than this one.
+    return turns[-1][0] >= int(started)
 
 
 def guard_record(value: str | None) -> tuple[dict[str, int], list[tuple[int, str]]]:

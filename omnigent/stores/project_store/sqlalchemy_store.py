@@ -52,6 +52,7 @@ from omnigent.db.utils import (
 )
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
 from omnigent.server.auth import RESERVED_USER_LOCAL
 from omnigent.stores.project_store import (
     APPROVAL_MEMBERSHIP,
@@ -890,13 +891,15 @@ class SqlAlchemyProjectStore(ProjectStore):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        keep_agent_block: bool = False,
     ) -> Project | None:
         """Update mutable fields of an owned project.
 
         ``None`` leaves a field unchanged. Returns ``None`` if the project does
         not exist or is not owned by ``user_id``. A ``config`` of ``{}`` clears
         the stored defaults (distinct from ``None`` = leave unchanged). A new
-        ``config`` keeps the stored Factory settings (:data:`FACTORY_CONFIG_KEY`).
+        ``config`` keeps the stored Factory settings (:data:`FACTORY_CONFIG_KEY`), and
+        with *keep_agent_block* an agent's ``omni_agent`` block unless it carries its own.
 
         A rename re-checks ``_name_taken``, which — as on ``create`` — is the
         only uniqueness guard, so concurrent renames to the same name can both
@@ -936,6 +939,9 @@ class SqlAlchemyProjectStore(ProjectStore):
                     **client_config,
                     **{key: stored_config[key] for key in _FACTORY_KEYS if key in stored_config},
                 }
+                block = agent_block(stored_config) if keep_agent_block else None
+                if block is not None and OMNI_AGENT_CONFIG_KEY not in client_config:
+                    full_config[OMNI_AGENT_CONFIG_KEY] = block
                 encoded_config = encode_config(full_config, seal=False)
                 if row.config != encoded_config:
                     row.config = encoded_config

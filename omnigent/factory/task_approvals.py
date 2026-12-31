@@ -153,20 +153,19 @@ def _thread(ticket: Ticket) -> str | None:
 def _working_sessions(
     factory: FactoryRuntime, tickets: Iterable[Ticket]
 ) -> dict[tuple[str, str], list[str]]:
-    by_board: dict[str, list[str]] = {}
+    cards: list[tuple[str, str]] = []
     working: dict[tuple[str, str], list[str]] = {}
     for ticket in tickets:
-        by_board.setdefault(ticket.project_id, []).append(ticket.id)
+        cards.append((ticket.project_id, ticket.id))
         thread = _thread(ticket)
         if thread is not None:
             working[(ticket.project_id, ticket.id)] = [thread]
-    for project_id, ticket_ids in by_board.items():
-        for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
-            links = factory.tickets.card_session_ids(
-                project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
-            )
-            for ticket_id, session_ids in links.items():
-                working.setdefault((project_id, ticket_id), []).extend(session_ids)
+    # Every board's cards in one read a page, not a read per board.
+    cards = list(dict.fromkeys(cards))
+    for start in range(0, len(cards), TICKET_PAGE_MAX):
+        links = factory.tickets.card_session_ids_across(cards[start : start + TICKET_PAGE_MAX])
+        for key, session_ids in links.items():
+            working.setdefault(key, []).extend(session_ids)
     return working
 
 
@@ -310,6 +309,7 @@ def pending_approvals(
     tickets: Iterable[Ticket],
     *,
     theirs: Mapping[tuple[str, str], Project] | None = None,
+    strict: bool = False,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """The open *tickets* a working session is stopped on a prompt for, so the prompt
     is the caller's to see and answer.
@@ -320,6 +320,7 @@ def pending_approvals(
         agent, or one on an agent they manage). Only the agent's own workers on such a
         ticket count, so the caller needn't be able to read them. Any other session
         shows only when the caller can read it.
+    :param strict: Raise a failed read rather than answer none, for a caller with a fallback.
     :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
         waiting, what it asks and the prompt's id, e.g. ``{"project_id": "p1",
         "ticket_id": "t1", "session_id": "conv_1",
@@ -342,10 +343,14 @@ def pending_approvals(
         )
         readable = set(_readable(access, user_id, list(sessions.values())))
         theirs = theirs or {}
-        agent_workers = {
-            key: _agent_workers(factory, theirs[key], key[1]) for key in stopped if key in theirs
-        }
-    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        from omnigent.factory.ticket_workers import tickets_session_ids
+
+        agent_workers = tickets_session_ids(
+            factory, {key: theirs[key] for key in stopped if key in theirs}
+        )
+    except Exception as exc:  # Wrappers can carry private cipher diagnostics.
+        if strict:
+            raise
         _logger.warning("Could not read task session links (%s)", type(exc).__name__)
         return {}
     found: dict[tuple[str, str], dict[str, Any]] = {}

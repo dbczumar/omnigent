@@ -1603,7 +1603,9 @@ class BoardScan:
                     recipient=target,
                     remote=self._delivery is not None,
                     clear_ask=lambda event, url=url, ticket_id=ticket.id: is_merge_ask_for(
-                        Ask.from_event(event), url, linked_urls=ticket_links[ticket_id]
+                        Ask.from_event(event, owner=project.user_id),
+                        url,
+                        linked_urls=ticket_links[ticket_id],
                     ),
                 )
                 budget.remaining -= 1

@@ -401,6 +401,16 @@ def pytest_addoption(parser):
         ),
     )
     parser.addoption(
+        "--llm-api-key-stdin",
+        action="store_true",
+        default=False,
+        help=(
+            "Read the LLM API key from the first line of stdin instead of argv. The "
+            "real-agent suites (tests/e2e/learning, tests/e2e/journeys) then keep it in "
+            "memory only."
+        ),
+    )
+    parser.addoption(
         "--omnigent-server-url",
         action="store",
         default=None,
@@ -471,6 +481,28 @@ def _no_workspace_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(
         "omnigent.host.daemon_lifecycle.probe_workspace_id", lambda url, **_kwargs: None
+    )
+
+
+@pytest.fixture
+def pull_request_title_reads() -> None:
+    """Opt in to the server's real pull request title reads (their transport still a fake)."""
+
+
+@pytest.fixture(autouse=True)
+def _no_pull_request_title_reads(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep tests off GitHub: a server names an item's task by its own words.
+
+    A server records a sweep's items by reading their pull requests' titles from GitHub.
+    Tests of that read request ``pull_request_title_reads``; others patch it themselves.
+    """
+    if "pull_request_title_reads" in request.fixturenames:
+        return
+    monkeypatch.setattr(
+        "omnigent.server.github_pr_status.read_pull_request_titles",
+        lambda app_state, links, user_id, **_kwargs: {},
     )
 
 

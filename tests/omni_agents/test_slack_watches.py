@@ -50,6 +50,6 @@ def test_each_item_is_a_task_and_the_first_pass_is_run_not_searched_inline() -> 
         "each new item that needs the person is its own task",
         "run each new automation once with `sys_scheduled_task_run`",
         "passing its `scheduled_task_id`",
-        "Never search the sources inline in the chat for this.",
+        "Never search the sources inline in the chat for items; only the lookup above runs here.",
         'When the person says "run it now", use the same tool.',
     )

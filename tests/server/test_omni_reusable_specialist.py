@@ -490,8 +490,19 @@ async def test_the_back_office_files_a_tasks_review_on_the_reviewer_it_picked(
             }
         ]
 
-        # Filing is all it may do across boards: placing a child there takes the Lead.
+        # It may place what it filed under its own task, and nothing under another ticket.
+        failed, other = await _call(client, office, "ticket_create", title="Another step")
+        assert not failed, other
         failed, refused = await _call(
+            client,
+            office,
+            "ticket_child_place",
+            ticket_id=other["id"],
+            child_ticket_id=filed["id"],
+            child_project_id=made["id"],
+        )
+        assert failed and "only the tickets it filed for its task" in refused, refused
+        failed, placed = await _call(
             client,
             office,
             "ticket_child_place",
@@ -499,7 +510,8 @@ async def test_the_back_office_files_a_tasks_review_on_the_reviewer_it_picked(
             child_ticket_id=filed["id"],
             child_project_id=made["id"],
         )
-        assert failed and "Lead" in refused, refused
+        assert not failed, placed
+        assert any(link["ticket_id"] == filed["id"] for link in placed["children"]), placed
 
         # Only on another agent of the same owner: not another user's agent, even one
         # shared with the owner that lets this board file, nor a board that isn't an agent.

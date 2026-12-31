@@ -8157,7 +8157,7 @@ async def test_post_interrupt_without_data_field_is_accepted(
     # layer; a 422 here means the pydantic default regressed and every
     # deployed bare-control client breaks again.
     assert resp.status_code == 202, resp.text
-    assert resp.json() == {"queued": False}
+    assert resp.json() == {"queued": False, "cancelled_pending_ids": []}
     # The interrupt actually took effect (not just validated): the
     # route published the cancellation signal for the web turn.
     interrupted = [e for _sid, e in published if e.get("type") == "session.interrupted"]
@@ -12596,6 +12596,7 @@ async def _post_interrupt_with_runner(
     handler: Callable[[httpx.Request], httpx.Response] | None,
     *,
     stopped_turn_id: str | None = None,
+    before_stop: Callable[[str], None] | None = None,
 ) -> tuple[str, httpx.Response]:
     """
     Create a session and POST an interrupt that is forwarded to a fake runner.
@@ -12604,6 +12605,8 @@ async def _post_interrupt_with_runner(
         runner client resolves at all.
     :param stopped_turn_id: Response id of the turn running when Stop is pressed,
         e.g. ``"resp_turn_a"``, or ``None`` when no turn has been named.
+    :param before_stop: Called with the session id just before the Stop is
+        posted, to queue inputs the Stop should see.
     :returns: The session id and the server's response.
     """
     from omnigent.server.routes import sessions as sessions_module
@@ -12635,6 +12638,8 @@ async def _post_interrupt_with_runner(
         agent = await create_test_agent(client)
         session = await _create_session(client, agent["id"])
         _publish_status(session["id"], "running", response_id=stopped_turn_id)
+        if before_stop is not None:
+            before_stop(session["id"])
         resp = await client.post(
             f"/v1/sessions/{session['id']}/events",
             json={"type": "interrupt", "data": {}},
@@ -12677,6 +12682,49 @@ async def test_interrupt_confirmed_by_runner_publishes_interrupted(
         assert interrupted == [(session_id, "resp_turn_a")]
         # The fence stays up to drop the cancelled turn's remaining output.
         assert session_id in _interrupt_fenced_sessions
+    finally:
+        _forget_turn_state(session_id)
+
+
+async def test_interrupt_response_names_only_the_queued_sends_it_cancelled(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The interrupt response lists the queued sends the Stop cancelled, nothing recorded after it.
+
+    A send queued before the Stop is read is cancelled once the runner accepts
+    it. One recorded while the interrupt is in flight is not, so the client must
+    keep its bubble.
+    """
+    from omnigent.runtime import pending_inputs
+
+    queued: dict[str, str] = {}
+
+    def _queue_before_stop(session_id: str) -> None:
+        queued["before"] = pending_inputs.record(
+            session_id, [{"type": "input_text", "text": "sent before stop"}]
+        )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        # The runner is reached after the Stop read its queue.
+        session_id = request.url.path.split("/")[3]
+        queued["after"] = pending_inputs.record(
+            session_id, [{"type": "input_text", "text": "sent after stop"}]
+        )
+        return httpx.Response(204)
+
+    session_id, resp = await _post_interrupt_with_runner(
+        client,
+        monkeypatch,
+        _handler,
+        stopped_turn_id="resp_turn_a",
+        before_stop=_queue_before_stop,
+    )
+    try:
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["cancelled_pending_ids"] == [queued["before"]]
+        assert queued["after"] in pending_inputs.pending_ids(session_id)
     finally:
         _forget_turn_state(session_id)
 
@@ -13067,7 +13115,7 @@ async def test_interrupt_codex_side_chat_targets_its_turn_on_parent_runner(
             get_runner.assert_not_awaited()
             assert forwarded == []
         if case == "idle":
-            assert response.json() == {"queued": False}
+            assert response.json() == {"queued": False, "cancelled_pending_ids": []}
         assert parent["id"] not in _interrupt_fenced_sessions
         assert child_id not in _interrupt_fenced_sessions
         child = (await client.get(f"/v1/sessions/{child_id}")).json()

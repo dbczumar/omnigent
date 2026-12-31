@@ -143,6 +143,7 @@ def startup_failure_stage(error_code: str | None) -> str | None:
         "host_registry_unavailable": "host_validation",
         "no_online_host": "host_validation",
         "existing_sandbox_not_allowed": "host_validation",
+        "harness_unavailable": "host_validation",
         "default_workspace_unresolved": "input_validation",
         "managed_sandbox_unavailable": "sandbox_create",
         "continued_session_budget_failed": "budget_validation",

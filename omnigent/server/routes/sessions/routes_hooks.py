@@ -38,8 +38,10 @@ from omnigent.native.native_coding_agents import (
 from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
 from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_ASK_MESSAGE,
     INLINE_JOB_MESSAGE,
     allow_window,
+    asks_after_refusal,
     inline_job_check,
     record_inline_job_verdict,
     writes_files,
@@ -138,6 +140,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _spawn_native_blocked_notice_forward,
     _spawn_routing_backing,
 )
+from omnigent.server.scheduled.task_policies import mark_cost_budget_denied
 from omnigent.server.schemas import (
     ElicitationRequestParams,
 )
@@ -759,6 +762,10 @@ def register_hooks_routes(
             )
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
+            from omnigent.factory.worker_reads import (
+                answers_own_ticket_prompt,
+                answers_read_prompt,
+            )
             from omnigent.omni_agents.unprompted import (
                 UNATTENDED_RUN_REFUSAL,
                 front_lead_prompt_answer,
@@ -770,6 +777,13 @@ def register_hooks_routes(
                 if is_read_only_factory_lookup(tool_name)
                 else await asyncio.to_thread(front_lead_prompt_answer, factory, conv, tool_name)
             )
+            if answer is None and (
+                await asyncio.to_thread(answers_read_prompt, factory, conv, tool_name, tool_input)
+                or await asyncio.to_thread(
+                    answers_own_ticket_prompt, factory, conv, tool_name, tool_input
+                )
+            ):
+                answer = "allow"
             if answer is not None:
                 decision: dict[str, Any] = {"behavior": answer}
                 if answer == "deny":
@@ -786,6 +800,15 @@ def register_hooks_routes(
                     media_type="application/json",
                 )
 
+        from omnigent.db.db_models import current_workspace_id
+
+        failure_watch = getattr(request.app.state, "failure_watch", None)
+        if failure_watch is not None and conv.project_id:
+            # A person must answer it, and the watch's rotation may not reach this board
+            # for many minutes, so its next pass looks here first.
+            failure_watch.note_prompt(current_workspace_id(), conv.project_id)
+        else:
+            failure_watch = None
         try:
             preview_str = json.dumps(tool_input or {}, ensure_ascii=False)
         except (TypeError, ValueError):
@@ -930,6 +953,10 @@ def register_hooks_routes(
             if is_claude and tool_name == "AskUserQuestion"
             else None,
         )
+        if failure_watch is not None:
+            # Once it's answered, the watch's question about it is stale, and the rotation may
+            # not come back to this board for many minutes.
+            failure_watch.note_prompt(current_workspace_id(), conv.project_id)
         if config_edit and result is not None and elicitation_id is not None:
             _forget_config_edit_card_deadline(session_id, elicitation_id)
         if (
@@ -1521,6 +1548,19 @@ def register_hooks_routes(
                     ),
                     media_type="application/json",
                 )
+        if (
+            phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and await asyncio.to_thread(
+                asks_after_refusal, conversation_store, session_id, data.get("name")
+            )
+        ):
+            return Response(
+                content=json.dumps(
+                    {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_ASK_MESSAGE}
+                ),
+                media_type="application/json",
+            )
         shipping_factory = getattr(request.app.state, "factory", None)
         command = (
             data.get("arguments", {}).get("command")
@@ -1531,14 +1571,23 @@ def register_hooks_routes(
             else None
         )
         if shipping_factory is not None and isinstance(command, str) and conv.git_branch:
-            from omnigent.factory.worker_shipping import merge_refusal
+            from omnigent.factory.worker_shipping import ask_for_refusal, shipping_refusal
 
             # A worker's merge rule is a prefix fixed at launch; this holds it to the
             # reviewed commit once its sign-offs are in.
-            refusal = await asyncio.to_thread(merge_refusal, shipping_factory, conv, command)
-            if refusal is not None:
+            refused = await asyncio.to_thread(shipping_refusal, shipping_factory, conv, command)
+            if refused is not None:
+                reason, question = refused
+                if question is not None:
+                    try:
+                        await asyncio.to_thread(ask_for_refusal, shipping_factory, conv, question)
+                    except Exception:
+                        # The refusal stands either way; only the ticket's ask is missed.
+                        _logger.warning(
+                            "Couldn't ask for session %s's refused merge", conv.id, exc_info=True
+                        )
                 return Response(
-                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": refusal}),
+                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": reason}),
                     media_type="application/json",
                 )
         # A native harness calls this hook once per tool call. Keep the
@@ -1931,6 +1980,11 @@ def register_hooks_routes(
         # not gated on write access.
         if result.action == PolicyAction.DENY and phase == Phase.TOOL_CALL:
             _publish_policy_denied(session_id, result.denial_reason, phase.value)
+        # An automation's run is recorded as stopped at its budget by this mark, since
+        # the agent words the stop in its own way. Gated on write access, like the
+        # marker below.
+        if not is_read_only:
+            await mark_cost_budget_denied(conversation_store, session_id, phase, result)
         # An LLM_RESPONSE DENY reaches the harness only after the assistant
         # text already streamed through the runner relay, whose terminal
         # flush would persist it as a normal assistant message. Mark the

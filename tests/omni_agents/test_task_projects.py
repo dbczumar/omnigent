@@ -118,6 +118,30 @@ def test_more_agents_on_a_task_splits_it_rather_than_scaling_it_up() -> None:
     assert_lives_in(f"tool:{SCALE_UP_TOOL_NAME}", "never because the person wants more agents")
 
 
+def test_a_new_job_already_that_large_is_scaled_up_right_after_its_recorded() -> None:
+    """A big multi-week ask the person scoped is a project from the start, not a plain task."""
+    assert_lives_in(
+        "tool:omni_task_record",
+        "when the person says the job itself spans weeks with several people",
+        "and you keep it (no `handed_to`), call `omni_task_scale_up` on it next",
+        "send `reply`'s first sentence and the `announcement`, nothing more",
+        "Never guess that scale yourself; agents or workers never count as people",
+    )
+    assert_lives_in(
+        "skill:omni-tasks",
+        "A new job the person says already spans weeks with several people",
+        "then scale it up before replying",
+        "Don't call that scaling it up.",
+    )
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "The one exception is a job the person says spans weeks with several people",
+    )
+    assert_lives_in(
+        f"tool:{SCALE_UP_TOOL_NAME}", "or one just recorded that already is that large"
+    )
+
+
 def test_the_tool_is_served() -> None:
     tools = OmniTaskTools(SimpleNamespace())  # type: ignore[arg-type]
     names = [tool["name"] for tool in tools.tools()]
@@ -133,3 +157,87 @@ def test_a_scaled_up_task_hands_its_lead_the_ask_and_later_asks() -> None:
     assert_lives_in(
         f"tool:{SCALE_UP_TOOL_NAME}", "how a later ask about the task reaches the lead"
     )
+
+
+def test_a_moved_copy_points_back_without_the_originals_comments() -> None:
+    """The copy's description is its own text and a pointer; the comments stay on the original."""
+    from omnigent.omni_agents.task_projects import _history
+
+    board = SimpleNamespace(name="Ann")
+    own = SimpleNamespace(number=12, description="Draft the plan.")
+    assert _history(board, own) == "Draft the plan.\n\nMoved from Ann's board, where it was T-12."
+    bare = SimpleNamespace(number=13, description="")
+    assert _history(board, bare) == "Moved from Ann's board, where it was T-13."
+
+
+class _Tickets:
+    def __init__(self, tickets: dict[str, dict[str, Any]]) -> None:
+        self._tickets = tickets
+
+    def get_tickets(self, project_id: str, ticket_ids: list[str]) -> dict[str, Any]:
+        board = self._tickets.get(project_id, {})
+        return {ticket_id: board[ticket_id] for ticket_id in ticket_ids if ticket_id in board}
+
+    def card_asks(self, project_id: str, ticket_ids: list[str]) -> dict[str, Any]:
+        return {}
+
+
+def _moved_step(task_labels: list[dict[str, str]], linked: Any, owner: str = "ann") -> Any:
+    from omnigent.factory.sub_tasks import read_sub_tasks
+    from omnigent.factory.ticket_store import Ticket, TicketFamily, TicketRef
+
+    def ticket(ticket_id: str, title: str, labels: list[dict[str, str]]) -> Ticket:
+        return Ticket(
+            project_id="",
+            id=ticket_id,
+            title=title,
+            description="",
+            stage_id="open",
+            labels=labels,
+            related_ids=[],
+            latest_update="",
+            requested_by="ann",
+            comment_count=0,
+            next_event_position=0,
+            created_at=0,
+            updated_at=0,
+        )
+
+    board = SimpleNamespace(id="board", name="Desk", user_id="ann", config={})
+    project = SimpleNamespace(
+        id="p1",
+        name="Offsite",
+        user_id=owner,
+        config={TASK_PROJECT_CONFIG_KEY: linked},
+    )
+    factory = _Factory(board, project)
+    factory.tickets = _Tickets(
+        {
+            "board": {"task": ticket("task", "Offsite", task_labels)},
+            "p1": {"step": ticket("step", "Book the venue", [])},
+        }
+    )
+    family = TicketFamily(None, [TicketRef("p1", "step")])
+    (step,) = read_sub_tasks(factory, board, {"task": family})["task"]
+    return step
+
+
+def test_a_moved_step_is_realized_only_when_both_ends_link_and_one_person_owns_both() -> None:
+    link = {"board": "board", "ticket_id": "task"}
+    assert _moved_step([LINK], link).realized
+    # The project's config alone, the task naming another project, or another owner's
+    # project isn't the project the task scaled up into.
+    assert not _moved_step([], link).realized
+    assert not _moved_step([{"key": TASK_PROJECT_LABEL, "value": "p2"}], link).realized
+    assert not _moved_step([LINK], link, owner="bob").realized
+    assert not _moved_step([LINK], {"board": "board", "ticket_id": "other"}).realized
+
+
+def test_a_moved_step_is_named_on_its_owners_boards_but_not_another_persons() -> None:
+    link = {"board": "board", "ticket_id": "task"}
+    # Another of the task owner's boards shows the step's title, linked or not.
+    assert _moved_step([LINK], link).named
+    assert _moved_step([], link).named
+    # Another person's board hides it, even when both ends link.
+    assert not _moved_step([LINK], link, owner="bob").named
+    assert not _moved_step([], link, owner="bob").named

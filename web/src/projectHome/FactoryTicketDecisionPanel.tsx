@@ -18,12 +18,36 @@ import { personLabel, questionForViewer } from "./factoryTicketLabels";
 
 const QUESTION_REASON = "question";
 const NO_PULL_REQUESTS: LoadedTicketPullRequests = { urls: [], complete: false };
-/** The server keeps at most this many code points of a question (`ASK_QUESTION_MAX_CHARS`). */
-export const STORED_QUESTION_LIMIT = 500;
+/** Asks raised before the server kept whole questions were cut at this many code points
+ * (`LEGACY_ASK_QUESTION_MAX_CHARS`). */
+const LEGACY_STORED_QUESTION_LIMIT = 500;
+/** Longest question a card shows before Show more, in code points; a longer one ends at a word. */
+const FOLDED_QUESTION_LIMIT = 500;
+/** Furthest the fold backs up to end at a word, so text without spaces (CJK, a URL) still shows. */
+const FOLD_WORD_BACKOFF_MAX = 40;
 
 /** Characters as the server counts them: Unicode code points, not UTF-16 units. */
 function codePointLength(text: string): number {
   return Array.from(text).length;
+}
+
+/** Whether the server's copy of a question may have been cut: only an older ask at the old cap. */
+export function storedQuestionMayBeCut(question: string | null | undefined): boolean {
+  return codePointLength(question ?? "") === LEGACY_STORED_QUESTION_LIMIT;
+}
+
+/** A long question cut to the fold, at a word when one is near, or `null` when it all fits. */
+function foldedAtWord(text: string): string | null {
+  const points = Array.from(text);
+  if (points.length <= FOLDED_QUESTION_LIMIT) return null;
+  let head = points.slice(0, FOLDED_QUESTION_LIMIT - 1).join("");
+  if (!/\s/.test(points[FOLDED_QUESTION_LIMIT - 1])) {
+    const lastBreak = head.search(/\s\S*$/);
+    if (lastBreak > 0 && codePointLength(head.slice(lastBreak)) <= FOLD_WORD_BACKOFF_MAX) {
+      head = head.slice(0, lastBreak);
+    }
+  }
+  return head.replace(/[\s.,;:]+$/, "");
 }
 
 /**
@@ -45,16 +69,28 @@ function FoldedQuestion({
 }) {
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
-  const more = whole !== null ? whole !== stored : cut;
-  const shown =
-    expanded && whole !== null ? whole : more && !expanded && stored ? `${stored}…` : stored;
-  const incompleteAt = cut && !(expanded && whole !== null) ? stored.length : undefined;
+  // A whole question still folds when long, at a word, so the card stays readable.
+  const folded = cut ? null : foldedAtWord(stored);
+  const more = folded !== null || (whole !== null ? whole !== stored : cut);
+  const shown = expanded
+    ? (whole ?? stored)
+    : folded !== null
+      ? `${folded}…`
+      : more && stored
+        ? `${stored}…`
+        : stored;
+  const incompleteAt =
+    !expanded && folded !== null
+      ? folded.length
+      : cut && !(expanded && whole !== null)
+        ? stored.length
+        : undefined;
   return (
     <div className="flex flex-col items-start gap-1">
       {/* Remounts on each toggle, so the longer text doesn't linger after Show less. */}
       <div id={contentId} key={expanded ? "whole" : "stored"} className="w-full min-w-0">
         {render(shown, incompleteAt)}
-        {expanded && whole === null && (
+        {expanded && whole === null && cut && (
           <p className="mt-1 text-xs text-muted-foreground">
             The rest of this question hasn’t loaded here. See the full ask below.
           </p>
@@ -65,7 +101,7 @@ function FoldedQuestion({
           type="button"
           variant="link"
           size="xs"
-          className="h-auto px-0 text-muted-foreground hover:text-foreground"
+          className="h-auto px-0 text-muted-foreground hover:text-foreground max-md:min-h-11"
           aria-controls={contentId}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
@@ -89,7 +125,7 @@ function SeeFullAsk({
       type="button"
       variant="link"
       size="sm"
-      className="h-auto self-start px-0 text-muted-foreground hover:text-foreground"
+      className="h-auto self-start px-0 text-muted-foreground hover:text-foreground max-md:min-h-11"
       onClick={() => onShowAsk(position)}
     >
       See the full ask
@@ -186,7 +222,7 @@ export function FactoryTicketDecision({
   const question = questionForViewer((ask.question ?? "").trim(), viewerId);
   const wholeQuestion = askText === null ? null : questionForViewer(askText, viewerId);
   // Measured on the server's copy as stored, before trimming.
-  const cut = codePointLength(ask.question ?? "") >= STORED_QUESTION_LIMIT;
+  const cut = storedQuestionMayBeCut(ask.question);
   const isQuestion = ask.reason === QUESTION_REASON;
   const title = hasSignableApproval ? "Your approval is needed" : askAttentionText(ask, viewerId);
   const position = typeof ask.position === "number" ? ask.position : null;
@@ -279,7 +315,14 @@ export function FactoryTicketDecision({
       )}
       {needsViewer && canAnswer && isQuestion && onReply && !answered && (
         <div className="flex items-center gap-2">
-          <Button type="button" variant="default" size="sm" onClick={onReply}>
+          {/* A phone's 44px touch floor, drawn rather than a hit area so it can't overlap Show more. */}
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={onReply}
+          >
             Reply
           </Button>
         </div>

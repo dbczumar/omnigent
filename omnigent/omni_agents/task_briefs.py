@@ -8,6 +8,8 @@ sub-tasks, :class:`TaskBriefs` reads the task again:
 - Otherwise, when what the brief says changed (the state, the count done, or which
   question is open), it posts one activity line with the new brief, which becomes the
   task's latest update. Nothing is written on a timer, so a quiet task stays quiet.
+- A question the task or a sub-task raises, or one answered since, updates its card in the
+  chat that recorded the task (:func:`~omnigent.omni_agents.progress_cards.sync_task_cards`).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import json
 import logging
 import re
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +43,14 @@ from omnigent.factory.sub_tasks import (
 )
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.progress_cards import (
+    FiledChats,
+    post_completion_card,
+    recording_chat,
+    sub_task_title,
+    sync_task_cards,
+    wake_saved,
+)
 from omnigent.planes.project_records import (
     EventActor,
     Ticket,
@@ -48,10 +59,15 @@ from omnigent.planes.project_records import (
     factory_settings,
 )
 
+#: Change-of-plan turns remembered as told.
+_DOERS_TOLD_MAX = 4096
+
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
-    from omnigent.planes.project_records import TicketEvent
+    from omnigent.omni_agents.task_outcomes import DoerMemo
+    from omnigent.planes.api import TurnDelivery
+    from omnigent.planes.project_records import TicketEvent, TicketFamily
 
 _logger = logging.getLogger(__name__)
 
@@ -69,6 +85,9 @@ _COUNTED_KEY = "counted"
 #: The marker key listing the done sub-tasks whose result a brief gave or that finished
 #: before results were given, so each finished sub-task's result reaches the task once.
 _REPORTED_KEY = "reported"
+#: The marker key listing the done sub-tasks the chat that recorded the task was told of,
+#: so a wake that wasn't taken is sent again; a marker without it was told of its reported.
+_WOKEN_KEY = "woken"
 #: The close marker key holding the update it set, so a later brief knows it's its own.
 _SAID_KEY = "said"
 #: Where a sentence may end: a stop, then a word that starts a new one.
@@ -79,6 +98,9 @@ _ABBREVIATIONS = frozenset(
 )
 #: Initials and dotted abbreviations such as "U.S.".
 _DOTTED = re.compile(r"^(?:[A-Za-z]\.)+$")
+#: A sentence that only greets the person by name, such as "Thanks, Sam!": it says nothing
+#: about what was delivered, so a take skips it.
+_GREETING_SENTENCE = re.compile(r"^[A-Z][a-z]+,\s+[A-Z][\w'’-]*[.!?]$")
 #: A line that only titles what follows: a markdown heading, or bold words alone.
 _HEADING_LINE = re.compile(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|__[^_]+__:?)\s*$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -142,7 +164,7 @@ def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
         for event in page.items:
             if event.created_at > when:
                 return True
-            if _clears_ask(event.payload if isinstance(event.payload, dict) else {}):
+            if clears_ask(event.payload if isinstance(event.payload, dict) else {}):
                 return False
         cursor = page.next_cursor
         if cursor is None:
@@ -150,7 +172,14 @@ def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
     return False
 
 
-def _clears_ask(payload: dict[str, Any]) -> bool:
+def _settles_ask(payload: Any) -> bool:
+    # A merge clears its ask in an execution event, which nothing else in it makes news.
+    return isinstance(payload, dict) and (
+        payload.get("cleared_by") is not None or bool(payload.get("cleared_needs_human"))
+    )
+
+
+def clears_ask(payload: dict[str, Any]) -> bool:
     if payload.get("cleared_by") is not None or payload.get("cleared_needs_human"):
         return True
     changes = payload.get("changes")
@@ -198,6 +227,28 @@ def _sub_task_added(last: dict[str, Any], derived: TaskProgress, sub_tasks: list
     return isinstance(total, int) and derived.total > total
 
 
+def _woken(marker: dict[str, Any], sub_tasks: list[SubTask]) -> set[str]:
+    """The done sub-tasks *marker* says the task's chat was told of."""
+    woken = marker.get(_WOKEN_KEY)
+    if isinstance(woken, list):
+        return {str(value) for value in woken}
+    # Written before wakes were tracked: what it had reported was all there was to tell, so
+    # an old task doesn't wake its chat with every part it ever finished.
+    return _reported(marker, sub_tasks)
+
+
+def _last_brief_event(factory: FactoryRuntime, task: Ticket) -> TicketEvent | None:
+    """The task's newest brief or close event, for a copy that adds to its marker."""
+    page = factory.tickets.list_events(
+        task.project_id, task.id, limit=_BRIEF_LOOKBACK, newest_first=True
+    )
+    for event in page.items:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if isinstance(payload.get(MARKER_KEY), dict):
+            return event
+    return None
+
+
 def _done_ids(sub_tasks: list[SubTask]) -> list[str]:
     return sorted(sub_task.ref.ticket_id for sub_task in sub_tasks if sub_task.status == "done")
 
@@ -232,8 +283,11 @@ def _clip(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip(" .,;:") + "…"
 
 
-def _first_sentence(text: str) -> str:
-    """The first sentence of a final update, past any heading, on one line."""
+def _first_sentence(text: str, *, keep_code: bool = False) -> str:
+    """The first sentence of a final update, past any heading, on one line.
+
+    With *keep_code*, inline code keeps its backticks, for a card's take to link it.
+    """
     from omnigent.omni_agents.task_outcomes import _DONE_PREFIX, _flat
 
     lines = text.strip().splitlines()
@@ -247,13 +301,30 @@ def _first_sentence(text: str) -> str:
         first.append(line)
         if _LIST_ITEM.match(line):
             break
-    flat = _DONE_PREFIX.sub("", _flat("\n".join(first)))
+    flat = _DONE_PREFIX.sub("", _flat("\n".join(first), keep_code=keep_code))
+    stops: list[int] = []
     for end in _SENTENCE_END.finditer(flat):
-        word = flat[: end.start() + 1].rsplit(None, 1)[-1].lstrip('("“')
+        head = flat[: end.start() + 1]
+        # A stop inside a code span is part of the file or command it names.
+        if head.count("`") % 2:
+            continue
+        word = head.rsplit(None, 1)[-1].lstrip('("“')
         if word.lower() not in _ABBREVIATIONS and not _DOTTED.match(word):
-            flat = flat[: end.start() + 1]
-            break
+            stops.append(end.start() + 1)
+    if stops:
+        flat = _delivering_sentence(flat, stops)
     return _clip(flat.rstrip(" ."), _RESULT_CHARS)
+
+
+def _delivering_sentence(flat: str, stops: list[int]) -> str:
+    """The first sentence of *flat* that isn't a greeting to the person, else its first one."""
+    begin = 0
+    # The text after the last stop is a sentence too.
+    for stop in [*stops, len(flat)]:
+        if flat[begin:stop].strip() and not _GREETING_SENTENCE.match(flat[begin:stop].strip()):
+            return flat[begin:stop].lstrip()
+        begin = stop
+    return flat[: stops[0]]
 
 
 def _visible(sub_task: SubTask) -> bool:
@@ -261,7 +332,9 @@ def _visible(sub_task: SubTask) -> bool:
     return sub_task.ticket is not None and sub_task.editable and not sub_task.hidden
 
 
-def _final_result(factory: FactoryRuntime, project: Project, sub_task: SubTask) -> str:
+def _final_result(
+    factory: FactoryRuntime, project: Project, sub_task: SubTask, *, keep_code: bool = False
+) -> str:
     """The first sentence of the sub-task's own final update, which says what it delivered."""
     from omnigent.omni_agents.task_outcomes import final_update_text
 
@@ -269,20 +342,38 @@ def _final_result(factory: FactoryRuntime, project: Project, sub_task: SubTask) 
         return ""
     assert sub_task.ticket is not None
     text = final_update_text(factory, sub_task.project or project, sub_task.ticket)
-    return _first_sentence(text) if text else ""
+    return _first_sentence(text, keep_code=keep_code) if text else ""
 
 
-def _results(
-    factory: FactoryRuntime, project: Project, unreported: list[SubTask]
+def results(
+    factory: FactoryRuntime,
+    project: Project,
+    unreported: list[SubTask],
+    *,
+    keep_code: bool = False,
 ) -> tuple[str, list[str]]:
     """What the *unreported* sub-tasks' final updates say, and which of them have one."""
     parts: list[str] = []
     said: list[str] = []
     for sub_task in unreported:
-        if part := _final_result(factory, project, sub_task):
+        if part := _final_result(factory, project, sub_task, keep_code=keep_code):
             parts.append(part)
             said.append(sub_task.ref.ticket_id)
     return "; ".join(parts), said
+
+
+def delivered_sentences(
+    factory: FactoryRuntime, finished: list[tuple[Project, Ticket]], *, keep_code: bool = False
+) -> str:
+    """Each finished part's first sentence, joined: what the parts delivered, for a card's take."""
+    from omnigent.omni_agents.task_outcomes import final_update_text
+
+    parts: list[str] = []
+    for project, ticket in finished:
+        text = final_update_text(factory, project, ticket)
+        if text and (part := _first_sentence(text, keep_code=keep_code)):
+            parts.append(part)
+    return "; ".join(parts)
 
 
 def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTask]) -> str:
@@ -300,13 +391,20 @@ def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTas
 class TaskBriefs:
     """Reconcile a task's brief and Done with its sub-tasks after each write."""
 
-    def __init__(self, factory: FactoryRuntime) -> None:
+    def __init__(self, factory: FactoryRuntime, delivery: TurnDelivery | None = None) -> None:
+        """*delivery* wakes the chat that recorded a task when a part of it finishes."""
         self._factory = factory
+        self._delivery = delivery
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._filed = FiledChats()
         self._remove: Callable[[], None] | None = None
         self._stopped = False
+        # Change-of-plan turns the chat is done with, newest last, so a refused one isn't
+        # sent on every write; the chat's saved turn covers the rest after a restart.
+        self._doers_told: OrderedDict[str, None] = OrderedDict()
+        self._doer_memo: DoerMemo | None = None
 
     def start(self) -> None:
         """Listen for ticket writes; call on the server's loop."""
@@ -330,7 +428,10 @@ class TaskBriefs:
             self._stopped
             or loop is None
             or loop.is_closed()
-            or not any(event.kind not in _QUIET_KINDS for event in change.events)
+            or not any(
+                event.kind not in _QUIET_KINDS or _settles_ask(event.payload)
+                for event in change.events
+            )
         ):
             return
         loop.call_soon_threadsafe(
@@ -370,10 +471,64 @@ class TaskBriefs:
                 targets.append(family.parent)
             for target in targets:
                 await self.reconcile(target.project_id, target.ticket_id, workspace_id=workspace)
+            # The written ticket and its parent: a re-assigned task, or a new sub-task.
+            tasks: list[tuple[TicketRef, TicketFamily | None]] = [
+                (TicketRef(project_id, ticket_id), family)
+            ]
+            if family.parent is not None:
+                tasks.append((family.parent, None))
+            await self._tell_doer_changes(tasks, workspace)
+            await self._tell_finished_again(project_id, ticket_id, workspace)
+            # A question on the task, or on one of its sub-tasks, is the task's to show.
+            asking = family.parent or TicketRef(project_id, ticket_id)
+            await self.sync_cards(asking.project_id, asking.ticket_id, workspace_id=workspace)
         except asyncio.CancelledError:
             raise
         except Exception:
             _logger.warning("Task progress for %s/%s failed", project_id, ticket_id, exc_info=True)
+
+    async def _tell_doer_changes(
+        self, tasks: list[tuple[TicketRef, TicketFamily | None]], workspace: int
+    ) -> None:
+        """Tell the chat that recorded each of *tasks* when another agent does it now."""
+        from omnigent.omni_agents.task_outcomes import DoerMemo, post_doer_changes
+
+        if self._doer_memo is None:
+            self._doer_memo = DoerMemo()
+
+        for task, family in tasks:
+            with background_scope(workspace):
+                wakes = await asyncio.to_thread(
+                    post_doer_changes,
+                    self._factory,
+                    task.project_id,
+                    task.ticket_id,
+                    workspace,
+                    family,
+                    self._doer_memo,
+                )
+                for chat_id, request in wakes:
+                    # Done with stays done: one refused for good isn't sent on every write.
+                    if request.stable_id not in self._doers_told and await self._wake(
+                        chat_id, request
+                    ):
+                        self._doers_told[request.stable_id] = None
+                        while len(self._doers_told) > _DOERS_TOLD_MAX:
+                            self._doers_told.popitem(last=False)
+
+    async def _tell_finished_again(self, project_id: str, ticket_id: str, workspace: int) -> None:
+        """Tell the chat that asked for *ticket_id* when it finishes again after a reopen."""
+        from omnigent.omni_agents.task_outcomes import finish_wakes
+
+        with background_scope(workspace):
+            wakes = await asyncio.to_thread(
+                finish_wakes, self._factory, project_id, ticket_id, workspace
+            )
+        for chat_id, request in wakes:
+            if request.stable_id not in self._doers_told and await self._wake(chat_id, request):
+                self._doers_told[request.stable_id] = None
+                while len(self._doers_told) > _DOERS_TOLD_MAX:
+                    self._doers_told.popitem(last=False)
 
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
@@ -386,10 +541,17 @@ class TaskBriefs:
         key = (project_id, ticket_id)
         lock = self._locks.setdefault(key, asyncio.Lock())
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
+        wakes: list[tuple[str, Any, list[str]]] = []
         try:
             async with lock:
                 with background_scope(workspace):
-                    return await asyncio.to_thread(self._reconcile, project_id, ticket_id)
+                    done = await asyncio.to_thread(self._reconcile, project_id, ticket_id, wakes)
+                    # Under the lock, so the next read sees what this one told the chat. A
+                    # card written from the board (no request) is already what the chat hears.
+                    for chat_id, request, ids in wakes:
+                        if request is None or await self._wake(chat_id, request):
+                            await asyncio.to_thread(self._mark_woken, project_id, ticket_id, ids)
+            return done
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -399,7 +561,100 @@ class TaskBriefs:
             if not lock.locked() and self._locks.get(key) is lock:
                 del self._locks[key]
 
-    def _reconcile(self, project_id: str, ticket_id: str) -> str | None:
+    async def _wake(self, chat_id: str, request: Any) -> bool:
+        """Tell the chat; whether it's done with: it took the turn, holds it for its host, or
+        refused it for good.
+
+        One not done with is sent again on the task's next write, not on a timer.
+        """
+        if self._delivery is None:
+            return False
+        try:
+            started = await self._delivery.deliver(chat_id, request)
+        except Exception:
+            _logger.warning("Couldn't tell a chat that part of its task finished", exc_info=True)
+            return False
+        if started:
+            return True
+        if started is False:
+            # Refused: the chat is gone, closed or archived, so a retry can't land. A turn
+            # held while the agent is at its budget limit is sent again.
+            from omnigent.omni_agents.budget import holds_delivery
+
+            try:
+                held = await asyncio.to_thread(
+                    holds_delivery, self._factory, request.project_id, chat_id
+                )
+            except Exception:
+                _logger.warning("Couldn't check the budget for %s", chat_id, exc_info=True)
+                return False
+            return not held
+        # None: held for an away host, or nothing saved and the next read sends it again.
+        return await asyncio.to_thread(wake_saved, self._factory, chat_id, request.stable_id)
+
+    def _mark_woken(self, project_id: str, ticket_id: str, ids: list[str]) -> None:
+        """Record that the chat was told *ids* finished, on a copy of the task's last brief."""
+        factory = self._factory
+        project = factory.project(project_id, refresh_gate=False)
+        task = factory.tickets.get_ticket(project_id, ticket_id)
+        if task is None or project is None:
+            return
+        event = _last_brief_event(factory, task)
+        if event is None:
+            return
+        marker = dict(event.payload[MARKER_KEY])
+        # *ids* is everything the chat was told, read with the sub-tasks.
+        recorded = marker.get(_WOKEN_KEY)
+        woken = sorted((set(recorded) if isinstance(recorded, list) else set()) | set(ids))
+        if isinstance(recorded, list) and woken == sorted(recorded):
+            return
+        seed = f"{task.id}:{event.position}:woken:{','.join(woken)}"
+        factory.tickets.append_event(
+            project_id,
+            task.id,
+            kind="execution",
+            # Only what a brief says: a reopen's stage change isn't made again.
+            payload={
+                **{
+                    key: event.payload[key]
+                    for key in ("text", "system_actor")
+                    if key in event.payload
+                },
+                MARKER_KEY: {**marker, _WOKEN_KEY: woken},
+            },
+            actor=EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID),
+            event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"omnigent:task-progress:{seed}").hex,
+        )
+
+    async def sync_cards(
+        self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
+    ) -> int:
+        """Bring the task's New and question cards in its chat in line with the board."""
+        key = (project_id, ticket_id)
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        workspace = workspace_id if workspace_id is not None else current_workspace_id()
+        try:
+            async with lock:
+                with background_scope(workspace):
+                    return await asyncio.to_thread(self._task_cards, project_id, ticket_id)
+        finally:
+            if not lock.locked() and self._locks.get(key) is lock:
+                del self._locks[key]
+
+    def _task_cards(self, project_id: str, ticket_id: str) -> int:
+        factory = self._factory
+        project = factory.project(project_id, refresh_gate=False)
+        if project is None or agent_block(project.config) is None:
+            return 0
+        task = factory.tickets.get_ticket(project.id, ticket_id)
+        return sync_task_cards(factory, project, task, self._filed) if task is not None else 0
+
+    def _reconcile(
+        self,
+        project_id: str,
+        ticket_id: str,
+        wakes: list[tuple[str, Any, list[str]]] | None = None,
+    ) -> str | None:
         factory = self._factory
         project = factory.project(project_id, refresh_gate=False)
         # Tasks live on agents' boards; elsewhere children are only ordered links.
@@ -482,25 +737,55 @@ class TaskBriefs:
             for sub_task in sub_tasks
             if sub_task.status == "done" and sub_task.ref.ticket_id not in before
         ]
-        result, resulted = _results(factory, project, unreported)
+        result, resulted = results(factory, project, unreported)
         if result:
             # The finished sub-task's own result, so the task never keeps saying what that
             # sub-task was still waiting on.
             text = _clip(result_brief(derived, result), _DELIVERED_CHARS)
-        reported = sorted(before | set(resulted))
+        # One on a board the readers can't see has no result to wait for: it's reported now.
+        unseen = {sub_task.ref.ticket_id for sub_task in unreported if not _visible(sub_task)}
+        reported = sorted(before | set(resulted) | unseen)
+        woken = _woken(last, sub_tasks) if last is not None else set()
+        # The parts the chat hasn't been told finished: now reported, or a wake not taken.
+        to_wake = {
+            sub_task.ref.ticket_id: sub_task_title(sub_task)
+            for sub_task in sub_tasks
+            if sub_task.status == "done"
+            and sub_task.ref.ticket_id in reported
+            and sub_task.ref.ticket_id not in woken
+        }
+
+        def wake(_brief_text: str) -> None:
+            # The card is the whole news: no turn starts, so the chat writes nothing else.
+            # A write that fails raises, and the parts stay unmarked for the next read.
+            if wakes is None or not to_wake:
+                return
+            chat_id = recording_chat(task)
+            if chat_id is None:
+                return
+            # A card that couldn't be written leaves its parts for the next read.
+            if not post_completion_card(factory, project, task, to_wake):
+                return
+            wakes.append(
+                (chat_id, None, sorted((woken & set(_done_ids(sub_tasks))) | set(to_wake)))
+            )
+
         marker = derived.marker()
         said = {
             key: value
             for key, value in (last or {}).items()
-            if key not in (_COUNTED_KEY, _REPORTED_KEY)
+            if key not in (_COUNTED_KEY, _REPORTED_KEY, _WOKEN_KEY)
         }
         # Markers written before they listed their sub-tasks stand while their counts do.
         fresh = last is not None and last.get(_COUNTED_KEY, counted) == counted
-        if not result and (
-            (fresh and said == marker) or (last is None and task.latest_update == text)
+        if (
+            not result
+            and set(reported) == before
+            and ((fresh and said == marker) or (last is None and task.latest_update == text))
         ):
+            wake(task.latest_update or text)
             return None
-        seed = f"{task.id}:{position}:{json.dumps(marker, sort_keys=True)}:{','.join(resulted)}"
+        seed = f"{task.id}:{position}:{json.dumps(marker, sort_keys=True)}:{','.join(reported)}"
         event = factory.tickets.append_event(
             project.id,
             task.id,
@@ -512,6 +797,7 @@ class TaskBriefs:
                     **marker,
                     _COUNTED_KEY: counted,
                     _REPORTED_KEY: reported,
+                    _WOKEN_KEY: sorted(woken & set(_done_ids(sub_tasks))),
                 },
             },
             actor=actor,
@@ -521,6 +807,7 @@ class TaskBriefs:
         if event is None:
             return None
         factory.ticket_activity_hinted(project.id, (task.id,))
+        wake(text)
         return "brief"
 
     def _rebrief_closed(

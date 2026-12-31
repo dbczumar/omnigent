@@ -224,6 +224,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     reason: "The check didn't run: its service couldn't be reached.",
   },
   check_step_failed: { stage: "Check", reason: "The check didn't finish: a step failed." },
+  cost_budget_reached: {
+    stage: "Budget",
+    reason: "Stopped at its cost budget. Its outcome says what it filed first.",
+  },
   owner_identity_unavailable: {
     stage: "Owner",
     // Recurrence-neutral: a one-time automation, such as a reminder, has no next run.
@@ -266,6 +270,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
   unsupported_target: { stage: "Settings", reason: "This target can't run automatically." },
   no_online_host: { stage: "Host", reason: "None of your hosts was online." },
   host_offline: { stage: "Host", reason: "The host was offline." },
+  harness_unavailable: {
+    stage: "Host",
+    reason: "The agent's harness isn't ready on the host, e.g. Claude Code isn't signed in.",
+  },
   host_not_found: { stage: "Host", reason: "The host no longer exists." },
   host_not_owned: { stage: "Host", reason: "The host isn't yours." },
   host_authority_revoked: { stage: "Host", reason: "The host was registered by another account." },

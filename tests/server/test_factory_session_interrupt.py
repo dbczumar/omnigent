@@ -382,20 +382,19 @@ async def test_lead_interrupt_matches_a_persons_stop(
                 clients = target_app.state.runner_router._clients
                 clients[old_runner_id] = SimpleNamespace(post=old_post)
                 conversations = target_app.state.session_inputs.conversations
-                settle = conversations.settle_pending_inputs
+                cancel_inputs = conversations.cancel_pending_inputs
                 # Keep the owner's independent write out of the receiver's SQL capture.
                 owner_context = contextvars.copy_context()
 
-                def settle_and_rebind(session_id, *, cancel=False):
-                    interrupted = settle(session_id, cancel=cancel)
-                    if cancel:
-                        owner_context.run(
-                            store.replace_runner_id,
-                            session_id,
-                            runner_id,
-                            expected_runner_id=old_runner_id,
-                        )
-                    return interrupted
+                def settle_and_rebind(session_id):
+                    cancellation = cancel_inputs(session_id)
+                    owner_context.run(
+                        store.replace_runner_id,
+                        session_id,
+                        runner_id,
+                        expected_runner_id=old_runner_id,
+                    )
+                    return cancellation
 
             observer = observe_activity()
             for as_tool in (True,) if no_stop else (False, True):
@@ -417,7 +416,7 @@ async def test_lead_interrupt_matches_a_persons_stop(
                 set_session_host(target, None)
                 if state == "remote-rebind" and as_tool:
                     assert store.replace_runner_id(target, old_runner_id)
-                    monkeypatch.setattr(conversations, "settle_pending_inputs", settle_and_rebind)
+                    monkeypatch.setattr(conversations, "cancel_pending_inputs", settle_and_rebind)
                 else:
                     assert store.replace_runner_id(target, runner_id)
                 original = store.append(
@@ -664,6 +663,8 @@ async def test_lead_interrupt_matches_a_persons_stop(
                         assert response.status_code == 202, response.text
                         result = response.json()
                     assert turn.cancelled()
+                    # Each run mints its own input ids; the Lead's tool reply omits them.
+                    result.pop("cancelled_pending_ids", None)
                     if state in ("lead", "remote"):
                         # Tool stops have no HTTP response, including across replicas.
                         # Ignore logs from replicas that refused routing, and the

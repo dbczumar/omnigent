@@ -42,7 +42,9 @@ from omnigent.inner.terminal import terminal_pane_environment
 if TYPE_CHECKING:
     from omnigent.inner.terminal import TerminalInstance
 
-_VALIDATION_TIMEOUT = 15.0
+# A loaded host can take well over 15 s to run the CLI's startup check, and a timeout
+# is retried later rather than reported as a missing harness.
+_VALIDATION_TIMEOUT = 45.0
 _MAX_OUTPUT_BYTES = 512 * 1024
 # Keep a group leader while descendants hold output pipes, without buffering
 # output outside the bounded readers. Only the supervisor owns the status pipe.
@@ -78,6 +80,7 @@ class CallerSettingsErrorReason(Enum):
     INVALID_HOOKS = "invalid_hooks"
     INVALID_RETENTION = "invalid_retention"
     BRIDGE_HOOKS_DISABLED = "bridge_hooks_disabled"
+    VALIDATION_TIMED_OUT = "validation_timed_out"
 
 
 _CALLER_SETTINGS_MESSAGES = {
@@ -109,6 +112,10 @@ _CALLER_SETTINGS_MESSAGES = {
         "Omnigent bridge hooks. Keep these hooks enabled in --settings, then retry; "
         "the launch arguments and bridge settings were left unchanged."
     ),
+    CallerSettingsErrorReason.VALIDATION_TIMED_OUT: (
+        "The host was too busy to check Claude's settings in time. Try again once the "
+        "host is less loaded; the launch arguments and bridge settings were left unchanged."
+    ),
 }
 
 
@@ -119,7 +126,13 @@ class CallerSettingsError(OmnigentError):
         if not isinstance(reason, CallerSettingsErrorReason):
             raise TypeError("reason must be a CallerSettingsErrorReason")
         self.reason = reason
-        super().__init__(self.client_message, code=ErrorCode.HARNESS_NOT_CONFIGURED)
+        # A timeout is a busy host, not a missing harness, so a later attempt may succeed.
+        code = (
+            ErrorCode.HARNESS_CHECK_TIMED_OUT
+            if reason is CallerSettingsErrorReason.VALIDATION_TIMED_OUT
+            else ErrorCode.HARNESS_NOT_CONFIGURED
+        )
+        super().__init__(self.client_message, code=code)
 
     @property
     def client_message(self) -> str:
@@ -128,6 +141,10 @@ class CallerSettingsError(OmnigentError):
 
 class _ValidationUnavailable(Exception):
     """The selected command did not prove its startup-validation capability."""
+
+
+class _StaleProbes(Exception):
+    """The CLI answered as a different build than the one its remembered probes ran on."""
 
 
 class _InvalidSettings(Exception):
@@ -261,6 +278,50 @@ def _validation_executable(command: str, environment: Mapping[str, str], cwd: Pa
     return executable
 
 
+# Variables that change which code the CLI loads or how its runtime starts; the probes'
+# outcome holds only for the same values. Per-session values stay out, or nothing is reused.
+_PROBE_RUNTIME_ENV_PREFIXES = ("NODE_", "BUN_", "LD_")
+
+# Doctor identity of each CLI build whose three capability probes passed. Each probe is a
+# full CLI start (several seconds on a busy host), and their outcome depends only on the
+# build, so later launches run just the caller's own document against it.
+_PROBED_DOCTOR_IDENTITIES: dict[tuple[object, ...], tuple[str, ...]] = {}
+
+
+def _probe_cache_key(
+    command: str,
+    prefix: Sequence[str],
+    environment: Mapping[str, str],
+    cwd: Path,
+    *,
+    sandboxed: bool,
+    wrapped: bool,
+) -> tuple[object, ...] | None:
+    """Pin down the executable and runtime the probes run, or ``None`` if it can't be."""
+    try:
+        executable = Path(_validation_executable(command, environment, cwd)).resolve(strict=True)
+        status = executable.stat()
+    except (_ValidationUnavailable, OSError, RuntimeError):
+        return None
+    return (
+        str(executable),
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        tuple(prefix),
+        sandboxed,
+        wrapped,
+        tuple(
+            sorted(
+                (name, value)
+                for name, value in environment.items()
+                if name == "PATH" or name.startswith(_PROBE_RUNTIME_ENV_PREFIXES)
+            )
+        ),
+    )
+
+
 def _write_validation_json(path: Path, document: object) -> None:
     """Create an owner-only control file without following an existing pathname."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -281,6 +342,38 @@ async def validate_caller_settings(
     the validation clone allows writes only to owned scratch and denies network.
     Unsandboxed launches support the plain CLI and parsed ``env`` layers only.
     """
+    # One budget covers a re-probe too, so a CLI update can't double the wait.
+    deadline = asyncio.get_running_loop().time() + _VALIDATION_TIMEOUT
+    try:
+        await _validate_caller_settings(
+            instance,
+            settings,
+            wrapper_prefix=wrapper_prefix,
+            selected_command=selected_command,
+            reuse_probes=True,
+            deadline=deadline,
+        )
+    except _StaleProbes:
+        # The CLI changed under its remembered probes, e.g. an update: probe it again.
+        await _validate_caller_settings(
+            instance,
+            settings,
+            wrapper_prefix=wrapper_prefix,
+            selected_command=selected_command,
+            reuse_probes=False,
+            deadline=deadline,
+        )
+
+
+async def _validate_caller_settings(
+    instance: TerminalInstance,
+    settings: Mapping[str, object],
+    *,
+    wrapper_prefix: Sequence[str],
+    selected_command: str | None,
+    reuse_probes: bool,
+    deadline: float,
+) -> None:
     if instance.os_env is None:
         raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_UNAVAILABLE)
     bootstrap_env: dict[str, str] = terminal_pane_environment(
@@ -318,6 +411,7 @@ async def validate_caller_settings(
         not _is_selected_claude_command(command, selected_command) or prefix
     ):
         raise CallerSettingsError(CallerSettingsErrorReason.SANDBOX_REQUIRED)
+    budget: asyncio.Timeout | None = None
     try:
         if wrapper is not None:
             if sandbox is not None and sandbox.active and sandbox.copy_on_write_namespace:
@@ -326,7 +420,26 @@ async def validate_caller_settings(
                 command = _validation_executable("env", {}, Path("/"))
             else:
                 command = _validation_executable(command, selected_env, cwd)
-        async with asyncio.timeout(_VALIDATION_TIMEOUT):
+        sandboxed = sandbox is not None and sandbox.active
+        probe_key = (
+            None
+            # Inside a copy-on-write namespace the CLI resolves in the session's own filesystem.
+            if sandboxed and sandbox is not None and sandbox.copy_on_write_namespace
+            else _probe_cache_key(
+                command,
+                prefix,
+                selected_env,
+                cwd,
+                sandboxed=sandboxed,
+                wrapped=wrapper is not None,
+            )
+        )
+        remembered = (
+            _PROBED_DOCTOR_IDENTITIES.get(probe_key)
+            if reuse_probes and probe_key is not None
+            else None
+        )
+        async with asyncio.timeout_at(deadline) as budget:
             with tempfile.TemporaryDirectory(
                 prefix="claude-settings-check-", dir=instance.private_dir.parent
             ) as temporary:
@@ -450,8 +563,10 @@ async def validate_caller_settings(
                         )
                     else:
                         policy = None
-                    identity: tuple[str, ...] | None = None
+                    identity: tuple[str, ...] | None = remembered
                     for index, document in enumerate(documents):
+                        if remembered is not None and index < len(documents) - 1:
+                            continue
                         candidate = controls / f"settings-{index}.json"
                         isolated_env = isolated_environments[index]
                         run_env = {**bootstrap_env, **isolated_env}
@@ -509,6 +624,9 @@ async def validate_caller_settings(
                         if identity is None:
                             identity = observed_identity
                         elif observed_identity != identity:
+                            if remembered is not None:
+                                _PROBED_DOCTOR_IDENTITIES.pop(probe_key, None)
+                                raise _StaleProbes
                             raise _ValidationUnavailable
                         if index == 1 and diagnostics:
                             raise _ValidationUnavailable
@@ -519,12 +637,19 @@ async def validate_caller_settings(
                             raise _ValidationUnavailable
                         if index == 3 and diagnostics:
                             raise _InvalidSettings
+                    if probe_key is not None and identity is not None:
+                        _PROBED_DOCTOR_IDENTITIES[probe_key] = identity
                 finally:
                     if launcher is not None:
                         launcher.unlink(missing_ok=True)
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, _StaleProbes):
         raise
     except _InvalidSettings:
         raise CallerSettingsError(CallerSettingsErrorReason.INVALID_SETTINGS) from None
+    except TimeoutError:
+        # A timeout on the validation budget means a busy host; anything else is unavailable.
+        if budget is not None and budget.expired():
+            raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_TIMED_OUT) from None
+        raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_UNAVAILABLE) from None
     except Exception:  # noqa: BLE001 - vendor errors must not expose caller settings
         raise CallerSettingsError(CallerSettingsErrorReason.VALIDATION_UNAVAILABLE) from None

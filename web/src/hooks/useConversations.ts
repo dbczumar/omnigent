@@ -83,7 +83,7 @@ import {
 } from "@/shell/sidebarNav";
 import { ApiError, apiErrorFromResponse, stopSession } from "@/lib/sessionsApi";
 import { isStaleCursorError, useRestartOnStaleCursor } from "@/lib/staleCursor";
-import { isRetryableRequestError } from "@/lib/queryRetry";
+import { isRetryableRequestError, withReadDeadline } from "@/lib/queryRetry";
 import { sessionRoutingHostId, setSessionHost, setSessionParent } from "@/lib/sessionHost";
 import {
   createProject as apiCreateProject,
@@ -2853,14 +2853,18 @@ export function useProjects({
 }: { enabled?: boolean; subscribed?: boolean } = {}) {
   return useQuery<ProjectSummary[]>({
     queryKey: ["projects"],
-    queryFn: async ({ signal }) => {
-      const res = await authenticatedFetch("/v1/sessions/projects", { signal });
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      const projects = (await res.json()) as ProjectSummary[];
-      return Array.isArray(projects)
-        ? projects.filter((project) => typeof project.id === "string")
-        : projects;
-    },
+    queryFn: ({ signal }) =>
+      withReadDeadline(
+        async (deadline) => {
+          const res = await authenticatedFetch("/v1/sessions/projects", { signal: deadline });
+          if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+          const projects = (await res.json()) as ProjectSummary[];
+          return Array.isArray(projects)
+            ? projects.filter((project) => typeof project.id === "string")
+            : projects;
+        },
+        { signal },
+      ),
     staleTime: 30_000,
     // A `projects_changed` push reaches only the updates streams on the replica
     // that handled the write, so this poll picks up projects made elsewhere.
@@ -3630,7 +3634,8 @@ export function useRenameProject({ mutationKey }: { mutationKey?: MutationKey } 
 export function useProjectConfig(id: string | null) {
   return useQuery<ProjectConfig>({
     queryKey: ["project-config", id],
-    queryFn: async () => (await apiGetProject(id as string)).config ?? {},
+    queryFn: () =>
+      withReadDeadline(async (signal) => (await apiGetProject(id as string, signal)).config ?? {}),
     enabled: id !== null,
     staleTime: 30_000,
   });
@@ -3653,7 +3658,9 @@ export function useUpdateProjectConfig() {
       // cached value during the 30s staleTime window while a refetch is still
       // in flight.
       queryClient.setQueryData<ProjectConfig>(["project-config", project.id], project.config ?? {});
-      // Keep cached project icons and mute settings current immediately.
+      // Keep cached project icons and mute settings current immediately. The rest of a
+      // listed summary stays: without its agent or Factory marks, an agent's project
+      // would list as a folder and a board would leave Projects until the refetch.
       queryClient.setQueryData<ProjectSummary[]>(["projects"], (prev) => {
         if (!prev) return prev;
         const summary = {
@@ -3661,9 +3668,10 @@ export function useUpdateProjectConfig() {
           name: project.name,
           icon: project.config?.icon,
           muted: project.config?.muted === true,
+          factory_enabled: project.config?.factory?.enabled === true,
         };
         return prev.some((p) => p.name === project.name)
-          ? prev.map((p) => (p.name === project.name ? summary : p))
+          ? prev.map((p) => (p.name === project.name ? { ...p, ...summary } : p))
           : [...prev, summary];
       });
       void queryClient.invalidateQueries({ queryKey: ["project-config"] });

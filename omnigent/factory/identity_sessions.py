@@ -66,6 +66,7 @@ from omnigent.inference_config import normalize_inference_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.folders import is_agent_folder
+from omnigent.onboarding.sandboxes.types import RepoWorkspace
 from omnigent.planes.api import (
     RoleSessionAuthority,
     RoleSessionReply,
@@ -207,32 +208,60 @@ class TicketWorker:
     #: The mode of the session that asked for the work, which the worker never exceeds:
     #: a chat that asks before changes doesn't hand them to a worker that doesn't.
     permission_ceiling: str | None = None
+    #: Refuse the start, with :class:`NoWorktreeForWorker`, rather than run a worker meant
+    #: to have a *branch_name* in its host's shared folder, as a moved worker that had one.
+    require_worktree: bool = False
+    #: The repo whose host clone the worker's worktree is made from, in place of its folder.
+    repository: RepoWorkspace | None = None
+    #: Refuse the start, as *require_worktree* does, when its host folder or repo can't be
+    #: branched from, for a new worker that asks for a repo instead. A start with no host
+    #: folder yet still goes ahead: that's for a host to settle, not a repo.
+    needs_repository: bool = False
+    #: A folder inside the agent's own folder to start in, as an answer to the repo ask
+    #: named, made when it's missing. A start whose folder won't do is refused, as
+    #: *needs_repository*'s is.
+    folder: str | None = None
 
 
+class NoWorktreeForWorker(OmnigentError):
+    """A worker that must have a git worktree of its own can't get one where it would start."""
+
+    def __init__(self, cause: str, *, host_unreachable: bool = False) -> None:
+        super().__init__(f"No git worktree can be made for this worker: {cause}")
+        #: Why, in plain words, e.g. ``"its folder /home/a/notes on host b can't be branched
+        #: from: not a git repository: /home/a/notes"``.
+        self.cause = cause
+        #: The host to make it on isn't connected, which no other repo would change.
+        self.host_unreachable = host_unreachable
+
+
+#: Why a worker with no host or folder to start in has no worktree.
+_NO_HOST_FOLDER_CAUSE = "it has no host folder to make one from"
 #: How long a worker's start waits to learn whether its host folder is a git repo.
 _WORKTREE_PROBE_TIMEOUT_S = 15.0
 
 
 async def _ticket_worktree_branch(
     request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
-) -> str | None:
-    """*ticket*'s branch when its worker can get a worktree: a host folder in a git repo.
+) -> tuple[str | None, str | None]:
+    """*ticket*'s branch when its worker can get a worktree, else why it can't.
 
     A sandbox already gives each worker its own clone. A folder the host reports isn't a
-    git repo can't have a worktree, so its worker starts there as before. A host that's
-    unreachable or slow to answer keeps the branch: the start then makes the worktree or
-    fails as any start on that host would, never falling back to the shared folder.
+    git repo can't have a worktree, so its worker starts there as before, and the cause,
+    in plain words, is what its ticket says. A host that's unreachable or slow to answer
+    keeps the branch: the start then makes the worktree or fails as any start on that host
+    would, never falling back to the shared folder.
     """
     if ticket.branch_name is None or fields.get("host_type") == "managed":
-        return None
+        return None, None
     host_id = fields.get("host_id") or project.config.get("host_id")
     workspace = fields.get("workspace") or project.config.get("workspace")
     if not isinstance(host_id, str) or not isinstance(workspace, str) or not workspace:
-        return None
+        return None, _NO_HOST_FOLDER_CAUSE
     registry = getattr(request.app.state, "host_registry", None)
     conn = registry.get(host_id) if registry is not None else None
     if registry is None or conn is None:
-        return ticket.branch_name
+        return ticket.branch_name, None
     from omnigent.server.routes._host_worktree import (
         WorktreeHostUnavailableError,
         WorktreeProxyError,
@@ -247,12 +276,90 @@ async def _ticket_worktree_branch(
     except (WorktreeHostUnavailableError, TimeoutError):
         # Slow or gone, not a plain folder: the start goes on to the host with the branch.
         _logger.info("Could not check %s for a worktree; making one", workspace)
-    except WorktreeProxyError:
-        _logger.info(
-            "The worker for ticket %s starts in %s: not a git repo", ticket.ticket_id, workspace
+    except WorktreeProxyError as exc:
+        if str(exc).startswith("host returned "):
+            # A malformed answer is the host's fault, not a sign the folder is plain.
+            _logger.info("Host answered badly for %s; making a worktree anyway", workspace)
+            return ticket.branch_name, None
+        _logger.info("The worker for ticket %s starts in %s: %s", ticket.ticket_id, workspace, exc)
+        name = getattr(conn.hello, "name", None) or host_id
+        detail = str(exc).removeprefix("worktree listing failed: ")
+        return None, f"its folder {workspace} on host {name} can't be branched from: {detail}"
+    return ticket.branch_name, None
+
+
+async def _ticket_repository_folder(
+    request: Request,
+    factory: FactoryRuntime,
+    project: Project,
+    fields: Mapping[str, Any],
+    ticket: TicketWorker,
+) -> tuple[str | None, str | None]:
+    """The host clone of *ticket*'s repo that its worktree is made from, else why there's
+    none. Neither when it names no repo.
+
+    A clone that couldn't be fetched is still used, and the task says it may be stale.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to clone on, rather
+        than start the worker in the agent's own folder.
+    """
+    from omnigent.factory.worker_repos import cached_clone, note_on_task, stale_clone_note
+
+    repo = ticket.repository
+    if repo is None or ticket.branch_name is None or fields.get("host_type") == "managed":
+        return None, None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
+    if conn is None:
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(
+            f"{where} isn't connected to clone {repo.url} on", host_unreachable=True
         )
-        return None
-    return ticket.branch_name
+    try:
+        folder, current = await cached_clone(host_registry=registry, host_conn=conn, repo=repo)
+    except ValueError as exc:
+        _logger.info("The worker for ticket %s has no clone: %s", ticket.ticket_id, exc)
+        name = getattr(conn.hello, "name", None) or host_id
+        return None, f"host {name} {exc}"
+    if not current:
+        await asyncio.to_thread(
+            note_on_task, factory, project, ticket.ticket_id, stale_clone_note(repo)
+        )
+    return folder, None
+
+
+async def _ticket_local_folder(
+    request: Request, project: Project, fields: Mapping[str, Any], ticket: TicketWorker
+) -> tuple[str | None, str | None]:
+    """The host path of the folder *ticket* names inside the agent's own folder, else why
+    it won't do. Neither when it names none.
+
+    :raises NoWorktreeForWorker: When its host isn't connected here to check it on.
+    """
+    from omnigent.factory.worker_repos import resolve_local_folder
+
+    if ticket.folder is None or fields.get("host_type") == "managed":
+        return None, None
+    host_id = fields.get("host_id") or project.config.get("host_id")
+    root = fields.get("workspace") or project.config.get("workspace")
+    if not isinstance(root, str) or not root:
+        return None, f"{ticket.folder} won't do: there's no agent folder to find it in"
+    registry = getattr(request.app.state, "host_registry", None)
+    conn = registry.get(host_id) if registry is not None and isinstance(host_id, str) else None
+    if conn is None:
+        where = f"host {host_id}" if isinstance(host_id, str) and host_id else "a host"
+        raise NoWorktreeForWorker(f"{where} isn't connected", host_unreachable=True)
+    try:
+        return (
+            await resolve_local_folder(
+                host_registry=registry, host_conn=conn, root=root, path=ticket.folder
+            ),
+            None,
+        )
+    except ValueError as exc:
+        _logger.info("The folder for ticket %s won't do: %s", ticket.ticket_id, exc)
+        return None, f"the folder {ticket.folder} won't do: {exc}"
 
 
 async def wait_for_local_role_starts(project_id: str, identity_id: str) -> None:
@@ -1487,11 +1594,44 @@ async def _start_identity_session(
             "The role's host changed while its agent was being copied; retry",
             code=ErrorCode.CONFLICT,
         )
-    worktree_branch = (
-        await _ticket_worktree_branch(request, project, validated.start.fields, ticket)
+    repo_folder, no_clone_cause = (
+        await _ticket_repository_folder(request, factory, project, validated.start.fields, ticket)
         if validated is not None and ticket is not None
-        else None
+        else (None, None)
     )
+    if (
+        ticket is not None
+        and (ticket.require_worktree or ticket.needs_repository)
+        and no_clone_cause is not None
+    ):
+        raise NoWorktreeForWorker(no_clone_cause)
+    if repo_folder is None and validated is not None and ticket is not None:
+        repo_folder, no_folder_cause = await _ticket_local_folder(
+            request, project, validated.start.fields, ticket
+        )
+        if no_folder_cause is not None:
+            raise NoWorktreeForWorker(no_folder_cause)
+    worktree_branch, no_worktree_cause = (
+        await _ticket_worktree_branch(
+            request,
+            project,
+            {**validated.start.fields, "workspace": repo_folder}
+            if repo_folder is not None
+            else validated.start.fields,
+            ticket,
+        )
+        if validated is not None and ticket is not None
+        else (None, None)
+    )
+    if (
+        ticket is not None
+        and no_worktree_cause is not None
+        and (
+            ticket.require_worktree
+            or (ticket.needs_repository and no_worktree_cause != _NO_HOST_FOLDER_CAUSE)
+        )
+    ):
+        raise NoWorktreeForWorker(no_worktree_cause)
     client_surface = resolve_session_surface(request.headers)
     browser_labels = (
         browser_agent_tools_creation_labels(request.headers) if started_by is None else {}
@@ -1531,6 +1671,8 @@ async def _start_identity_session(
         ):
             raise OmnigentError("The role settings changed; retry", code=ErrorCode.CONFLICT)
         fields = dict(validated.start.fields)
+        if repo_folder is not None:
+            fields["workspace"] = repo_folder
         managed = fields.get("host_type") == "managed"
         placement = () if managed else ("workspace", "git")
         for field in ("agent_id", *placement):
@@ -1549,6 +1691,11 @@ async def _start_identity_session(
             ) or with_project_defaults(identity.session_overrides, project.config).get(
                 "base_branch"
             )
+            if ticket is not None and repo_folder is not None and ticket.repository is not None:
+                # The clone is the repo's, not the role's: the branch the task names, else
+                # the repo's default branch as just fetched.
+                branch = ticket.repository.branch
+                base = f"origin/{branch}" if branch else "origin/HEAD"
             fields["git"] = {"branch_name": worktree_branch}
             if base:
                 fields["git"]["base_branch"] = base
@@ -1800,6 +1947,8 @@ async def _start_identity_session(
     ):
         # A worker meant to get its own branch starts in its host's folder instead.
         result["shared_folder"] = True
+        if no_worktree_cause is not None:
+            result["no_worktree_cause"] = no_worktree_cause
     return result
 
 

@@ -107,11 +107,11 @@ def test_workers_send_in_the_requesters_name_only_for_their_job() -> None:
     steps = " ".join(REQUESTER_STEPS_GUIDANCE.split())
     assert (
         "If the mandate gives the agent a job for the requester, a message, PR review comment "
-        "or calendar reply in their name that the job covers goes out without asking" in steps
+        "or calendar reply in their name that the job covers goes out without asking." in steps
     )
     assert (
-        "except to a director, VP, Senior Staff or above, or anyone whose level you can't "
-        "confirm: draft those on the ticket for their OK." in steps
+        "Draft one on the ticket for their OK only where the person's words for the job, their "
+        "preferences or the mandate say so." in steps
     )
     assert "PR ready, needs your approval" in REQUESTER_STEPS_GUIDANCE
     # As a sub-task: an ordinary ticket on the Lead, escalating to the requester.

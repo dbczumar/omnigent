@@ -20,6 +20,7 @@ from omnigent.runner.app_support import (
 )
 from omnigent.runner.native import _unwrap_resolved_spec
 from omnigent.runtime.prompt import agent_message_content
+from omnigent.util.http_retry import wait_out_rate_limits
 from omnigent.util.json_types import JsonObject as _JsonObject
 
 _logger = logging.getLogger("omnigent.runner.app")
@@ -88,10 +89,14 @@ async def append_unseen_side_chat_info(
     raw_new: list[_JsonObject] = []
     try:
         while True:
-            resp = await server_client.get(
-                f"/v1/sessions/{session_id}/items",
-                params={"limit": "100", "order": "asc", "after": cursor},
-                timeout=10.0,
+            resp = await wait_out_rate_limits(
+                lambda after=cursor: server_client.get(
+                    f"/v1/sessions/{session_id}/items",
+                    params={"limit": "100", "order": "asc", "after": after},
+                    timeout=10.0,
+                ),
+                # The scan runs before a warm history is used; a long wait would stall it.
+                budget_s=10.0,
             )
             if resp.status_code != 200:
                 return

@@ -15,6 +15,7 @@ import re
 import tarfile
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import cache, partial
@@ -204,6 +205,7 @@ from omnigent.server.proactive_agent import PROACTIVE_AGENT_NAME, ProactiveProvi
 from omnigent.server.project_session_cleanup import runner_binding_project
 from omnigent.server.routes._host_launch import configure_host_liveness_ttl, routed_slice_key
 from omnigent.server.routes._sessions.helpers import runner_tunnel_is_up
+from omnigent.server.routes._sessions.orchestration import native_send_queue
 from omnigent.server.routes.builtin_agents import create_builtin_agents_router
 from omnigent.server.routes.chrome_browser_attach import create_chrome_browser_attach_router
 from omnigent.server.routes.chrome_browser_desktop import create_chrome_browser_desktop_router
@@ -330,6 +332,9 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
+#: The loop's default executor, which ``asyncio.to_thread`` shares across routes. The
+#: default is the CPU count plus four, which a small container can leave at a handful.
+DEFAULT_EXECUTOR_THREADS = 64
 _RECONNECT_BINDING_BATCH_SIZE = 128
 _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 # The ``Retry-After`` a ``RATE_LIMITED`` error sends when the limit gave no hint, and
@@ -3536,6 +3541,11 @@ def create_app(
 
         start_child_question_registrations()
         _to_thread.current_default_thread_limiter().total_tokens = 200
+        # asyncio.to_thread (most routes) uses the loop default pool, which is sized to the
+        # CPU count; a small container would queue every route behind a few slow reads.
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(max_workers=DEFAULT_EXECUTOR_THREADS, thread_name_prefix="omnigent")
+        )
 
         # Read the running commit now: a dev clone's HEAD can move before the first
         # /v1/hosts request, and the cached value must describe the code loaded here.
@@ -3926,6 +3936,12 @@ def create_app(
             # backstop. Persistent scheduling separately recovers expired startups.
             from omnigent.omni_agents.automations import start_outcome_sweep
 
+            # An item's task is named by its pull request's title, read as the agent's owner.
+            omni_agent_automations.install_pull_request_title_reader(
+                lambda links, owner: github_pr_status.read_pull_request_titles(
+                    app_inst.state, links, owner
+                )
+            )
             # An agent run's outcome a restart stopped from being recorded.
             outcome_sweep = start_outcome_sweep(
                 task_store=scheduled_task_store,
@@ -4046,7 +4062,11 @@ def create_app(
         app.state.ticket_workers = ticket_workers
         from omnigent.omni_agents.task_briefs import TaskBriefs
 
-        task_briefs = TaskBriefs(app.state.factory) if app.state.factory is not None else None
+        task_briefs = (
+            TaskBriefs(app.state.factory, app.state.turn_delivery)
+            if app.state.factory is not None
+            else None
+        )
         if task_briefs is not None:
             task_briefs.start()
         app.state.task_briefs = task_briefs
@@ -4095,6 +4115,10 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                retry_start=ticket_workers.retry_start if ticket_workers is not None else None,
+                start_under_way_for=(
+                    ticket_workers.start_under_way_for if ticket_workers is not None else None
+                ),
                 replace_worker=(
                     ticket_workers.replace_worker if ticket_workers is not None else None
                 ),
@@ -4132,6 +4156,9 @@ def create_app(
         finally:
             if remove_ticket_activity_forwarder is not None:
                 await asyncio.to_thread(remove_ticket_activity_forwarder)
+            # First, while the stores and runners are up: a taken message the
+            # server stops before delivering is stored with an error.
+            await native_send_queue(app).shutdown()
             await stop_child_question_registrations()
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
@@ -4187,6 +4214,7 @@ def create_app(
             await pull_request_refresher.aclose()
             await stop_factory_retention()
             omni_agent_automations.install_match_run_requester(None)
+            omni_agent_automations.install_pull_request_title_reader(None)
             if outcome_sweep is not None:
                 outcome_sweep.cancel()
             await runner_session_initializer.shutdown()
@@ -7946,8 +7974,12 @@ def create_app(
                             conv.id, conv.pending_elicitation_count, runner_id=runner_id
                         )
                         cached_sandbox = _session_sandbox_status_cache.get(conv.id)
-                        # A reconnect proves readiness only for a launch already marked failed.
-                        if cached_sandbox is not None and cached_sandbox.stage == "failed":
+                        # A reconnect proves readiness only for a launch already marked
+                        # failed, or a chat waiting for its host's runner.
+                        if cached_sandbox is not None and cached_sandbox.stage in (
+                            "failed",
+                            "reconnecting",
+                        ):
                             _publish_sandbox_status(conv.id, "ready")
 
         # Descendants on an offline runner are absent from the bound-session lookup.

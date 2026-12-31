@@ -50,8 +50,12 @@ QUESTION = "question"
 ASK_RESPONDERS_MAX = 20
 #: Most grants read to find who an ask can be routed to.
 ASK_MEMBERS_MAX = 200
-#: Longest stored question, in code points. web/src/lib/ticketUpdateMessage.ts assumes it.
-ASK_QUESTION_MAX_CHARS = 500
+#: Longest stored question, in code points: a whole comment (``tickets.COMMENT_MAX_CHARS``),
+#: so an ask is kept whole and only its display clamps. web/src/lib/ticketUpdateMessage.ts
+#: assumes it.
+ASK_QUESTION_MAX_CHARS = 2_000
+#: The limit asks raised before were cut at, which the web still reads as possibly cut.
+LEGACY_ASK_QUESTION_MAX_CHARS = 500
 ASK_OPTIONS_MAX = 6
 ASK_OPTION_MAX_CHARS = 120
 _ASKS_FOR_PRODUCT_OK = re.compile(r"product[\s-]*ok|product\s+(?:approv|sign[\s-]*off)", re.I)
@@ -84,21 +88,33 @@ _MERGE_REQUEST = re.compile(
 )
 
 
+def _owner_mention(owner: str) -> re.Pattern[str]:
+    """An ``@`` mention of *owner*'s full sign-in id, in any case."""
+    return re.compile(rf"(?<![\w@])@{re.escape(owner)}(?![\w]|[.+@-]+[\w])", re.IGNORECASE)
+
+
 def commit_sign_off_ask(
-    reason: str, question: str | None, options: Sequence[str], *, agent: bool
+    reason: str,
+    question: str | None,
+    options: Sequence[str],
+    *,
+    agent: bool,
+    owner: str | None = None,
 ) -> tuple[str, str | None]:
     """Reads an agent's question that asks for a commit's sign-off by its SHA as that
     sign-off, so its row offers the sign-off buttons.
 
     Older asks were stored as questions before the app recorded the head itself, and the
     label or SHA they name stays in their text, so this is read when the ask is. A
-    question still needs a commit SHA with sign-off wording, and a person named with an
-    ``@`` mention, a merge request, a status question or a choice keeps its own text.
+    question still needs a commit SHA with sign-off wording. It keeps its own text when
+    it ``@``-mentions anyone but *owner* (the ticket's decider), or when it is a merge
+    request, a status question or a choice.
     """
     if reason != QUESTION or options or not agent or not question:
         return reason, question
+    unmentioned = _owner_mention(owner).sub(" ", question) if owner else question
     if (
-        "@" in question
+        "@" in unmentioned
         or _OWNER_OK_WORDING.search(question)
         or _STATUS_QUESTION.search(question)
         or _MERGE_REQUEST.match(question)
@@ -149,7 +165,7 @@ class Ask:
         }
 
     @classmethod
-    def from_event(cls, event: TicketEvent) -> Ask:
+    def from_event(cls, event: TicketEvent, *, owner: str | None = None) -> Ask:
         responders = event.payload.get("responders")
         question = event.payload.get("question")
         options = event.payload.get("options")
@@ -164,6 +180,7 @@ class Ask:
             question if isinstance(question, str) else None,
             asked_options,
             agent=not by_person,
+            owner=owner,
         )
         return cls(
             reason=reason,
@@ -281,7 +298,7 @@ def open_ask(
     if needs_human(labels) is None:
         return None
     if latest is not None:
-        return Ask.from_event(latest)
+        return Ask.from_event(latest, owner=owner)
     pending = pending_sign_offs(
         labels,
         requested_by=requested_by,

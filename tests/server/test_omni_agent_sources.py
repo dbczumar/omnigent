@@ -88,9 +88,14 @@ async def test_without_connections_each_source_is_named_with_how_to_connect(
         omni_id = await _omni_with_team(client, db_uri)
         failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
         assert not failed, checked
-        assert checked["summary"] == "Not connected: GitHub, Slack, Calendar."
+        assert checked["summary"] == (
+            "Not connected on this server: GitHub, Slack, Calendar, Gmail; "
+            "read them with your own tools if they can. "
+            "This server's GitHub connection reads only github.com: review requests on "
+            "other code hosts arrive as mail, so look for them in Gmail."
+        )
         by_id = {source["id"]: source for source in checked["sources"]}
-        assert set(by_id) == {"github", "slack", "calendar"}
+        assert set(by_id) == {"github", "slack", "calendar", "gmail"}
         assert all(not source["connected"] for source in by_id.values())
         assert "gh auth login" in by_id["github"]["how_to_connect"]
         assert "no Slack connector" in by_id["slack"]["how_to_connect"]
@@ -101,6 +106,7 @@ async def test_without_connections_each_source_is_named_with_how_to_connect(
             "github",
             "slack",
             "calendar",
+            "gmail",
         ]
     finally:
         for undo in unregister:
@@ -136,7 +142,12 @@ async def test_connected_sources_list_waiting_pull_requests_and_the_mcp_service_
         omni_id = await _omni_with_team(client, db_uri)
         failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
         assert not failed, checked
-        assert checked["summary"] == "Connected: GitHub, Slack. Not connected: Calendar."
+        assert checked["summary"] == (
+            "Connected: GitHub, Slack. Not connected on this server: Calendar, Gmail; "
+            "read them with your own tools if they can. "
+            "This server's GitHub connection reads only github.com: review requests on "
+            "other code hosts arrive as mail, so look for them in Gmail."
+        )
         by_id = {source["id"]: source for source in checked["sources"]}
         assert by_id["github"]["items"] == [
             {
@@ -209,11 +220,91 @@ async def test_a_broken_connection_store_leaves_the_other_sources() -> None:
             raise RuntimeError("decrypt failed")
 
     state = SimpleNamespace(github_store=_BrokenStore(), mcp_registry=_registry())
-    github, slack, calendar = await omni_sources.owner_sources(state, ALICE, read_items=True)
+    github, slack, calendar, gmail = await omni_sources.owner_sources(
+        state, ALICE, read_items=True
+    )
     assert not github["connected"]
     assert github["error"] == "Couldn't check the GitHub connection on this server"
     assert slack["connected"] and slack["via"] == "the Slack MCP service (slack)"
     assert calendar["id"] == "calendar"
+    assert gmail["id"] == "gmail"
+
+
+async def test_a_connected_mail_service_is_the_gmail_source_for_other_code_hosts() -> None:
+    """Guards review requests on code hosts the GitHub connection can't read: the owner's
+    connected mail service is a source the sweep reads them from, and the summary says so."""
+    registry = McpRegistry(
+        McpRegistryConfig(
+            services=[
+                McpService(
+                    id="google-mail",
+                    title="Gmail",
+                    url="https://mcp.example/mail",
+                    auth="none",
+                    tools=["search"],
+                ),
+            ]
+        ),
+        None,
+    )
+    state = SimpleNamespace(github_store=None, mcp_registry=registry)
+    sources = await omni_sources.owner_sources(state, ALICE)
+    (gmail,) = [source for source in sources if source["id"] == "gmail"]
+    assert gmail["connected"] and gmail["via"] == "the Gmail MCP service (google-mail)"
+    assert gmail["looks_for"] == (
+        "review requests from any code host and mail that asks something of you"
+    )
+    assert omni_sources.sources_summary(sources) == (
+        "Connected: Gmail. Not connected on this server: GitHub, Slack, Calendar; "
+        "read them with your own tools if they can. "
+        "This server's GitHub connection reads only github.com: review requests on "
+        "other code hosts arrive as mail, so look for them in Gmail."
+    )
+
+    # A mail service may be named for Google Mail rather than Gmail.
+    google_mail = McpService(
+        id="mail-1", title="Google Mail", url="https://mcp.example/gm", auth="none", tools=["x"]
+    )
+    state.mcp_registry = McpRegistry(McpRegistryConfig(services=[google_mail]), None)
+    (gmail,) = [s for s in await omni_sources.owner_sources(state, ALICE) if s["id"] == "gmail"]
+    assert gmail["connected"] and gmail["via"] == "the Google Mail MCP service (mail-1)"
+
+
+async def test_a_connected_github_mcp_service_is_named_so_runs_can_read_it() -> None:
+    """Guards the sweep's runs reading GitHub: a scheduled run reads a catalog service only
+    when its automation lists the id, so a connected GitHub service is named in `via`, with
+    or without the server's own GitHub connection."""
+    github_service = McpService(
+        id="github", title="GitHub", url="https://mcp.example/gh", auth="none", tools=["search"]
+    )
+    registry = McpRegistry(McpRegistryConfig(services=[github_service]), None)
+    state = SimpleNamespace(github_store=None, mcp_registry=registry)
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"] and github["via"] == "the GitHub MCP service (github)"
+    assert github["how_to_connect"] is None
+
+    state.github_store = _GithubStore()
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"]
+    assert github["via"] == "your GitHub connection and the GitHub MCP service (github)"
+
+    # A broken GitHub connection still leaves the service to read through.
+    class _BrokenStore:
+        def get(self, user_id: str, *, with_tokens: bool = False) -> Any:
+            raise RuntimeError("decrypt failed")
+
+    state.github_store = _BrokenStore()
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"] and github["via"] == "the GitHub MCP service (github)"
+
+    # The service named `github` wins over one that only has the word in its id.
+    actions = McpService(
+        id="github-actions", title="Actions", url="https://mcp.example/a", auth="none", tools=["x"]
+    )
+    state.github_store = None
+    state.mcp_registry = McpRegistry(McpRegistryConfig(services=[actions, github_service]), None)
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["via"] == "the GitHub MCP service (github)"
 
 
 def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
@@ -221,7 +312,8 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
     assert_lives_in("skill:omni-board", f"`{SOURCES_TOOL_NAME}`")
-    assert "draft it on its task" in flat(OMNI_GUIDANCE)
+    # What it then sends as the person stays inside their job.
+    assert "Send as the person only in their job." in flat(OMNI_GUIDANCE)
 
 
 def test_a_catch_up_starts_with_the_sources_and_only_offers_tidy_ups() -> None:
@@ -272,8 +364,18 @@ async def test_the_first_board_read_of_a_turn_carries_the_owners_sources(
         assert not failed, board
         sources = board.pop(omni_board_sources.SOURCES_RESULT_KEY)
         assert sources["checked_first"] is True
-        assert sources["summary"] == "Not connected: GitHub, Slack, Calendar."
-        assert {source["id"] for source in sources["sources"]} == {"github", "slack", "calendar"}
+        assert sources["summary"] == (
+            "Not connected on this server: GitHub, Slack, Calendar, Gmail; "
+            "read them with your own tools if they can. "
+            "This server's GitHub connection reads only github.com: review requests on "
+            "other code hosts arrive as mail, so look for them in Gmail."
+        )
+        assert {source["id"] for source in sources["sources"]} == {
+            "github",
+            "slack",
+            "calendar",
+            "gmail",
+        }
         assert board, "the board read keeps its own result"
 
         failed, again = await _call(client, owner, "ticket_list")

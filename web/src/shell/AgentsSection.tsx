@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
@@ -37,6 +37,7 @@ import { useSaveOmniAgentOrder } from "@/hooks/useOmniAgentOrder";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
+import { useAgentsWithRunningAutomation } from "@/shell/agentTasks/useAgentAutomationRuns";
 import { cn } from "@/lib/utils";
 import {
   NEW_AGENT_CHAT_PATH,
@@ -56,6 +57,8 @@ import { AgentIconPalette, useChangeAgentIcon } from "@/components/omniAgents/Ag
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { AttentionCount } from "@/projectHome/FactoryAttentionBadges";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
+import { getTicket, getTicketByNumber } from "@/lib/factoryApi";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { TASK_LINK_PARAM } from "./agentTasks/useTaskLinkFocus";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
@@ -149,9 +152,17 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   });
   // A warm start is a New agent page's, still being typed; it's listed once sent.
   const agents = useMemo(() => listed.filter((agent) => !agent.warm), [listed]);
-  const { agentWorking, agentNeedsYou, questionsWaiting } = useOmniAgentsWorking({
+  const {
+    agentWorking: taskWorking,
+    agentNeedsYou,
+    agentNeedsYouForTap,
+    questionsWaiting,
+  } = useOmniAgentsWorking({
     enabled: agents.length > 0,
   });
+  // An agent spins while a turn or task is in hand, or one of its automations' runs is going.
+  const automationRunning = useAgentsWithRunningAutomation(agents);
+  const agentWorking = (agentId: string) => taskWorking(agentId) || automationRunning.has(agentId);
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
@@ -179,7 +190,47 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         ? (agents.find((agent) => !agent.shared && agent.name === landingProject)?.id ?? null)
         : null);
 
+  // Only the latest tap navigates: one waiting on a slow first answer must not override a
+  // later tap, or a page the viewer opened meanwhile.
+  const latestTap = useRef(0);
+  useEffect(() => {
+    latestTap.current += 1;
+  }, [location.key]);
+  useEffect(
+    () => () => {
+      latestTap.current += 1;
+    },
+    [],
+  );
+
   const open = async (agent: OmniAgent) => {
+    const tap = ++latestTap.current;
+    // Its oldest task waiting on the viewer opens as a Tasks page row does: in the task's own
+    // chat, else their thread, else the new chat that starts one. Once per click, so closing
+    // the panel afterwards stays closed.
+    const waitingTasks = await agentNeedsYouForTap(agent.id);
+    if (tap !== latestTap.current) return;
+    const oldestWaiting = waitingTasks[0];
+    if (oldestWaiting !== undefined && canChatWithOmniAgent(agent)) {
+      try {
+        const found = await getTicketByNumber(agent.project_id, `T-${oldestWaiting}`);
+        const ticket = await getTicket(agent.project_id, found.id);
+        if (agent.is_new) void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+        await openAgentTask(
+          { id: agent.id, name: agent.name },
+          {
+            projectId: agent.project_id,
+            ticketId: found.id,
+            number: found.number,
+            title: ticket.title,
+          },
+          navigate,
+        );
+        return;
+      } catch {
+        // The task can't be read: open the agent as usual, naming the task in the link.
+      }
+    }
     let conversationId: string | null = null;
     try {
       conversationId = (await getOmniAgentThread(agent.id)).conversation_id;
@@ -192,9 +243,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       navigate(omniAgentSettingsPath(agent.id));
       return;
     }
-    // Its chat opens on the oldest task waiting on the viewer (useTaskLinkFocus), once per
-    // click, so closing the panel afterwards stays closed.
-    const waiting = conversationId ? agentNeedsYou(agent.id)[0] : undefined;
+    const waiting = conversationId ? waitingTasks[0] : undefined;
     navigate(
       waiting === undefined
         ? agentDestination(agent, conversationId)
@@ -331,7 +380,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                         {...rowActions(agent)}
                         onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                         onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
-                        hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                         caret={
                           children.length > 0
                             ? {
@@ -501,7 +549,6 @@ function AgentRow({
   nested = false,
   active = false,
   caret,
-  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
@@ -523,8 +570,6 @@ function AgentRow({
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
-  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
-  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
@@ -583,17 +628,6 @@ function AgentRow({
               className={cn("flex shrink-0 items-center pl-1", needsYou === 0 && "ml-auto")}
             >
               <RunningDot />
-            </span>
-          )}
-          {(agent.is_new || hidesNewAgent) && (
-            <span
-              data-testid={`${testId}-new`}
-              className={cn(
-                !working && needsYou === 0 && "ml-auto",
-                "shrink-0 rounded px-1 text-xs font-medium text-primary",
-              )}
-            >
-              new
             </span>
           )}
         </button>

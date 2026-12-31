@@ -29,9 +29,13 @@ export interface WarmLaunch {
   agentId: string;
   labels: Record<string, string>;
   harness?: string;
+  /** The native harness the new agent is saved on, so its settings and later chats keep it. */
+  workerHarness?: string;
   terminalLaunchArgs?: string[];
   model?: string;
   effort?: string;
+  /** The person chose the model or effort, so the agent keeps them for later chats. */
+  modelChosen?: boolean;
   costControl?: string;
   chosenName?: string;
   icon?: string;
@@ -61,6 +65,11 @@ async function startWarm(launch: WarmLaunch, onAgent: (agentId: string) => void)
   const agent = await createOmniAgent({
     ...(launch.chosenName ? { chosen_name: launch.chosenName } : {}),
     ...(launch.icon ? { icon: launch.icon } : {}),
+    ...(launch.workerHarness
+      ? { worker_harness: launch.workerHarness, chat_agent_id: launch.agentId }
+      : {}),
+    ...(launch.modelChosen && launch.model ? { model: launch.model } : {}),
+    ...(launch.modelChosen && launch.effort ? { effort: launch.effort } : {}),
     warm: true,
   });
   onAgent(agent.id);

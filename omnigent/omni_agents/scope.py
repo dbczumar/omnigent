@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import OmnigentError
 from omnigent.factory.stages import DONE, project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, agent_name
 from omnigent.planes.project_records import factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -653,6 +653,59 @@ def message_refusal(
             break
         after = linked[-1]
     return WORKER_NOT_REQUESTER
+
+
+#: What a chat does with the relay line: its answer comes back as a message, so the chat
+#: never needs to hold its turn open waiting for it.
+RELAY_NEXT = (
+    "Once nothing else is left this turn, send the person `reply` as is, unless your "
+    "instructions give another line for this send, and end your turn. The agent's answer "
+    "comes back to this chat as a new message, so don't wait, sleep or read its history "
+    "for it now."
+)
+
+
+def relay_line(factory: FactoryRuntime, source: Conversation, target: Conversation) -> str | None:
+    """The line a person's chat says the moment it passes *target*'s agent a message.
+
+    The send only queues the message, and the answer comes back later as its own
+    message, so the chat can say this at once instead of staying silent until then.
+    ``None`` unless *source* is a front lead and *target* is on another agent, or when
+    *source* is answering a message *target* sent it.
+    """
+    if front_lead_scope(factory, source) is None:
+        return None
+    target_agent = agent_project_id(factory, target)
+    if target_agent is None or target_agent == agent_project_id(factory, source):
+        return None
+    if _answers(factory, source, target):
+        return None
+    project = factory.project(target_agent, refresh_gate=False)
+    if project is None:
+        return None
+    return f"Passed to {agent_name(project.name, project.config)}; I'll tell you when it answers."
+
+
+#: How many of a chat's latest messages are read to find the input it's answering.
+_LATEST_INPUTS_READ = 20
+
+
+def _answers(factory: FactoryRuntime, source: Conversation, target: Conversation) -> bool:
+    """Whether *source*'s latest input is a message from *target*, which it now answers."""
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    store = factory.conversation_store
+    if store is None:
+        return False
+    items = store.list_items(source.id, limit=_LATEST_INPUTS_READ, order="desc", type="message")
+    for item in items.data:
+        data = item.to_api_dict()
+        if data.get("role") != "user":
+            continue
+        parts = data.get("content") or []
+        text = next((part.get("text") for part in parts if isinstance(part, dict)), None)
+        return isinstance(text, str) and text.startswith(f"{PEER_MESSAGE_PREFIX}{target.id}]")
+    return False
 
 
 #: What a ticket worker's refused write says.

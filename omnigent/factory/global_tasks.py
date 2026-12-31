@@ -15,11 +15,10 @@ Nothing new is stored.
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request, Response
@@ -35,14 +34,16 @@ from omnigent.factory.assignees import (
     Roles,
     assigned_identity,
     names_a_role,
-    project_roles,
+    project_roles_many,
     shown_labels,
 )
+from omnigent.factory.list_executor import LIST_READS
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import (
     STUCK_LABEL,
     TARGET_DATE_LABEL,
@@ -59,11 +60,19 @@ from omnigent.factory.task_spin import (
     started_now,
 )
 from omnigent.factory.ticket_card_status import TicketWorkers, boards_ticket_workers
-from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
+from omnigent.factory.ticket_store import (
+    TICKET_PAGE_MAX,
+    TICKET_READ_MAX,
+    Ticket,
+    TicketFamily,
+    TicketRef,
+)
 from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
+from omnigent.util.uuid import parse_uuid as parse_id
 
 _logger = logging.getLogger(__name__)
 
@@ -86,9 +95,20 @@ class _RepeatedReads:
         self._reads = reads
         self._answers: dict[tuple[Any, ...], Any] = {}
 
-    def seed(self, name: str, args: tuple[Any, ...], answer: Any) -> None:
-        """Answer the read ``name(*args)`` with what the list has already read."""
-        self._answers[(name, args, ())] = answer
+    def has(
+        self, name: str, args: tuple[Any, ...], kwargs: tuple[tuple[str, Any], ...] = ()
+    ) -> bool:
+        return (name, args, kwargs) in self._answers
+
+    def seed(
+        self,
+        name: str,
+        args: tuple[Any, ...],
+        answer: Any,
+        kwargs: tuple[tuple[str, Any], ...] = (),
+    ) -> None:
+        """Answer the read ``name(*args, **kwargs)`` with what the list has already read."""
+        self._answers[(name, args, kwargs)] = answer
 
     def __getattr__(self, name: str) -> Any:
         read = getattr(self._store, name)
@@ -106,18 +126,138 @@ class _RepeatedReads:
 
 
 class _ListedTickets(_RepeatedReads):
-    """Ticket reads, a batch read answering the tickets the list has already read."""
+    """Ticket reads, a batch read answering the tickets the list has already read, and those
+    a prefetch read for several boards. Each card's ask and session links are kept by card,
+    so a batch read for many boards answers each board's own read of them."""
+
+    def __init__(
+        self,
+        store: Any,
+        reads: frozenset[str],
+        prefetched: Mapping[Any, Ticket],
+        links: Mapping[tuple[str, str], list[str]] | None = None,
+    ) -> None:
+        super().__init__(store, reads)
+        self._prefetched = prefetched
+        #: Each card's latest ask, ``None`` for one read without one.
+        self._asks: dict[tuple[str, str], Any] = {}
+        #: Each card's newest session links.
+        self._links: dict[tuple[str, str], list[str]] = dict(links or {})
+
+    def _known(self, project_id: str, ticket_id: str) -> tuple[bool, Ticket | None]:
+        """Whether the ticket is read already, and what was read (``None`` for none found)."""
+        key = ("get_ticket", (project_id, ticket_id), ())
+        if key in self._answers:
+            return True, self._answers[key]
+        ticket = self._prefetched.get((project_id, ticket_id))
+        return ticket is not None, ticket
+
+    def get_ticket(self, project_id: str, ticket_id: str, **kwargs: Any) -> Ticket | None:
+        if kwargs:
+            return cast(Ticket | None, self._store.get_ticket(project_id, ticket_id, **kwargs))
+        known, ticket = self._known(project_id, ticket_id)
+        if not known:
+            ticket = self._store.get_ticket(project_id, ticket_id)
+            self._answers[("get_ticket", (project_id, ticket_id), ())] = ticket
+        return ticket
 
     def get_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Ticket]:
         # A task's sub-tasks are mostly on its own board, so listed with it already.
-        known = {
-            ticket_id: ticket
-            for ticket_id in ticket_ids
-            if (ticket := self._answers.get(("get_ticket", (project_id, ticket_id), ())))
-            is not None
-        }
-        missing = [ticket_id for ticket_id in ticket_ids if ticket_id not in known]
-        return {**known, **(self._store.get_tickets(project_id, missing) if missing else {})}
+        found: dict[str, Ticket] = {}
+        missing: list[str] = []
+        for ticket_id in ticket_ids:
+            known, ticket = self._known(project_id, ticket_id)
+            if ticket is not None:
+                found[ticket_id] = ticket
+            elif not known:
+                missing.append(ticket_id)
+        return {**found, **(self._store.get_tickets(project_id, missing) if missing else {})}
+
+    def read_families(self, cards: Iterable[tuple[str, str]]) -> None:
+        """Read the tickets and families of *cards* not read yet, across boards, so each
+        card's own ticket and family reads are answered; a card not found reads as missing."""
+        wanted = sorted(
+            {
+                card
+                for card in cards
+                if not self._known(*card)[0] or not self.has("get_family", card)
+            }
+        )
+        for start in range(0, len(wanted), TICKET_READ_MAX):
+            page = wanted[start : start + TICKET_READ_MAX]
+            read = self._store.get_families_across(
+                sorted({project_id for project_id, _ in page}),
+                sorted({ticket_id for _, ticket_id in page}),
+            )
+            for project_id, ticket_id in page:
+                entry = read.get((parse_id(project_id) or "", parse_id(ticket_id) or ""))
+                if not self._known(project_id, ticket_id)[0]:
+                    self.seed(
+                        "get_ticket",
+                        (project_id, ticket_id),
+                        entry[0] if entry is not None else None,
+                    )
+                if not self.has("get_family", (project_id, ticket_id)):
+                    self.seed(
+                        "get_family",
+                        (project_id, ticket_id),
+                        entry[1] if entry is not None else None,
+                    )
+
+    def card_asks(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        missing: list[str] = []
+        for ticket_id in dict.fromkeys(ticket_ids):
+            if (project_id, ticket_id) not in self._asks:
+                missing.append(ticket_id)
+            elif (event := self._asks[(project_id, ticket_id)]) is not None:
+                found[ticket_id] = event
+        if missing:
+            read = self._store.card_asks(project_id, missing)
+            for ticket_id in missing:
+                self._asks[(project_id, ticket_id)] = read.get(parse_id(ticket_id) or "")
+            found.update(read)
+        return found
+
+    def read_asks(self, cards: Iterable[tuple[str, str]]) -> None:
+        """Read the latest ask of each of *cards* not read yet, across boards."""
+        wanted = list(dict.fromkeys(card for card in cards if card not in self._asks))
+        for start in range(0, len(wanted), TICKET_PAGE_MAX):
+            page = wanted[start : start + TICKET_PAGE_MAX]
+            read = self._store.card_asks_across(page)
+            for card in page:
+                self._asks[card] = read.get((parse_id(card[0]) or "", parse_id(card[1]) or ""))
+
+    def card_session_ids_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[str]]:
+        missing = [card for card in dict.fromkeys(cards) if card not in self._links]
+        if missing:
+            self._links.update(self._store.card_session_ids_across(missing))
+        return {card: list(self._links[card]) for card in cards if card in self._links}
+
+
+class _ListedConversations(_RepeatedReads):
+    """Conversation reads, each repeated one answered once, and several sessions read at once."""
+
+    def read_conversations(self, conversation_ids: Iterable[str]) -> None:
+        """Read the sessions of *conversation_ids* not read yet in one read, which their own
+        reads then answer; a session not found reads as missing."""
+        wanted = sorted(
+            {
+                conversation_id
+                for conversation_id in conversation_ids
+                if not self.has("get_conversation", (conversation_id,))
+                # A malformed id is left to its own read, which reports it as before.
+                and parse_id(conversation_id) is not None
+            }
+        )
+        if not wanted:
+            return
+        found = self._store.get_conversations(wanted)
+        for conversation_id in wanted:
+            # Found under its stored spelling, which a label's spelling may differ from.
+            self.seed("get_conversation", (conversation_id,), found.get(parse_id(conversation_id)))
 
 
 _CONVERSATION_READS = frozenset(
@@ -129,17 +269,46 @@ _TICKET_READS = frozenset({"get_ticket", "get_family"})
 class _ListReads:
     """*factory* for one list's reads, each repeated read answered once."""
 
-    def __init__(self, factory: FactoryRuntime) -> None:
+    def __init__(self, factory: FactoryRuntime, prefetch: BoardsPrefetch | None = None) -> None:
         self._factory = factory
+        self.prefetch = prefetch
         self._projects = _RepeatedReads(factory, frozenset({"project"}))
-        self.tickets = _ListedTickets(factory.tickets, _TICKET_READS)
+        for project_id, project in (prefetch.projects if prefetch is not None else {}).items():
+            self._projects.seed("project", (project_id,), project, (("refresh_gate", False),))
+        self.tickets = _ListedTickets(
+            factory.tickets,
+            _TICKET_READS,
+            prefetch.tickets if prefetch is not None else {},
+            prefetch.links if prefetch is not None else None,
+        )
         store = factory.conversation_store
         self.conversation_store = (
-            _RepeatedReads(store, _CONVERSATION_READS) if store is not None else None
+            _ListedConversations(store, _CONVERSATION_READS) if store is not None else None
         )
 
     def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
         return self._projects.project(project_id, refresh_gate=refresh_gate)
+
+    def read_sub_task_boards(self, families: Mapping[tuple[str, str], TicketFamily]) -> None:
+        """Read the boards of the families' sub-tasks in one read, which their own project reads
+        then answer, rather than one read a board. A board not found reads as before."""
+        self.read_boards(ref.project_id for family in families.values() for ref in family.children)
+
+    def read_boards(self, board_ids: Iterable[str]) -> None:
+        """Read *board_ids* not read yet in one read, which their own project reads then
+        answer. A board not found reads as before."""
+        kwargs = (("refresh_gate", False),)
+        missing = sorted(
+            {board for board in board_ids if not self._projects.has("project", (board,), kwargs)}
+        )
+        if not missing:
+            return
+        try:
+            found = self._factory.projects(missing)
+        except Exception:  # noqa: BLE001 -- each board's read reports its own failure.
+            return
+        for board in missing:
+            self._projects.seed("project", (board,), found.get(board), kwargs)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._factory, name)
@@ -258,6 +427,8 @@ def _task_row(
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
         "category": _label(ticket, CATEGORY_LABEL),
+        # Where the task came from; ``None`` for one filed before sources were recorded.
+        "source": task_source(ticket.labels),
         "labels": _shown_labels(ticket, roles),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -408,23 +579,70 @@ def _staffed_tickets(
     factory: FactoryRuntime, tickets: list[Ticket], stages: dict[str, Stages]
 ) -> set[tuple[str, str]]:
     """The open tickets in their board's first stage that a session is linked to."""
-    waiting: dict[str, list[str]] = {}
-    for ticket in tickets:
-        if ticket.stage_id == stages[ticket.project_id].initial.id:
-            waiting.setdefault(ticket.project_id, []).append(ticket.id)
-    staffed: set[tuple[str, str]] = set()
+    waiting = [
+        (ticket.project_id, ticket.id)
+        for ticket in tickets
+        if ticket.stage_id == stages[ticket.project_id].initial.id
+    ]
     try:
-        for project_id, ticket_ids in waiting.items():
-            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
-                totals = factory.tickets.card_session_totals(
-                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
-                )
-                staffed.update((project_id, key) for key, total in totals.items() if total)
+        totals = _read_or_prefetched(
+            waiting, _prefetch_totals(factory), factory.tickets.card_session_totals_across
+        )
     except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
         # Without the links every waiting task reads as in progress, as it did before.
         _logger.warning("Could not read task session links (%s)", type(exc).__name__)
-        return {(project_id, key) for project_id, keys in waiting.items() for key in keys}
-    return staffed
+        return set(waiting)
+    return {key for key, total in totals.items() if total}
+
+
+def _open_links(
+    factory: FactoryRuntime, keys: list[tuple[str, str]]
+) -> dict[str, dict[str, list[str]]]:
+    """Each board's newest session links for the open cards *keys*, read across boards a page
+    at a time. A page that can't be read leaves its cards unlinked, so they show as not running.
+    """
+    known = _prefetch_links(factory)
+    links: dict[tuple[str, str], list[str]] = {key: known[key] for key in keys if key in known}
+    missing = [key for key in keys if key not in known]
+    for start in range(0, len(missing), TICKET_PAGE_MAX):
+        try:
+            links.update(
+                factory.tickets.card_session_ids_across(missing[start : start + TICKET_PAGE_MAX])
+            )
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # Only this page's cards go unlinked; the pages that read still show their workers.
+            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    by_board: dict[str, dict[str, list[str]]] = {}
+    for (project_id, ticket_id), session_ids in links.items():
+        by_board.setdefault(project_id, {})[ticket_id] = session_ids
+    return by_board
+
+
+def _read_or_prefetched(
+    keys: list[tuple[str, str]],
+    known: Mapping[tuple[str, str], Any],
+    read: Callable[[list[tuple[str, str]]], dict[tuple[str, str], Any]],
+) -> dict[tuple[str, str], Any]:
+    """The answers for *keys*: those already read, and the rest from *read*, a page at a time."""
+    found = {key: known[key] for key in keys if key in known}
+    missing = [key for key in keys if key not in known]
+    for start in range(0, len(missing), TICKET_PAGE_MAX):
+        found.update(read(missing[start : start + TICKET_PAGE_MAX]))
+    return found
+
+
+def _prefetch_of(factory: FactoryRuntime) -> BoardsPrefetch | None:
+    return factory.prefetch if isinstance(factory, _ListReads) else None
+
+
+def _prefetch_totals(factory: FactoryRuntime) -> Mapping[tuple[str, str], int]:
+    prefetch = _prefetch_of(factory)
+    return prefetch.totals if prefetch is not None else {}
+
+
+def _prefetch_links(factory: FactoryRuntime) -> Mapping[tuple[str, str], list[str]]:
+    prefetch = _prefetch_of(factory)
+    return prefetch.links if prefetch is not None else {}
 
 
 def _task_workers(
@@ -433,32 +651,27 @@ def _task_workers(
     stages: dict[str, Stages],
     user_id: str | None,
 ) -> dict[tuple[str, str], TicketWorkers]:
-    """The workers of each open task, read as the board's cards read theirs: a link read
-    per page of each board's tickets, then one read of every board's sessions."""
+    """The workers of each open task, read as the board's cards read theirs: the links of
+    every open card across boards, then one read of every board's sessions."""
     store = factory.conversation_store
     if store is None:
         return {}
+    open_keys = [
+        (ticket.project_id, ticket.id)
+        for ticket in tickets
+        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
+    ]
+    prefetch = _prefetch_of(factory)
+    if (
+        prefetch is not None
+        and prefetch.user_id == user_id
+        and all(key in prefetch.workers for key in open_keys)
+    ):
+        return {key: prefetch.workers[key] for key in open_keys}
     access = FactoryAccess(
         auth_provider=None, conversation_store=store, permission_store=factory.permission_store
     )
-    by_project: dict[str, list[str]] = {}
-    for ticket in tickets:
-        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]:
-            by_project.setdefault(ticket.project_id, []).append(ticket.id)
-    links: dict[str, dict[str, list[str]]] = {}
-    for project_id, ticket_ids in by_project.items():
-        try:
-            board: dict[str, list[str]] = {}
-            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
-                board.update(
-                    factory.tickets.card_session_ids(
-                        project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
-                    )
-                )
-            links[project_id] = board
-        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
-            # A board whose sessions can't be read shows its tasks as not running.
-            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    links = _open_links(factory, open_keys)
     try:
         # Every board's sessions in one read: read per board, the list grew with the boards.
         return boards_ticket_workers(user_id, access, links)
@@ -471,6 +684,206 @@ def _task_workers(
             except Exception as exc:  # noqa: BLE001 -- As above.
                 _logger.warning("Could not read task workers (%s)", type(exc).__name__)
         return found
+
+
+class BoardsPrefetch:
+    """What several boards' Tasks lists read alike, read once for all of them.
+
+    A caller that lists each board on its own (the agents' busy poll) passes this to each
+    :func:`list_tasks`, which then answers its reads from it, so the boards cost a fixed number
+    of reads rather than a few each. A key it lacks is read from the store as usual.
+    """
+
+    def __init__(
+        self,
+        user_id: str | None,
+        recent: dict[str, list[tuple[Ticket, TicketFamily]]],
+        tickets: dict[tuple[str, str], Ticket],
+        projects: dict[str, Project],
+        totals: dict[tuple[str, str], int],
+        links: dict[tuple[str, str], list[str]],
+        workers: dict[tuple[str, str], TicketWorkers],
+    ) -> None:
+        self.user_id = user_id
+        #: Each board's newest tickets, as the board's own list reads them.
+        self.recent = recent
+        #: The tickets of those boards and of their sub-tasks, by (board id, ticket id).
+        self.tickets = tickets
+        #: The boards of those tickets, by id, for their sub-tasks' reads.
+        self.projects = projects
+        self.totals = totals
+        self.links = links
+        self.workers = workers
+        #: One memo of the store reads for every board's list, so what the boards' rows read
+        #: alike (asks, receivers, threads, boards) is read once for all of them.
+        self.reads: _ListReads | None = None
+        #: The prompts of every board's prompted tasks, read together, and which tasks those are.
+        self.approvals: dict[tuple[str, str], dict[str, Any]] | None = None
+        self.approval_keys: frozenset[tuple[str, str]] = frozenset()
+
+
+def prefetch_boards(
+    factory: FactoryRuntime,
+    user_id: str | None,
+    projects: Sequence[Project],
+    visible: Sequence[tuple[Project, int]] | None = None,
+) -> BoardsPrefetch:
+    """The shared reads for listing each of *projects* on its own, in a fixed number of reads.
+
+    *visible* is what the lists are passed as the caller's boards; with it the boards' prompts
+    are read together too.
+
+    Each part is read on its own, and one that fails is left out, so its lists read it again.
+    """
+    recent = factory.tickets.list_recent_families_per_board(
+        [project.id for project in projects], limit=TASKS_READ_MAX
+    )
+    tickets = {
+        (ticket.project_id, ticket.id): ticket
+        for entries in recent.values()
+        for ticket, _family in entries
+    }
+    known_projects: dict[str, Project] = {project.id: project for project in projects}
+    try:
+        # A sub-task on another board is read with its board, its ticket and its board's project.
+        children = {
+            (ref.project_id, ref.ticket_id)
+            for entries in recent.values()
+            for _ticket, family in entries
+            for ref in family.children
+        } - tickets.keys()
+        if children:
+            tickets.update(_read_children(factory, children))
+            missing = sorted({pid for pid, _ in children} - known_projects.keys())
+            if missing:
+                known_projects.update(factory.projects(missing))
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read sub-tasks together (%s)", type(exc).__name__)
+    stages = {
+        project_id: project_stages(factory_settings(project.config))
+        for project_id, project in known_projects.items()
+    }
+    waiting = [
+        key
+        for key, ticket in tickets.items()
+        if key[0] in stages and ticket.stage_id == stages[key[0]].initial.id
+    ]
+    open_keys = [
+        key
+        for key, ticket in tickets.items()
+        if key[0] in stages and not _stage_view(stages[key[0]], ticket.stage_id)["is_complete"]
+    ]
+    totals: dict[tuple[str, str], int] = {}
+    links: dict[tuple[str, str], list[str]] = {}
+    workers: dict[tuple[str, str], TicketWorkers] = {}
+    try:
+        totals = _read_or_prefetched(waiting, {}, factory.tickets.card_session_totals_across)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read task session links (%s)", type(exc).__name__)
+    try:
+        links = _read_or_prefetched(open_keys, {}, factory.tickets.card_session_ids_across)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    store = factory.conversation_store
+    if store is not None and links:
+        by_board: dict[str, dict[str, list[str]]] = {}
+        for (project_id, ticket_id), session_ids in links.items():
+            by_board.setdefault(project_id, {})[ticket_id] = session_ids
+        access = FactoryAccess(
+            auth_provider=None, conversation_store=store, permission_store=factory.permission_store
+        )
+        try:
+            workers = boards_ticket_workers(user_id, access, by_board)
+        except Exception as exc:  # noqa: BLE001 -- As above.
+            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    prefetch = BoardsPrefetch(
+        user_id,
+        {project.id: recent.get(project.id, []) for project in projects},
+        tickets,
+        known_projects,
+        totals,
+        links,
+        workers,
+    )
+    reads = _ListReads(factory, prefetch)
+    try:
+        _warm_boards(reads, prefetch, stages)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read the boards' linked tickets (%s)", type(exc).__name__)
+    prefetch.reads = reads
+    if visible is not None:
+        try:
+            _prefetch_approvals(reads, prefetch, user_id, visible, stages)
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # Each board then reads its own, so one failure blanks no more than it did.
+            prefetch.approvals = None
+            _logger.warning("Could not read the boards' prompts (%s)", type(exc).__name__)
+    return prefetch
+
+
+def _warm_boards(reads: _ListReads, prefetch: BoardsPrefetch, stages: dict[str, Stages]) -> None:
+    """Warm *reads* with what every prefetched board's list reads, as each list warms its own."""
+    entries = [entry for found in prefetch.recent.values() for entry in found]
+    families = {(ticket.project_id, ticket.id): family for ticket, family in entries}
+    for ticket, family in entries:
+        reads.tickets.seed("get_ticket", (ticket.project_id, ticket.id), ticket)
+        reads.tickets.seed("get_family", (ticket.project_id, ticket.id), family)
+    reads.read_sub_task_boards(families)
+    listed = [ticket for ticket, _family in entries if ticket.project_id in stages]
+    _read_linked_items(reads, listed, stages)
+    _warm_reads(reads, listed, families)
+
+
+def _prefetch_approvals(
+    reads: _ListReads,
+    prefetch: BoardsPrefetch,
+    user_id: str | None,
+    visible: Sequence[tuple[Project, int]],
+    stages: dict[str, Stages],
+) -> None:
+    """Read the prompts every prefetched board's own list reads, for all the boards at once.
+
+    A board's list picks its tasks as :func:`list_tasks` does, so its answer is what its own
+    read would be; a board not in *visible* is left to read its own.
+    """
+    from omnigent.factory.task_approvals import pending_approvals
+
+    boards = {project.id: (project, level) for project, level in visible}
+    prompted = [
+        ticket
+        for board_id, entries in prefetch.recent.items()
+        if board_id in boards and board_id in stages
+        for ticket, _family in entries
+        if prompts_go_to(boards[board_id][0], boards[board_id][1], ticket, user_id)
+        and not _stage_view(stages[board_id], ticket.stage_id)["is_complete"]
+    ]
+    prefetch.approvals = pending_approvals(
+        cast(FactoryRuntime, reads),
+        user_id,
+        prompted,
+        strict=True,
+        theirs={
+            (ticket.project_id, ticket.id): boards[ticket.project_id][0]
+            for ticket in prompted
+            if agent_block(boards[ticket.project_id][0].config) is not None
+        },
+    )
+    prefetch.approval_keys = frozenset((ticket.project_id, ticket.id) for ticket in prompted)
+
+
+def _read_children(
+    factory: FactoryRuntime, children: set[tuple[str, str]]
+) -> dict[tuple[str, str], Ticket]:
+    """The tickets of *children*, as (board id, ticket id), read across boards a page at a time."""
+    found: dict[tuple[str, str], Ticket] = {}
+    ids = sorted({ticket_id for _pid, ticket_id in children})
+    board_ids = sorted({pid for pid, _ticket_id in children})
+    for start in range(0, len(ids), TICKET_READ_MAX):
+        read = factory.tickets.get_tickets_across(board_ids, ids[start : start + TICKET_READ_MAX])
+        for ticket in read.values():
+            if (ticket.project_id, ticket.id) in children:
+                found[(ticket.project_id, ticket.id)] = ticket
+    return found
 
 
 def _with_progress(
@@ -780,12 +1193,90 @@ def _read_linked_items(
         for ticket in tickets
         if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
         for ref in linked_item_refs(ticket)
+        if not store.has("get_item", ref)
     ]
+    if not refs:
+        return
+    _seed_items(store, refs)
+
+
+def _seed_items(store: Any, refs: list[tuple[str, str]]) -> None:
+    """Read the chat items *refs* in one read, which their own reads then answer. A ref whose
+    conversation id is malformed is left to its own read."""
+    refs = [ref for ref in refs if parse_id(ref[0]) is not None]
     if not refs:
         return
     found = store.get_items(refs)
     for ref in refs:
-        store.seed("get_item", ref, found.get(ref))
+        # Found under the conversation's stored spelling, which a label's may differ from.
+        store.seed("get_item", ref, found.get((parse_id(ref[0]), ref[1])))
+
+
+def _warm_reads(
+    reads: _ListReads, tickets: Sequence[Ticket], families: Mapping[tuple[str, str], TicketFamily]
+) -> None:
+    """Read what the rows' hand-off, receiver and ask lookups read, a batch per kind across
+    boards, so each row's own read is answered rather than made one row at a time.
+
+    Only warms the list's memo: a row reads exactly what it read before, so a part that
+    fails here is read by the rows as usual.
+    """
+    from omnigent.omni_agents.hand_off_link import ASKING_SUB_TASKS, link_of
+    from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL, hand_off_item_id
+
+    store = reads.conversation_store
+    listed = reads.tickets
+    children = [
+        (ref.project_id, ref.ticket_id) for family in families.values() for ref in family.children
+    ]
+    listed.read_families(children)
+    # A handed-off row reads its agent's thread for the agent's board, open or done.
+    handed = {
+        (ticket.id, thread)
+        for ticket in tickets
+        if _label(ticket, HANDED_OFF_LABEL) is not None
+        and (thread := _label(ticket, HAND_OFF_THREAD_LABEL)) is not None
+    }
+    threads = {thread for _ticket_id, thread in handed if parse_id(thread) is not None}
+    if store is not None and threads:
+        store.read_conversations(threads)
+        # And the request delivered there, which a row's agent is confirmed by.
+        delivered = [
+            ref
+            for ticket_id, thread in sorted(handed)
+            if not store.has("get_item", ref := (thread, hand_off_item_id(ticket_id, thread)))
+        ]
+        if delivered:
+            _seed_items(store, delivered)
+        reads.read_boards(
+            thread.project_id
+            for thread_id in threads
+            if (thread := store.get_conversation(thread_id)) is not None and thread.project_id
+        )
+    # A linked row reads its receiver, the receiver's sub-tasks for a question, and their boards.
+    receivers = [ref for ticket in tickets if (ref := link_of(ticket)) is not None]
+    listed.read_families(receivers)
+    receiver_children = [
+        (ref.project_id, ref.ticket_id)
+        for card in receivers
+        if (family := listed.get_family(*card)) is not None
+        for ref in family.children[:ASKING_SUB_TASKS]
+    ]
+    listed.read_families(receiver_children)
+    cards = [
+        *((ticket.project_id, ticket.id) for ticket in tickets),
+        *children,
+        *receivers,
+        *receiver_children,
+    ]
+    reads.read_boards(project_id for project_id, _ in [*receivers, *receiver_children])
+    # Every open ask the rows, their sub-tasks and their receivers read, in one read.
+    listed.read_asks(
+        (ticket.project_id, ticket.id)
+        for card in dict.fromkeys(cards)
+        if (ticket := listed.get_ticket(*card)) is not None
+        and needs_human(ticket.labels) is not None
+    )
 
 
 #: The agent chat's task filters, for one agent's board.
@@ -801,8 +1292,12 @@ def list_tasks(
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
     category: str | None = None,
+    source: str | None = None,
     own_board: bool = False,
     phases: ListPhases | None = None,
+    visible: Sequence[tuple[Project, int]] | None = None,
+    known_roles: Mapping[str, Roles] | None = None,
+    prefetch: BoardsPrefetch | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -826,16 +1321,27 @@ def list_tasks(
     the whole board for its Managers, both of the others for anyone else.
 
     *category* keeps only the listed tasks in that category, matched ignoring case and
-    spacing; a milestone's own category doesn't list it.
+    spacing; a milestone's own category doesn't list it. *source* keeps only the listed
+    tasks whose source is that kind, such as ``slack``; one with no source never matches.
+
+    *prefetch* answers the reads several boards share, from :func:`prefetch_boards`; a read it
+    lacks is made as usual.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*.
     """
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
     phases = phases or ListPhases()
-    reads = _ListReads(factory)
+    shared = prefetch.reads if prefetch is not None else None
+    # Several boards' lists in one request share one memo, warmed for all of them at once.
+    reads = (
+        shared
+        if shared is not None and shared._factory is factory
+        else _ListReads(factory, prefetch)
+    )
     factory = cast(FactoryRuntime, reads)
-    visible = factory.task_projects(user_id)
+    # A caller that scans many boards passes the one read of what the caller can see.
+    visible = list(visible) if visible is not None else factory.task_projects(user_id)
     phases.mark("projects")
     if project_id is not None and all(project.id != project_id for project, _level in visible):
         # A board shared past the first shared page is still the one the caller asked for.
@@ -883,10 +1389,11 @@ def list_tasks(
                     projects[project.id] = (project, level)
                     via[project.id] = project.name
     linked_board = linked[0].project_id if linked is not None else None
-    recent = factory.tickets.list_recent_families_across(
-        [key for key in projects if key != linked_board],
-        limit=TASKS_READ_MAX,
-    )
+    recent_keys = [key for key in projects if key != linked_board]
+    if prefetch is not None and len(recent_keys) == 1 and recent_keys[0] in prefetch.recent:
+        recent = list(prefetch.recent[recent_keys[0]])
+    else:
+        recent = factory.tickets.list_recent_families_across(recent_keys, limit=TASKS_READ_MAX)
     truncated = len(recent) >= TASKS_READ_MAX
     phases.mark("tickets")
     if linked is not None:
@@ -896,10 +1403,18 @@ def list_tasks(
     for ticket, family in recent:
         reads.tickets.seed("get_ticket", (ticket.project_id, ticket.id), ticket)
         reads.tickets.seed("get_family", (ticket.project_id, ticket.id), family)
+    reads.read_sub_task_boards(families)
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
     stages = {key: project_stages(value) for key, value in settings.items()}
     _read_linked_items(reads, tickets, stages)
+    try:
+        _warm_reads(reads, tickets, families)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # The rows read what wasn't warmed themselves, as they did before.
+        _logger.warning(
+            "Could not read the list's linked tickets together (%s)", type(exc).__name__
+        )
     asked: dict[str, list[str]] = {}
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
@@ -907,7 +1422,11 @@ def list_tasks(
     # Only boards with a task assigned to a role read their roles, to show its name and to
     # tell a live role's task from a retired or missing one.
     roled = {ticket.project_id for ticket in tickets if names_a_role(ticket.labels)}
-    roles = {key: project_roles(factory.identities, projects[key][0]) for key in roled}
+    known = known_roles or {}
+    read_roles = project_roles_many(
+        factory.identities, [projects[key][0] for key in roled if key not in known]
+    )
+    roles = {key: known[key] if key in known else read_roles[key] for key in roled}
     # Only boards with an open ask are read again, for the ask's routing.
     asks: dict[tuple[str, str], Any] = {}
     for project_id, ticket_ids in asked.items():
@@ -922,12 +1441,21 @@ def list_tasks(
     phases.mark("progress")
     # A sub-task on another board is an agent's only if its role still is, so that board's
     # roles are read too.
-    for subs in sub_tasks.values():
-        for sub in subs:
-            if sub.ticket is None or sub.project is None or sub.project.id in roles:
-                continue
-            if names_a_role(sub.ticket.labels):
-                roles[sub.project.id] = project_roles(factory.identities, sub.project)
+    sub_task_boards = {
+        sub.project.id: sub.project
+        for subs in sub_tasks.values()
+        for sub in subs
+        if sub.ticket is not None
+        and sub.project is not None
+        and sub.project.id not in roles
+        and names_a_role(sub.ticket.labels)
+    }
+    read_roles = project_roles_many(
+        factory.identities,
+        [board for key, board in sub_task_boards.items() if key not in known],
+    )
+    for key in sub_task_boards:
+        roles[key] = known[key] if key in known else read_roles[key]
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
     agents_by_name: dict[str, list[Project]] = {}
@@ -954,6 +1482,7 @@ def list_tasks(
 
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
+    from omnigent.omni_agents.failure_watch import asks_only_for_prompt
 
     prompted = [
         ticket
@@ -963,16 +1492,29 @@ def list_tasks(
         )
         and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
     ]
-    approvals = pending_approvals(
-        factory,
-        user_id,
-        prompted,
-        theirs={
-            (ticket.project_id, ticket.id): projects[ticket.project_id][0]
-            for ticket in prompted
-            if agent_block(projects[ticket.project_id][0].config) is not None
-        },
-    )
+    prompted_keys = {(ticket.project_id, ticket.id) for ticket in prompted}
+    if (
+        prefetch is not None
+        and prefetch.approvals is not None
+        and prefetch.user_id == user_id
+        and prompted_keys <= prefetch.approval_keys
+    ):
+        approvals = {
+            key: copy.deepcopy(value)
+            for key, value in prefetch.approvals.items()
+            if key in prompted_keys
+        }
+    else:
+        approvals = pending_approvals(
+            factory,
+            user_id,
+            prompted,
+            theirs={
+                (ticket.project_id, ticket.id): projects[ticket.project_id][0]
+                for ticket in prompted
+                if agent_block(projects[ticket.project_id][0].config) is not None
+            },
+        )
     phases.mark("approvals")
     # Each task's own start, before its sub-tasks' progress makes it read as started.
     own_started: dict[tuple[str, str], bool] = {}
@@ -1057,11 +1599,15 @@ def list_tasks(
             row["needs_you"] = True
             row["mine"] = True
         # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
+        # The watch's ask about the prompt points at the prompt, so the prompt shows instead.
+        prompt_ask = row["ask"] is not None and asks_only_for_prompt(ticket.labels)
         approval = (
             approvals.get((ticket.project_id, ticket.id))
-            if row["ask"] is None and row["state"] != "done"
+            if (row["ask"] is None or prompt_ask) and row["state"] != "done"
             else None
         )
+        if approval is not None and prompt_ask:
+            row["ask"] = None
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
@@ -1188,6 +1734,8 @@ def list_tasks(
     if category is not None:
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
+    if source is not None:
+        rows = [row for row in rows if (row.get("source") or {}).get("kind") == source]
     # Only for the rows shown: the worker reads cost a few queries per board.
     listed_keys = {(row["project_id"], row["id"]) for row in rows}
     for key in list(listed_keys):
@@ -1327,12 +1875,13 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         project: str | None = Query(default=None, min_length=1, max_length=64),
         task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
         category: str | None = Query(default=None, min_length=1, max_length=CATEGORY_MAX_CHARS),
+        source: str | None = Query(default=None, min_length=1, max_length=64),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
         phases = ListPhases()
-        listed = await asyncio.to_thread(
+        listed = await LIST_READS.run(
             list_tasks,
             factory,
             user_id,
@@ -1341,6 +1890,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             project_id=project,
             agent_filter=task_filter,
             category=category,
+            source=source,
             phases=phases,
         )
         response.headers["Server-Timing"] = phases.header()

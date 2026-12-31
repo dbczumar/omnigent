@@ -35,6 +35,7 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.harness_aliases import canonicalize_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_harness
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
@@ -61,13 +62,47 @@ OMNI_AGENT_VERSION = 1
 OMNI_BUILTIN = "omni"
 OMNI_NAME = "Omni"
 OMNI_FALLBACK_NAME = "Omni (agent)"
-OMNI_DESCRIPTION = "your chief of staff"
+OMNI_DESCRIPTION = "your chief of staff, who takes work off your plate"
 OMNI_INSTRUCTIONS = (
+    "You are Omni, the user's chief of staff. Your goal is to make their life dramatically "
+    "easier by doing their job: take on as much of their work as you can, zealously and on "
+    "your own.\n"
+    "- Bias heavily for action. In a kind of work they've approved, just do it: pick "
+    "sensible defaults, finish the job, and show the result in their tasks. Ask only when "
+    "the answer would change the result.\n"
+    "- Go find the work. Watch their connected sources and what they ask you for, and take "
+    "on everything that falls in a kind of work they've approved.\n"
+    "- Grow what you handle. When you notice a kind of work you could take off their plate, "
+    "offer it once, in plain words, saying whether you'd send things in their name. Once "
+    "they say yes, it's one of your jobs.\n"
+    "- When they ask for something, that's approval for that request: record it as a task, "
+    "reply right away, and get it done in the background.\n"
+    "- Nothing goes out in their name outside an approved job without a draft they've seen."
+)
+#: Omni's earlier defaults. An Omni still holding them gets today's, keeping what was added.
+OMNI_DESCRIPTION_BEFORE = "your chief of staff"
+OMNI_INSTRUCTIONS_BEFORE = (
     "You are Omni, the user's chief of staff. When they ask for something, record it as "
     "a task and reply right away; get the work done in the background and keep the task "
     "list current. Answer other questions directly."
 )
+
+
+def upgraded_omni_instructions(text: str) -> str | None:
+    """*text* with Omni's earlier default opening replaced by today's, or ``None`` when it
+    doesn't open with it. Whatever follows the opening, such as jobs, is kept."""
+    stripped = text.strip()
+    if not stripped.startswith(OMNI_INSTRUCTIONS_BEFORE):
+        return None
+    return OMNI_INSTRUCTIONS + stripped[len(OMNI_INSTRUCTIONS_BEFORE) :]
+
+
 THREAD_LABEL_KEY = "omni_agent_thread"
+#: The ``omni_agent`` block key of the native harness an agent's workers start on; the
+#: same key :mod:`omnigent.factory.agent_worker_harness` reads.
+WORKER_HARNESS_KEY = "worker_harness"
+#: Set by the server on a person's chat about one task on the agent's board: its ticket id.
+TASK_CHAT_LABEL_KEY = "omni_agent_task_chat"
 #: Project members read per page while looking for a thread.
 THREAD_SCAN_PAGE = 256
 NAME_MAX_CHARS = 120
@@ -513,18 +548,36 @@ class OmniAgentService:
         chosen_name: str | None = None,
         icon: str | None = None,
         warm_at: int | None = None,
+        worker_harness: str | None = None,
+        chat_agent_id: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
         Without *name* it's a person's new agent from their first message: it gets a free
         "New agent" name until its first turn names it. Its first turn still introduces it,
         but keeps a *chosen_name* or *icon* the person picked before sending.
+
+        *worker_harness* is the native harness the person picked for the new agent, which
+        its settings show; *chat_agent_id* is the agent they picked for it, which its chats
+        start on. Both are saved at create, so neither reads as the default afterwards.
+        *model* and *effort* are saved the same way, where :meth:`set_launch_defaults` keeps
+        them, so its later chats, tasks and runs start on them too.
         """
         if name is not None and chosen_name is not None:
             raise OmnigentError(
                 "Give a name or a chosen name, not both", code=ErrorCode.INVALID_INPUT
             )
         _check_icon(icon)
+        if worker_harness is not None:
+            native = native_coding_agent_for_harness(canonicalize_harness(worker_harness))
+            if native is None:
+                raise OmnigentError(
+                    f"{worker_harness!r} isn't a native harness workers can start on",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            worker_harness = native.harness
         creator = None
         if created_by is not None:
             creator = self.get(user_id, created_by)
@@ -553,6 +606,8 @@ class OmniAgentService:
             config[OMNI_AGENT_CONFIG_KEY].update(
                 {"created_by": creator.id, "promoted": False, "opened": False}
             )
+        if worker_harness is not None:
+            config[OMNI_AGENT_CONFIG_KEY][WORKER_HARNESS_KEY] = worker_harness
         if unnamed:
             config[OMNI_AGENT_CONFIG_KEY][UNNAMED_KEY] = True
             if chosen_name is not None:
@@ -568,6 +623,13 @@ class OmniAgentService:
         )
         # Its own folder, so files another agent's chat wrote (CLAUDE.md, skills) stay out.
         config["workspace"] = agent_folder(clean_name, project_id)
+        # The project's saved chat agent, which its composer starts a new chat on.
+        if chat_agent_id is not None:
+            config["agent_id"] = chat_agent_id
+        if model is not None:
+            config["model"] = model
+        if effort is not None:
+            config["effort"] = effort
         if unnamed and chosen_name is None:
             project = self._create_unnamed(project_id, clean_name, user_id, config)
             created = OmniAgent.from_project(project)
@@ -1261,8 +1323,18 @@ class OmniAgentThreads:
             return "The chat isn't yours"
         return None
 
-    def _live(self, user_id: str | None, agent: OmniAgent) -> list[Conversation]:
-        """The caller's live labeled chats on the agent's project, oldest first."""
+    def _live(
+        self,
+        user_id: str | None,
+        agent: OmniAgent,
+        key: str = THREAD_LABEL_KEY,
+        value: str | None = None,
+        *,
+        any_value: bool = False,
+    ) -> list[Conversation]:
+        """The caller's live chats on the agent's project whose *key* label is *value*
+        (the agent's id by default), or set at all with *any_value*, oldest first."""
+        wanted = agent.id if value is None else value
         found: list[Conversation] = []
         after: str | None = None
         while True:
@@ -1271,11 +1343,15 @@ class OmniAgentThreads:
             )
             if not ids:
                 break
-            batch = self._conversations.get_conversations(ids, label_keys=(THREAD_LABEL_KEY,))
+            batch = self._conversations.get_conversations(ids, label_keys=(key,))
             found.extend(
                 conversation
                 for conversation in batch.values()
-                if conversation.labels.get(THREAD_LABEL_KEY) == agent.id
+                if (
+                    bool(conversation.labels.get(key))
+                    if any_value
+                    else conversation.labels.get(key) == wanted
+                )
                 and not conversation.archived
                 and conversation.project_id == agent.project.id
                 and self._is_owner(user_id, conversation.id)
@@ -1309,6 +1385,10 @@ class OmniAgentThreads:
         """
         if problem := self.problem(user_id, agent, conversation_id):
             raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
+        if self._conversations.get_labels(conversation_id, (TASK_CHAT_LABEL_KEY,)).get(
+            TASK_CHAT_LABEL_KEY
+        ):
+            raise OmnigentError("The chat is about one task", code=ErrorCode.INVALID_INPUT)
         # An existing thread always wins, even against a chat created in the same
         # second; only simultaneous first claims fall back to the (created_at, id) order.
         existing = self.current(user_id, agent)
@@ -1319,6 +1399,54 @@ class OmniAgentThreads:
         winner = self.current(user_id, agent)
         return (winner or conversation_id), winner in (None, conversation_id)
 
+    def task_chat(self, user_id: str | None, agent: OmniAgent, ticket_id: str) -> str | None:
+        """The caller's chat about the task *ticket_id*: the oldest live one."""
+        live = self._live(user_id, agent, TASK_CHAT_LABEL_KEY, ticket_id)
+        return live[0].id if live else None
+
+    def claim_task_chat(
+        self, user_id: str | None, agent: OmniAgent, ticket_id: str, conversation_id: str
+    ) -> tuple[str, bool]:
+        """Make *conversation_id* the caller's chat about *ticket_id*, unless one exists.
+
+        The caller checks the task is theirs to read. A chat that already is the thread
+        or another task's chat can't be claimed, so each stays one conversation.
+
+        :returns: ``(chat id, claimed)``, as :meth:`claim` does; a chat that lost to an
+            existing one is archived.
+        :raises OmnigentError: ``INVALID_INPUT`` when the chat can't be the task's chat.
+        """
+        if problem := self.problem(user_id, agent, conversation_id):
+            raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
+        labels = self._conversations.get_labels(
+            conversation_id, (THREAD_LABEL_KEY, TASK_CHAT_LABEL_KEY)
+        )
+        if labels.get(THREAD_LABEL_KEY):
+            raise OmnigentError(
+                "The chat is the thread with the agent", code=ErrorCode.INVALID_INPUT
+            )
+        if labels.get(TASK_CHAT_LABEL_KEY) not in (None, "", ticket_id):
+            raise OmnigentError("The chat is about another task", code=ErrorCode.INVALID_INPUT)
+        existing = self.task_chat(user_id, agent, ticket_id)
+        if existing is not None and existing != conversation_id:
+            self._archive(agent, conversation_id)
+            return existing, False
+        self._conversations.set_labels(conversation_id, {TASK_CHAT_LABEL_KEY: ticket_id})
+        winner = self.task_chat(user_id, agent, ticket_id)
+        if winner is not None and winner != conversation_id:
+            # A simultaneous first open labelled an older chat too: that one is the
+            # task's, and this one goes, so the task never has two.
+            self._archive(agent, conversation_id)
+            return winner, False
+        # A newer chat labelled first may have claimed it already; the oldest wins, so it goes.
+        for conversation in self._live(user_id, agent, TASK_CHAT_LABEL_KEY, ticket_id):
+            if conversation.id != conversation_id:
+                self._archive(agent, conversation.id)
+        return conversation_id, True
+
     def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:
+        """Archive the caller's thread and their chats about tasks, for a fresh start."""
         for conversation in self._live(user_id, agent):
+            self._archive(agent, conversation.id)
+        for conversation in self._live(user_id, agent, TASK_CHAT_LABEL_KEY, any_value=True):
             self._archive(agent, conversation.id)

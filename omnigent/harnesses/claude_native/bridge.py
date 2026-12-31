@@ -405,6 +405,10 @@ ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
 # Passed to serve-mcp when the launch config sets server-level alwaysLoad, so the tool
 # list marks every other tool false and only the tools a relay marks true load up front.
 SERVE_MCP_ALWAYS_LOAD_ARG = "--always-load"
+# Relay tools loaded up front in every session. A reply to the agent session that handed
+# over work is often a turn's first call; deferred, the model reaches for Claude's own
+# SendMessage, which can't reach Omnigent sessions, then searches before finding it.
+_PRELOADED_RELAY_TOOLS = frozenset({"sys_session_message"})
 # Read by the static relay entry in an enterprise managed-mcp.json; see
 # docs/CLAUDE_MANAGED_MCP.md.
 MANAGED_MCP_RELAY_PYTHON_ENV = "OMNIGENT_MCP_RELAY_PYTHON"
@@ -13909,6 +13913,16 @@ def _read_relay_tool_specs(bridge_dir: Path) -> list[_JsonObject]:
     return [tool for tool in raw_tools if isinstance(tool, dict)]
 
 
+def tool_relay_present(bridge_dir: Path) -> bool:
+    """Whether *bridge_dir* has a ``tool_relay.json``, whichever session's relay it names.
+
+    :param bridge_dir: Bridge directory path.
+    :returns: ``False`` once a Claude launch has re-prepared the dir and nothing has
+        advertised a relay in it since.
+    """
+    return (bridge_dir / _TOOL_RELAY_FILE).is_file()
+
+
 def tool_relay_session_id(bridge_dir: Path) -> str | None:
     """
     Return the session id that ``tool_relay.json`` advertises.
@@ -14109,7 +14123,10 @@ def _normalize_relay_tool_specs(
         if name in managed_memory_tools and name in MEMORY_READ_TOOL_NAMES:
             spec["annotations"] = {"readOnlyHint": True}
         meta = tool.get("_meta")
-        if isinstance(meta, dict) and meta:
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        if name in _PRELOADED_RELAY_TOOLS:
+            meta[ALWAYS_LOAD_META_KEY] = True
+        if meta:
             spec["_meta"] = meta
         normalized.append(spec)
     return normalized

@@ -203,6 +203,22 @@ describe("ErrorBanner", () => {
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
   });
 
+  it("names a first message the host couldn't take in plain words, and offers to resume", () => {
+    render(
+      <ErrorBanner
+        message="The runner is unreachable. Reconnect the host and retry your message."
+        source="execution"
+        code="native_terminal_ensure_failed"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "The agent couldn't be started on your host, so your message wasn't sent.",
+    );
+    expect(screen.queryByText("Something went wrong")).toBeNull();
+    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+  });
+
   it("offers Retry on a turn whose model ran out of budget", () => {
     render(
       <ErrorBanner
@@ -2112,6 +2128,18 @@ describe("TaskNotice result files", () => {
     expect(detail).toHaveTextContent("other-report.md is not attached.");
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
+  });
+
+  it("links each whole-word use of a name, from the start of the text, but not inside another name", async () => {
+    renderDoneLine(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
+
+    await screen.findAllByRole("link", { name: "final-report.md" });
+    expect(screen.getAllByRole("link", { name: "final-report.md" })).toHaveLength(2);
+    expect(screen.getByTestId("task-notice-detail")).toHaveTextContent(
+      "final-report.md is ready; old.final-report.md and final-report.md.bak are not, but final-report.md is.",
+    );
   });
 
   it("does not load the task's attachments before the result is shown", () => {

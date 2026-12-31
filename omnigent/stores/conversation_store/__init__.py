@@ -49,6 +49,18 @@ class DailyCostDelta:
     delta_usd: float
 
 
+@dataclass(frozen=True)
+class PendingInputCancellation:
+    """What :meth:`ConversationStore.cancel_pending_inputs` did to a session's saved inputs.
+
+    :param submitted: Submitted input ids that remain, now cancelled, e.g. ``["item_a1"]``.
+    :param deleted: Unsent input ids the cancel deleted, e.g. ``["item_b2"]``.
+    """
+
+    submitted: list[str]
+    deleted: list[str]
+
+
 class StartupAttemptSuperseded(Exception):
     """The failed launch no longer owns the session's startup."""
 
@@ -392,6 +404,10 @@ class LoopSessionSupersededError(Exception):
 SCHEDULED_TASK_ACTIVITY_LABEL_KEY = "omnigent.scheduled_task_activity"
 # The outcome the agent reported for a run, which its end saves as failed.
 SCHEDULED_TASK_OUTCOME_LABEL_KEY = "omnigent.scheduled_task_outcome"
+# Server-owned: the automation run whose cost budget denied one of the session's
+# calls. The agent words a budget stop in its own way, so a run is recorded as
+# stopped at its budget by this, not by its reply.
+SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY = "omnigent.scheduled_task_cost_budget_denied"
 
 # Server-owned: marks the copy an automation starts each run from (its source
 # session). The value is the task id; runs never inherit it.
@@ -649,6 +665,8 @@ _FORK_ONLY_DROPPED_LABEL_KEYS = IMPORT_PROVENANCE_LABEL_KEYS | {
     SCHEDULED_TASK_LAUNCH_LABEL_KEY,
     # Nor does the automation keep policies on a fork, or on what a fork launches.
     SCHEDULED_TASK_POLICIES_LABEL_KEY,
+    # Nor did a fork's run hit the automation's budget.
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
     # Closing seals only that child (a stopped side chat, a closed sub-agent);
     # forking it is how the user continues it as a session of its own.
     CLOSED_LABEL_KEY,
@@ -1104,6 +1122,14 @@ class ConversationStore(ABC):
         failed. Other cancellations delete unsent inputs and cancel submitted ones.
         Serialize with input claims, appends, and other settlement calls.
         Return the submitted input IDs that remain after settlement.
+        """
+        raise NotImplementedError
+
+    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+        """Cancel saved inputs as :meth:`settle_pending_inputs` does with ``cancel=True``.
+
+        Also reports the unsent inputs it deleted, read in the same transaction, so an
+        input saved just before the cancel is reported if and only if it was deleted.
         """
         raise NotImplementedError
 

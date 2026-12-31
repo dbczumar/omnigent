@@ -1166,6 +1166,8 @@ async def _restore_refused_settings(
     began: int,
     saved: int,
     restore_effort: bool = True,
+    runner_router: RunnerRouter | None = None,
+    runner_replied: bool = False,
 ) -> None:
     """Undo a refused live change, keeping newer writes and restoring what it replaced."""
     from omnigent.server.routes.sessions.routes_events import (
@@ -1173,10 +1175,18 @@ async def _restore_refused_settings(
     )
 
     # A runner that re-tunnelled is ordered by its new replica, which may have applied
-    # a newer selection; re-address the request there instead of undoing it here.
-    await _raise_if_runner_re_tunnelled_to_another_replica(
-        session_id, attempted.runner_id, conversation_store
-    )
+    # a newer selection; re-address the request there instead of undoing it here. A
+    # runner that answered this forward and is still tunnelled here has not moved, and
+    # a re-addressed request would make the client send the refused change again.
+    if not (
+        runner_replied
+        and runner_router is not None
+        and attempted.runner_id is not None
+        and runner_router.runner_is_online(attempted.runner_id)
+    ):
+        await _raise_if_runner_re_tunnelled_to_another_replica(
+            session_id, attempted.runner_id, conversation_store
+        )
     restore = {"reasoning_effort": restore_effort, "model_override": restore_model}
     replaced = {
         "reasoning_effort": previous.reasoning_effort,
@@ -3960,7 +3970,7 @@ def register_core_routes(
         user_id = _require_user(request, auth_provider)
 
         def _list_projects() -> list[SessionProjectSummary]:
-            from omnigent.server.omni_agents import is_agent_project
+            from omnigent.server.omni_agents import is_agent_project, omni_project_id
 
             source = (
                 request.app.state.agent_session_scope.source(request)
@@ -3968,6 +3978,8 @@ def register_core_routes(
                 else None
             )
             summaries: list[SessionProjectSummary] = []
+            # Omni's project stays an agent's while its block is missing, until Omni repairs it.
+            omni_id = omni_project_id(user_id)
             if project_store is not None:
                 if source is None:
                     projects = project_store.list(user_id=user_id)
@@ -3985,7 +3997,11 @@ def register_core_routes(
                             icon=icon if isinstance(icon, str) else None,
                             muted=proj.config.get("muted") is True,
                             factory_enabled=factory_config_enabled(proj.config),
-                            omni_agent_id=proj.id if is_agent_project(proj.config) else None,
+                            omni_agent_id=(
+                                proj.id
+                                if is_agent_project(proj.config) or proj.id == omni_id
+                                else None
+                            ),
                             sessions_follow_project_acl=project_uses_factory(proj),
                         )
                     )
@@ -7128,6 +7144,8 @@ def register_core_routes(
                     live_change=live_change,
                     began=began,
                     saved=saved,
+                    runner_router=runner_router,
+                    runner_replied=effort_forward is not None,
                 )
                 raise OmnigentError(
                     _CODEX_SETTINGS_RESTORED_MESSAGE
@@ -7167,10 +7185,11 @@ def register_core_routes(
                         conversation_store,
                     )
                 )
+                # A pane that refused keeps its model, so the row and picker must too.
                 if conv is not None and (
                     unsupported is not None
-                    or (wake_for_model_change and (_model_forward is None or forward_failed))
-                    or (forward_failed and configured_snapshot(conv.inference_snapshot))
+                    or forward_failed
+                    or (wake_for_model_change and _model_forward is None)
                 ):
                     if combined_model_forward:
                         # The lost request also carried the effort, so restore both.
@@ -7183,6 +7202,8 @@ def register_core_routes(
                             live_change=live_change,
                             began=began,
                             saved=saved,
+                            runner_router=runner_router,
+                            runner_replied=_model_forward is not None,
                         )
                         raise OmnigentError(
                             _CODEX_SETTINGS_RESTORED_MESSAGE, code=ErrorCode.RUNNER_UNAVAILABLE
@@ -7197,6 +7218,8 @@ def register_core_routes(
                         live_change=live_change,
                         began=began,
                         saved=saved,
+                        runner_router=runner_router,
+                        runner_replied=_model_forward is not None,
                     )
                     if unsupported is not None:
                         raise OmnigentError(unsupported, code=ErrorCode.INVALID_INPUT)
@@ -7957,9 +7980,14 @@ def register_core_routes(
         )
 
         if not continue_source:
+            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
+            # A fork is a new chat, never the task's own; a clear continues it.
+            if TASK_CHAT_LABEL_KEY in source.labels:
+                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always

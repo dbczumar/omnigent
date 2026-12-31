@@ -270,6 +270,7 @@ function renderDesktopPicker({
   agentAccess,
   costRoutingEligible = false,
   effortLevels = ["low", "medium", "high", "xhigh", "max"],
+  appearance,
 }: {
   hostId?: string | null;
   hosts?: Host[];
@@ -280,6 +281,7 @@ function renderDesktopPicker({
   agentAccess?: OmniAgent["access"];
   costRoutingEligible?: boolean;
   effortLevels?: readonly string[];
+  appearance?: "composer" | "header";
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.mocked(listOmniAgents).mockResolvedValue(
@@ -295,6 +297,7 @@ function renderDesktopPicker({
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <SessionHarnessPicker
+          appearance={appearance}
           busy={false}
           busyRef={{ current: false }}
           setBusy={() => {}}
@@ -426,6 +429,60 @@ it("picks a model in one click and an effort from the model's flyout", async () 
   fireEvent.click(await screen.findByTestId("composer-agent-effort-max"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
   expect(setModel).toHaveBeenCalledTimes(1);
+});
+
+it("keeps naming the running model when the terminal refuses a switch", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionModelOverride: "opus",
+    sessionReasoningEffort: "high",
+  });
+  // The server is the edge: it refuses the switch and keeps the model the pane runs.
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "PATCH" && url.includes("/v1/sessions/active")) {
+      return Response.json(
+        {
+          error: {
+            code: "runner_unavailable",
+            message:
+              "The terminal did not apply the model change. Please check the current selection and try again.",
+          },
+        },
+        { status: 503 },
+      );
+    }
+    if (url.includes("/v1/sessions/active")) {
+      return Response.json({ id: "active", model_override: "opus", llm_model: "opus" });
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    renderDesktopPicker();
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByTestId("composer-agent-model-sonnet"));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/v1/sessions/active"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    await waitFor(() => expect(useChatStore.getState().pendingModelChange).toBeNull());
+    expect(useChatStore.getState().sessionModelOverride).toBe("opus");
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus");
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Sonnet");
+    expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("composer-agent-model-sonnet")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("an effort under the current model reported by its catalog id changes only the effort", async () => {
@@ -619,6 +676,78 @@ it("on a phone, effort segments sit on top and a model is one tap from the open 
   );
   fireEvent.click(within(segments).getByRole("menuitemradio", { name: "Max" }));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
+});
+
+// Ten or more models make a catalog: the menu adds a search box and browses the rows.
+const CATALOG: NativeModelOption[] = Array.from({ length: 12 }, (_, index) => ({
+  id: `catalog-${index}`,
+  displayName: `Catalog ${index}`,
+}));
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "on a %s, the model catalog's list has a height and a row picks its model",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "claude-native",
+      llmModel: "catalog-0",
+      sessionReasoningEffort: "high",
+    });
+    const setModel = vi.spyOn(useChatStore.getState(), "setModel").mockResolvedValue(true);
+    renderDesktopPicker({ options: CATALOG });
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    const menu = await screen.findByTestId("composer-agent-menu");
+    const list = menu.querySelector<HTMLElement>("[data-model-list]");
+    expect(list).not.toBeNull();
+    expect(within(menu).getByRole("textbox", { name: "Search models" })).toBeInTheDocument();
+    // jsdom has no layout, so the height is asserted through the classes that set it: the
+    // desktop floor (10rem) and the phone override (16rem, four 44px rows) that wins under max-md.
+    const section = list!.parentElement!;
+    expect(section).toHaveClass("min-h-40", "max-md:min-h-64");
+    expect(list).toHaveClass("min-h-0", "overflow-y-auto");
+    expect(list).not.toHaveClass("overscroll-contain");
+
+    const row = screen.getByTestId("composer-agent-model-catalog-5");
+    if (mobile) expect(row).toHaveClass("mobile-touch-target");
+    fireEvent.click(row);
+    await waitFor(() =>
+      expect(setModel).toHaveBeenCalledWith("catalog-5", { expectConfirmation: true }),
+    );
+  },
+);
+
+it("names the phone header chip for the session alone when no model resolves", () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ appearance: "header" });
+
+  expect(screen.getByRole("button", { name: "Configure session: Claude Code" })).toBe(
+    screen.getByTestId("composer-config-gear"),
+  );
+});
+
+it("names the phone header chip for the session and model it configures", () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker({ appearance: "header" });
+
+  expect(screen.getByRole("button", { name: "Configure session: Claude Code, Opus" })).toBe(
+    screen.getByTestId("composer-config-gear"),
+  );
 });
 
 it("on a phone, arrow keys reach the effort segments like any other menu row", async () => {

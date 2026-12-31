@@ -17,6 +17,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.board_team import AGENT_BOARD_LEAD_TEAM_BULLET, LEAD_TEAM_BULLET
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
 from omnigent.factory.helper_limit import max_concurrent_helpers
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
@@ -466,6 +467,7 @@ _AGENT_BOARD_HANDOFF_BULLET = """\
 def _agent_board_handoffs(text: str) -> str:
     """*text* with each message handoff replaced by assignment, which starts the worker."""
     for message, assign in (
+        (LEAD_TEAM_BULLET, AGENT_BOARD_LEAD_TEAM_BULLET),
         (_MESSAGE_HANDOFF_INTRO, _AGENT_BOARD_HANDOFF_INTRO),
         (_MESSAGE_HANDOFF, _AGENT_BOARD_HANDOFF),
         (_MESSAGE_HANDOFF_BULLET, _AGENT_BOARD_HANDOFF_BULLET),
@@ -568,8 +570,9 @@ Reviewer, each with its own instructions and exactly one live session.
 - Once you've created the role that reviews changes, mark it with
   `omnigent_factory__reviewer_set`. It works only from your own session and while the
   project has no reviewer; after that, the owner changes reviewers in the Team panel.
-
 """
+    + LEAD_TEAM_BULLET
+    + "\n"
     + _MESSAGE_HANDOFF
     + """For quick research and parallel help, follow **Helper sessions** below. Keep the ticket
 with its accountable role; the Lead continues coordinating rather than implementing it.

@@ -254,6 +254,8 @@ class DrainedInput:
     interrupted: bool = False
     # A hidden instruction: stored as meta, so the mirror keeps it out of the transcript.
     is_meta: bool = False
+    # A person's own send, so its mirror is stored as theirs.
+    user_authored: bool = False
     # Reconstructed entries without original delivery metadata must remain unknown.
     input_enqueued_at_ms: int | None = None
     delivery_attempt_id: str | None = None
@@ -345,6 +347,7 @@ class _Entry:
     stable_id: str | None = None
     background_titles_enabled: bool = True
     is_meta: bool = False
+    user_authored: bool = False
     # Lambda (not ``_now`` directly) so a monkeypatched ``_now`` is
     # resolved at construction time rather than bound at class def.
     created_at: float = field(default_factory=lambda: _now())
@@ -466,6 +469,7 @@ def record(
     background_titles_enabled: bool = True,
     origin: str | None = None,
     is_meta: bool = False,
+    user_authored: bool = False,
     state_at_submit: str | None = None,
 ) -> str:
     """
@@ -493,6 +497,7 @@ def record(
     :param origin: What sent the message when no human typed it, e.g. ``"loop"``
         for a ``/loop`` run, kept so the committed item carries it. A malformed
         one is dropped, as on a stored message.
+    :param user_authored: Whether a person sent it, kept so the committed item says so.
     :param state_at_submit: What the session was doing when the message was
         queued, e.g. ``"turn_running"``; kept only to explain a later miss.
         The gap and queue depth describe when this process recorded the entry, so
@@ -527,6 +532,7 @@ def record(
             stable_id=stable_id,
             background_titles_enabled=background_titles_enabled,
             is_meta=is_meta,
+            user_authored=user_authored,
             input_enqueued_at_ms=recorded_ms,
             predecessor_gap_ms=(
                 max(0, recorded_ms - previous_ms) if previous_ms is not None else None
@@ -1011,7 +1017,7 @@ def pending_ids(conversation_id: str) -> list[str]:
         ]
 
 
-def mark_interrupted(conversation_id: str, ids: Iterable[str]) -> None:
+def mark_interrupted(conversation_id: str, ids: Iterable[str]) -> list[str]:
     """
     Flag entries the person cancelled by interrupting the session's turn.
 
@@ -1025,13 +1031,18 @@ def mark_interrupted(conversation_id: str, ids: Iterable[str]) -> None:
     :param conversation_id: Conversation/session id, e.g. ``"conv_abc123"``.
     :param ids: Ids read with :func:`pending_ids` before the interrupt was
         forwarded, e.g. ``["pending_a1b2c3"]``.
+    :returns: The ids flagged by this call, e.g. ``["pending_a1b2c3"]``, so the
+        interrupt response can tell the client which of its sends were cancelled.
     """
+    flagged: list[str] = []
     with _lock:
         entries = _pending.get(conversation_id, {})
         for pending_id in ids:
             entry = entries.get(pending_id)
             if entry is not None and not entry.held:
                 entry.interrupted = True
+                flagged.append(pending_id)
+    return flagged
 
 
 def mark_handed_off_interrupted(conversation_id: str) -> list[str]:
@@ -1085,6 +1096,7 @@ def restore(conversation_id: str, drained: DrainedInput) -> None:
         stable_id=drained.stable_id,
         background_titles_enabled=drained.background_titles_enabled,
         is_meta=drained.is_meta,
+        user_authored=drained.user_authored,
         interrupted=drained.interrupted,
         uncertain=drained.uncertain,
         input_enqueued_at_ms=drained.input_enqueued_at_ms,
@@ -1421,6 +1433,7 @@ def _drained_input(entry: _Entry) -> DrainedInput:
         stable_id=entry.stable_id,
         background_titles_enabled=entry.background_titles_enabled,
         is_meta=entry.is_meta,
+        user_authored=entry.user_authored,
         interrupted=entry.interrupted,
         uncertain=entry.uncertain,
         input_enqueued_at_ms=entry.input_enqueued_at_ms,

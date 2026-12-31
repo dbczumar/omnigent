@@ -2558,6 +2558,86 @@ describe("chatStore — delivered-but-unacked send", () => {
   });
 });
 
+/**
+ * Hold each events POST to a session until the test answers it, so a send's POST and a Stop's
+ * can land in either order. `open` takes the oldest held POST of that body type.
+ */
+function holdEvents(sessionId: string) {
+  const held: { type: string; answer: (body: unknown) => void }[] = [];
+  fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith(`/v1/sessions/${sessionId}/events`) && init?.method === "POST") {
+      const { type } = JSON.parse(init.body as string) as { type: string };
+      return new Promise<Response>((resolve) => {
+        held.push({ type, answer: (body) => resolve(mockResponse(body)) });
+      });
+    }
+    return defaultFetchHandler(input, init);
+  });
+  return {
+    open(type: string) {
+      const at = held.findIndex((h) => h.type === type);
+      if (at < 0) throw new Error(`no ${type} POST is open`);
+      return held.splice(at, 1)[0]!;
+    },
+  };
+}
+
+describe("chatStore — a receipt that names no bubble", () => {
+  // A receipt for a send this page doesn't show yet must not take the bubble of a send still in flight.
+  it("keeps an in-flight send when a consumed event names a pending id it does not match", async () => {
+    const events = holdEvents("conv_abc");
+    useChatStore.setState({ conversationId: "conv_abc", abortController: new AbortController() });
+    const sent = useChatStore.getState().send("mine", "agent_xyz");
+    await tick();
+
+    handleSessionEvent({
+      type: "session_input_consumed",
+      itemId: "msg_someone_else",
+      itemType: "message",
+      clearedPendingId: "pending_someone_else",
+      data: { role: "user", content: [{ type: "input_text", text: "someone else" }] },
+    });
+
+    const inFlight = useChatStore.getState().pendingUserMessages;
+    expect(inFlight).toEqual([
+      expect.objectContaining({ content: [{ type: "input_text", text: "mine" }] }),
+    ]);
+    expect(inFlight[0]!.posted).toBeUndefined();
+
+    events.open("message").answer({ queued: true, pending_id: "pending_mine" });
+    await sent;
+    expect(useChatStore.getState().pendingUserMessages).toEqual([
+      expect.objectContaining({ posted: true, pendingId: "pending_mine" }),
+    ]);
+  });
+
+  it("clears the in-flight send once its POST reply names the pending id the receipt carried", async () => {
+    // The receipt beat the POST reply, so the reply alone must not leave the bubble behind.
+    const events = holdEvents("conv_abc");
+    useChatStore.setState({ conversationId: "conv_abc", abortController: new AbortController() });
+    const sent = useChatStore.getState().send("mine", "agent_xyz");
+    await tick();
+
+    handleSessionEvent({
+      type: "session_input_consumed",
+      itemId: "msg_mine",
+      itemType: "message",
+      clearedPendingId: "pending_mine",
+      data: { role: "user", content: [{ type: "input_text", text: "mine" }] },
+    });
+    // Before the POST reply, the message shows once: the receipt promoted its bubble.
+    const early = useChatStore.getState();
+    expect(early.pendingUserMessages).toEqual([]);
+    expect(early.blocks.filter((b) => b.type === "user_message")).toHaveLength(1);
+    events.open("message").answer({ queued: true, pending_id: "pending_mine" });
+    await sent;
+
+    const state = useChatStore.getState();
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.blocks.filter((b) => b.type === "user_message")).toHaveLength(1);
+  });
+});
+
 describe("chatStore — stop", () => {
   it("posts {type: 'interrupt'} to the events endpoint without aborting the local stream", async () => {
     const controller = new AbortController();
@@ -2606,7 +2686,8 @@ describe("chatStore — stop", () => {
     });
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    expect(state.pendingUserMessages).toEqual([]);
+    // A send still on its way at the stop reaches the server after it, so it stays live.
+    expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
     expect(state.activeResponse).toEqual({
@@ -2636,7 +2717,8 @@ describe("chatStore — stop", () => {
 
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    expect(state.pendingUserMessages).toEqual([]);
+    // A send still on its way at the stop reaches the server after it, so it stays live.
+    expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
     // Untouched — the guard skipped the cancelled overwrite.
@@ -2646,6 +2728,151 @@ describe("chatStore — stop", () => {
       error: null,
     });
     expect(readConversationRows()[0]?.status).toBe("idle");
+  });
+
+  it("clears a send the server held when the stop was pressed, and keeps one still on its way", async () => {
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      pendingUserMessages: [
+        { tempId: "held", content: [{ type: "input_text", text: "held" }], posted: true },
+        { tempId: "sending", content: [{ type: "input_text", text: "sending" }] },
+      ],
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+      status: "streaming",
+      sessionStatus: "running",
+    });
+    seedConversationsCache([conv("conv_abc", "running")]);
+
+    useChatStore.getState().stop();
+
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toEqual(["sending"]);
+  });
+
+  it("clears only the sends the Stop's reply names as cancelled", async () => {
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      pendingUserMessages: [
+        {
+          tempId: "cancelled",
+          pendingId: "pending_cancelled",
+          posted: true,
+          content: [{ type: "input_text", text: "cancelled" }],
+        },
+        {
+          tempId: "kept",
+          pendingId: "pending_kept",
+          posted: true,
+          content: [{ type: "input_text", text: "kept" }],
+        },
+      ],
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+      status: "streaming",
+      sessionStatus: "running",
+    });
+    seedConversationsCache([conv("conv_abc", "running")]);
+    const events = holdEvents("conv_abc");
+
+    useChatStore.getState().stop();
+    await tick();
+    events
+      .open("interrupt")
+      .answer({ queued: false, cancelled_pending_ids: ["pending_cancelled"] });
+
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toEqual(["kept"]);
+  });
+
+  it("clears a native send whose POST was still in flight at the Stop once its POST reply names it cancelled", async () => {
+    useChatStore.setState({ conversationId: "conv_abc", abortController: new AbortController() });
+    seedConversationsCache([conv("conv_abc", "running")]);
+    const events = holdEvents("conv_abc");
+    const sent = useChatStore.getState().send("sent as the Stop was pressed", "agent_xyz");
+    await tick();
+    // The turn is running while the send's POST is still on its way.
+    useChatStore.setState({
+      status: "streaming",
+      sessionStatus: "running",
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+    });
+
+    useChatStore.getState().stop();
+    await tick();
+    // The server recorded the send before the Stop read its queue, so the Stop cancels it.
+    events.open("interrupt").answer({ queued: false, cancelled_pending_ids: ["pending_native"] });
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    expect(useChatStore.getState().pendingUserMessages).toHaveLength(1);
+
+    events.open("message").answer({ queued: true, pending_id: "pending_native" });
+    await sent;
+    const state = useChatStore.getState();
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.status).toBe("idle");
+    expect(state.sessionStatus).toBe("idle");
+    expect(state.stopRequested).toBe(false);
+  });
+
+  it("clears a saved send whose POST reply lands after the Stop, and keeps a posted send the Stop did not cancel", async () => {
+    useChatStore.setState({ conversationId: "conv_abc", abortController: new AbortController() });
+    seedConversationsCache([conv("conv_abc", "running")]);
+    const events = holdEvents("conv_abc");
+    const saved = useChatStore.getState().send("saved", "agent_xyz");
+    await tick();
+    useChatStore.setState((s) => ({
+      pendingUserMessages: [
+        {
+          tempId: "posted_kept",
+          pendingId: "pending_kept",
+          posted: true,
+          content: [{ type: "input_text", text: "kept" }],
+        },
+        ...s.pendingUserMessages,
+      ],
+      status: "streaming",
+      sessionStatus: "running",
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+    }));
+
+    useChatStore.getState().stop();
+    await tick();
+    events.open("interrupt").answer({ queued: false, cancelled_pending_ids: ["pending_saved"] });
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    // The saved send's POST has not answered, so its bubble is still there.
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toHaveLength(2);
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toEqual(
+      expect.arrayContaining(["posted_kept"]),
+    );
+
+    events.open("message").answer({ queued: true, pending_id: "pending_saved" });
+    await saved;
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toEqual([
+      "posted_kept",
+    ]);
+  });
+
+  it("falls back to the sends posted at the Stop when the reply names no cancelled ids", async () => {
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      pendingUserMessages: [
+        {
+          tempId: "held",
+          posted: true,
+          content: [{ type: "input_text", text: "held" }],
+        },
+      ],
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+      status: "streaming",
+      sessionStatus: "running",
+    });
+    seedConversationsCache([conv("conv_abc", "running")]);
+    const events = holdEvents("conv_abc");
+
+    useChatStore.getState().stop();
+    await tick();
+    events.open("interrupt").answer({ queued: false });
+
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    expect(useChatStore.getState().pendingUserMessages).toEqual([]);
   });
 
   it("no-op when no session is bound", () => {

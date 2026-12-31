@@ -730,6 +730,8 @@ function serve({
       });
     // The new-chat agent picker lists Omni Agents; this journey has none.
     if (path === "/v1/omni-agents" && method === "GET") return json({ data: [] });
+    // The header's team chips read the board's team; it has no members here.
+    if (path === `${PROJECT}/team` && method === "GET") return json({ data: [] });
     unhandled.push(`${method} ${path}`);
     return json(
       { error: { code: "not_found", message: `Unexpected request: ${method} ${path}` } },
@@ -2331,6 +2333,59 @@ it.each(["paused", "deep link"])("starts Activity only after clearing %s", async
   }
 });
 
+it("shows a ticket's source on the board's panel, and no Source row without one", async () => {
+  const server = serve();
+  server.ticket.labels = [
+    { key: "task-source", value: "github" },
+    {
+      key: "task-source-meta",
+      value: JSON.stringify({ name: "GitHub", where: "example/repo", who: "octo" }),
+    },
+    { key: "task-source-url", value: "https://github.com/example/repo/issues/7" },
+  ];
+  mount(<TicketView />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const row = await within(panel).findByTestId("task-detail-source");
+  expect(within(row).getByTestId("task-detail-source-where")).toHaveTextContent(
+    /^GitHub · example\/repo$/,
+  );
+  expect(within(row).getByTestId("task-detail-source-who")).toHaveTextContent(/^octo$/);
+  expect(within(row).queryByTestId("task-detail-source-quote")).toBeNull();
+  expect(within(row).getByRole("link", { name: "Open issue" })).toHaveAttribute(
+    "href",
+    "https://github.com/example/repo/issues/7",
+  );
+  cleanup();
+
+  // A ticket the server sends with its source object shows that object, not its labels.
+  const withSource = serve();
+  withSource.ticket.labels = [];
+  withSource.ticket.source = {
+    kind: "person",
+    name: "You",
+    where: null,
+    who: OWNER,
+    when: null,
+    url: null,
+    quote: "Plan the offsite",
+    automation: null,
+  };
+  mount(<TicketView />);
+  const own = await within(await screen.findByTestId("factory-ticket-panel")).findByTestId(
+    "task-detail-source",
+  );
+  expect(within(own).getByTestId("task-detail-source-where")).toHaveTextContent(/^You$/);
+  expect(within(own).queryByTestId("task-detail-source-who")).toBeNull();
+  expect(within(own).getByTestId("task-detail-source-quote")).toHaveTextContent("Plan the offsite");
+  cleanup();
+
+  serve();
+  mount(<TicketView />);
+  const plain = await screen.findByTestId("factory-ticket-panel");
+  await within(plain).findByText("Updated", { exact: true });
+  expect(within(plain).queryByTestId("task-detail-source")).toBeNull();
+});
+
 /** Prefetched sections reuse their reads while the roster still waits for the ticket. */
 it("renders ticket sections from cache with one request per resource", async () => {
   const server = serve();
@@ -3240,6 +3295,45 @@ it("hides a task's progress posts, landing the unread mark and a link on the ent
   expect(screen.getByTestId("factory-ticket-unread-divider").nextElementSibling).toBe(row());
   fireEvent.click(screen.getByRole("link", { name: "See progress" }));
   await waitFor(() => expect(row()).toHaveAttribute("aria-current", "true"));
+});
+
+it("shows only the agent's own final update once it replaces an already-loaded copy", async () => {
+  const server = serve();
+  const copy: TicketEvent = {
+    ...comment(1, "Done: the server's copy of the result"),
+    id: "final-copy",
+    user_id: null,
+    session_id: null,
+    payload: { text: "Done: the server's copy of the result", final: true },
+  };
+  server.events.push(copy);
+  server.ticket.last_position = 1;
+  await resolveIdentity();
+  const { client } = mount(
+    <FactoryTicketActivity
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      lastPosition={1}
+      firstUnreadPosition={null}
+      viewerId={OWNER}
+    />,
+  );
+  await screen.findByText("Done: the server's copy of the result");
+  server.events.push({
+    ...comment(2, "Rewrote the result in the agent's own words"),
+    session_id: "worker",
+    payload: {
+      text: "Rewrote the result in the agent's own words",
+      final: true,
+      replaces: "final-copy",
+    },
+  });
+  server.ticket.last_position = 2;
+  await act(() =>
+    client.invalidateQueries({ queryKey: factoryKeys.ticket(PROJECT_ID, TICKET_ID) }),
+  );
+  await screen.findByText("Rewrote the result in the agent's own words");
+  expect(screen.queryByText("Done: the server's copy of the result")).toBeNull();
 });
 
 it("folds edits after intervening notes and preserves the unread marker", async () => {

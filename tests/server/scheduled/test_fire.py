@@ -668,6 +668,8 @@ class FakeHostRegistry:
         self.online = online or set()
         self.hosts = {}
         self.frame_times = {}
+        # Each host's reported harness readiness; an absent host reports none.
+        self.harnesses: dict[str, dict[str, object]] = {}
         # Hosts whose live connection authenticated with a managed launch token.
         self.sandbox_hosts = sandbox_hosts or set()
 
@@ -679,6 +681,7 @@ class FakeHostRegistry:
                 host=host,
             )
             conn.last_frame_at = self.frame_times.get(host_id, 0)
+            conn.hello.configured_harnesses = self.harnesses.get(host_id)
             return conn
         return None
 
@@ -2151,6 +2154,40 @@ async def test_launch_failure_is_swallowed() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "shown"),
+    [
+        (
+            RuntimeError("host refused the start\nTraceback (most recent call last): ..."),
+            "runner launch/dispatch failed (RuntimeError: host refused the start)",
+        ),
+        (
+            ValueError("bad URL https://user:hunter2@example.com/x"),
+            "runner launch/dispatch failed (ValueError: bad URL https://[REDACTED]@example.com/x)",
+        ),
+        (
+            RuntimeError("Client error '403' for url 'https://box.example/v1/x?sig=abc&exp=1'"),
+            "runner launch/dispatch failed (RuntimeError: Client error '403' for url "
+            "'https://box.example/v1/x?[REDACTED]')",
+        ),
+        (KeyError(), "runner launch/dispatch failed (KeyError)"),
+    ],
+)
+async def test_an_unexpected_launch_failure_names_its_cause_on_the_run(
+    raised: Exception, shown: str
+) -> None:
+    """The owner can tell a host's refusal from a server fault, without seeing credentials."""
+    store = FakeScheduledTaskStore(rows={"task_1": _task()})
+
+    async def _boom(conv: Any, task: Any) -> None:
+        raise raised
+
+    await build_on_fire(_deps(store), launch_dispatch=_boom)(0, "task_1")
+    await _drain()
+    assert (store.runs[0]["error_code"], store.runs[0]["error"]) == ("launch_failed", shown)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["dispatch", "unexpected"])
 async def test_failed_legacy_fire_stops_counting_its_session_as_the_run(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -2287,6 +2324,126 @@ async def test_unset_host_resolves_owner_online_host_and_runs() -> None:
     assert store._rows["task_1"].host_id is None
 
 
+def _signed_in_and_out_deps(
+    store: FakeScheduledTaskStore, conv_store: FakeConversationStore, *, signed_in: bool
+) -> FireDeps:
+    """A Claude agent's deps with a signed-out host, plus a signed-in one if *signed_in*.
+
+    The signed-out host was seen last, so placement would pick it without the harness gate.
+    """
+    hosts = {"host_out": _FakeHost("host_out", "alice@example.com")}
+    readiness: dict[str, dict[str, object]] = {"host_out": {"claude-native": "needs-auth"}}
+    if signed_in:
+        hosts["host_in"] = _FakeHost("host_in", "alice@example.com")
+        readiness["host_in"] = {"claude-native": True}
+    registry = FakeHostRegistry(online=set(hosts))
+    registry.frame_times = {"host_out": 2, "host_in": 1}
+    registry.harnesses = readiness
+    return _deps(
+        store,
+        conversation_store=conv_store,
+        agent_store=FakeAgentStore({"ag_1": _FakeAgent("ag_1", bundle_location="ag_1/hash")}),
+        agent_cache=FakeAgentCache(harness="claude-native"),
+        host_store=FakeHostStore(hosts),
+        host_registry=registry,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_skips_a_host_whose_claude_cli_is_signed_out() -> None:
+    """A Claude run goes to the signed-in host, as a chat would."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=None, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=True)
+    on_fire = build_on_fire(deps, launch_dispatch=_launch)
+    await on_fire(0, "task_1")
+    await _drain()
+
+    assert [created["host_id"] for created in conv_store.created] == ["host_in"]
+    assert launched == ["host_in"]
+    assert [run["status"] for run in store.runs] == ["running"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host_id", "where"), [(None, "any of your online hosts"), ("host_out", "host 'host_out'")]
+)
+async def test_a_run_with_only_a_signed_out_host_fails_with_the_reason(
+    host_id: str | None, where: str
+) -> None:
+    """With no signed-in host, the run fails saying why, and nothing starts."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=host_id, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=False)
+    on_fire = build_on_fire(deps, launch_dispatch=_launch)
+    await on_fire(0, "task_1")
+    await _drain()
+
+    assert conv_store.created == []
+    assert launched == []
+    assert len(store.runs) == 1
+    assert store.runs[0]["status"] == "failed"
+    assert store.runs[0]["error_code"] == "harness_unavailable"
+    assert store.runs[0]["error"] == (
+        f"Claude Code isn't signed in on {where}. Sign it in there, then run the automation again."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_run_waits_for_a_signed_in_host_to_reconnect() -> None:
+    """After a restart, a signed-out host back first doesn't fail a run another host can take."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id=None, workspace="/repo")}
+    )
+    launched: list[Any] = []
+
+    async def _launch(conv: Any, task: Any) -> None:
+        launched.append(task.host_id)
+
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=True)
+    deps.host_registry.online.discard("host_in")
+    deps = replace(deps, host_reconnect_grace_s=180, server_started_at=time.time() - 10)
+    await build_on_fire(deps, launch_dispatch=_launch)(0, "task_1")
+    await asyncio.sleep(1.5)
+    assert launched == []
+    deps.host_registry.online.add("host_in")
+    await asyncio.wait_for(_drain(), timeout=30)
+
+    assert launched == ["host_in"]
+    assert [run["status"] for run in store.runs] == ["running"]
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_host_the_owner_cant_use_is_refused_as_that() -> None:
+    """A pinned host of someone else's says so, not that its Claude isn't signed in."""
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="bob@example.com", host_id="host_out", workspace="/repo")}
+    )
+    deps = _signed_in_and_out_deps(store, conv_store, signed_in=False)
+    await build_on_fire(deps)(0, "task_1")
+    await _drain()
+
+    assert conv_store.created == []
+    assert [run["status"] for run in store.runs] == ["failed"]
+    assert store.runs[0]["error_code"] == "host_not_owned"
+
+
 # A repeating task's scheduled run is skipped while its host is offline; a one-time
 # task's, or a Run now request's, has no later slot and still fails.
 _OFFLINE_HOST_OUTCOMES = pytest.mark.parametrize(
@@ -2415,14 +2572,16 @@ async def test_alias_row_decides_for_the_alias_even_when_a_newer_family_row_is_h
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The host lists the alias's own row over a spent concrete model; that row decides."""
+    # The fallback skips the newer Opus, which no default names, and goes to the listed Sonnet.
     spent_concrete, newer, working = (
         "gw.claude-opus-4-8",
         "gw.claude-opus-5-5",
-        "gw.claude-opus-5-5",
+        "gw.claude-sonnet-5-5",
     )
     rows = [
         {"id": "opus", "model": spent_concrete, "isDefault": True},
         {"id": newer, "model": newer},
+        {"id": working, "model": working},
     ]
     writes, _calls, _runs = await _fire_unpinned_run(
         monkeypatch, noted=[spent_concrete], spec_model="opus", rows=rows
@@ -2998,6 +3157,50 @@ async def test_offline_connected_host_records_no_session(
     assert conv_store.created == []
     assert [(run["status"], run["error_code"]) for run in store.runs] == [(status, "host_offline")]
     assert store.runs[0]["conversation_id"] is None
+
+
+@pytest.mark.asyncio
+@_OFFLINE_HOST_OUTCOMES
+async def test_agent_host_dropping_before_preflight_is_refused_like_a_pinned_host(
+    rrule: str, run_now: bool, status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's host is the run's only host, even while another owner host is live."""
+    owner = "alice@example.com"
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={
+            "task_1": _task(
+                user_id=owner, rrule=rrule, host_id=None, workspace=None, project_id="agent_1"
+            )
+        }
+    )
+    registry = FakeHostRegistry(online={"host_1", "host_2"})
+    live = int(time.time())
+    hosts = FakeHostStore(
+        {
+            "host_1": _FakeHost("host_1", owner),
+            "host_2": _FakeHost("host_2", owner, status="online", updated_at=live),
+        }
+    )
+
+    async def _placement(deps: Any, task: Any) -> tuple[str, str]:
+        return "host_1", "/home/alice/omni-agents/reader"
+
+    resolve = fire_mod._resolve_connected_target
+
+    async def _resolve_then_drop(*args: Any, **kwargs: Any) -> Any:
+        effective = await resolve(*args, **kwargs)
+        registry.online.discard("host_1")  # Disconnects before the preflight runs.
+        return effective
+
+    monkeypatch.setattr(fire_mod, "_agent_placement", _placement)
+    monkeypatch.setattr(fire_mod, "_resolve_connected_target", _resolve_then_drop)
+    deps = _deps(store, conversation_store=conv_store, host_store=hosts, host_registry=registry)
+
+    await _fire_legacy(deps, run_now=run_now)
+
+    assert conv_store.created == []
+    assert [(run["status"], run["error_code"]) for run in store.runs] == [(status, "host_offline")]
 
 
 @pytest.mark.asyncio

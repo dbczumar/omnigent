@@ -126,7 +126,12 @@ async def test_a_catch_up_board_read_in_the_owners_chat_names_their_missing_sour
             assert not failed, board
             sources = board[SOURCES_RESULT_KEY]
             assert sources["checked_first"] is True
-            assert sources["summary"] == "Not connected: GitHub, Slack, Calendar.", sources
+            assert sources["summary"] == (
+                "Not connected on this server: GitHub, Slack, Calendar, Gmail; "
+                "read them with your own tools if they can. "
+                "This server's GitHub connection reads only github.com: review requests on "
+                "other code hosts arrive as mail, so look for them in Gmail."
+            ), sources
             assert {source["name"] for source in sources["sources"]} >= {"GitHub", "Slack"}
             assert all(
                 source.get("how_to_connect")

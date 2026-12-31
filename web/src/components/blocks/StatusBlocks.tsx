@@ -63,7 +63,7 @@ import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { requestModelPicker, useModelPickerAvailable } from "@/hooks/useModelPickerHotkey";
 import { sessionQueryOptions } from "@/hooks/useSession";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { agentOfChat } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
 import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
@@ -122,6 +122,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   required_terminal_exited:
     "The agent's terminal exited unexpectedly, so the session can't continue.",
   terminal_launch_failed: "The agent's terminal couldn't be started on the host.",
+  native_terminal_ensure_failed:
+    "The agent couldn't be started on your host, so your message wasn't sent.",
   runner_error: "Something went wrong setting up the turn on the host.",
   runner_disconnected:
     "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
@@ -182,6 +184,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
     "The model's safeguards refused this message. Start a new session and rephrase it without the flagged content.",
   host_disk_full: "The host's disk is full, so the agent can't save the conversation.",
   harness_not_configured: "The harness isn't set up on the host, so this session can't start.",
+  harness_check_timed_out:
+    "The host was too busy to check the agent's settings in time, so this session didn't start.",
 };
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
@@ -202,6 +206,8 @@ const RETRYABLE_ERROR_CODES = new Set([
   // The launcher's version check timed out on a busy host: Retry relaunches it.
   "gateway_cli_version_check_failed",
   "terminal_launch_failed",
+  // The check that starts the agent for a message failed; Retry starts it again.
+  "native_terminal_ensure_failed",
   "runner_disconnected",
   "server_restarted",
   "runner_failed_to_start",
@@ -1246,7 +1252,8 @@ function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
   const alternatives = [...hrefByName.keys()]
     .sort((a, b) => b.length - a.length)
     .map((name) => name.replace(ATTACHED_FILE_NAME_PATTERN_ESCAPE, "\\$&"));
-  const pattern = new RegExp(`(?<![\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`);
+  // The boundary before a name is captured, not a lookbehind, which Safari 15 can't parse.
+  const pattern = new RegExp(`(^|[^\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`, "g");
   const visit = (parent: Root | Element) => {
     const children = parent.children as ElementContent[];
     parent.children = children.flatMap((child): ElementContent[] => {
@@ -1263,17 +1270,22 @@ function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
         return [child];
       }
       if (child.type !== "text") return [child];
-      return child.value.split(pattern).flatMap((part, index): ElementContent[] => {
-        if (index % 2 === 0) return part ? [{ type: "text", value: part }] : [];
-        return [
-          {
-            type: "element",
-            tagName: "a",
-            properties: { href: hrefByName.get(part) ?? "" },
-            children: [{ type: "text", value: part }],
-          },
-        ];
-      });
+      const parts: ElementContent[] = [];
+      let end = 0;
+      for (const match of child.value.matchAll(pattern)) {
+        const [, boundary = "", name = ""] = match;
+        const start = match.index + boundary.length;
+        if (start > end) parts.push({ type: "text", value: child.value.slice(end, start) });
+        parts.push({
+          type: "element",
+          tagName: "a",
+          properties: { href: hrefByName.get(name) ?? "" },
+          children: [{ type: "text", value: name }],
+        });
+        end = start + name.length;
+      }
+      if (end < child.value.length) parts.push({ type: "text", value: child.value.slice(end) });
+      return parts;
     });
   };
   return () => (tree: Root) => visit(tree);
@@ -1337,7 +1349,7 @@ const TASK_NOTICE_LINK_COMPONENTS = { a: TaskNoticeLink };
  * A task's result as Markdown. Its file names link to the files the task attached: the
  * chat's workspace does not hold them, the ticket does.
  */
-function TaskNoticeResult({
+export function TaskNoticeResult({
   text,
   detail,
   projectId,
@@ -1360,6 +1372,7 @@ function TaskNoticeResult({
     {
       queryKey: ["task-notice-ticket", projectId, reference],
       queryFn: projectId && reference ? () => getTicketByNumber(projectId, reference) : skipToken,
+      // custom-lint: disable-next=web-transient-retry -- fails fast so the view falls back at once
       retry: false,
     },
     queryClient,
@@ -1450,8 +1463,8 @@ export function TaskNotice({
   const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
   // Only an agent's chat shows its Tasks panel, so only there can a task open in it.
-  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
-    ? (session.data.projectId ?? null)
+  const projectId = agentOfChat(session.data?.labels, session.data?.projectId)
+    ? (session.data?.projectId ?? null)
     : null;
   // A result's files link in any chat of the project, agent or not: its outcome line is written there too.
   const resultProjectId = session.data?.projectId ?? scope?.projectId ?? null;
