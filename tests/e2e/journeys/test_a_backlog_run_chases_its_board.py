@@ -128,9 +128,17 @@ def test_a_backlog_run_chases_unshipped_tasks_and_names_the_blocker_once(
                 f"{stack.stack.log_tail()}"
             )
 
+        # What the run did, so a miss below says what it did instead.
+        calls = "\n".join(
+            f"- {call['name']}: {str(call['arguments'])[:300]}"
+            for call in stack.tool_calls(OWNER, session_id)
+        )
+        did = f"tool calls:\n{calls}\nreply:\n{stack.session_text(OWNER, session_id)[-3000:]}"
         for ticket_id in done_ids:
             new = _events(stack, ticket_id)[baseline[ticket_id] :]
-            assert any(event["kind"] in _CHASE_KINDS for event in new), (ticket_id, new)
+            assert any(event["kind"] in _CHASE_KINDS for event in new), (
+                f"{ticket_id} got no chase: {new}\n{did}"
+            )
 
         text = stack.session_text(OWNER, session_id).lower()
         assert _HELD_KEYWORD in text, text
