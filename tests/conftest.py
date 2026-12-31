@@ -484,6 +484,28 @@ def _no_workspace_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture
+def pull_request_title_reads() -> None:
+    """Opt in to the server's real pull request title reads (their transport still a fake)."""
+
+
+@pytest.fixture(autouse=True)
+def _no_pull_request_title_reads(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep tests off GitHub: a server names an item's task by its own words.
+
+    A server records a sweep's items by reading their pull requests' titles from GitHub.
+    Tests of that read request ``pull_request_title_reads``; others patch it themselves.
+    """
+    if "pull_request_title_reads" in request.fixturenames:
+        return
+    monkeypatch.setattr(
+        "omnigent.server.github_pr_status.read_pull_request_titles",
+        lambda app_state, links, user_id, **_kwargs: {},
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_serving_feature_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start each test outside a server, whose flags would be stamped on runner messages.

@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { GlobalTask, GlobalTaskSource } from "@/lib/globalTasksApi";
 
 import { TaskRow } from "./TaskList";
-import { sourceFromLabels, sourceOpenLabel } from "./TaskSourceMark";
+import { sourceFromLabels, sourceOpenLabel, TaskSourceDetail } from "./TaskSourceMark";
 
 const ME = "me@example.com";
 const NOW_S = Math.floor(Date.now() / 1000);
@@ -267,6 +267,41 @@ it.each([
   ["agent", "Open message"],
 ])("labels %s's button %s", (kind, label) => {
   expect(sourceOpenLabel(kind)).toBe(label);
+});
+
+it.each([
+  ["https://github.com/o/r/pull/9", "Open PR"],
+  ["https://github.com/o/r/pull/9/files", "Open PR"],
+  ["https://github.com/o/r/pull/9#issuecomment-1", "Open PR"],
+  ["https://github.com/o/r/issues/9", "Open issue"],
+  ["https://github.com/o/r/pulls", "Open issue"],
+  ["https://github.com/o/r/pull/9x", "Open issue"],
+  ["https://example.com/o/r/pull/9", "Open issue"],
+])("labels a GitHub source at %s %s", (url, label) => {
+  expect(sourceOpenLabel("github", url)).toBe(label);
+});
+
+it("labels a pull request's source button Open PR on its card", () => {
+  renderRow(
+    task({
+      source: source({ kind: "github", name: "GitHub", url: "https://github.com/o/r/pull/9" }),
+    }),
+  );
+  const card = hoverMark();
+  expect(within(card).getByRole("link", { name: "Open PR" })).toHaveAttribute(
+    "href",
+    "https://github.com/o/r/pull/9",
+  );
+  expect(within(card).queryByRole("link", { name: "Open issue" })).toBeNull();
+});
+
+it("labels a task detail's Source row Open PR for a pull request and Open issue otherwise", () => {
+  const github = (url: string) => source({ kind: "github", name: "GitHub", url });
+  render(<TaskSourceDetail source={github("https://github.com/o/r/pull/9")} viewerId={ME} />);
+  expect(screen.getByTestId("task-detail-source-open")).toHaveTextContent(/^Open PR$/);
+  cleanup();
+  render(<TaskSourceDetail source={github("https://github.com/o/r/issues/9")} viewerId={ME} />);
+  expect(screen.getByTestId("task-detail-source-open")).toHaveTextContent(/^Open issue$/);
 });
 
 it("opens the task, not the source, when its mark is tapped or clicked", () => {

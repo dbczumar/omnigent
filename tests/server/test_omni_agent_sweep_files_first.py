@@ -21,6 +21,7 @@ from omnigent.omni_agents.automations import (
     SOURCE_LINK_TICKET_LABEL_KEY,
     agent_run_brief,
     install_match_run_requester,
+    install_pull_request_title_reader,
     match_source,
     match_trigger_key,
     outcome_label_keys,
@@ -28,6 +29,7 @@ from omnigent.omni_agents.automations import (
     read_agent_project,
     resolve_run_outcome,
 )
+from omnigent.server import github_pr_status
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
@@ -52,9 +54,10 @@ COST_CAP_ERROR_CODE = "cost_budget_reached"
 REVIEW_ONE = "https://github.com/example-org/widgets/pull/4417 review requested: Fix the retry"
 REVIEW_TWO = "https://github.com/example-org/widgets/pull/4420 review requested: Add metrics"
 INVITE = "Uploader design review invite on Friday, waiting on your reply"
-# What the sweep files each item's task under: its words, without its link.
-REVIEW_ONE_TITLE = "review requested: Fix the retry"
-REVIEW_TWO_TITLE = "review requested: Add metrics"
+# What the sweep files each item's task under while GitHub isn't read (tests/conftest.py):
+# its words as a sentence, without its link.
+REVIEW_ONE_TITLE = "Review requested: Fix the retry"
+REVIEW_TWO_TITLE = "Review requested: Add metrics"
 LISTED = f"Three new items.\nMATCH: {REVIEW_ONE}\nMATCH: {REVIEW_TWO}\nMATCH: {INVITE}"
 # What the cost-budget policy has the agent relay once a run's spend reaches its cap.
 BUDGET_LINE = (
@@ -581,3 +584,97 @@ async def test_an_item_finished_before_is_neither_filed_again_nor_named_as_unrep
         SqlAlchemyScheduledTaskStore(db_uri), SqlAlchemyConversationStore(db_uri), sweep, None
     )
     assert note is not None and "aren't reported yet" not in note, note
+
+
+@pytest.mark.parametrize("read_by_the_sweep", [True, False])
+async def test_a_pr_item_s_task_is_named_by_the_pr_s_own_title_whatever_its_run_calls_it(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    read_by_the_sweep: bool,
+) -> None:
+    """The server reads each listed pull request's title as the agent's owner; one GitHub
+    didn't answer when the sweep filed it takes its title once its own run reads it."""
+    pr_titles = {
+        "https://github.com/example-org/widgets/pull/4417": "Retry with a jittered backoff",
+        "https://github.com/example-org/widgets/pull/4420": "Count the sweep's runs",
+    }
+    github_answers = [read_by_the_sweep]
+    reads: list[tuple[list[str], str | None]] = []
+
+    def read(app_state: Any, links: list[str], user_id: str | None, **_: Any) -> dict[str, str]:
+        reads.append((list(links), user_id))
+        if not github_answers[-1]:
+            return {}
+        return {link: pr_titles[link] for link in links if link in pr_titles}
+
+    monkeypatch.setattr(github_pr_status, "read_pull_request_titles", read)
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    # As the server installs it when it starts its automations.
+    install_pull_request_title_reader(
+        lambda links, owner: github_pr_status.read_pull_request_titles(app.state, links, owner)
+    )
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+        filed_titles = (
+            [*pr_titles.values()] if read_by_the_sweep else [REVIEW_ONE_TITLE, REVIEW_TWO_TITLE]
+        )
+        assert sorted(ticket.title for ticket in _board(app, agent_id)) == sorted(
+            [*filed_titles, INVITE]
+        )
+        assert reads == [(list(pr_titles), ALICE)]
+        github_answers.append(True)
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            "TASK: review the retry fix\nIt changes the backoff; two tests to read.",
+            conversation_id=conversation_id,
+            match=REVIEW_ONE,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+        install_pull_request_title_reader(None)
+    tickets = _board(app, agent_id)
+    assert len(tickets) == 3
+    assert "Retry with a jittered backoff" in {ticket.title for ticket in tickets}
+    assert _outcome(db_uri, conversation_id, item_run) == "Added to Retry with a jittered backoff"
+
+
+async def test_a_pr_item_whose_title_cant_be_read_is_named_by_its_run_as_a_sentence(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    install_match_run_requester(lambda _task, _key: None)
+    install_pull_request_title_reader(lambda links, owner: {})
+    try:
+        conversation_id, run_id = _run_turn(db_uri, sweep, LISTED)
+        _record(app, db_uri, sweep, run_id)
+        _, item_run = _run_turn(
+            db_uri,
+            sweep,
+            "TASK: review the retry fix\nIt changes the backoff; two tests to read.",
+            conversation_id=conversation_id,
+            match=REVIEW_ONE,
+        )
+        _record(
+            app,
+            db_uri,
+            sweep,
+            item_run,
+            trigger_key=match_trigger_key(conversation_id, run_id, 0),
+        )
+    finally:
+        install_match_run_requester(None)
+        install_pull_request_title_reader(None)
+    assert "Review the retry fix" in {ticket.title for ticket in _board(app, agent_id)}
+    assert _outcome(db_uri, conversation_id, item_run) == "Added to Review the retry fix"
