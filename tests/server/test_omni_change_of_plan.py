@@ -14,7 +14,9 @@ import httpx
 import pytest
 
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
+from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketRef
 from omnigent.omni_agents.hand_offs import hand_off_stall_reason
 from omnigent.omni_agents.task_briefs import TaskBriefs
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
@@ -144,7 +146,7 @@ async def test_a_taken_over_task_routed_to_a_new_agent_tells_the_chat_once(
         [(woken, request)] = delivery.sent
         assert woken == chat_id
         assert request.text.startswith("[System: Change of plan]\n")
-        assert line["text"] in request.text and "Don't route it" in request.text
+        assert line["text"] in request.text and "Don't hand it off" in request.text
 
         # Heard again, from either ticket, nothing more is said.
         await briefs.heard(omni_id, sent["id"])
@@ -181,6 +183,231 @@ async def test_a_taken_over_task_routed_to_a_new_agent_tells_the_chat_once(
 
         assert [entry["ticket"] for entry in _lines(db_uri, chat_id)] == [sent["id"]]
         assert len(delivery.sent) == 1
+    finally:
+        for stop in unregister:
+            stop()
+
+
+class _FlakyDelivery(_Delivery):
+    """Fails its first delivery, as a chat's host that is away would."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = 0
+
+    async def deliver(self, session_id: str, request: Any) -> bool:
+        if not self.failed:
+            self.failed += 1
+            raise RuntimeError("host away")
+        return await super().deliver(session_id, request)
+
+
+async def _route_to_new_agent(
+    client: httpx.AsyncClient, db_uri: str, board: str, task: str, name: str
+) -> tuple[str, str]:
+    """The task's back office makes agent *name* and gives it the task; (board, ticket)."""
+    back_office = worker_for(db_uri, board, task, role=BACK_OFFICE_IDENTITY_UUID)
+    failed, made = await _call(
+        client, back_office, "omni_agent_create", name=name, description=f"Does {name} work"
+    )
+    assert not failed, made
+    failed, filed = await _call(
+        client, back_office, "project_ticket_file", project_id=made["id"], title="The work"
+    )
+    assert not failed, filed
+    failed, placed = await _call(
+        client,
+        back_office,
+        "ticket_child_place",
+        ticket_id=task,
+        child_ticket_id=filed["id"],
+        child_project_id=made["id"],
+    )
+    assert not failed, placed
+    return made["id"], filed["id"]
+
+
+async def test_a_wake_the_chat_did_not_take_is_sent_again_on_a_later_write_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, _deploys_id, _thread_id, _thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        delivery = _FlakyDelivery()
+        briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
+        failed, kept = await _call(client, chat, "omni_task_record", title="Fix the chart")
+        assert not failed, kept
+        charts, piece = await _route_to_new_agent(client, db_uri, omni_id, kept["id"], "Charts")
+
+        await briefs.heard(charts, piece)
+        assert len(_lines(db_uri, chat_id)) == 1
+        assert delivery.failed == 1 and delivery.sent == []
+
+        # The task's next write sends the wake the chat never took, once.
+        office = _session(db_uri, omni_id, ALICE, role=True)
+        failed, noted = await _call(
+            client, office, "ticket_comment", ticket_id=kept["id"], text="Charts has it"
+        )
+        assert not failed, noted
+        await briefs.heard(omni_id, kept["id"])
+        await briefs.heard(omni_id, kept["id"])
+        [(woken, request)] = delivery.sent
+        assert woken == chat_id and request.text.startswith("[System: Change of plan]\n")
+        assert len(_lines(db_uri, chat_id)) == 1
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_sub_task_on_the_tasks_scaled_up_project_says_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, _deploys_id, _thread_id, _thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        delivery = _Delivery()
+        briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
+        failed, kept = await _call(client, chat, "omni_task_record", title="Plan the launch")
+        assert not failed, kept
+
+        # Scaled up, the task's own project holds its work: not another agent.
+        failed, scaled = await _call(client, chat, "omni_task_scale_up", task_id=kept["id"])
+        assert not failed, scaled
+        project = scaled["project_id"]
+        lead = _session(db_uri, project, ALICE, role=True)
+        failed, step = await _call(client, lead, "ticket_create", title="Book the venue")
+        assert not failed, step
+        await _place(client, omni_id, kept["id"], step["id"], project)
+        await briefs.heard(project, step["id"])
+
+        await briefs.heard(omni_id, kept["id"])
+
+        assert _lines(db_uri, chat_id) == [] and delivery.sent == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_chats_own_hand_off_says_nothing_after_its_agent_is_renamed(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, deploys, thread_id, thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        delivery = _Delivery()
+        briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
+        failed, own = await _call(
+            client, chat, "omni_task_record", title="Ship the build", handed_to=deploys
+        )
+        assert not failed, own
+        renamed = await client.patch(
+            f"/v1/projects/{deploys}", headers=HEADERS, json={"name": "Shipping"}
+        )
+        assert renamed.status_code == 200, renamed.text
+        failed, filed = await _call(
+            client,
+            thread,
+            "omni_task_record",
+            title="Ship the build",
+            asked_by_session=chat_id,
+            hand_off_ref=_delivered_reference(db_uri, thread_id, own["id"]),
+        )
+        assert not failed, filed
+        await _place(client, omni_id, own["id"], filed["id"], deploys)
+        await briefs.heard(omni_id, own["id"])
+        await briefs.heard(deploys, filed["id"])
+        assert _lines(db_uri, chat_id) == [] and delivery.sent == []
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_hand_off_re_assigned_on_the_board_tells_the_chat(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, deploys, _thread_id, _thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+        failed, sent = await _call(
+            client, chat, "omni_task_record", title="Ship the build", handed_to=deploys
+        )
+        assert not failed, sent
+        await briefs.heard(omni_id, sent["id"])
+        assert _lines(db_uri, chat_id) == []
+
+        # Someone on the board names another agent on the hand-off.
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        task = tickets.get_ticket(omni_id, sent["id"])
+        assert task is not None
+        labels = [
+            {**label, "value": "Release Crew"} if label["key"] == HANDED_OFF_LABEL else label
+            for label in task.labels
+        ]
+        tickets.update_ticket(omni_id, sent["id"], actor=EventActor(user_id=ALICE), labels=labels)
+        await briefs.heard(omni_id, sent["id"])
+        [line] = _lines(db_uri, chat_id)
+        assert line["text"] == f"Change of plan: Release Crew is doing T-{sent['number']} now."
+        assert len(delivery.sent) == 1
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_sub_task_the_chat_placed_itself_says_nothing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, chat, deploys, _thread_id, _thread = await _deploys(client, db_uri)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        delivery = _Delivery()
+        briefs = TaskBriefs(client._transport.app.state.factory, delivery)  # type: ignore[arg-type]
+        failed, kept = await _call(client, chat, "omni_task_record", title="Tidy the docs")
+        assert not failed, kept
+        office = _session(db_uri, deploys, ALICE, role=True)
+        failed, piece = await _call(client, office, "ticket_create", title="Docs pass")
+        assert not failed, piece
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        # Placed by the chat's own session, behind more than a page of other updates.
+        for number in range(105):
+            tickets.update_ticket(
+                omni_id,
+                kept["id"],
+                actor=EventActor(user_id=ALICE),
+                description=f"Draft {number}",
+            )
+        tickets.place_child(
+            TicketRef(omni_id, kept["id"]),
+            TicketRef(deploys, piece["id"]),
+            position=None,
+            actor=EventActor(user_id=ALICE, session_id=chat_id),
+        )
+        for number in range(105):
+            tickets.update_ticket(
+                omni_id,
+                kept["id"],
+                actor=EventActor(user_id=ALICE),
+                description=f"Later {number}",
+            )
+        await briefs.heard(omni_id, kept["id"])
+        assert _lines(db_uri, chat_id) == [] and delivery.sent == []
     finally:
         for stop in unregister:
             stop()

@@ -9,7 +9,6 @@ the chat naming the new doer; the chat's own hand-off gets none.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import httpx
@@ -128,5 +127,25 @@ async def test_a_taken_back_task_routed_to_a_new_agent_tells_the_chat_once(
         json={"child_ticket_id": filed["id"], "child_project_id": deploys},
     )
     assert nested.status_code == 200, nested.text
-    await asyncio.sleep(3)
-    assert [entry["ticket"] for entry in _lines(db_uri, chat_id)] == [sent["id"]]
+    # The barrier: the same back office then gives part of that task to KPI Dashboards. Its
+    # line proves the listener read the task with Deploys' sub-task on it, and said nothing
+    # of Deploys.
+    owner = worker_for(db_uri, omni_id, own["id"], role=BACK_OFFICE_IDENTITY_UUID)
+    failed, part = await _call(
+        client, owner, "project_ticket_file", project_id=kpi, title="Chart the build times"
+    )
+    assert not failed, part
+    failed, placed = await _call(
+        client,
+        owner,
+        "ticket_child_place",
+        ticket_id=own["id"],
+        child_ticket_id=part["id"],
+        child_project_id=kpi,
+    )
+    assert not failed, placed
+    lines = await _until(lambda: _lines_now(db_uri, chat_id), lambda found: len(found) > 1)
+    assert [(entry["ticket"], entry["text"]) for entry in lines] == [
+        (sent["id"], f"Change of plan: KPI Dashboards is doing {reference} now."),
+        (own["id"], f"Change of plan: KPI Dashboards is doing part of T-{own['number']} now."),
+    ]
