@@ -424,9 +424,9 @@ const READ_ONLY_LINE =
   "your reply.\n";
 // Briefs stored before this line lack it.
 const ACT_ONLY_WHEN_ASKED_LINE =
-  "Beyond reading and reporting, act (a rollback, a restart, a change to a ticket or a " +
-  "flag) only where the person asked for that work. Otherwise ask the owner one plain " +
-  "question in your reply.\n";
+  "Beyond reading and reporting, act on an outside service (a rollback, a restart, a " +
+  "ticket or flag change) only where the person asked for that work or gave you a job " +
+  "that covers it. Otherwise ask the owner one plain question in your reply.\n";
 const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +

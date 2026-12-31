@@ -494,7 +494,7 @@ const BRIEF_CLOSING = [
 
 const BRIEF_GUARDS = [
   "Investigating is read-only: post to an outside service as the owner (a note, comment, reply, message, issue or pull request) only if the person asked for that post. Otherwise leave it out, and if a post would help, ask the owner one plain question in your reply.",
-  "Beyond reading and reporting, act (a rollback, a restart, a change to a ticket or a flag) only where the person asked for that work. Otherwise ask the owner one plain question in your reply.",
+  "Beyond reading and reporting, act on an outside service (a rollback, a restart, a ticket or flag change) only where the person asked for that work or gave you a job that covers it. Otherwise ask the owner one plain question in your reply.",
   "Before you conclude that a service has no tools here, search for them with tool search if your harness has it. If its MCP server is still connecting, wait and check again, for up to two minutes in all; only then say the service is unreachable.",
   "If you couldn't do what this automation asks (something it needs is missing, unreadable or unreachable), first report the run with sys_scheduled_run_report, blocked or failed with a one-line reason, then end with an OUTCOME line saying what stopped you.",
 ].join("\n");
