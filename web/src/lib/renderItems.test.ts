@@ -5229,6 +5229,37 @@ describe("buildBubbles — automation run brief and trailer", () => {
     expect(replyText(blocks)).toBe("Made a task: Rotate the leaked key");
   });
 
+  it("hides the run's closing HANDLED lines and keeps its links in the answer", () => {
+    const blocks: AnyBlock[] = [
+      runMessage("Check the inbox."),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText:
+          "Answered https://example.com/m/1.\nHANDLED: https://example.com/m/1\nOUTCOME: Answered 1",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("Answered https://example.com/m/1.");
+  });
+
+  it("leaves an ordinary chat's HANDLED line untouched", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "q" }),
+        content: [{ type: "input_text", text: "What did you close?" }],
+      },
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "a1" }),
+        fullText: "This one.\nHANDLED: https://example.com/m/1",
+        hasCodeBlocks: false,
+      },
+    ];
+    expect(replyText(blocks)).toBe("This one.\nHANDLED: https://example.com/m/1");
+  });
+
   it("leaves an ordinary chat's OUTCOME line untouched", () => {
     const blocks: AnyBlock[] = [
       {

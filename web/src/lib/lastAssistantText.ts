@@ -14,6 +14,7 @@
 // to the generic body. This module never takes down the notification path.
 
 import { authenticatedFetch } from "./identity";
+import { stripAgentRunBrief, stripAgentRunTrailer, stripAutomationContext } from "./systemMessage";
 
 /**
  * How many trailing items to scan for the last assistant message. A turn
@@ -250,9 +251,30 @@ async function fetchSessionItems(
 
 /** The newest assistant text in the page, or ``undefined`` when none. */
 function firstAssistantText(items: readonly unknown[]): string | undefined {
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const text = extractAssistantText(item);
-    if (text !== undefined) return text;
+    if (text === undefined) continue;
+    const asked = items.slice(index + 1).find(isUserMessage);
+    return asked !== undefined && carriesAgentRunBrief(asked) ? stripAgentRunTrailer(text) : text;
   }
   return undefined;
+}
+
+function isUserMessage(item: unknown): boolean {
+  const record = item as Record<string, unknown> | null;
+  // Hidden messages, such as a loaded skill's body, aren't what the reply answers.
+  return record?.type === "message" && record.role === "user" && record.is_meta !== true;
+}
+
+/** Whether a raw user message is an automation run's brief, whose reply ends in a trailer. */
+function carriesAgentRunBrief(item: unknown): boolean {
+  const content = (item as Record<string, unknown>).content;
+  if (!Array.isArray(content)) return false;
+  const text = stripAutomationContext(
+    content
+      .map((block) => (block as Record<string, unknown> | null)?.text)
+      .filter((value): value is string => typeof value === "string")
+      .join(""),
+  );
+  return stripAgentRunBrief(text) !== text;
 }

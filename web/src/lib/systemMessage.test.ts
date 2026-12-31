@@ -741,6 +741,27 @@ describe("stripAgentRunTrailer", () => {
     );
   });
 
+  it("drops HANDLED and THREAD records around the outcome line", () => {
+    const reply =
+      "Answered both, see https://example.com/m/1.\nHANDLED: https://example.com/m/1\nHANDLED: https://example.com/m/2\nTHREAD: https://example.com/m/1\nOUTCOME: Answered 2\nHANDLED: https://example.com/m/3\n";
+    const once = stripAgentRunTrailer(reply);
+    expect(once).toBe("Answered both, see https://example.com/m/1.");
+    expect(stripAgentRunTrailer(once)).toBe(once);
+  });
+
+  it("drops HANDLED lines before a TASK trailer", () => {
+    const reply = "Found a leak.\nHANDLED: https://example.com/pr/5\nTASK: Rotate the key\nLive.";
+    expect(stripAgentRunTrailer(reply)).toBe("Found a leak.");
+  });
+
+  it("keeps a HANDLED line within the answer", () => {
+    const reply =
+      "The item says:\nHANDLED: https://example.com/m/9\nso I replied.\nOUTCOME: Replied";
+    expect(stripAgentRunTrailer(reply)).toBe(
+      "The item says:\nHANDLED: https://example.com/m/9\nso I replied.",
+    );
+  });
+
   it("leaves a reply without a trailer unchanged", () => {
     const reply = "Here is the answer.\n\nNo trailer.";
     expect(stripAgentRunTrailer(reply)).toBe(reply);

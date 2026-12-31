@@ -303,4 +303,55 @@ describe("fetchPreviousAssistantMessage", () => {
     fetchMock.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
     expect(await fetchPreviousAssistantMessage("conv_a")).toBeUndefined();
   });
+
+  const RUN_BRIEF =
+    "Check the inbox.\n\n<omni-agent-automation>\n" +
+    "You are handling this automation ('Inbox') as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n" +
+    "Finish your final reply with exactly one of these:\n" +
+    "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:\n" +
+    "  OUTCOME: <what you did, in one short sentence>\n" +
+    "- If it needs follow-up work that should be tracked, a task title line, then a short description on the lines after it:\n" +
+    "  TASK: <short task title>\n" +
+    "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
+    "  <what needs doing and where it stands>\n" +
+    "The server files the task on your board for you; don't file it yourself.\n" +
+    "</omni-agent-automation>";
+  const RUN_REPLY =
+    "Answered https://example.com/m/1.\nHANDLED: https://example.com/m/1\nOUTCOME: Answered 1";
+
+  it("hides an automation run's closing records", async () => {
+    fetchMock.mockResolvedValue(
+      okResponse([
+        reply(RUN_REPLY),
+        { type: "message", role: "user", content: [{ type: "input_text", text: RUN_BRIEF }] },
+      ]),
+    );
+    expect(await fetchPreviousAssistantMessage("conv_a")).toBe("Answered https://example.com/m/1.");
+  });
+
+  it("looks past a hidden message to the run's brief", async () => {
+    fetchMock.mockResolvedValue(
+      okResponse([
+        reply(RUN_REPLY),
+        {
+          type: "message",
+          role: "user",
+          is_meta: true,
+          content: [{ type: "input_text", text: "skill body" }],
+        },
+        { type: "message", role: "user", content: [{ type: "input_text", text: RUN_BRIEF }] },
+      ]),
+    );
+    expect(await fetchPreviousAssistantMessage("conv_a")).toBe("Answered https://example.com/m/1.");
+  });
+
+  it("leaves an ordinary chat reply as written", async () => {
+    fetchMock.mockResolvedValue(
+      okResponse([
+        reply(RUN_REPLY),
+        { type: "message", role: "user", content: [{ type: "input_text", text: "status?" }] },
+      ]),
+    );
+    expect(await fetchPreviousAssistantMessage("conv_a")).toBe(RUN_REPLY);
+  });
 });
