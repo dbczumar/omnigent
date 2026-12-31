@@ -140,6 +140,9 @@ def test_a_chat_says_who_it_is_with_and_whose_agent_it_is() -> None:
     assert "Their name isn't on file: if they ask, say so, give that sign-in id" in unnamed
     assert "Never call this person Alice." in unnamed
     assert "3f2b9c1e 8a7d" not in unnamed
+    # Two people whose ids read as the same name are told apart by their sign-in ids.
+    twin = who_block("alice@other.example", ALICE, LEVEL_EDIT)
+    assert f"Call this person alice@other.example, never {ALICE}." in twin
     # It counts toward the preferences part, even with nothing saved.
     size = startup_text_size("## Omni Agent\nGuidance.\n\n" + editor)
     assert set(size.parts) == {"omni_guidance", "preferences"}

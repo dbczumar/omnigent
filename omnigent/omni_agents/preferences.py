@@ -40,7 +40,7 @@ from omnigent.omni_agents.memory import (
     preferences_path,
 )
 from omnigent.omni_agents.scope import front_lead_scope, is_team_session, task_requester
-from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor
 
 if TYPE_CHECKING:
@@ -205,8 +205,16 @@ def who_block(person: str, owner: str, level: int | None) -> str:
     )
     if person == owner:
         return f"{WHO_HEADING}\nThis chat is with {who}, the owner of this agent.{unnamed}"
-    role = "a Manager" if level is not None and level >= LEVEL_MANAGE else "an Editor"
+    if level is not None and level >= LEVEL_MANAGE:
+        role = "a Manager"
+    elif level is not None and level >= LEVEL_EDIT:
+        role = "an Editor"
+    else:
+        role = "a viewer"
     owner_name = _known_name(owner) or _display_name(owner)
+    if name and name.casefold() == owner_name.casefold():
+        # Two people whose ids read as one name are told apart by their sign-in ids.
+        name, owner_name = handle, _display_name(owner)
     return (
         f"{WHO_HEADING}\nThis chat is with {who}, {role} of this agent.{unnamed} "
         f"Its owner is {owner_name}, who isn't in this chat: where the mandate, memory or "
