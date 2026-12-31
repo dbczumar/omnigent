@@ -540,9 +540,10 @@ describe("the Source filter", () => {
     ).toEqual(["via"]);
   });
 
-  it("names a request another board copied Someone, never A person", () => {
+  it("labels the person kind People, whether the request is the viewer's or another's", () => {
+    const own = task("own", { source: sourceOf("person", "You", "a@example.com") });
     const copied = task("copied", { source: sourceOf("person", "Someone") });
-    const options = filterOptions([copied], { doneOpen: false }).source;
-    expect(options).toEqual([{ value: "person", label: "Someone", count: 1 }]);
+    const options = filterOptions([own, copied], { doneOpen: false }).source;
+    expect(options).toEqual([{ value: "person", label: "People", count: 2 }]);
   });
 });

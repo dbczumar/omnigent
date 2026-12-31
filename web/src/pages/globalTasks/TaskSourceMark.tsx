@@ -40,7 +40,7 @@ const OWN_KIND_ICONS: Record<Exclude<TaskSourceKind, TriggerSource>, LucideIcon>
 const OWN_KIND_NAMES: Record<Exclude<TaskSourceKind, TriggerSource>, string> = {
   chat: "Chat",
   agent: "Another agent",
-  person: SOMEONE,
+  person: "People",
   schedule: "Schedule",
 };
 
