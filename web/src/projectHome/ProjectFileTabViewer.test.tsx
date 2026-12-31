@@ -15,12 +15,15 @@ it("renders a markdown project file in the panel's real viewer", async () => {
 
   mount(tab());
 
-  expect(await screen.findByText("Release checklist before publishing")).toBeInTheDocument();
+  // The first test in the file pays for loading the real viewer, which can take over a second.
+  expect(
+    await screen.findByText("Release checklist before publishing", {}, { timeout: 8_000 }),
+  ).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Design notes" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Full screen" })).toBeNull();
   expect(screen.queryByText(/Unable to display/)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
-});
+}, 15_000);
 
 it("re-reads a refused file a bounded number of times", async () => {
   const state = await serve();
@@ -220,4 +223,39 @@ it("shows a phone's failed read in the sheet, with a way back and a retry", asyn
   expect(retry.closest(".project-file-sheet")).toHaveClass("fixed", "inset-0", "z-50");
   fireEvent.click(screen.getByRole("button", { name: "Close file viewer" }));
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+const topBar = async () => (await screen.findByTestId("FILESTOOLBAR")).parentElement as HTMLElement;
+
+it("names a file once in the top bar when it has no folder", async () => {
+  const state = await serve();
+  state.file = { ...state.file, title: "", folder: "" };
+
+  mount(tab());
+
+  const bar = await topBar();
+  await waitFor(() => expect(bar).toHaveTextContent("notes.md"));
+  expect(bar.textContent?.match(/notes\.md/g)).toHaveLength(1);
+});
+
+it("adds a filed file's folder beside its name, still naming it once", async () => {
+  const state = await serve();
+  state.file = { ...state.file, title: "", folder: "reports/2026" };
+
+  mount(tab());
+
+  const bar = await topBar();
+  await waitFor(() => expect(bar).toHaveTextContent("reports/2026"));
+  expect(bar.textContent?.match(/notes\.md/g)).toHaveLength(1);
+});
+
+it("keeps the file name beside the folder when the file has a title of its own", async () => {
+  const state = await serve();
+  state.file = { ...state.file, folder: "reports/2026" };
+
+  mount(tab());
+
+  const bar = await topBar();
+  await waitFor(() => expect(bar).toHaveTextContent("Design notes"));
+  expect(bar).toHaveTextContent("reports/2026/notes.md");
 });
