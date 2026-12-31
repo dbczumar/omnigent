@@ -168,9 +168,28 @@ class AgentDeletion:
         plans.extend(
             self._mark(actor_id, child, now=now, extra={"with": agent.id}) for child in children
         )
+        self._hand_offs(actor_id, [target for target, _tasks in plans], restore=False)
         for target, tasks in plans:
             self._archive(target, tasks, now=now)
         return plans[0][0]
+
+    def _hand_offs(self, actor_id: str | None, agents: list[OmniAgent], *, restore: bool) -> None:
+        """Cancel, or on restore bring back, the hand-offs *agents* filed on other boards,
+        while their own boards are on. A failure is logged: the delete goes on."""
+        factory = self._factory
+        boards = {agent.id for agent in agents if "factory" in agent.project.config}
+        if factory is None or not boards or not factory.tables_ready():
+            return
+        from omnigent.factory.sub_tasks import (
+            cancel_hand_offs_of_boards,
+            restore_hand_offs_of_boards,
+        )
+
+        change = restore_hand_offs_of_boards if restore else cancel_hand_offs_of_boards
+        try:
+            change(factory, actor_id, boards)
+        except Exception:
+            _logger.warning("Couldn't update the hand-offs of %s", sorted(boards), exc_info=True)
 
     def _mark(
         self, actor_id: str | None, agent: OmniAgent, *, now: int, extra: dict[str, Any]
@@ -251,8 +270,9 @@ class AgentDeletion:
                 break
         factory.ticket_activity_hinted(agent.id)
 
-    def restore(self, agent: OmniAgent) -> OmniAgent:
-        """Bring back a deleted agent and everything its delete archived."""
+    def restore(self, agent: OmniAgent, actor_id: str | None = None) -> OmniAgent:
+        """Bring back a deleted agent and everything its delete archived; the hand-offs
+        its delete cancelled come back as far as *actor_id* may edit them."""
         if agent.deleted is None:
             return agent
         if agent.deleted_with is not None:
@@ -261,11 +281,15 @@ class AgentDeletion:
                 code=ErrorCode.INVALID_INPUT,
             )
         owner_id = agent.project.user_id
+        restored: list[OmniAgent] = []
         for child_id in (agent.deleted or {}).get("agent_ids") or []:
             child = self._service.get(owner_id, child_id, include_deleted=True)
             if child is not None and child.deleted_with == agent.id:
-                self._unarchive(child)
-        return self._unarchive(agent)
+                restored.append(self._unarchive(child))
+        restored.append(self._unarchive(agent))
+        if actor_id is not None:
+            self._hand_offs(actor_id, restored, restore=True)
+        return restored[-1]
 
     def _unarchive(self, agent: OmniAgent) -> OmniAgent:
         record = agent.deleted or {}

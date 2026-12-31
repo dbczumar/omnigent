@@ -33,6 +33,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.list_executor import WORKING_POLLS, single_flight
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
@@ -386,7 +387,10 @@ def create_omni_agents_router(
                 now=int(time.time()),
             )
 
-        return {"object": "omni_agents.working", **await asyncio.to_thread(read)}
+        return {
+            "object": "omni_agents.working",
+            **await single_flight(("working", user_id), WORKING_POLLS, read),
+        }
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:
@@ -1001,7 +1005,7 @@ def create_omni_agents_router(
             # The page sends only into a claimed agent, which a claim can no longer make this
             # one; this catches a message posted to its session some other way meanwhile.
             if only_if_unused and not unused(deleting, agent):
-                deleting.restore(agent)
+                deleting.restore(agent, user_id)
                 return None
             return deleting.purge_targets(agent)
 
@@ -1045,7 +1049,7 @@ def create_omni_agents_router(
 
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            return deletion(request).restore(agent)
+            return deletion(request).restore(agent, user_id)
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)
