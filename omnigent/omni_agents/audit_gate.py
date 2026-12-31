@@ -1,0 +1,104 @@
+"""Where the auditor's guardrails meet its tools: who is auditing, and what they read.
+
+:mod:`omnigent.omni_agents.auditor_guardrails` decides; this reads the agent's state it
+decides on. Only the auditor's and its helpers' sessions are checked here. Everyone
+else keeps the agent's normal rules.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from omnigent.factory.beta import text_history
+from omnigent.omni_agents.auditor import AuditCaller, audit_helpers
+from omnigent.omni_agents.auditor_guardrails import (
+    AuditRefusal,
+    Evidence,
+    IsAuditAuthor,
+    TextRevision,
+    check_mandate_edit,
+)
+from omnigent.omni_agents.mandate_edits import MandateEdit
+from omnigent.planes.project_records import AUDITOR_NAME, factory_settings
+
+if TYPE_CHECKING:
+    from omnigent.entities import Project
+    from omnigent.factory.runtime import FactoryRuntime
+
+
+def audit_author(factory: FactoryRuntime, project: Project) -> IsAuditAuthor:
+    """Whether a revision's recorded author was the auditor or one of its helpers.
+
+    A session's revision records its role's name, so this matches by name.
+    """
+    names = {AUDITOR_NAME}
+    for identity_id in audit_helpers(factory_settings(project.config), project.id):
+        identity = factory.identities.get_identity(project.id, identity_id)
+        if identity is not None and identity.name:
+            names.add(identity.name)
+
+    def is_audit(by: Mapping[str, Any]) -> bool:
+        return by.get("via") == "session" and by.get("role") in names
+
+    return is_audit
+
+
+def revisions(
+    factory: FactoryRuntime, project: Project, subject: str = text_history.MANDATE
+) -> list[TextRevision]:
+    """*subject*'s text history on *project*, oldest first.
+
+    The store drops a project's oldest revisions to make room, the first change's
+    baseline among them. A history that no longer starts at one starts from text whose
+    authors are lost, so that text counts as a person's.
+    """
+    if not text_history.keeps_history(project):
+        return []
+    out: list[TextRevision] = []
+    for doc in reversed(text_history.history(factory, project.id, subject)):
+        view = text_history.revision_view(doc)
+        by = {key: view[key] for key in ("via", "user_id", "session_id", "role")}
+        out.append(TextRevision(text=view["text"], at_s=float(view["at"]), by=by))
+    if out and out[0].by.get("via") != "baseline":
+        out[0] = TextRevision(text=out[0].text, at_s=out[0].at_s, by={"via": "baseline"})
+    return out
+
+
+def evidence_for(caller: AuditCaller) -> list[Evidence]:
+    """What a change by *caller* rests on.
+
+    The auditor reads the agent's shared work; a helper reads one person's own chats,
+    which stay that person's.
+    """
+    if caller.kind == "auditor":
+        return [Evidence("analysis", everyone_can_see=True)]
+    return [Evidence("analysis", everyone_can_see=False, person_id=caller.person_id)]
+
+
+def refused(refusal: AuditRefusal | None) -> str | None:
+    """A refusal as the tool's error text, or ``None`` when the change may go ahead."""
+    return None if refusal is None else f"Refused: {refusal.message}"
+
+
+def mandate_refusal(
+    factory: FactoryRuntime,
+    project: Project,
+    caller: AuditCaller,
+    edit: MandateEdit,
+    *,
+    current: str,
+    result: str,
+) -> str | None:
+    """Why *caller* may not make *edit* to the mandate, *current*, giving *result*."""
+    return refused(
+        check_mandate_edit(
+            edit,
+            kind=caller.kind,
+            history=revisions(factory, project),
+            current=current,
+            result=result,
+            evidence=evidence_for(caller),
+            is_audit=audit_author(factory, project),
+        )
+    )

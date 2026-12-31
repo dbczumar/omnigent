@@ -245,6 +245,9 @@ class _RacedFactory:
         config = {FACTORY_CONFIG_KEY: {"mandate": self.mandate}, OMNI_AGENT_CONFIG_KEY: {}}
         return SimpleNamespace(id=project_id, config=config)
 
+    def session_identity(self, _session_id: str, _project_id: str) -> None:
+        """No session here works as a role, so none is the auditor."""
+
     async def call_tool(self, _conversation: Any, name: str, arguments: Any, *_: Any, **__: Any):
         assert name == "mandate_propose"
         self.writes += 1
