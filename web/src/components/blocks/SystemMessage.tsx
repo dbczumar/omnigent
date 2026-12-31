@@ -189,7 +189,7 @@ function SystemRow({
         </div>
       )}
       {hasBody && open && (
-        <div className="mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
+        <div className="relative mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
           {body}
         </div>
       )}
