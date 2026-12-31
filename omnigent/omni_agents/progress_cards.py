@@ -408,7 +408,7 @@ def post_new_card(
         if not (card["total"] > 0 and card["done"] == 0):
             return None
         return card if post_card(factory, project, chat_id, card) else None
-    except Exception:  # noqa: BLE001 -- The task is recorded either way.
+    except Exception:
         _logger.warning("Couldn't post a new task's card", exc_info=True)
         return None
 
@@ -435,7 +435,7 @@ def done_card(
         shown = shown_done_ids(store, chats, ticket.id) if store is not None else None
         card = build_card(factory, project, ticket, "done", take=take, shown_done=shown)
         return {**card, "doer": doer} if doer else card
-    except Exception:  # noqa: BLE001 -- The outcome line still says it's done.
+    except Exception:
         _logger.warning("Couldn't read a done task's card", exc_info=True)
         return None
 
