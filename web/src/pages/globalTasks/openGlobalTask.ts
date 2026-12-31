@@ -7,6 +7,7 @@ import {
   getOmniAgent,
   getOmniAgentTaskChat,
   getOmniAgentThread,
+  type OmniAgentThread,
 } from "@/lib/omniAgentsApi";
 import { createSession, getSession, launchRunner } from "@/lib/sessionsApi";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
@@ -17,7 +18,12 @@ import {
   openTask as focusTask,
   showTaskDetail,
 } from "@/store/taskFocus";
-import { isTaskChatLaunching, launchTaskChat } from "@/store/taskChatLaunches";
+import {
+  isTaskChatLaunching,
+  launchTaskChat,
+  NO_TASK_CHAT_RUNNER,
+  TaskChatReplaced,
+} from "@/store/taskChatLaunches";
 import { markTaskOpened } from "@/store/taskOpened";
 
 /**
@@ -25,14 +31,16 @@ import { markTaskOpened } from "@/store/taskOpened";
  * host, folder and terminal), and start claiming it. A chat another tab claimed first wins.
  *
  * :returns: The new chat, the claim's outcome (the task's chat: this one, or the one that
- *   won), and its runner's launch when that is left to the caller. A host launch takes
- *   seconds and the claim a round trip, so the chat opens before either lands.
+ *   won), and its launch for the caller to hold sends on. A host launch takes seconds and
+ *   the claim a round trip, so the chat opens before either lands. The launch settles the
+ *   claim first: a lost or failed one moves what was sent to the chat that won, or to
+ *   *threadId*.
  */
 async function startTaskChat(
   agentId: string,
   threadId: string,
   task: FocusedTaskRef,
-): Promise<{ chatId: string; claimed: Promise<string>; launch?: () => Promise<unknown> }> {
+): Promise<{ chatId: string; claimed: Promise<string>; launch: () => Promise<unknown> }> {
   const thread = await getSession(threadId);
   const labels: Record<string, string> = {};
   for (const key of [UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY]) {
@@ -61,15 +69,13 @@ async function startTaskChat(
   return {
     chatId: chat.id,
     claimed,
-    ...(launchOn
-      ? {
-          launch: async () => {
-            // Only the task's chat gets a runner; a lost claim leaves nothing to start.
-            if ((await claimed) !== chat.id) throw new Error("The task's chat is another one");
-            return launchRunner(launchOn.hostId, chat.id, launchOn.workspace);
-          },
-        }
-      : {}),
+    launch: async () => {
+      // Only the task's chat gets a runner; a lost claim leaves nothing to start.
+      const winner = await claimed.catch(() => threadId);
+      if (winner !== chat.id) throw new TaskChatReplaced(winner);
+      if (!launchOn) return NO_TASK_CHAT_RUNNER;
+      return launchRunner(launchOn.hostId, chat.id, launchOn.workspace);
+    },
   };
 }
 
@@ -77,11 +83,14 @@ async function startTaskChat(
  * Start *chatId*'s runner on its thread's host and folder when it has neither host nor runner,
  * as a chat whose first launch failed is left. A later open so repairs it.
  */
-async function relaunchStrandedTaskChat(agentId: string, chatId: string): Promise<void> {
+async function relaunchStrandedTaskChat(
+  chatId: string,
+  threadRead: Promise<OmniAgentThread>,
+): Promise<void> {
   if (isTaskChatLaunching(chatId)) return;
   const chat = await getSession(chatId);
   if (chat.hostId || chat.runnerId) return;
-  const { conversation_id: threadId } = await getOmniAgentThread(agentId);
+  const { conversation_id: threadId } = await threadRead;
   if (!threadId) return;
   const { hostId, workspace } = await getSession(threadId);
   if (!hostId || !workspace) return;
@@ -118,15 +127,15 @@ export async function openAgentTask(
       throw error;
     },
   );
-  const show = (chatId: string) => {
+  const show = (chatId: string, go = true) => {
     focusTask(chatId, task);
     showTaskDetail(chatId);
     openTasksTab(chatId);
-    if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
+    if (go && chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
   };
   if (ownChat) {
     show(ownChat);
-    void relaunchStrandedTaskChat(agent.id, ownChat).catch(() => {});
+    void relaunchStrandedTaskChat(ownChat, threadRead).catch(() => {});
     return;
   }
   const { conversation_id: threadId } = await threadRead;
@@ -144,10 +153,16 @@ export async function openAgentTask(
     return;
   }
   show(started.chatId);
-  // Held from here, so what's sent during the claim waits for the runner too.
-  if (started.launch) void launchTaskChat(started.chatId, started.launch);
+  // Held from here, so what's sent during the claim waits for it too.
+  void launchTaskChat(started.chatId, started.launch);
   const settled = await started.claimed.catch(() => threadId);
-  if (settled !== started.chatId) show(settled);
+  // Moved on only while the viewer is still in the chat that lost, not once they've left it.
+  if (settled !== started.chatId) show(settled, viewing(started.chatId));
+}
+
+function viewing(chatId: string): boolean {
+  const match = /\/c\/([^/]+)\/?$/.exec(window.location.pathname);
+  return match !== null && decodeURIComponent(match[1]) === chatId;
 }
 
 /**

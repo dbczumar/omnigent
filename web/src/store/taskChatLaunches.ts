@@ -21,12 +21,23 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-async function succeeds(launch: () => Promise<unknown>): Promise<boolean> {
+/** Thrown by a launch whose chat lost its claim: *winner* is the task's chat instead. */
+export class TaskChatReplaced extends Error {
+  constructor(readonly winner: string) {
+    super("The task's chat is another one");
+  }
+}
+
+/** Resolved by a launch that had no runner to start, such as for a thread with no host. */
+export const NO_TASK_CHAT_RUNNER = Symbol("no task chat runner");
+
+type LaunchOutcome = "launched" | "no_runner" | "failed" | TaskChatReplaced;
+
+async function attempt(launch: () => Promise<unknown>): Promise<LaunchOutcome> {
   try {
-    await launch();
-    return true;
-  } catch {
-    return false;
+    return (await launch()) === NO_TASK_CHAT_RUNNER ? "no_runner" : "launched";
+  } catch (err) {
+    return err instanceof TaskChatReplaced ? err : "failed";
   }
 }
 
@@ -59,7 +70,8 @@ export function onTaskChatLaunched(
 /**
  * Start *conversationId*'s runner with *launch*, holding the messages sent to it until the
  * runner is bound. A failed launch is retried once; if that fails too, the held messages
- * are failed so each waits for the user's Retry instead of a host that never comes.
+ * are failed so each waits for the user's Retry instead of a host that never comes. A launch
+ * that throws {@link TaskChatReplaced} moves the held messages to the winning chat instead.
  *
  * :returns: The launch, settled.
  */
@@ -70,22 +82,28 @@ export async function launchTaskChat(
   if (launching.has(conversationId)) return;
   launching.add(conversationId);
   notify();
-  let launched = false;
+  let outcome: LaunchOutcome = "failed";
   try {
+    outcome = await attempt(launch);
     // A host can refuse a launch for a moment, such as while it's still starting a runner.
-    launched = (await succeeds(launch)) || (await succeeds(launch));
+    if (outcome === "failed") outcome = await attempt(launch);
     const refresh = refreshers.get(conversationId);
-    if (launched && refresh) await refresh().catch(() => undefined);
+    if (outcome === "launched" && refresh) await refresh().catch(() => undefined);
   } finally {
     launching.delete(conversationId);
     notify();
   }
   const store = useChatStore.getState();
-  if (!launched) {
+  if (outcome instanceof TaskChatReplaced) {
+    store.moveHostHeldMessages(conversationId, outcome.winner);
+    store.maybeFlushQueuedHead(outcome.winner);
+    return;
+  }
+  if (outcome === "failed") {
     store.failHostHeldMessages(conversationId, TASK_CHAT_LAUNCH_FAILED);
     return;
   }
-  store.markRunnerLaunched(conversationId);
+  if (outcome === "launched") store.markRunnerLaunched(conversationId);
   store.releaseHostHeldMessages(conversationId);
   store.maybeFlushQueuedHead(conversationId);
 }

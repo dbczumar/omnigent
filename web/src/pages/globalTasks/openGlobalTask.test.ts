@@ -52,6 +52,13 @@ const TASK = {
 } as GlobalTask;
 
 const NOT_FOUND = new ApiError("Not found", 404, null);
+
+/** A navigate that moves the page, as the app's router does before it renders. */
+function followingNavigate() {
+  return vi.fn((to: string) => {
+    window.history.pushState(null, "", to);
+  });
+}
 const FOCUSED = { projectId: "p-board", ticketId: "t-1", number: 7, title: "Ship it" };
 
 const THREAD = {
@@ -75,6 +82,8 @@ describe("openGlobalTask", () => {
   afterEach(() => {
     resetTaskFocusForTesting();
     resetTaskChatLaunchesForTesting();
+    useChatStore.setState({ queuedMessages: [] });
+    window.history.replaceState(null, "", "/");
     vi.resetAllMocks();
   });
 
@@ -280,7 +289,7 @@ describe("openGlobalTask", () => {
     vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
     vi.mocked(claimOmniAgentTaskChat).mockRejectedValue(new Error("offline"));
     vi.mocked(archiveConversation).mockResolvedValue({} as never);
-    const navigate = vi.fn();
+    const navigate = followingNavigate();
     await openGlobalTask(TASK, navigate);
     expect(archiveConversation).toHaveBeenCalledWith("chat_new", true);
     expect(launchRunner).not.toHaveBeenCalled();
@@ -295,13 +304,123 @@ describe("openGlobalTask", () => {
       conversation_id: "chat_first",
       claimed: false,
     } as never);
-    const navigate = vi.fn();
+    const navigate = followingNavigate();
     await openGlobalTask(TASK, navigate);
     // The new chat opened at once, then gave way to the one that won.
     expect(navigate).toHaveBeenLastCalledWith("/c/chat_first");
     expect(getFocusedTask("chat_first")).toEqual(FOCUSED);
     // The losing chat is the server's to archive, and never starts.
     expect(launchRunner).not.toHaveBeenCalled();
+  });
+
+  it("moves what was sent during a lost claim to the chat that won", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    let claim!: (value: unknown) => void;
+    vi.mocked(claimOmniAgentTaskChat).mockReturnValue(
+      new Promise((resolve) => {
+        claim = resolve;
+      }) as never,
+    );
+    const store = useChatStore.getState();
+    const flush = vi.spyOn(store, "maybeFlushQueuedHead").mockImplementation(() => {});
+    const fail = vi.spyOn(store, "failHostHeldMessages");
+    const navigate = followingNavigate();
+    const opened = openGlobalTask(TASK, navigate);
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/c/chat_new"));
+    useChatStore.setState({
+      queuedMessages: [
+        { queueId: "q_early", text: "early", conversationId: "chat_new", waitingForHost: true },
+      ],
+    });
+    claim({ conversation_id: "chat_first", claimed: false });
+    await opened;
+    await vi.waitFor(() => expect(isTaskChatLaunching("chat_new")).toBe(false));
+    const [moved] = useChatStore.getState().queuedMessages;
+    expect(moved).toMatchObject({ text: "early", conversationId: "chat_first" });
+    expect(moved.waitingForHost).toBeFalsy();
+    expect(flush).toHaveBeenCalledWith("chat_first");
+    // A lost claim is no host failure: nothing is retried or failed.
+    expect(fail).not.toHaveBeenCalled();
+    expect(launchRunner).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenLastCalledWith("/c/chat_first");
+  });
+
+  it("moves what was sent during a failed claim to the thread", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    let refuse!: (error: unknown) => void;
+    vi.mocked(claimOmniAgentTaskChat).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      }) as never,
+    );
+    vi.mocked(archiveConversation).mockResolvedValue({} as never);
+    const store = useChatStore.getState();
+    vi.spyOn(store, "maybeFlushQueuedHead").mockImplementation(() => {});
+    const navigate = followingNavigate();
+    const opened = openGlobalTask(TASK, navigate);
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/c/chat_new"));
+    useChatStore.setState({
+      queuedMessages: [
+        { queueId: "q_early", text: "early", conversationId: "chat_new", waitingForHost: true },
+      ],
+    });
+    refuse(new Error("offline"));
+    await opened;
+    await vi.waitFor(() => expect(isTaskChatLaunching("chat_new")).toBe(false));
+    expect(useChatStore.getState().queuedMessages).toMatchObject([
+      { text: "early", conversationId: "thread_1" },
+    ]);
+    expect(navigate).toHaveBeenLastCalledWith("/c/thread_1");
+  });
+
+  it("holds what is sent during the claim for a thread with no folder, then sends it", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue({ ...THREAD, workspace: null } as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    let claim!: (value: unknown) => void;
+    vi.mocked(claimOmniAgentTaskChat).mockReturnValue(
+      new Promise((resolve) => {
+        claim = resolve;
+      }) as never,
+    );
+    const store = useChatStore.getState();
+    const release = vi.spyOn(store, "releaseHostHeldMessages").mockImplementation(() => {});
+    const launched = vi.spyOn(store, "markRunnerLaunched");
+    vi.spyOn(store, "maybeFlushQueuedHead").mockImplementation(() => {});
+    const opened = openGlobalTask(TASK, followingNavigate());
+    await vi.waitFor(() => expect(isTaskChatLaunching("chat_new")).toBe(true));
+    claim({ conversation_id: "chat_new", claimed: true });
+    await opened;
+    await vi.waitFor(() => expect(isTaskChatLaunching("chat_new")).toBe(false));
+    expect(release).toHaveBeenCalledWith("chat_new");
+    // Nothing started: the chat's host, if any, runs it as any chat.
+    expect(launchRunner).not.toHaveBeenCalled();
+    expect(launched).not.toHaveBeenCalled();
+  });
+
+  it("leaves a viewer who moved on before a lost claim landed where they are", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockResolvedValue({ id: "chat_new" } as never);
+    let claim!: (value: unknown) => void;
+    vi.mocked(claimOmniAgentTaskChat).mockReturnValue(
+      new Promise((resolve) => {
+        claim = resolve;
+      }) as never,
+    );
+    const navigate = followingNavigate();
+    const opened = openGlobalTask(TASK, navigate);
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/c/chat_new"));
+    window.history.pushState(null, "", "/c/elsewhere");
+    claim({ conversation_id: "chat_first", claimed: false });
+    await opened;
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname).toBe("/c/elsewhere");
+    expect(getFocusedTask("chat_first")).toEqual(FOCUSED);
   });
 
   it("opens the chat with the agent a task was handed to, the one its row names", async () => {
