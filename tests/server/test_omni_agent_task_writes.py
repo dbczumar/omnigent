@@ -563,6 +563,19 @@ async def test_a_sub_task_the_lead_files_asks_the_editor_whose_task_it_is(
         assert not failed, sub_task
         stored = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, sub_task["id"])
         assert stored is not None and stored.requested_by == BOB, stored
+        # A step the Lead files for the person asking it stays theirs.
+        failed, own = await _call(
+            client,
+            lead,
+            "ticket_create",
+            title="Approve the skill",
+            parent_ticket_id=bob_task,
+            source_ticket_id=bob_task,
+            follow_up_for="caller",
+        )
+        assert not failed, own
+        kept = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, own["id"])
+        assert kept is not None and kept.requested_by == ALICE, kept
 
         worker = worker_for(db_uri, project_id, sub_task["id"])
         failed, asked = await _call(

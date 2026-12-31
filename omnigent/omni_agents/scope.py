@@ -885,7 +885,10 @@ def sub_task_create_fields(
     from omnigent.util.uuid import parse_uuid as parse_id
 
     parent = arguments.get("parent_ticket_id")
-    if project_id is None or not isinstance(parent, str) or arguments.get("source_ticket_id"):
+    if project_id is None or not isinstance(parent, str):
+        return {}
+    # The session chose whose follow-up it is: that stands.
+    if arguments.get("source_ticket_id") or arguments.get("follow_up_for"):
         return {}
     parent_id = parse_id(parent)
     if parent_id is None or not is_team_session(factory, conversation):
