@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from omnigent.factory.assignees import Roles, project_roles_many
-from omnigent.factory.global_tasks import BoardsPrefetch, list_tasks, prefetch_boards
+from omnigent.factory.global_tasks import BoardsPrefetch, ListPhases, list_tasks, prefetch_boards
 from omnigent.factory.ticket_card_status import _agent_state
 
 if TYPE_CHECKING:
@@ -111,6 +111,7 @@ def working(
     agents: Iterable[OmniAgent],
     user_id: str | None,
     now: int,
+    phases: ListPhases | None = None,
 ) -> dict[str, Any]:
     """Which of *agents* are working for the caller.
 
@@ -121,9 +122,12 @@ def working(
     An agent waits on the caller while one of its own board's tasks has a question only
     they can answer, or a stall asks them about it.
 
+    *phases* collects how long each step took, the boards' list steps summed over the boards.
+
     :returns: ``{"agents": [agent id, ...], "needs_you": {agent id: [task number, ...]},
         "needs_you_asks": {agent id: [ask key, ...]}}``, the numbers oldest first.
     """
+    phases = phases or ListPhases()
     by_project = {agent.project.id: agent for agent in agents}
     shared = (
         _SharedReads(factory, user_id, list(by_project.values())) if factory is not None else None
@@ -131,6 +135,7 @@ def working(
     if shared is not None:
         # The boards this poll scans itself read their tickets, links and workers once together.
         shared.read_boards(_unscanned(by_project.values(), user_id))
+    phases.mark("boards")
     running_agents: set[str] = set()
     try:
         ids = store.list_running_session_ids(list(by_project), limit=RUNNING_SESSIONS_MAX)
@@ -144,11 +149,13 @@ def working(
             continue
         if _watches_all(agent):
             running_agents.add(agent.id)
+    phases.mark("running")
     needs_you: dict[str, list[int]] = {}
     asks: dict[str, list[str]] = {}
     for agent in by_project.values():
         # Read even when the agent already runs: a running agent can still wait on you.
-        read = _board_read(factory, agent, user_id, shared)
+        read = _board_read(factory, agent, user_id, shared, phases)
+        phases.mark("scans")
         if read.busy:
             running_agents.add(agent.id)
         if read.needs_you:
@@ -191,9 +198,11 @@ class _SharedReads:
         """Read the tickets, links and workers of *agents*' boards together, for their scans."""
         if not agents:
             return
+        # The boards' prompts are read with them when the lists' visible boards are known.
+        visible, _roles = self.get()
         try:
             self.boards = prefetch_boards(
-                self._factory, self._user_id, [agent.project for agent in agents]
+                self._factory, self._user_id, [agent.project for agent in agents], visible
             )
         except Exception as exc:  # noqa: BLE001 -- each scan reads for itself instead.
             _logger.warning("Couldn't read the agents' boards together (%s)", type(exc).__name__)
@@ -237,6 +246,7 @@ def _board_read(
     agent: OmniAgent,
     user_id: str | None,
     shared: _SharedReads | None = None,
+    phases: ListPhases | None = None,
 ) -> _BoardRead:
     """Whether one of the caller's watched tasks on *agent*'s own board spins, and which of
     its tasks wait on the caller.
@@ -263,9 +273,9 @@ def _board_read(
             if running.read is not None:
                 return running.read
             continue
-        return _scan_board(factory, agent, user_id, key, shared)
+        return _scan_board(factory, agent, user_id, key, shared, phases)
     try:
-        mine.read = _scan_board(factory, agent, user_id, key, shared)
+        mine.read = _scan_board(factory, agent, user_id, key, shared, phases)
         return mine.read
     finally:
         with _busy_lock:
@@ -280,6 +290,7 @@ def _scan_board(
     user_id: str | None,
     key: tuple[str, str | None],
     shared: _SharedReads | None = None,
+    phases: ListPhases | None = None,
 ) -> _BoardRead:
     """Scan *agent*'s board for the caller and share the answer while it's fresh."""
     if shared is None:
@@ -297,6 +308,7 @@ def _scan_board(
             visible=visible,
             known_roles=roles,
             prefetch=shared.boards,
+            phases=phases,
         )
     except Exception as exc:  # noqa: BLE001 -- one board's read must not blank the others.
         _logger.warning("Couldn't read which tasks are in hand (%s)", type(exc).__name__)

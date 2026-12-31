@@ -362,35 +362,40 @@ def create_omni_agents_router(
         return Response(status_code=204)
 
     @router.get("/omni-agents/working")
-    async def list_working_omni_agents(request: Request) -> dict[str, Any]:
+    async def list_working_omni_agents(request: Request, response: Response) -> dict[str, Any]:
         """The caller's agents with a turn running or a task in hand on their own board,
         and the tasks on each board that wait on the caller.
 
         Polled every few seconds for the spinners and needs-you pills on agent rows.
         """
+        from omnigent.factory.global_tasks import ListPhases
         from omnigent.omni_agents.working import working
 
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
-        def read() -> dict[str, Any]:
+        def read() -> tuple[dict[str, Any], str]:
+            phases = ListPhases()
             shared = [
                 agent
                 for project, level in shared_agent_projects(factory, user_id)
                 if (agent := shared_agent(project, level)) is not None
             ]
-            return working(
+            phases.mark("agents")
+            found = working(
                 store=conversation_store,
                 factory=factory,
                 agents=[*service.active(user_id), *shared],
                 user_id=user_id,
                 now=int(time.time()),
+                phases=phases,
             )
+            return found, phases.header()
 
-        return {
-            "object": "omni_agents.working",
-            **await single_flight(("working", user_id), WORKING_POLLS, read),
-        }
+        found, timing = await single_flight(("working", user_id), WORKING_POLLS, read)
+        # A poll that joined another's read reports that read's steps.
+        response.headers["Server-Timing"] = timing
+        return {"object": "omni_agents.working", **found}
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:

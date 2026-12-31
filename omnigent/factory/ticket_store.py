@@ -1462,6 +1462,37 @@ class SqlAlchemyProjectTicketStore:
             rows = select_envelope_rows(session, statement, SqlProjectTicket)
             return {ticket.id: ticket for ticket in map(_ticket, rows)}
 
+    def get_families_across(
+        self, project_ids: Sequence[str], ticket_ids: Sequence[str]
+    ) -> dict[tuple[str, str], tuple[Ticket, TicketFamily]]:
+        """:meth:`get_tickets_across` with each ticket's parent and children, by
+        ``(board id, ticket id)``, from the same statement."""
+        if len(ticket_ids) > TICKET_READ_MAX:
+            raise TicketStoreError(f"read at most {TICKET_READ_MAX} tickets at once")
+        projects = sorted(
+            {parsed for value in project_ids if (parsed := parse_id(value)) is not None}
+        )
+        ids = sorted({parsed for value in ticket_ids if (parsed := parse_id(value)) is not None})
+        if not projects or not ids:
+            return {}
+        statement = (
+            _ticket_select(include_number=self._ticket_numbers_ready())
+            .options(undefer(SqlProjectTicket.parent_ref), undefer(SqlProjectTicket.child_refs))
+            .where(
+                SqlProjectTicket.workspace_id == current_workspace_id(),
+                SqlProjectTicket.project_id.in_(projects),
+                SqlProjectTicket.id.in_(ids),
+            )
+        )
+        with self._session("select_families_across") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+        found: dict[tuple[str, str], tuple[Ticket, TicketFamily]] = {}
+        for row in rows:
+            ticket = _ticket(row)
+            family = TicketFamily(_unpack_ref(row.parent_ref), _unpack_refs(row.child_refs))
+            found[(ticket.project_id, ticket.id)] = (ticket, family)
+        return found
+
     def ticket_numbers_ready(self) -> bool:
         """Whether tickets have stable numbers yet, so a number names one ticket for good."""
         return self._ticket_numbers_ready()
@@ -4046,6 +4077,41 @@ class SqlAlchemyProjectTicketStore:
                 for row in open_envelope_rows(list(rows), SqlProjectTicketEvent)
             }
 
+    def card_asks_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], TicketEvent]:
+        """:meth:`card_asks` for cards on any boards, as ``(board id, ticket id)``, in one
+        statement; a card without an ask is left out."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        statement = _card_pairs_asks_statement(len(keys))
+        with self._session("read_card_asks_across") as session:
+            rows = session.execute(statement, _card_pairs_params(keys))
+            return {
+                (row.project_id, row.ticket_id): _event(row, self._session_ids)
+                for row in open_envelope_rows(list(rows), SqlProjectTicketEvent)
+            }
+
+    def ticket_sessions_across(
+        self, cards: Sequence[tuple[str, str]], *, limit: int = SESSION_PAGE_MAX
+    ) -> dict[tuple[str, str], list[TicketSession]]:
+        """Each card's first page of :meth:`ticket_sessions` newest first, for cards on any
+        boards as ``(board id, ticket id)``, in one statement."""
+        keys = _card_keys(cards)
+        if not keys:
+            return {}
+        found: dict[tuple[str, str], list[TicketSession]] = {key: [] for key in keys}
+        statement = _card_pairs_links_statement(len(keys), _page_limit(limit, SESSION_PAGE_MAX))
+        with self._session("list_ticket_sessions_across") as session:
+            rows = open_envelope_rows(
+                list(session.execute(statement, _card_pairs_params(keys))),
+                SqlProjectTicketSession,
+            )
+        for row in rows:
+            found[(row.project_id, row.ticket_id)].append(_ticket_session(row, self._session_ids))
+        return found
+
     def link_session(
         self,
         project_id: str,
@@ -5032,6 +5098,65 @@ def _card_asks_statement(cards: int) -> Any:
         .where(event.workspace_id == workspace, event.project_id == project)
     )
     return envelope_row_query(statement, event)
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_asks_statement(cards: int) -> Any:
+    event = SqlProjectTicketEvent
+    workspace = bindparam("workspace_id")
+    ranges = [
+        select(
+            _latest_event_query(
+                (workspace, bindparam(f"project_{index}"), bindparam(f"ticket_{index}")), "ask"
+            )
+            .with_only_columns(event.project_id, event.ticket_id, event.id)
+            .subquery()
+        )
+        for index in range(cards)
+    ]
+    keys = union_all(*ranges).subquery()
+    statement = (
+        select(event)
+        .join(
+            keys,
+            (event.project_id == keys.c.project_id)
+            & (event.ticket_id == keys.c.ticket_id)
+            & (event.id == keys.c.id),
+        )
+        .where(event.workspace_id == workspace)
+    )
+    return envelope_row_query(statement, event)
+
+
+@functools.lru_cache(maxsize=CARD_STATEMENT_CACHE_MAX)
+def _card_pairs_links_statement(cards: int, limit: int) -> Any:
+    link = SqlProjectTicketSession
+    ranges = [
+        select(
+            _card_pair_range(index)
+            .with_only_columns(link.project_id, link.ticket_id, link.session_id)
+            .with_hint(
+                link, "FORCE INDEX (ix_project_ticket_sessions_created)", dialect_name="mysql"
+            )
+            .order_by(link.created_at.desc(), link.session_id.desc())
+            .limit(limit)
+            .subquery()
+        )
+        for index in range(cards)
+    ]
+    keys = union_all(*ranges).subquery()
+    statement = (
+        select(link)
+        .join(
+            keys,
+            (link.project_id == keys.c.project_id)
+            & (link.ticket_id == keys.c.ticket_id)
+            & (link.session_id == keys.c.session_id),
+        )
+        .where(link.workspace_id == bindparam("workspace_id"))
+        .order_by(link.project_id, link.ticket_id, link.created_at.desc(), link.session_id.desc())
+    )
+    return envelope_row_query(statement, link)
 
 
 def _latest_event_query(key: tuple[Any, Any, Any], kind: str) -> Any:
