@@ -82,23 +82,30 @@ def _ok(response: httpx.Response) -> Any:
     return response.json()
 
 
-def _agent_with_chat_on(env: _Env, host: Host) -> tuple[str, Path]:
-    """A new agent whose chat runs on *host* in its own folder there, holding a file."""
-    client = env.client
-    agent = _ok(client.post("/v1/omni-agents", json={"name": f"Reader {uuid.uuid4().hex[:6]}"}))
-    project_id = _ok(client.post(f"/v1/omni-agents/{agent['id']}/activate"))["id"]
+def _reading_folder(host: Host) -> Path:
+    """An agent folder on *host* holding the file the automation reads."""
     folder = host.home / "omni-agents" / f"reader-{uuid.uuid4().hex[:8]}"
     folder.mkdir(parents=True)
     (folder / "reading-list.md").write_text("- Designing Data-Intensive Applications\n")
+    return folder
+
+
+def _agent_with_chat(env: _Env, host_id: str, folder: Path) -> tuple[str, str]:
+    """A new agent whose chat is running on *host_id* in *folder*: its id and chat's id."""
+    client = env.client
+    agent = _ok(client.post("/v1/omni-agents", json={"name": f"Reader {uuid.uuid4().hex[:6]}"}))
+    project_id = _ok(client.post(f"/v1/omni-agents/{agent['id']}/activate"))["id"]
     # The chat as the app stores it: on the host, in the agent's folder, owned by its person.
     conversations = SqlAlchemyConversationStore(env.db_uri)
     chat = conversations.create_conversation(
         title="Chat",
         agent_id=_server_agent_id(client),
         project_id=project_id,
-        host_id=host.host_id,
+        host_id=host_id,
         workspace=str(folder),
     )
+    # Running, so its host counts as the busier one and any-host placement goes elsewhere.
+    conversations.set_session_live_status(chat.id, "running")
     permissions = SqlAlchemyPermissionStore(env.db_uri)
     permissions.ensure_user(RESERVED_USER_LOCAL)
     permissions.grant(RESERVED_USER_LOCAL, chat.id, LEVEL_OWNER)
@@ -106,7 +113,7 @@ def _agent_with_chat_on(env: _Env, host: Host) -> tuple[str, Path]:
         client.put(f"/v1/omni-agents/{agent['id']}/thread", json={"conversation_id": chat.id})
     )
     assert claimed["conversation_id"] == chat.id, claimed
-    return agent["id"], folder
+    return agent["id"], chat.id
 
 
 def _server_agent_id(client: httpx.Client) -> str:
@@ -141,24 +148,45 @@ def _run_now(client: httpx.Client, task_id: str) -> dict[str, Any]:
     while True:
         runs = _ok(client.get(f"/v1/scheduled-tasks/{task_id}/runs"))["runs"]
         if runs and (
-            runs[0]["conversation_id"] or runs[0]["status"] not in ("scheduled", "running")
+            runs[0]["conversation_id"]
+            or runs[0]["status"] not in ("scheduled", "starting", "running")
         ):
             return runs[0]
         assert time.monotonic() < deadline, f"no run of {task_id} started in 90s: {runs}"
         time.sleep(0.25)
 
 
+def _run_session(client: httpx.Client, run: dict[str, Any]) -> dict[str, Any]:
+    assert run["conversation_id"], (run["status"], run["error_code"], run["error_detail"])
+    return _ok(
+        client.get(f"/v1/sessions/{run['conversation_id']}", params={"include_items": "false"})
+    )
+
+
 def test_a_new_session_automation_runs_on_its_agents_host_and_folder(env: _Env) -> None:
-    agent_id, folder = _agent_with_chat_on(env, env.host_a)
+    folder = _reading_folder(env.host_a)
+    agent_id, _chat = _agent_with_chat(env, env.host_a.host_id, folder)
     task_id = _new_session_automation(env.client, agent_id)
 
-    run = _run_now(env.client, task_id)
+    session = _run_session(env.client, _run_now(env.client, task_id))
 
-    assert run["conversation_id"], run
-    session = _ok(
-        env.client.get(f"/v1/sessions/{run['conversation_id']}", params={"include_items": "false"})
-    )
-    # Host B has no sessions, so picking any connected host would have put the run there.
+    # The chat makes host A the busier one, so picking any connected host would choose B.
+    assert session["host_id"] == env.host_a.host_id, (session["host_id"], env.host_b.host_id)
+    assert session["workspace"] == str(folder), session["workspace"]
+
+
+def test_a_chat_on_a_removed_host_leaves_the_run_to_the_agents_saved_host(env: _Env) -> None:
+    folder = _reading_folder(env.host_a)
+    removed_host = uuid.uuid4().hex  # Never registered, as a host that was removed.
+    agent_id, _chat = _agent_with_chat(env, removed_host, folder)
+    project = _ok(env.client.get(f"/v1/projects/{agent_id}"))
+    config = {**project["config"], "host_id": env.host_a.host_id, "workspace": str(folder)}
+    _ok(env.client.patch(f"/v1/projects/{agent_id}", json={"config": config}))
+    task_id = _new_session_automation(env.client, agent_id)
+
+    session = _run_session(env.client, _run_now(env.client, task_id))
+
+    # Host A is busier, so picking any connected host would choose B.
     assert session["host_id"] == env.host_a.host_id, (session["host_id"], env.host_b.host_id)
     assert session["workspace"] == str(folder), session["workspace"]
 
@@ -166,7 +194,7 @@ def test_a_new_session_automation_runs_on_its_agents_host_and_folder(env: _Env) 
 def test_a_run_whose_agents_host_is_offline_fails_and_starts_nowhere_else(env: _Env) -> None:
     with isolated_host(env.root / f"host-c-{uuid.uuid4().hex[:6]}", env.url) as host_c:
         host_c.wait_online(env.client, timeout=45.0, poll_interval=0.2, require_readiness=False)
-        agent_id, _folder = _agent_with_chat_on(env, host_c)
+        agent_id, _chat = _agent_with_chat(env, host_c.host_id, _reading_folder(host_c))
     task_id = _new_session_automation(env.client, agent_id)
 
     run = _run_now(env.client, task_id)

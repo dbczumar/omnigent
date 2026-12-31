@@ -1291,7 +1291,7 @@ async def _run_fire_for_task_body(
     # A managed launch starts hostless and binds a fresh sandbox afterward.
     try:
         start_fire_stage("host_validation")
-        effective = await _resolve_effective_task(deps, task)
+        effective, agent_placed = await _resolve_fire_target(deps, task)
     except _CannotLaunchScheduledFire as exc:
         await _finish_launch_refusal(deps, task, recorder, exc)
         return
@@ -1309,6 +1309,8 @@ async def _run_fire_for_task_body(
             start_fire_stage("host_validation")
             await preflight(effective)
         except _CannotLaunchScheduledFire as exc:
+            # The agent's host is this run's only host, as if the task pinned it.
+            exc.pinned_host = exc.pinned_host or agent_placed
             await _finish_launch_refusal(deps, task, recorder, exc)
             return
 
@@ -2609,6 +2611,19 @@ async def _owner_is_deleted(deps: FireDeps, task: ScheduledTask) -> bool:
 async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> ScheduledTask:
     """Resolve the host/workspace the fire actually launches against.
 
+    See :func:`_resolve_fire_target`, which also says whether the agent placed it.
+    """
+    effective, _agent_placed = await _resolve_fire_target(deps, task)
+    return effective
+
+
+async def _resolve_fire_target(deps: FireDeps, task: ScheduledTask) -> tuple[ScheduledTask, bool]:
+    """Resolve the host/workspace the fire launches against, and whether its agent placed it.
+
+    A task with no pinned host that names an agent runs where the agent's chat runs
+    (:func:`_agent_placement`); that host is then the only one the run may use, so
+    every ``host_offline`` refusal for it is marked ``pinned_host``.
+
     A managed-sandbox task starts hostless, even if a legacy row has a stale
     host/workspace. The regular managed launch binds a fresh sandbox afterward.
 
@@ -2641,23 +2656,32 @@ async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> Schedu
                     f"sandbox host {host.host_id!r} is not owned by the scheduled task owner",
                     error_code="host_not_owned",
                 )
-        return replace(task, host_id=None, workspace=None)
+        return replace(task, host_id=None, workspace=None), False
 
     placement = await _agent_placement(deps, task) if task.host_id is None else None
-    if placement is not None:
-        # Runs aimed at an agent go where its chat runs, so they see the chat's files.
-        task = replace(task, host_id=placement[0], workspace=task.workspace or placement[1])
+    if placement is None:
+        return await _resolve_connected_target(deps, task, agent_placed=False), False
+    # Runs aimed at an agent go where its chat runs, so they see the chat's files.
+    task = replace(task, host_id=placement[0], workspace=task.workspace or placement[1])
+    try:
         await _authorize_pinned_host(deps, task.user_id, task.account_generation, task.host_id)
+        return await _resolve_connected_target(deps, task, agent_placed=True), True
+    except _CannotLaunchScheduledFire as exc:
+        if exc.error_code == "host_offline":
+            exc.pinned_host = True
+        raise
+
+
+async def _resolve_connected_target(
+    deps: FireDeps, task: ScheduledTask, *, agent_placed: bool
+) -> ScheduledTask:
+    """Fill a connected-host fire's omitted host and workspace; see ``_resolve_fire_target``."""
     host_id = await _await_host_reconnect(deps, task)
     if host_id is None:
         host_id = task.host_id
         if host_id is None:
             host_id = await _resolve_owner_host(deps, task)
-    if (
-        placement is not None
-        and deps.host_registry is not None
-        and deps.host_registry.get(host_id) is None
-    ):
+    if agent_placed and deps.host_registry is not None and deps.host_registry.get(host_id) is None:
         raise _CannotLaunchScheduledFire(
             f"the agent's host {host_id!r} is not online on this server",
             error_code="host_offline",
@@ -2903,10 +2927,21 @@ async def _agent_placement(deps: FireDeps, task: ScheduledTask) -> tuple[str, st
         )
         if conv is None or not conv.host_id:
             return None
-        host = deps.host_store.get_host(conv.host_id) if deps.host_store is not None else None
-        if host is not None and host.sandbox_provider is not None:
-            # A sandbox chat's host can't take another session; runs pick their own.
-            return None
+        if deps.host_store is not None:
+            try:
+                # A chat left on a removed, someone else's or sandbox host can't take the
+                # run; the agent's saved host may still.
+                _require_pinned_host(
+                    deps.host_store.get_host(conv.host_id),
+                    task.user_id,
+                    task.account_generation,
+                    conv.host_id,
+                )
+            except _CannotLaunchScheduledFire as exc:
+                _logger.info(
+                    "scheduled fire: task %s skips its agent chat's host: %s", task.id, exc
+                )
+                return None
         return conv.host_id, conv.workspace
 
     try:
