@@ -326,6 +326,7 @@ from omnigent.server.routes._sessions.helpers import (
     require_filesystem_attachment_runtime,
 )
 from omnigent.server.routes._sessions.orchestration import (
+    _NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
     WAKE_LABEL_KEYS,
     NativeDeliveryProgress,
     _await_exit_report,
@@ -3009,13 +3010,15 @@ def register_events_routes(
                 )
                 raise OmnigentError("Slack forwarding is not available", code=ErrorCode.FORBIDDEN)
 
-        async def unless_forward_unavailable[T](attempt: Awaitable[T]) -> T:
+        async def unless_forward_unavailable[T](
+            attempt: Awaitable[T], *, budget_s: float = _RUNNER_SESSION_INIT_TIMEOUT_S
+        ) -> T:
             """Ready the Lead for a forward, refusing the forward if that fails or stalls."""
             try:
                 if forwarding_source_id is None:
                     return await attempt
                 # Each step gets the setup request's own budget, which the tunnel doesn't enforce.
-                async with asyncio.timeout(_RUNNER_SESSION_INIT_TIMEOUT_S):
+                async with asyncio.timeout(budget_s):
                     return await attempt
             except WrongReplicaError:
                 raise  # The sender re-addresses the replica that holds the host.
@@ -5832,8 +5835,11 @@ def register_events_routes(
                 and await native_terminal(conv)
             ):
                 # Ready the terminal once, without the reconnect wait: a forward is retried instead.
+                # The runner checks the harness's settings before the terminal starts,
+                # which can outlast the setup budget on a loaded host.
                 terminal = await unless_forward_unavailable(
-                    _ensure_native_terminal_ready(runner_client, session_id, conv)
+                    _ensure_native_terminal_ready(runner_client, session_id, conv),
+                    budget_s=_NATIVE_TERMINAL_ENSURE_TIMEOUT_S,
                 )
                 if terminal.error is not None:
                     await refuse_forwarding_unavailable()
