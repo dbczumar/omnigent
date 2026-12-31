@@ -46,7 +46,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Iterable,
     Iterator,
     Mapping,
     MutableMapping,
@@ -1893,8 +1892,6 @@ REFUSED_CATALOG_TTL_S = 15 * 60
 _catalog_lock = threading.Lock()
 # Profile key -> {lowercased model id: monotonic time it was refused}.
 _REFUSED_CATALOG_MODELS: dict[str, dict[str, float]] = {}
-# Profile key -> lowercased ids a successful live catalog read listed for that profile.
-_LIVE_CATALOG_IDS: dict[str, set[str]] = {}
 
 
 def _catalog_profile_key(profile: str | None) -> str:
@@ -1902,16 +1899,22 @@ def _catalog_profile_key(profile: str | None) -> str:
     return profile or "DEFAULT"
 
 
-def _note_live_catalog_ids(profile: str | None, served: Iterable[str]) -> None:
-    """Record the ids a successful live catalog read listed for *profile*."""
-    with _catalog_lock:
-        _LIVE_CATALOG_IDS[_catalog_profile_key(profile)] = {m.lower() for m in served if m}
+def _catalog_lists_model(profile: str | None, model: str) -> bool:
+    """Whether a fresh live catalog read for *profile* succeeds and still lists *model*.
 
+    A read that failed, or listed other models, leaves the credential unproven for
+    *model*, so the caller keeps the sign-in copy.
+    """
+    try:
+        from omnigent.models.databricks_model_discovery import discover_databricks_claude_catalog
+        from omnigent.runtime.credentials.databricks import resolve_databricks_workspace
 
-def _live_catalog_ids(profile: str | None) -> frozenset[str]:
-    """The ids a successful live catalog read listed for *profile*, lowercased."""
-    with _catalog_lock:
-        return frozenset(_LIVE_CATALOG_IDS.get(_catalog_profile_key(profile), ()))
+        creds = resolve_databricks_workspace(profile)
+        families = discover_databricks_claude_catalog(creds.host, creds.token).families
+    except Exception:
+        logger.info("claude-sdk: catalog re-read failed for profile %r", profile, exc_info=True)
+        return False
+    return any(served and served.lower() == model.lower() for served in families.values())
 
 
 def _live_refused_catalog_models(profile: str | None) -> frozenset[str]:
@@ -1961,7 +1964,6 @@ def _resolve_databricks_claude_model(profile: str | None) -> str:
 
         creds = resolve_databricks_workspace(profile)
         families = discover_databricks_claude_catalog(creds.host, creds.token).families
-        _note_live_catalog_ids(profile, (m for m in families.values() if m))
         # The precedence claude-native itself falls back to.
         ordered = [m for tier in ("opus", "sonnet", "haiku", "fable") if (m := families.get(tier))]
         refused = _live_refused_catalog_models(profile)
@@ -5633,13 +5635,18 @@ class ClaudeSDKExecutor(Executor):
                                 error_status in {401, 403}
                                 or retry_error == "authentication_failed"
                             ):
-                                # Before any answer, on a catalog-picked model the catalog listed
-                                # for this credential: a bare 403 then refuses that model.
+                                # A bare 403 refuses the launched model only before any answer,
+                                # on an auto-picked model, and only if a fresh catalog read
+                                # succeeds and still lists it, so the credential is proven.
                                 refused_model = (
-                                    forbidden_claude_model(retry_error, error_status, model)
-                                    if observed_model is None
+                                    forbidden_claude_model(error_status, model)
+                                    if error_status == 403
+                                    and observed_model is None
                                     and not response_text
-                                    and self._launch_model_refusable(model)
+                                    and self._launch_model_refusable(model, cfg.model is None)
+                                    and await run_sync_on_thread(
+                                        _catalog_lists_model, self._databricks_profile, model
+                                    )
                                     else None
                                 )
                                 if refused_model is not None:
@@ -5868,19 +5875,18 @@ class ClaudeSDKExecutor(Executor):
             else None,
         )
 
-    def _launch_model_refusable(self, model: str | None) -> bool:
-        """Whether a bare 403 on *model* can be its refusal.
+    def _launch_model_refusable(self, model: str | None, auto_picked: bool) -> bool:
+        """Whether *model* is a catalog pick this executor made for a Databricks-profile gateway.
 
-        Only a Databricks-profile gateway that auto-picked *model* from a catalog read
-        that succeeded qualifies. The credential works for that read, so the 403 is about
-        the model. Pinned models, other gateways and unverified picks do not.
+        A pinned model, a model set on the turn's config, or another gateway never
+        qualifies: a bare 403 on those keeps the sign-in copy.
         """
         return (
-            self._model_override is None
+            auto_picked
+            and self._model_override is None
             and self._gateway_uses_databricks_profile
             and model is not None
             and model == self._resolved_default_model
-            and model.lower() in _live_catalog_ids(self._databricks_profile)
         )
 
     def _note_launch_refusal(self, model: str) -> None:

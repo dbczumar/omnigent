@@ -10439,66 +10439,94 @@ def _gateway_executor(model: str | None = None) -> ClaudeSDKExecutor:
 _CATALOG = {"opus": "system.ai.claude-opus-5-6", "sonnet": "system.ai.claude-sonnet-5-5"}
 
 
-def _live_catalog_patches(families: dict[str, str]):
-    """Patch the live catalog read so it succeeds and lists *families* for the profile."""
-    catalog = Mock(families=families)
-    creds = Mock(host="https://host", token="t")
+def _catalog_patches(families: dict[str, str] | None = None, *, fails: bool = False):
+    """Patch the fresh catalog read: it lists *families*, or fails when *fails* is set."""
+    discover = (
+        {"side_effect": RuntimeError("credential revoked")}
+        if fails
+        else {"return_value": Mock(families=families or _CATALOG)}
+    )
     return (
         patch(
             "omnigent.models.databricks_model_discovery.discover_databricks_claude_catalog",
-            return_value=catalog,
+            **discover,
         ),
         patch(
             "omnigent.runtime.credentials.databricks.resolve_databricks_workspace",
-            return_value=creds,
+            return_value=Mock(host="https://host", token="t"),
         ),
     )
 
 
-async def _turn_errors(executor, sdk) -> list:
+async def _turn_errors(executor, sdk, config=None) -> list:
     with patch("omnigent.inner.claude_sdk_executor._ensure_sdk", return_value=sdk):
-        events = [e async for e in executor.run_turn([{"role": "user", "content": "hi"}], [], "")]
+        events = [
+            e
+            async for e in executor.run_turn(
+                [{"role": "user", "content": "hi"}], [], "", config=config
+            )
+        ]
     return [e for e in events if isinstance(e, ExecutorError)]
 
 
-@pytest.fixture
-def clean_catalog_state():
+@pytest.fixture(autouse=True)
+def clean_refusal_state():
+    """Refusal marks are process state; no test may leave one for another."""
     from omnigent.inner import claude_sdk_executor as module
 
-    with (
-        patch.dict(module._REFUSED_CATALOG_MODELS, clear=True),
-        patch.dict(module._LIVE_CATALOG_IDS, clear=True),
-    ):
+    with patch.dict(module._REFUSED_CATALOG_MODELS, clear=True):
         yield
 
 
 @pytest.mark.asyncio
-async def test_bare_403_on_a_pinned_model_keeps_the_sign_in_copy(clean_catalog_state) -> None:
+async def test_bare_403_on_a_pinned_model_keeps_the_sign_in_copy() -> None:
     """A pinned model's bare 403 may be the credential, so the sign-in copy stays."""
     from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
 
-    error = next(
-        iter(
-            await _turn_errors(
-                _gateway_executor(model="system.ai.claude-opus-5-6"),
-                _api_retry_sdk(403, "authentication_failed"),
+    p_discover, p_creds = _catalog_patches(_CATALOG)
+    with p_discover, p_creds:
+        error = next(
+            iter(
+                await _turn_errors(
+                    _gateway_executor(model="system.ai.claude-opus-5-6"),
+                    _api_retry_sdk(403, "authentication_failed"),
+                )
             )
         )
-    )
 
     assert error.code == CLAUDE_AUTH_FAILED_CODE
-    assert error.remediation is not None
-    assert "~/.databrickscfg" in error.remediation
+    assert "~/.databrickscfg" in (error.remediation or "")
 
 
 @pytest.mark.asyncio
-async def test_bare_403_on_a_catalog_picked_model_is_refused_for_that_model(
-    clean_catalog_state,
-) -> None:
-    """The catalog listed the auto-picked model for this credential, so the 403 is the model's."""
+async def test_server_pinned_model_equal_to_the_cached_pick_keeps_the_sign_in_copy() -> None:
+    """A model set on the turn's config is not the executor's catalog pick, even when equal."""
+    from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
+    from omnigent.inner.executor import ExecutorConfig
+
+    executor = _gateway_executor()
+    executor._resolved_default_model = "system.ai.claude-opus-5-6"
+    p_discover, p_creds = _catalog_patches(_CATALOG)
+    with p_discover, p_creds:
+        error = next(
+            iter(
+                await _turn_errors(
+                    executor,
+                    _api_retry_sdk(403, "authentication_failed"),
+                    config=ExecutorConfig(model="system.ai.claude-opus-5-6"),
+                )
+            )
+        )
+
+    assert error.code == CLAUDE_AUTH_FAILED_CODE
+
+
+@pytest.mark.asyncio
+async def test_catalog_picked_403_with_a_fresh_read_is_model_refused() -> None:
+    """A fresh catalog read lists the auto-picked model, so the bare 403 is that model's."""
     from omnigent.models.claude_model_vocabulary import model_refused_message
 
-    p_discover, p_creds = _live_catalog_patches(_CATALOG)
+    p_discover, p_creds = _catalog_patches(_CATALOG)
     with p_discover, p_creds:
         error = next(
             iter(
@@ -10510,21 +10538,21 @@ async def test_bare_403_on_a_catalog_picked_model_is_refused_for_that_model(
 
     assert error.code == "model_refused"
     assert error.message == model_refused_message("system.ai.claude-opus-5-6")
-    assert "claude-opus-5-6 isn't available" in error.message
     assert error.remediation is None
 
 
 @pytest.mark.asyncio
-async def test_catalog_pick_without_a_live_read_keeps_the_sign_in_copy(
-    clean_catalog_state,
-) -> None:
-    """If the catalog read did not succeed, the credential is unverified: keep sign-in copy."""
+async def test_old_catalog_read_keeps_the_sign_in_copy() -> None:
+    """A catalog read that worked earlier proves nothing once the credential is revoked."""
     from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
 
-    with patch(
-        "omnigent.inner.claude_sdk_executor._resolve_databricks_claude_model",
-        return_value="system.ai.claude-opus-5-6",
-    ):
+    # The first turn's read lists the model; the credential is then revoked before the 403.
+    p_discover, p_creds = _catalog_patches(_CATALOG)
+    with p_discover, p_creds:
+        executor = _gateway_executor()
+        await _turn_errors(executor, _api_retry_sdk(401, "authentication_failed"))
+    p_discover, p_creds = _catalog_patches(fails=True)
+    with p_discover, p_creds:
         error = next(
             iter(
                 await _turn_errors(
@@ -10537,25 +10565,32 @@ async def test_catalog_pick_without_a_live_read_keeps_the_sign_in_copy(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("error_status", "retry_error"),
-    [
-        (401, "authentication_failed"),
-        (403, "authentication_failed token expired"),
-        (403, "authentication_failed: IP ACL denied"),
-    ],
-)
-async def test_401_and_caller_wording_keep_the_sign_in_copy_on_a_catalog_pick(
-    clean_catalog_state, error_status: int, retry_error: str
-) -> None:
-    """A 401, or caller wording, never becomes a model refusal, even on a verified pick."""
+async def test_fresh_read_that_no_longer_lists_the_model_keeps_the_sign_in_copy() -> None:
     from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
 
-    p_discover, p_creds = _live_catalog_patches(_CATALOG)
+    # An earlier read picked opus; the fresh read no longer lists it.
+    executor = _gateway_executor()
+    executor._resolved_default_model = "system.ai.claude-opus-5-6"
+    p_discover, p_creds = _catalog_patches({"sonnet": "system.ai.claude-sonnet-5-5"})
+    with p_discover, p_creds:
+        error = next(
+            iter(await _turn_errors(executor, _api_retry_sdk(403, "authentication_failed")))
+        )
+
+    assert error.code == CLAUDE_AUTH_FAILED_CODE
+
+
+@pytest.mark.asyncio
+async def test_401_keeps_the_sign_in_copy_on_a_fresh_catalog_pick() -> None:
+    from omnigent.inner.claude_sdk_executor import CLAUDE_AUTH_FAILED_CODE
+
+    p_discover, p_creds = _catalog_patches(_CATALOG)
     with p_discover, p_creds:
         error = next(
             iter(
-                await _turn_errors(_gateway_executor(), _api_retry_sdk(error_status, retry_error))
+                await _turn_errors(
+                    _gateway_executor(), _api_retry_sdk(401, "authentication_failed")
+                )
             )
         )
 
@@ -10563,11 +10598,11 @@ async def test_401_and_caller_wording_keep_the_sign_in_copy_on_a_catalog_pick(
 
 
 @pytest.mark.asyncio
-async def test_refused_catalog_pick_is_recorded_for_the_auto_pick(clean_catalog_state) -> None:
+async def test_refused_catalog_pick_is_recorded_for_the_auto_pick() -> None:
     """The refusal the executor reports is the one the auto-pick reads to skip the model."""
     from omnigent.omni_agents.launch_defaults import note_budget_refusal, skipped_models
 
-    p_discover, p_creds = _live_catalog_patches(_CATALOG)
+    p_discover, p_creds = _catalog_patches(_CATALOG)
     with p_discover, p_creds:
         error = next(
             iter(
@@ -10583,19 +10618,19 @@ async def test_refused_catalog_pick_is_recorded_for_the_auto_pick(clean_catalog_
     assert "claude-opus-5-6" in skipped_models("host-a", "claude-native")
 
 
-def test_refused_catalog_model_is_passed_over_by_precedence(clean_catalog_state) -> None:
+def test_refused_catalog_model_is_passed_over_by_precedence() -> None:
     from omnigent.inner.claude_sdk_executor import (
         _note_refused_catalog_model,
         _resolve_databricks_claude_model,
     )
 
     _note_refused_catalog_model("my-profile", "system.ai.claude-opus-5-6")
-    p_discover, p_creds = _live_catalog_patches(_CATALOG)
+    p_discover, p_creds = _catalog_patches(_CATALOG)
     with p_discover, p_creds:
         assert _resolve_databricks_claude_model("my-profile") == "system.ai.claude-sonnet-5-5"
 
 
-def test_all_tiers_refused_ignores_the_marks(clean_catalog_state) -> None:
+def test_all_tiers_refused_ignores_the_marks() -> None:
     from omnigent.inner.claude_sdk_executor import (
         _note_refused_catalog_model,
         _resolve_databricks_claude_model,
@@ -10603,12 +10638,12 @@ def test_all_tiers_refused_ignores_the_marks(clean_catalog_state) -> None:
 
     _note_refused_catalog_model("my-profile", "system.ai.claude-opus-5-6")
     _note_refused_catalog_model("my-profile", "system.ai.claude-sonnet-5-5")
-    p_discover, p_creds = _live_catalog_patches(_CATALOG)
+    p_discover, p_creds = _catalog_patches(_CATALOG)
     with p_discover, p_creds:
         assert _resolve_databricks_claude_model("my-profile") == "system.ai.claude-opus-5-6"
 
 
-def test_refusal_marks_expire_and_clear_on_success(clean_catalog_state) -> None:
+def test_refusal_marks_expire_and_clear_on_success() -> None:
     from omnigent.inner import claude_sdk_executor as module
 
     module._note_refused_catalog_model("my-profile", "system.ai.claude-opus-5-6")
@@ -10622,7 +10657,7 @@ def test_refusal_marks_expire_and_clear_on_success(clean_catalog_state) -> None:
     assert module._live_refused_catalog_models("my-profile") == frozenset()
 
 
-def test_default_profile_refusal_is_read_under_the_same_key(clean_catalog_state) -> None:
+def test_default_profile_refusal_is_read_under_the_same_key() -> None:
     from omnigent.inner import claude_sdk_executor as module
 
     module._note_refused_catalog_model(None, "system.ai.claude-opus-5-6")

@@ -573,27 +573,18 @@ def refused_claude_model(text: str | None) -> str | None:
     return next((model for model in named if _is_claude_family(model)), None)
 
 
-def forbidden_claude_model(
-    text: str | None, status: int | None, launched: str | None
-) -> str | None:
-    """The launched Claude model a bare 403 refused, when its text names no model.
+def forbidden_claude_model(status: int | None, launched: str | None) -> str | None:
+    """The launched Claude model a bare 403 refused.
 
-    The caller must have established that the credential works for *launched* (see the
-    executor). A 401, budget or rate-limit text, and caller wording (IP, ACL, scope,
-    token) keep their own failures, as in :func:`refused_claude_model`.
+    The CLI's retry event carries only an error code, not the gateway's body, so this
+    names no caller or budget cause. The executor decides first that the credential works
+    (a fresh catalog read still lists *launched*).
 
-    :param text: The failure text, e.g. ``"authentication_failed"``.
     :param status: The HTTP status the failure carried.
     :param launched: The model the session launched with, e.g. ``"system.ai.claude-opus-5-6"``.
     :returns: *launched* when it refused, else ``None``.
     """
     if status != 403 or not launched or not _is_claude_family(launched):
-        return None
-    if text and (
-        _UNAUTHENTICATED_STATUS.search(text)
-        or _BUDGET_OR_LIMIT_WORDING.search(text)
-        or _CALLER_NOT_MODEL_WORDING.search(text)
-    ):
         return None
     return launched
 
