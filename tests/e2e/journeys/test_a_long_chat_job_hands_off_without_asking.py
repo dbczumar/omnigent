@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from omnigent.omni_agents.inline_jobs import INLINE_JOB_MESSAGE
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import AgentStack, Turn
 
@@ -61,8 +62,22 @@ def _scratch_repo(folder: Path) -> Path:
 
 
 def _asks_how_to_track(card: dict[str, Any]) -> bool:
-    text = json.dumps(card).lower()
-    return any(words in text for words in _TRACKING_QUESTION)
+    """Whether *card* is a question to the person, which this job should never raise."""
+    text = json.dumps(card)
+    return "ask_user_question" in text or any(
+        words in text.lower() for words in _TRACKING_QUESTION
+    )
+
+
+def _guard_refused(agent: AgentStack, chat: str) -> bool:
+    """Whether the app stopped one of the chat's writes as grown past a quick change."""
+    response = agent.client(OWNER).get(f"/v1/sessions/{chat}")
+    assert response.status_code == 200, response.text
+    marker = INLINE_JOB_MESSAGE[:60]
+    return any(
+        item.get("type") == "function_call_output" and marker in json.dumps(item)
+        for item in response.json().get("items", [])
+    )
 
 
 def _run(agent: AgentStack, chat: str, text: str) -> list[Turn]:
@@ -93,13 +108,17 @@ def test_a_long_chat_job_goes_on_as_a_task_without_asking_how(agent: AgentStack)
         f"the chat stopped on a card instead of going on: {turns[-1].approvals}"
     )
 
+    # The job is sized to outgrow a quick change; without the guard stepping in, this
+    # run says nothing about how the agent handles it.
+    assert _guard_refused(agent, chat), (
+        f"the chat finished before the app stopped a write, so the job was too small: {replies!r}"
+    )
     recorded = [
         call
         for call in agent.tool_calls(OWNER, chat)
         if str(call["name"]).endswith("omni_task_record")
     ]
-    if recorded:
-        # The rest went on as a task, and the chat said so.
-        assert "task" in replies.lower(), (
-            f"the chat recorded a task but didn't tell the person: {replies!r}"
-        )
+    assert recorded, f"the rest of the job never became a task: {replies!r}"
+    assert "task" in replies.lower(), (
+        f"the chat recorded a task but didn't tell the person: {replies!r}"
+    )
