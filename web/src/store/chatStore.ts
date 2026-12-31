@@ -131,7 +131,7 @@ import {
 } from "@/lib/rateLimitedRetry";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
-import type { LaunchNote } from "./launchNotes";
+import { forgetLaunchNote, type LaunchNote } from "./launchNotes";
 import {
   createInitialConversationState,
   hasUnsentWorkToCarry,
@@ -1545,6 +1545,8 @@ export interface ChatActions {
   releaseHostHeldMessages: (conversationId: string) => void;
   /** Stop holding a conversation's host-held sends: each waits for Retry, under *reason*. */
   failHostHeldMessages: (conversationId: string, reason: string) => void;
+  /** Move *from*'s host-held sends to *to*, released there, for a chat replaced by another. */
+  moveHostHeldMessages: (from: string, to: string) => void;
   /** Remove a queued message by id (the strip's per-row delete). */
   dequeueMessage: (queueId: string) => void;
   /**
@@ -2833,6 +2835,9 @@ export async function sendInitialPromptsNoPageTook(conversationId: string): Prom
         : send(prompt.text, agentId, prompt.files ?? [], pinned),
     );
   }
+  // As on the page: the sent message now belongs to the pending bubble, and a failed send's
+  // rolled-back draft must not get the note back over it.
+  if (sends.length > 0) forgetLaunchNote(conversationId);
   await Promise.all(sends);
 }
 
@@ -3064,6 +3069,20 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         { ...makeClientErrorBlock(reason, "task_chat_launch_failed"), title: "Message not sent" },
       ],
     }));
+  },
+
+  moveHostHeldMessages: (from, to) => {
+    if (from === to) return;
+    setActive((s) => {
+      if (!waitsForHost(s.queuedMessages, from)) return {};
+      return {
+        queuedMessages: s.queuedMessages.map((m) =>
+          m.conversationId === from && m.waitingForHost
+            ? { ...m, conversationId: to, waitingForHost: false }
+            : m,
+        ),
+      };
+    });
   },
 
   reorderQueuedMessage: (queueId, beforeQueueId) => {

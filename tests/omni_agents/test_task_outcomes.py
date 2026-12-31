@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from omnigent.factory.stages import CANCELLED
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.factory.tickets import names_a_session
@@ -568,6 +569,100 @@ def test_a_cancelled_repeat_of_the_chats_task_reads_as_a_duplicate(
     assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "cancelled"
 
 
+def _handed(tickets: Any, project_id: str, chat_id: str, title: str, agent: str) -> Any:
+    task = _recorded_task(tickets, project_id, chat_id, title=title)
+    _label_ticket(tickets, project_id, task.id, HANDED_OFF_LABEL, agent)
+    return task
+
+
+@pytest.mark.parametrize("named", ["agent", "reference"])
+def test_a_task_the_chat_re_routed_reads_as_moved_not_failed(db_uri: str, named: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    moved_to = _handed(tickets, project.id, chat_id, "Write the note for B", "Helper B")
+    reason = "Moved to Helper B." if named == "agent" else f"Moved to T-{moved_to.number}."
+    # The chat says why in its closing comment, as its ticket update does.
+    _comment(tickets, project.id, first.id, reason, by=chat_id)
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    assert _texts(db_uri, chat_id) == [
+        f"T-{first.number} moved to Helper B (T-{moved_to.number})."
+    ]
+    assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "rerouted"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "unnamed",
+        "same agent",
+        "another chat",
+        "cancelled",
+        "before it",
+        "in a word",
+        "said by its worker",
+        "said before a reopen",
+    ],
+)
+def test_a_cancel_that_names_no_replacement_keeps_the_usual_line(db_uri: str, other: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    agent = "Ops"
+    if other == "before it":
+        _handed(tickets, project.id, chat_id, "Older work", agent)
+    first = _handed(tickets, project.id, chat_id, "Write the note", "Helper A")
+    if other != "before it":
+        later = _handed(
+            tickets,
+            project.id,
+            _chat(db_uri, project.id) if other == "another chat" else chat_id,
+            "Other work",
+            "Helper A" if other == "same agent" else agent,
+        )
+        if other == "cancelled":
+            _move(tickets, project.id, later.id, "canceled")
+    reason = {
+        "unnamed": "Not needed any more.",
+        "same agent": "Moved to Helper A.",
+        "in a word": "The vendor stops supporting it.",
+        "said by its worker": "Blocked until Ops lands its part.",
+    }.get(other, "Moved to Ops.")
+    # The chat says why in its closing comment, as its ticket update does.
+    _comment(
+        tickets,
+        project.id,
+        first.id,
+        reason,
+        by=uuid.uuid4().hex if other == "said by its worker" else chat_id,
+    )
+    if other == "said before a reopen":
+        _move(tickets, project.id, first.id, "canceled")
+        # Reopened as the ticket tool records it, with both stages.
+        tickets.edit_ticket(
+            project.id,
+            first.id,
+            actor=EventActor(),
+            edit=lambda _p, _locked, _latest: TicketChange(
+                stage_id="open",
+                payload={
+                    "changes": {"stage_id": "open"},
+                    "stage": {"id": "open", "is_complete": False},
+                    "previous_stage": {"id": "canceled", "is_complete": True},
+                },
+            ),
+        )
+    _move(tickets, project.id, first.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, first.id))
+
+    assert _texts(db_uri, chat_id)[-1].startswith(f"T-{first.number} couldn't be finished")
+
+
 @pytest.mark.parametrize(
     "other", ["another chat", "another title", "another asker", "cancelled", "long before"]
 )
@@ -626,13 +721,15 @@ def test_a_repeat_is_found_on_a_busy_board_past_its_newest_tickets(
     ]
 
 
-def _comment(tickets: Any, project_id: str, ticket_id: str, text: str, **extra: Any) -> None:
+def _comment(
+    tickets: Any, project_id: str, ticket_id: str, text: str, by: str | None = None, **extra: Any
+) -> None:
     tickets.append_event(
         project_id,
         ticket_id,
         kind="comment",
         payload={"text": text, "audience": "agents", **extra},
-        actor=EventActor(),
+        actor=EventActor(session_id=by),
     )
 
 

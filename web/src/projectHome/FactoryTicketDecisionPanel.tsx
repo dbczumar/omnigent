@@ -101,7 +101,7 @@ function FoldedQuestion({
           type="button"
           variant="link"
           size="xs"
-          className="h-auto px-0 text-muted-foreground hover:text-foreground"
+          className="h-auto px-0 text-muted-foreground hover:text-foreground max-md:min-h-11"
           aria-controls={contentId}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
@@ -125,7 +125,7 @@ function SeeFullAsk({
       type="button"
       variant="link"
       size="sm"
-      className="h-auto self-start px-0 text-muted-foreground hover:text-foreground"
+      className="h-auto self-start px-0 text-muted-foreground hover:text-foreground max-md:min-h-11"
       onClick={() => onShowAsk(position)}
     >
       See the full ask
@@ -315,7 +315,14 @@ export function FactoryTicketDecision({
       )}
       {needsViewer && canAnswer && isQuestion && onReply && !answered && (
         <div className="flex items-center gap-2">
-          <Button type="button" variant="default" size="sm" onClick={onReply}>
+          {/* A phone's 44px touch floor, drawn rather than a hit area so it can't overlap Show more. */}
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={onReply}
+          >
             Reply
           </Button>
         </div>

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useWordClamp } from "@/hooks/useWordClamp";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -586,6 +587,11 @@ export function TaskRow({
       ? askQuestion(asks[0], viewerId)
       : null;
   const moreQuestions = recovery ? 0 : Math.max(asks.length - 1, 0);
+  const clampedQuestion = useWordClamp<HTMLDivElement>(question ?? "", {
+    enabled: question != null && !replyOpen,
+    // The renderer's root carries the clamp; its wrapper takes no box of its own.
+    measure: (host) => host.querySelector<HTMLElement>(".truncate"),
+  });
   const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
@@ -721,7 +727,10 @@ export function TaskRow({
         >
           <span className="flex min-w-0 items-baseline gap-2">
             {/* A div: the question's Markdown renders block elements. */}
+            {clampedQuestion.cut && <span className="sr-only">{question}</span>}
             <div
+              ref={clampedQuestion.ref}
+              aria-hidden={clampedQuestion.cut || undefined}
               onClick={stopFromControl}
               onKeyDown={stopFromControl}
               className={cn(
@@ -736,8 +745,9 @@ export function TaskRow({
             >
               {/* Closed, the question is one line of inline text; open, it reads as in chat. */}
               <FilePathAwareMessageResponse
-                // Keyed by the text: a reworded question shows at once, not after the stream throttle.
-                key={question}
+                // Keyed by the text shown: a reworded or re-cut question shows at once, not after
+                // the stream throttle, so the cut lands before paint.
+                key={clampedQuestion.shown}
                 mode="static"
                 inline={!replyOpen}
                 // The renderer wraps by default; closed, the row stays on one line.
@@ -748,7 +758,7 @@ export function TaskRow({
                       "truncate whitespace-nowrap @max-[640px]:line-clamp-3 @max-[640px]:whitespace-normal"
                 }
               >
-                {question}
+                {clampedQuestion.shown}
               </FilePathAwareMessageResponse>
             </div>
             {moreQuestions > 0 && !replyOpen && (
