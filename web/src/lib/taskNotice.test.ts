@@ -360,6 +360,26 @@ describe("a new task's card", () => {
     expect(bubbles[1]).not.toHaveProperty("folded");
   });
 
+  it("splits from the first card once, however the plan changes after", () => {
+    const bubbles = buildBubbles(
+      itemsToBlocks([
+        newItem("n", []),
+        newItem("n2", ["Merge the fix"]),
+        newItem("n3", []),
+        newItem("n4", ["Merge the fix", "Tag the release"]),
+      ] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles.map((bubble) => [bubble.itemId, bubble.folded ?? false])).toEqual([
+      ["n", false],
+      ["n2", false],
+      ["n3", true],
+      ["n4", true],
+    ]);
+    expect(bubbles[0]!.card).toEqual(expect.objectContaining({ total: 0 }));
+    expect(bubbles[1]!.card).toEqual(expect.objectContaining({ total: 2 }));
+  });
+
   it("folds both of a task's New cards away once its Done card follows", () => {
     const done = {
       id: "d",

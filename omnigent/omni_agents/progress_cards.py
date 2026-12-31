@@ -605,13 +605,14 @@ def sync_task_cards(
         return 0
     waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    open_task = stage is None or not stage.is_complete
     # A question already carded is the task's first card; a New one after it would be late.
     if newest is None and not progressed and not waiting and not settled:
         card = build_card(factory, project, task, "new")
-        stage = project_stages(factory_settings(project.config)).get(task.stage_id)
-        if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
+        if card["total"] > 0 and card["done"] == 0 and open_task:
             written += post_card(factory, project, chat_id, card)
-    elif newest is not None and not progressed:
+    elif newest is not None and not progressed and open_task:
         follows, shown = newest
         card = build_card(factory, project, task, "new")
         if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):

@@ -244,7 +244,9 @@ interface FoldableNotice {
  */
 export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   const first = new Map<string, number>();
-  // A task's New card posted before it had a plan, which a later one with the plan follows.
+  // Tasks whose first New card was posted with no plan, and where that card is once the
+  // plan's own New card follows it.
+  const postedPlanless = new Set<string>();
   const planless = new Map<string, number>();
   let out: T[] | null = null;
   entries.forEach((entry, index) => {
@@ -266,6 +268,7 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
         if (!head.folded) (out ??= entries.slice())[planlessAt] = { ...head, folded: true };
         planless.delete(card.ticketId);
       }
+      postedPlanless.delete(card.ticketId);
       return;
     }
     const key = card.ask
@@ -277,14 +280,15 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
     const at = first.get(key);
     if (at === undefined) {
       first.set(key, index);
+      if (card.state === "new" && card.total === 0) postedPlanless.add(card.ticketId);
       return;
     }
     const head = (out ?? entries)[at]!;
     if (
       card.state === "new" &&
-      head.card?.state === "new" &&
-      head.card.total === 0 &&
-      card.total > 0
+      card.total > 0 &&
+      postedPlanless.has(card.ticketId) &&
+      !planless.has(card.ticketId)
     ) {
       // The plan shows in a card of its own, so the one posted as the task was recorded
       // stays as it was.

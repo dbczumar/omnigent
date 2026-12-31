@@ -845,6 +845,32 @@ async def test_a_task_with_no_plan_gets_its_new_card_at_once_and_its_plan_in_the
             remove()
 
 
+async def test_a_task_closed_before_its_plan_was_carded_gets_no_late_new_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task recorded with no plan, then given a part and closed before the
+    chat showed it, gets no New card for that part after it's done."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write the update")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        await _sub_task(client, office, board, receipt["id"], "Draft the three lines")
+        # Closed on the board directly, so the sync reaches it before any Done line does.
+        factory.tickets.update_ticket(
+            board, receipt["id"], actor=EventActor(user_id=ALICE), stage_id="done"
+        )
+        project = factory.project(board, refresh_gate=False)
+        sync_task_cards(factory, project, factory.tickets.get_ticket(board, receipt["id"]))
+        states = [card["card"]["state"] for card in _cards(db_uri, chat_id)]
+        assert states.count("new") == 1, states
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_a_task_the_agents_chat_filed_itself_shows_its_question_there(
     client_for: Any,  # noqa: F811
     db_uri: str,
