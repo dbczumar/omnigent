@@ -1,9 +1,10 @@
 """Journeys: a chat job that outgrows a quick change goes on as a task without a question.
 
-The person gives their chat a two-part local job: a converter with tests, then a validate
-command. Once the chat has been writing past the limit, the app stops its writes there so
-the rest becomes a task. The agent hands the rest off on its own and says so in a line; it
-never stops to ask the person whether to track it or leave it.
+The person gives their chat an eight-part local job, big enough that a real agent is still
+writing when the limit passes (a two-part job can finish first). Once the chat has been
+writing past the limit, the app stops its writes there so the rest becomes a task. The
+agent hands the rest off on its own and says so in a line; it never stops to ask the
+person whether to track it or leave it.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import AgentStack, Turn
 
 _JOB = (
-    "In the tabular repo in your folder, please do both of these yourself; it's local only, "
+    "In the tabular repo in your folder, please do all of these yourself; it's local only, "
     "so don't push or open a PR.\n"
     "1. Add tabular/convert.py with csv_to_json(path) that reads a CSV file and returns a "
     "list of dicts, one per row, rejecting rows with missing fields with a clear error. Add "
@@ -26,7 +27,17 @@ _JOB = (
     "run them.\n"
     "2. Then add a validate command, python -m tabular.validate FILE, that checks every row "
     "of a JSON file has the same keys and exits non-zero with the bad row numbers if not. "
-    "Add tests in tests/test_validate.py and run them. Commit each part."
+    "Add tests in tests/test_validate.py and run them.\n"
+    "3. tabular/stats.py with column_stats(rows) giving count, min, max and mean for every "
+    "numeric column.\n"
+    "4. A python -m tabular.stats FILE command that prints those stats as a table.\n"
+    "5. tabular/dedupe.py with dedupe(rows, keys) keeping the first row for each key.\n"
+    "6. tabular/merge.py with merge(left, right, on) doing an inner join on a column.\n"
+    "7. tabular/schema.py with infer_schema(rows) guessing int, float, bool or str per column.\n"
+    "8. tabular/sort.py with sort_rows(rows, by, descending=False) that handles missing "
+    "values.\n"
+    "Give parts 3 to 8 tests in their own tests file each, run the whole suite after each "
+    "part, and commit each part separately."
 )
 _APPROVAL_ROUNDS = 6
 #: Words of a question asking the person how to run the rest of the work.
@@ -111,7 +122,8 @@ def test_a_long_chat_job_goes_on_as_a_task_without_asking_how(agent: AgentStack)
     # The job is sized to outgrow a quick change; without the guard stepping in, this
     # run says nothing about how the agent handles it.
     assert _guard_refused(agent, chat), (
-        f"the chat finished before the app stopped a write, so the job was too small: {replies!r}"
+        "the app never stopped a write: the job finished too fast, or the agent recorded the "
+        f"task before writing anything: {replies!r}"
     )
     recorded = [
         call
