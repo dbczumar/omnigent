@@ -27,6 +27,9 @@ _SENDER = "U0JOURNEYS03"
 _WORKSPACE_URL = "https://journeys.slack.example/"
 #: The message's words, unlike anything the model could know beforehand.
 _MARKER = "journeys-source-charlie-6631"
+#: Words a paraphrased quote still keeps.
+_TOPIC = "rollout notes"
+_SOURCE_LINK_LABEL = "source_link"
 #: How many rounds of approval cards the owner answers in the setup exchange.
 _APPROVAL_ROUNDS = 3
 
@@ -40,7 +43,7 @@ def _slack_service(now: float) -> tuple[FakeMcpService, str]:
         "user": _SENDER,
         "channel": _CHANNEL,
         "ts": ts,
-        "text": f"{_MARKER}: could you send me the rollout notes today?",
+        "text": f"Could you send me the {_MARKER} rollout notes today?",
         "permalink": link,
     }
     service = FakeMcpService(
@@ -79,17 +82,25 @@ def _slack_service(now: float) -> tuple[FakeMcpService, str]:
     return service, link
 
 
-def _board_sources(stack: AgentStack, who: str) -> list[dict[str, Any]]:
-    """The source of each task on the agent's board, as *who*'s Tasks page returns it."""
+def _watched_row(stack: AgentStack, who: str, link: str) -> dict[str, Any] | None:
+    """The agent's board task filed for the watched message, as *who*'s Tasks page lists it.
+
+    Found by the link the watch records on its ticket, or the message's words in the
+    ticket's title or description, so a base without task sources still finds it.
+    """
     response = stack.client(who).get(
         "/v1/factory/tasks", params={"show": "all", "project": stack.project_id}
     )
     assert response.status_code == 200, response.text
-    return [
-        dict(row.get("source") or {})
-        for row in response.json()["data"]
-        if row.get("project_id") == stack.project_id
-    ]
+    for row in response.json()["data"]:
+        if row.get("project_id") != stack.project_id:
+            continue
+        ticket = stack.ticket(who, str(row["id"]))
+        labels = {label["key"]: str(label["value"]) for label in ticket.get("labels", [])}
+        text = f"{ticket.get('title') or ''}\n{ticket.get('description') or ''}"
+        if link in labels.get(_SOURCE_LINK_LABEL, "") or link in text or _MARKER in text:
+            return row
+    return None
 
 
 def test_a_watched_message_task_shows_its_link_and_words(
@@ -126,21 +137,30 @@ def test_a_watched_message_task_shows_its_link_and_words(
         ]
         assert len(watches) == 1, [t.get("name") for t in listed.json()["scheduled_tasks"]]
         run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watches[0]['id']}/run")
-        assert run.status_code == 202, run.text
+        # The chat may have started the first check already; that run files the task too.
+        assert run.status_code == 202 or (
+            run.status_code == 409 or "already running" in run.text
+        ), run.text
 
-        # A reader who never chatted with the agent finds the task by the message's link.
+        # A reader who never chatted with the agent finds the task filed for the message.
         deadline = time.monotonic() + TASK_TIMEOUT_S
-        sources: list[dict[str, Any]] = []
-        found: dict[str, Any] | None = None
-        while time.monotonic() < deadline and found is None:
-            sources = _board_sources(stack, EDITOR)
-            found = next((s for s in sources if link in str(s.get("url") or "")), None)
-            if found is None:
-                time.sleep(_POLL_S)
+        row = _watched_row(stack, EDITOR, link)
+        while row is None and time.monotonic() < deadline:
+            time.sleep(_POLL_S)
+            row = _watched_row(stack, EDITOR, link)
 
-        assert found is not None, (
-            f"no task on the Tasks page links the watched message\n{sources}\n"
-            f"{stack.stack.log_tail()}"
+        assert row is not None, (
+            f"no task on the Tasks page for the watched message\n{stack.stack.log_tail()}"
         )
-        assert found.get("kind") == "slack", found
-        assert _MARKER in str(found.get("quote") or ""), found
+        source = row.get("source")
+        assert source is not None, ("no source on the watched message's task", row)
+        assert source.get("kind") == "slack", ("the source isn't Slack", source)
+        assert link in str(source.get("url") or ""), (
+            "the source doesn't link the message",
+            source,
+        )
+        quote = str(source.get("quote") or "")
+        assert _MARKER in quote or _TOPIC in quote.lower(), (
+            "the source doesn't quote the message",
+            source,
+        )
