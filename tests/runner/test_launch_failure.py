@@ -1403,3 +1403,22 @@ def test_only_claudes_own_budget_api_error_is_rewritten(text: str, plain: str | 
 )
 def test_a_model_reads_without_its_gateway_route(model: str, short: str) -> None:
     assert short_model_name(model) == short
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "API Error: 403 databricks-claude-opus-5-6 is not available for this profile",
+        "API Error: 403 model claude-opus-4-7 isn't available",
+    ],
+)
+def test_model_refused_403_is_its_own_error_and_names_the_model(message: str) -> None:
+    assert classify_native_turn_error("claude_sdk_auth_failed", message) == ("model_refused")
+    shown = turn_error_display_message("model_refused", message)
+    assert shown.endswith("isn't available for this profile. Pick another model to keep going.")
+    assert "sign in" not in shown.lower() and "authenticate" not in shown.lower()
+
+
+def test_budget_refusal_keeps_its_own_code_over_the_model_refusal_wording() -> None:
+    message = 'API Error: 403 Budget "example" has reached its limit of $1000'
+    assert classify_native_turn_error("claude_sdk_auth_failed", message) == "budget_exhausted"
