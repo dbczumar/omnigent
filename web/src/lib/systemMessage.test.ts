@@ -7,6 +7,7 @@ import {
   isSystemUserContent,
   FAILURE_WATCH_ORIGIN,
   parseSystemMessage,
+  agentRunAutomationName,
   stripAgentRunBrief,
   stripAgentRunTrailer,
   stripAutomationContext,
@@ -515,6 +516,26 @@ const MATCH_SCOPE = [
   "  INC-7 checkout is down",
   "Don't check for other items, and don't list items with MATCH lines.",
 ].join("\n");
+
+describe("agentRunAutomationName", () => {
+  it("reads the automation's quoted name off a run's brief", () => {
+    const text = `Check the queue.\n\n${agentRunBrief("'Triage incidents'")}`;
+    expect(agentRunAutomationName(text)).toBe("Triage incidents");
+  });
+
+  it("reads back a name the server escaped", () => {
+    const text = `Check.\n\n${agentRunBrief(`"Ops's \\\\ queue"`)}`;
+    expect(agentRunAutomationName(text)).toBe("Ops's \\ queue");
+    const single = `Check.\n\n${agentRunBrief("'it\\'s on'")}`;
+    expect(agentRunAutomationName(single)).toBe("it's on");
+  });
+
+  it("is null for a person's message, even one quoting a lookalike block", () => {
+    expect(agentRunAutomationName("Check the queue.")).toBeNull();
+    const lookalike = "Show me:\n\n<omni-agent-automation>\nhello\n</omni-agent-automation>";
+    expect(agentRunAutomationName(lookalike)).toBeNull();
+  });
+});
 
 describe("stripAgentRunBrief", () => {
   it("hides a schedule run's brief", () => {
