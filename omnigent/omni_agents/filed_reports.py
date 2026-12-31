@@ -20,6 +20,7 @@ from omnigent.factory.instructions import fenced_data
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_store import EventActor
+from omnigent.factory.tickets import completed_at
 from omnigent.omni_agents.task_outcomes import task_result
 from omnigent.planes.project_records import factory_settings
 
@@ -85,6 +86,22 @@ def _may_report(factory: FactoryRuntime, project: Project, requester: Project) -
     )
 
 
+def _closed_before(
+    factory: FactoryRuntime, requester: Project, task: Ticket, event: TicketEvent
+) -> bool:
+    """Whether *task* was already finished before *event* finished the request.
+
+    A task whose last open sub-task is the request closes as the request finishes, and
+    still needs its result; a task finished earlier hears nothing.
+    """
+    stages = project_stages(factory_settings(requester.config))
+    stage = stages.get(task.stage_id)
+    if stage is None or not stage.is_complete:
+        return False
+    closed = completed_at(factory, task, stages)
+    return closed is None or closed < event.created_at
+
+
 def _pull_requests(factory: FactoryRuntime, project: Project, ticket: Ticket) -> list[str]:
     """The pull requests listed on *ticket*, oldest first, each once."""
     events = factory.tickets.list_events_of_kind(
@@ -118,12 +135,7 @@ def _report(factory: FactoryRuntime, project: Project, event: TicketEvent) -> No
     if requester is None or not _may_report(factory, project, requester):
         return
     task = factory.tickets.get_ticket(requester.id, task_id)
-    task_stage = (
-        project_stages(factory_settings(requester.config)).get(task.stage_id)
-        if task is not None
-        else None
-    )
-    if task is None or (task_stage is not None and task_stage.is_complete):
+    if task is None or _closed_before(factory, requester, task, event):
         return
     cancelled = stage.outcome == CANCELLED
     result = task_result(factory, project, ticket, "cancelled" if cancelled else "done")

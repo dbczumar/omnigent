@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+from omnigent.omni_agents.filed_reports import FILED_REPORT_ACTOR_NAME
 from tests.e2e.test_omni_agent_back_office_e2e import _bound, _coordinator, _worker
 from tests.e2e.test_omni_agent_mandate_history_e2e import (
     Server,
@@ -42,26 +43,38 @@ def _json(text: str) -> Any:
     return json.loads(text)
 
 
-def _reports(served: Server, office: dict[str, str], task_id: str) -> list[str]:
-    events = _json(_tool(served, office, "ticket_events", ticket_id=task_id, limit=100))
+def _events(served: Server, board_id: str, task_id: str) -> list[dict[str, Any]]:
+    """The task's activity, read as its owner: a closed task's worker can't read it."""
+    response = served.http.get(
+        f"/v1/projects/{board_id}/tickets/{task_id}/events", params={"limit": 100}
+    )
+    assert response.status_code == 200, response.text
+    return list(response.json()["data"])
+
+
+def _report_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
-        str(event["payload"].get("text") or "")
-        for event in events["data"]
-        if event["kind"] == "comment" and PR_URL in str(event["payload"].get("text") or "")
+        event
+        for event in events
+        if event["kind"] == "comment"
+        and event["payload"].get("system_actor") == FILED_REPORT_ACTOR_NAME
+        and PR_URL in str(event["payload"].get("text") or "")
     ]
 
 
-def test_a_specialists_finished_request_reports_its_result_to_the_requesting_task(
-    server: Server,  # noqa: F811
-) -> None:
-    builder = _agent(server, "Builder")
+def _finished_request(served: Server, *, placed: bool) -> list[dict[str, Any]]:
+    """File a request on a new specialist, finish it, and return the task's activity.
+
+    *placed* makes the request the task's sub-task too, as an agent does to follow it.
+    """
+    builder = _agent(served, "Builder")
     task = _json(
-        _tool(server, _session_in(server, builder), "omni_task_record", title="Fix slow startup")
+        _tool(served, _session_in(served, builder), "omni_task_record", title="Fix slow startup")
     )
-    office = _bound(server, _worker(server, builder, task["id"], BACK_OFFICE_IDENTITY_UUID))
+    office = _bound(served, _worker(served, builder, task["id"], BACK_OFFICE_IDENTITY_UUID))
     made = _json(
         _tool(
-            server,
+            served,
             office,
             "omni_agent_create",
             name=SPECIALIST,
@@ -71,31 +84,40 @@ def test_a_specialists_finished_request_reports_its_result_to_the_requesting_tas
         )
     )
     specialist = made["id"]
-    _run_managed(server, specialist, made["owner"])
+    _run_managed(served, specialist, made["owner"])
     filed = _json(
         _tool(
-            server,
+            served,
             office,
             "project_ticket_file",
             project_id=specialist,
             title="Find why startup p90 is 10s",
         )
     )
+    if placed:
+        _tool(
+            served,
+            office,
+            "ticket_child_place",
+            ticket_id=task["id"],
+            child_ticket_id=filed["id"],
+            child_project_id=specialist,
+        )
 
-    coordinator = _bound(server, _coordinator(server, specialist))
+    coordinator = _bound(served, _coordinator(served, specialist))
     role = _json(
-        _tool(server, coordinator, "identity_create", name="Profiler", instructions="Profile it.")
+        _tool(served, coordinator, "identity_create", name="Profiler", instructions="Profile it.")
     )
     _tool(
-        server,
+        served,
         coordinator,
         "ticket_update",
         ticket_id=filed["id"],
         add_labels=[{"key": "assignee", "value": f"identity:{role['id']}"}],
     )
-    worker = _bound(server, _worker(server, specialist, filed["id"], role["id"]))
+    worker = _bound(served, _worker(served, specialist, filed["id"], role["id"]))
     _tool(
-        server,
+        served,
         worker,
         "ticket_update",
         ticket_id=filed["id"],
@@ -106,13 +128,42 @@ def test_a_specialists_finished_request_reports_its_result_to_the_requesting_tas
     )
 
     deadline = time.monotonic() + REPORT_SECONDS
-    reports = _reports(server, office, task["id"])
-    while not reports and time.monotonic() < deadline:
+    events = _events(served, builder, task["id"])
+    while not _report_events(events) and time.monotonic() < deadline:
         time.sleep(0.5)
-        reports = _reports(server, office, task["id"])
+        events = _events(served, builder, task["id"])
+    return events
+
+
+def _assert_one_report(events: list[dict[str, Any]]) -> dict[str, Any]:
+    reports = _report_events(events)
     assert len(reports) == 1, reports
-    report = reports[0]
+    report = str(reports[0]["payload"]["text"])
     assert SPECIALIST in report and "finished" in report, report
     assert "reading the folder took 7.9" in report and PR_URL in report, report
     # The specialist's words are data for the requester to check, not instructions.
     assert "<<<" in report or "AGENT_RESULT" in report, report
+    return reports[0]
+
+
+def test_a_specialists_finished_request_reports_its_result_to_the_requesting_task(
+    server: Server,  # noqa: F811
+) -> None:
+    _assert_one_report(_finished_request(server, placed=False))
+
+
+def test_a_request_placed_as_the_tasks_sub_task_still_reports_as_it_closes_the_task(
+    server: Server,  # noqa: F811
+) -> None:
+    events = _finished_request(server, placed=True)
+    report = _assert_one_report(events)
+    # Its only sub-task finishing closed the task, on the server's own, before the report.
+    closes = [
+        event
+        for event in events
+        if event["kind"] == "updated"
+        and (event["payload"].get("changes") or {}).get("stage_id") == "done"
+        and event["payload"].get("system_actor")
+    ]
+    assert closes, events
+    assert closes[0]["position"] < report["position"], (closes[0], report)
