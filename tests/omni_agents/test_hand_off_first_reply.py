@@ -67,6 +67,8 @@ def test_follow_ups_write_no_line_between_the_acknowledgement_and_the_result() -
     follow_up = flat(
         skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
     )
-    quiet = follow_up.index("write nothing else until the change is on the task")
+    quiet = follow_up.index("write nothing until the change has gone where it belongs")
     assert follow_up.index("ticket_get") < quiet < follow_up.index("ticket_comment")
     assert "no line on its stage, who has it or where the change goes" in follow_up
+    # A finished task's "it's done" waits for the final reply, not a line between calls.
+    assert "say it's done in your final reply" in follow_up
