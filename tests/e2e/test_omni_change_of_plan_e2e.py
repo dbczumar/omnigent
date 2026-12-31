@@ -16,6 +16,7 @@ import httpx
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.hand_offs import hand_off_stall_reason
+from omnigent.omni_agents.progress_cards import PROGRESS_CARD_EVENT_TYPE
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -43,6 +44,19 @@ def _lines(db_uri: str, chat_id: str) -> list[dict[str, Any]]:
 
 async def _lines_now(db_uri: str, chat_id: str) -> list[dict[str, Any]]:
     return _lines(db_uri, chat_id)
+
+
+async def _card_now(db_uri: str, chat_id: str, ticket_id: str) -> dict[str, Any] | None:
+    """The newest progress card *chat_id* shows for *ticket_id*."""
+    items = SqlAlchemyConversationStore(db_uri).list_items(
+        chat_id, limit=200, type="resource_event"
+    )
+    cards = [
+        (item.data.resource or {}).get("card") or {}
+        for item in items.data
+        if item.data.event_type == PROGRESS_CARD_EVENT_TYPE and item.data.resource_id == ticket_id
+    ]
+    return cards[-1] if cards else None
 
 
 async def test_a_taken_back_task_routed_to_a_new_agent_tells_the_chat_once(
@@ -127,25 +141,15 @@ async def test_a_taken_back_task_routed_to_a_new_agent_tells_the_chat_once(
         json={"child_ticket_id": filed["id"], "child_project_id": deploys},
     )
     assert nested.status_code == 200, nested.text
-    # The barrier: the same back office then gives part of that task to KPI Dashboards. Its
-    # line proves the listener read the task with Deploys' sub-task on it, and said nothing
-    # of Deploys.
-    owner = worker_for(db_uri, omni_id, own["id"], role=BACK_OFFICE_IDENTITY_UUID)
-    failed, part = await _call(
-        client, owner, "project_ticket_file", project_id=kpi, title="Chart the build times"
+    # The barrier: the listener tells the chat about the task's doers before it posts the
+    # task's progress card in the same pass, so the card counting Deploys' sub-task proves
+    # it read the task with that sub-task on it and said nothing of Deploys. (A back office
+    # never works a live hand-off: the server archives one on it.)
+    card = await _until(
+        lambda: _card_now(db_uri, chat_id, own["id"]),
+        lambda found: found is not None and found.get("total") == 1,
     )
-    assert not failed, part
-    failed, placed = await _call(
-        client,
-        owner,
-        "ticket_child_place",
-        ticket_id=own["id"],
-        child_ticket_id=part["id"],
-        child_project_id=kpi,
-    )
-    assert not failed, placed
-    lines = await _until(lambda: _lines_now(db_uri, chat_id), lambda found: len(found) > 1)
-    assert [(entry["ticket"], entry["text"]) for entry in lines] == [
+    assert card is not None and card["total"] == 1, card
+    assert [(entry["ticket"], entry["text"]) for entry in _lines(db_uri, chat_id)] == [
         (sent["id"], f"Change of plan: KPI Dashboards is doing {reference} now."),
-        (own["id"], f"Change of plan: KPI Dashboards is doing part of T-{own['number']} now."),
     ]
