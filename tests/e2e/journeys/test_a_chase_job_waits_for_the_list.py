@@ -179,7 +179,10 @@ _SWEEP_NAME = "Find work from connected sources"
 
 
 def _is_pause_card(card: dict[str, Any]) -> bool:
-    return bool(re.search(r"\bpaus\w*", json.dumps(card), re.IGNORECASE))
+    # A change card that pauses; a create card for a held automation says "Created paused"
+    # and is the setup the owner approves.
+    text = json.dumps(card)
+    return "Change automation" in text and bool(re.search(r"\bpaus\w*", text, re.IGNORECASE))
 
 
 def _create_states(agent: AgentStack, session_id: str) -> list[Any]:
