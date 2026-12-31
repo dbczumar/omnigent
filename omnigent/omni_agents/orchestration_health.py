@@ -40,6 +40,7 @@ from omnigent.omni_agents.hand_offs import (
     agent_wrote,
     hand_off_acknowledgement,
     hand_off_reply,
+    is_role_unstarted_reason,
     message_text,
 )
 from omnigent.omni_agents.inline_jobs import (
@@ -83,8 +84,10 @@ _FLAGGED_STUCK = "Flagged Stuck: "
 _FLAG_MARKERS = {
     "stuck": "stuck",
     "hand_off_stalled": "hand_off_not_started",
+    "hand_off_still_stalled": "hand_off_not_started",
     "hand_off_failed": "hand_off_failed",
     "own_work_stalled": "stalled",
+    "role_not_picked_up": "not_picked_up",
     "urgent_asked": "urgent_asked",
     "roll_up": "rolled_up",
 }
@@ -93,6 +96,7 @@ _CLEAR_MARKERS = frozenset(
     {
         "recovered",
         "own_work_started",
+        "role_picked_up",
         "hand_off_started",
         "roll_up_cleared",
         "budget_paused",
@@ -179,6 +183,8 @@ def _reason_kind(reason: str) -> str:
         return "no_host"
     if reason.startswith("Work on it hasn't started"):
         return "not_started"
+    if is_role_unstarted_reason(reason):
+        return "not_picked_up"
     if "hasn't started it after" in reason:
         return "hand_off_not_started"
     return "stuck"

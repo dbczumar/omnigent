@@ -2389,6 +2389,17 @@ def test_clone_repository_frame_defaults_branch_to_none() -> None:
     )
     assert isinstance(decoded, HostCloneRepositoryFrame)
     assert decoded.branch is None
+    assert decoded.refresh is False
+
+
+def test_clone_repository_refresh_round_trips_and_is_left_off_plain_clones() -> None:
+    """Only a refresh carries the flag, so a plain clone's frame is what older hosts read."""
+    refresh = HostCloneRepositoryFrame(
+        "r", "https://git.example.com/team/app.git", "/a", None, True
+    )
+    assert decode_host_frame(encode_host_frame(refresh)) == refresh
+    plain = HostCloneRepositoryFrame("r", "https://git.example.com/team/app.git", "/a")
+    assert "refresh" not in json.loads(encode_host_frame(plain))
 
 
 def test_clone_repository_result_round_trip_keeps_error_code() -> None:

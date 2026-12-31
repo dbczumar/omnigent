@@ -925,6 +925,50 @@ async def test_claude_native_message_forwards_to_runner_without_persisting(
 
 
 @pytest.mark.asyncio
+async def test_claude_native_message_enqueue_log_names_the_state_it_was_sent_in(
+    client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A second message sent while a turn runs is logged as queued behind it, for later misses."""
+    from omnigent.runtime import pending_inputs
+    from omnigent.server.routes._sessions.helpers import _session_active_response_cache
+
+    session_id = "64a784c3aa907d1774f44313546947c6"
+    pending_inputs.reset_for_tests()
+    fake_runner = _FakeRunnerClient(payload={})
+    caplog.set_level(logging.INFO)
+    set_runner_router(_FakeRunnerRouter(fake_runner))  # type: ignore[arg-type]
+    set_runner_client(fake_runner)  # type: ignore[arg-type]
+    try:
+        for text in ("first message", "second message"):
+            resp = await client.post(
+                f"/v1/sessions/{session_id}/events",
+                json={
+                    "type": "message",
+                    "data": {"role": "user", "content": [{"type": "input_text", "text": text}]},
+                },
+            )
+            assert resp.status_code == 202, resp.text
+            if text == "first message":
+                # Claude is now working on the first message.
+                _session_active_response_cache[session_id] = "resp_running"
+
+        first, second = [
+            record.attributes
+            for record in caplog.records
+            if getattr(record, "event_name", None) == "native_input_enqueued"
+        ]
+        assert first["state_at_submit"] == "idle"
+        assert second["state_at_submit"] == "turn_running"
+        assert second["queued_behind"] == 1
+        assert 0 <= second["predecessor_gap_ms"] < 10_000
+        assert "second message" not in json.dumps(second)
+    finally:
+        _session_active_response_cache.pop(session_id, None)
+        pending_inputs.reset_for_tests()
+
+
+@pytest.mark.asyncio
 async def test_claude_native_assistant_message_rejected_not_forwarded(
     client: httpx.AsyncClient,
 ) -> None:
@@ -14153,3 +14197,40 @@ async def test_folder_listing_logs_each_runner_answer_it_turns_into_502(
     for private in ("bazel-out", "/srv/cache", _RUNNER_REFUSAL):
         assert private not in record.getMessage()
         assert private not in str(record.attributes)
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_terminal_ready_outwaits_the_runners_settings_check() -> None:
+    """The ensure request waits longer than the runner's own settings-check budget.
+
+    The runner validates the native harness's settings before it starts the
+    terminal. If the server gave up first, a busy host's slow check would fail
+    the message as an unreachable runner although the terminal was still
+    starting.
+    """
+    from omnigent.harnesses.claude_native import settings_validation
+    from omnigent.server.routes.sessions import _ensure_native_terminal_ready
+
+    store = _ConversationStore()
+    conv = _host_bound_native_conv(store)
+    read_timeouts: list[float | None] = []
+
+    def _runner(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/v1/sessions/{conv.id}/resources/terminals":
+            read_timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_runner), base_url="http://runner"
+    ) as client:
+        outcome = await _ensure_native_terminal_ready(
+            client,
+            conv.id,
+            conv,
+            runner_router=_ReconnectWaitRouter(reconnects=True),  # type: ignore[arg-type]
+        )
+
+    assert outcome.error is None
+    assert len(read_timeouts) == 1
+    assert read_timeouts[0] is not None
+    assert read_timeouts[0] > settings_validation._VALIDATION_TIMEOUT

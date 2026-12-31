@@ -754,6 +754,13 @@ describe("describeRunFailure", () => {
     expect(describeRunFailure("invalid_input", "failed").reason).toContain("Edit the automation");
   });
 
+  it("says a run its cost budget stopped kept what it found", () => {
+    expect(describeRunFailure("cost_budget_reached", "failed")).toEqual({
+      stage: "Budget",
+      reason: "Stopped at its cost budget. Its outcome says what it filed first.",
+    });
+  });
+
   it("falls back to a status-worded reason with no stage for unknown or missing codes", () => {
     expect(describeRunFailure("some_new_code", "skipped")).toEqual({
       stage: null,

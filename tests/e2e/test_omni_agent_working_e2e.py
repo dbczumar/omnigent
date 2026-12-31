@@ -57,8 +57,14 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     assert project is not None
     SqlProjectShareProvider(db_uri).grant(project, CAROL, LEVEL_EDIT, actor=ALICE)
 
+    # Held for the person's go, so it stays in the first stage: a task filed to start now
+    # goes straight to In progress and spins.
     failed, filed = await _call(
-        client, _session(db_uri, authoring, BOB), "omni_task_record", title="Fix the flaky test"
+        client,
+        _session(db_uri, authoring, BOB),
+        "omni_task_record",
+        title="Fix the flaky test",
+        wait_for_go=True,
     )
     assert not failed, filed
     ticket_id = filed["id"]
@@ -109,7 +115,11 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     # prompt stays up, so it can't be what keeps the agent busy.
     store.set_pending_elicitation_count(worker, 1)
     failed, parent = await _call(
-        client, _session(db_uri, authoring, BOB), "omni_task_record", title="Ship the export"
+        client,
+        _session(db_uri, authoring, BOB),
+        "omni_task_record",
+        title="Ship the export",
+        wait_for_go=True,
     )
     assert not failed, parent
     assert not await _listed_spins(client, authoring, parent["id"])

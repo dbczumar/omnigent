@@ -384,6 +384,7 @@ from omnigent.server.session_sharing import (
     factory_session_policy_enabled,
     factory_session_policy_enabled_for,
     project_policy_read_scope,
+    project_uses_factory,
 )
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.artifact_store import ArtifactStore
@@ -3959,7 +3960,7 @@ def register_core_routes(
         user_id = _require_user(request, auth_provider)
 
         def _list_projects() -> list[SessionProjectSummary]:
-            from omnigent.server.omni_agents import is_agent_project
+            from omnigent.server.omni_agents import is_agent_project, omni_project_id
 
             source = (
                 request.app.state.agent_session_scope.source(request)
@@ -3967,6 +3968,8 @@ def register_core_routes(
                 else None
             )
             summaries: list[SessionProjectSummary] = []
+            # Omni's project stays an agent's while its block is missing, until Omni repairs it.
+            omni_id = omni_project_id(user_id)
             if project_store is not None:
                 if source is None:
                     projects = project_store.list(user_id=user_id)
@@ -3984,7 +3987,12 @@ def register_core_routes(
                             icon=icon if isinstance(icon, str) else None,
                             muted=proj.config.get("muted") is True,
                             factory_enabled=factory_config_enabled(proj.config),
-                            omni_agent_id=proj.id if is_agent_project(proj.config) else None,
+                            omni_agent_id=(
+                                proj.id
+                                if is_agent_project(proj.config) or proj.id == omni_id
+                                else None
+                            ),
+                            sessions_follow_project_acl=project_uses_factory(proj),
                         )
                     )
             from omnigent.stores.project_store import apply_project_order
@@ -5623,6 +5631,27 @@ def register_core_routes(
                         except Exception:
                             _logger.warning(
                                 "projects-changed push failed; client converges on next load",
+                                exc_info=True,
+                            )
+                elif evt_type == "tasks_changed":
+                    # Ids only: the reader's own board read supplies the task's content.
+                    project_id, ticket_id = evt.get("project_id"), evt.get("ticket_id")
+                    if not isinstance(project_id, str) or not isinstance(ticket_id, str):
+                        continue
+                    async with emit_lock:
+                        try:
+                            await _send(
+                                {
+                                    "type": "tasks_changed",
+                                    "project_id": project_id,
+                                    "ticket_id": ticket_id,
+                                }
+                            )
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "tasks-changed push failed; client will rely on fallback poll",
                                 exc_info=True,
                             )
 
@@ -7934,9 +7963,14 @@ def register_core_routes(
         )
 
         if not continue_source:
+            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
+            # A fork is a new chat, never the task's own; a clear continues it.
+            if TASK_CHAT_LABEL_KEY in source.labels:
+                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always

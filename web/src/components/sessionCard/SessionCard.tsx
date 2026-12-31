@@ -1,7 +1,13 @@
 // The pieces of the details card that the session row and an agent's card share.
 // The surface and text classes are the card's exact look, so both cards stay in step.
 
-import type { ReactNode } from "react";
+import {
+  cloneElement,
+  createElement,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { LucideIcon } from "lucide-react";
 
 export const SESSION_CARD_SURFACE_CLASS =
@@ -12,42 +18,32 @@ export const SESSION_CARD_TITLE_CLASS = "sidebar-compact-text line-clamp-3 font-
 export const SESSION_CARD_LINE_CLASS =
   "mt-1 flex items-center gap-1.5 text-sm text-muted-foreground";
 
-/** A label-left, value-right row. A `suffix` stays visible when a long value truncates. */
+/**
+ * A label-left, value-right row. A `suffix` stays visible when a long value truncates. The icon is
+ * a Lucide icon, or an element such as a harness's own logo that takes the row's icon size.
+ */
 export function SessionCardDetail({
   label,
-  icon: Icon,
+  icon,
   testId,
   suffix,
-  wrap = false,
   children,
 }: {
   label: string;
-  icon: LucideIcon;
+  icon: LucideIcon | ReactElement<{ className?: string }>;
   testId: string;
   suffix?: ReactNode;
-  /** Wrap a value whose every part matters (a model line's effort) instead of cutting it. */
-  wrap?: boolean;
   children: ReactNode;
 }) {
+  const iconClassName = "size-3.5 shrink-0 text-muted-foreground";
   return (
     <div data-testid={testId} className="flex items-center justify-between gap-3 text-sm">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className="flex min-w-0 items-center gap-1.5">
-        {wrap ? (
-          // Inline, so the icon starts the value's first line as it does a one-line value.
-          <span className="min-w-0 text-right break-words">
-            <Icon
-              aria-hidden
-              className="mr-1.5 inline size-3.5 align-[-0.125em] text-muted-foreground"
-            />
-            {children}
-          </span>
-        ) : (
-          <>
-            <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{children}</span>
-          </>
-        )}
+        {isValidElement<{ className?: string }>(icon)
+          ? cloneElement(icon, { className: iconClassName })
+          : createElement(icon, { "aria-hidden": true, className: iconClassName })}
+        <span className="truncate">{children}</span>
         {suffix && <span className="shrink-0 text-muted-foreground">{suffix}</span>}
       </span>
     </div>

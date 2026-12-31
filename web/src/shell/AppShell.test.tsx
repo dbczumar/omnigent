@@ -2,7 +2,7 @@ vi.mock("@/lib/fetchSessionHostId", () => ({
   fetchSessionHostId: vi.fn().mockResolvedValue("local-host"),
 }));
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // Counts renders of ⌘K's Mark all as read and Resume sandbox, which render nothing themselves.
 const paletteCommandMounts = vi.hoisted(() => ({ markAllRead: 0, resumeSandbox: 0 }));
@@ -36,6 +36,7 @@ import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
 import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { recordLaunchedAgent } from "@/lib/launchedHarness";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -1739,6 +1740,32 @@ describe("AppShell header", () => {
     expect(screen.queryByRole("img", { name: "Scout agent" }) !== null).toBe(orbShown);
   });
 
+  it("names a just-sent new agent's chat from the send, before its session or the chat list load", async () => {
+    mockConversations([]);
+    useSessionMock.mockReturnValue({ session: null, isLoading: true, error: null });
+    recordLaunchedAgent("conv_launched", "omni_pager");
+
+    renderShell("/c/conv_launched", undefined, {
+      seedQueryClient: (client) =>
+        client.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+          {
+            id: "omni_pager",
+            project_id: "omni_pager",
+            name: "Pager Pal",
+            description: "",
+            instructions: "",
+            icon: "ducky",
+            builtin: null,
+            owner: null,
+            worker_harness: null,
+          },
+        ]),
+    });
+
+    expect(screen.getAllByText("Pager Pal").length).toBeGreaterThan(0);
+    expect(screen.queryByText("New agent")).toBeNull();
+  });
+
   it("defaults to chat view on a native Claude session", () => {
     // The shell used to auto-open the terminals panel for terminal-first
     // sessions. The new behavior is: default to Chat, let the user opt
@@ -3244,6 +3271,8 @@ describe("space full screen contract", () => {
     features: { spaces: true, workspace_sidebar_v2: true },
   });
 
+  // Its first import takes seconds, which would count against one test's time limit.
+  beforeAll(() => import("./workspaceTabs/WorkspaceTabsHost"));
   beforeEach(() => {
     mockConversations([{ id: "conv_abc", permission_level: null }]);
     vi.mocked(getSessionSpaces).mockResolvedValue([BOARD]);
@@ -6995,7 +7024,7 @@ describe("Mobile session menu", () => {
 
     const drawer = screen.getByTestId("github-panel-drawer");
     expect(drawer).toHaveAttribute("data-state", "open");
-    expect(within(drawer).getByTestId("pull-request-panel")).toHaveAttribute(
+    expect(await within(drawer).findByTestId("pull-request-panel")).toHaveAttribute(
       "data-conversation-id",
       "conv_abc",
     );

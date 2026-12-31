@@ -10,6 +10,7 @@ offers a session (``session_skills``) are kept the same way.
 Processes without a launch record after a runner restart wait until their next launch.
 Unknown removals are not announced, avoiding removal notices for non-Factory sessions.
 Terminal-only users receive edits on the next routed message or relaunch.
+Only the saved working-state checkpoint is launch-only; the shared memory index can update.
 An update read by a prompt that a policy or routing hook then blocks arrives with the
 next change, or at the session's next launch.
 """
@@ -29,6 +30,7 @@ from omnigent.runtime.project_instructions_notice import (
 )
 
 _latest: dict[str, str] = {}
+_latest_update: dict[str, str] = {}
 _latest_sdk: dict[str, str] = {}
 _latest_skills: dict[str, frozenset[str]] = {}
 _given: dict[str, str | None] = {}
@@ -40,15 +42,19 @@ _pending: dict[str, object] = {}
 _retired: set[str] = set()
 
 
-def remember_session_instructions(session_id: str, text: str | None) -> None:
+def remember_session_instructions(
+    session_id: str, text: str | None, update_text: str | None = None
+) -> None:
     """Save *text* from the session's latest init envelope.
 
     ``""`` clears the saved text. ``None`` means the envelope had no such field,
-    and leaves the saved text as it is.
+    and leaves the saved text as it is. Missing update text uses the full text for
+    compatibility with older servers.
     """
     if text is None:
         return
     _latest[session_id] = text
+    _latest_update[session_id] = text if update_text is None else update_text
 
 
 def remember_sdk_session_instructions(
@@ -84,6 +90,7 @@ def remember_session_skills(session_id: str, names: list[str] | None) -> None:
 def forget_session_instructions(session_id: str) -> None:
     """Remove the saved text and skills of a deleted session."""
     _latest.pop(session_id, None)
+    _latest_update.pop(session_id, None)
     _latest_sdk.pop(session_id, None)
     _latest_skills.pop(session_id, None)
     _given.pop(session_id, None)
@@ -95,6 +102,11 @@ def forget_session_instructions(session_id: str) -> None:
 def latest_session_instructions(session_id: str) -> str | None:
     """Return the saved text that each native launch of *session_id* adds, or ``None``."""
     return _latest.get(session_id) or None
+
+
+def latest_session_update_instructions(session_id: str) -> str | None:
+    """Return the saved text used for mid-session comparison and delivery."""
+    return _latest_update.get(session_id) or None
 
 
 def claude_sdk_session_instructions(harness: str | None, session_id: str) -> tuple[str, ...]:
@@ -139,6 +151,7 @@ def transfer_session_instructions(source_session_id: str, target_session_id: str
     _retired.discard(target_session_id)
     if target_session_id not in _latest and source_session_id in _latest:
         _latest[target_session_id] = _latest[source_session_id]
+        _latest_update[target_session_id] = _latest_update[source_session_id]
     if source_session_id in _given:
         pending_known = source_session_id in _pending
         pending = _pending.get(source_session_id)
@@ -162,7 +175,7 @@ def session_instructions_update(session_id: str) -> str | None:
     one reattached after a restart. Its text is unknown, so the update restates the whole
     guidance and holds it as unknown until the write returns.
     """
-    current = latest_session_instructions(session_id)
+    current = latest_session_update_instructions(session_id)
     if session_id not in _given:
         if not current:
             return None
@@ -192,7 +205,7 @@ def remember_pending_instructions(session_id: str, text: str | None) -> None:
     Does nothing once a relaunch or another attempt has replaced the unresolved mark.
     """
     if _pending.get(session_id) is _UNRESOLVED:
-        _pending[session_id] = text
+        _pending[session_id] = text or None
 
 
 def mark_delivery_unresolved(session_id: str) -> None:

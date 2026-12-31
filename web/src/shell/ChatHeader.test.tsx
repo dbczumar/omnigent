@@ -251,6 +251,46 @@ afterEach(() => {
 });
 
 describe("ChatHeader — deployed Share presentation", () => {
+  it.each([
+    { name: "Factory", sessionsFollowProjectAcl: true },
+    { name: "older response", sessionsFollowProjectAcl: undefined },
+  ])(
+    "uses project sharing only for affirmative Factory identity: $name",
+    ({ sessionsFollowProjectAcl }) => {
+      const factory = sessionsFollowProjectAcl === true;
+      const projects = [
+        {
+          id: "project",
+          name: "Work",
+          factory_enabled: true,
+          ...(sessionsFollowProjectAcl === undefined
+            ? {}
+            : { sessions_follow_project_acl: sessionsFollowProjectAcl }),
+        },
+      ];
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      queryClient.setQueryData(["projects"], projects);
+      renderHeader({
+        sidebarOpen: true,
+        queryClient,
+        canShare: true,
+        actionConversation: { id: "session", project_id: "project", labels: {} } as Conversation,
+      });
+      if (factory) {
+        expect(screen.queryByRole("button", { name: "Share session" })).toBeNull();
+        const projectShare = screen.getByRole("link", { name: "Share project" });
+        expect(projectShare).toHaveAttribute("href", "/projects/Work?projectId=project&share=open");
+        // It is the header's Share button, not bare text beside the panel toggle.
+        expect(projectShare).toHaveTextContent(/^Share$/);
+        expect(projectShare).toHaveClass("share-button-glassy", "h-6", "rounded-[6px]");
+        expect(screen.queryByText("Project Share")).toBeNull();
+      } else {
+        expect(screen.getByRole("button", { name: "Share session" })).toBeEnabled();
+        expect(screen.queryByRole("link", { name: "Share project" })).toBeNull();
+      }
+    },
+  );
+
   it("matches the compact Vercel action", () => {
     renderHeader({ sidebarOpen: true, canShare: true });
 

@@ -63,6 +63,17 @@ class SessionMcpSelection(Protocol):
         ...
 
 
+def registry_service_ids(services: Sequence[str]) -> tuple[str, ...]:
+    """The de-duplicated *services*, each a well-formed registry id, or raise ``OmnigentError``."""
+    unique = _unique_services(services)
+    for service in unique:
+        if not _REGISTRY_SERVICE_ID.match(service) or service == FACTORY_MCP_SERVICE:
+            raise OmnigentError(
+                f"Invalid MCP service id {service!r}", code=ErrorCode.INVALID_INPUT
+            )
+    return unique
+
+
 class RegistryMcpSelection:
     """Selects services from the server's MCP registry."""
 
@@ -77,13 +88,9 @@ class RegistryMcpSelection:
         from omnigent.server.auth import RESERVED_USER_LOCAL
         from omnigent.server.routes.session_mcp_servers import _require_registry_service
 
-        unique = _unique_services(services)
+        unique = registry_service_ids(services)
         owner = user_id or RESERVED_USER_LOCAL
         for service in unique:
-            if not _REGISTRY_SERVICE_ID.match(service) or service == FACTORY_MCP_SERVICE:
-                raise OmnigentError(
-                    f"Invalid MCP service id {service!r}", code=ErrorCode.INVALID_INPUT
-                )
             _require_registry_service(request, service, user_id)
             registry = request.app.state.mcp_registry
             if not registry.connected(registry.services[service], owner, request.app.state):

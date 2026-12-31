@@ -82,6 +82,8 @@ export interface ProjectConfig {
   target_date?: string;
   /** The person accountable for the project, by user id; unset = its owner. */
   lead?: string;
+  /** Factory opt-in flag returned by the server. */
+  factory?: { enabled?: boolean };
 }
 
 /** A first-class project. Mirrors the `ProjectObject` response shape. */

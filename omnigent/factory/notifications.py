@@ -154,7 +154,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import hand_off_link, task_outcomes
+from omnigent.omni_agents import filed_reports, hand_off_link, task_outcomes
 from omnigent.omni_agents.budget import is_budget_item
 from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
@@ -411,6 +411,12 @@ class _Plan:
 _NO_TAKER: list[_Delivery] = []
 
 
+def _changes_labels(event: TicketEvent | PendingNotification) -> bool:
+    """Whether *event* is an edit that changes the ticket's labels."""
+    changes = (getattr(event, "payload", None) or {}).get("changes")
+    return event.kind == "updated" and isinstance(changes, dict) and "labels" in changes
+
+
 def _finished_stage(event: TicketEvent) -> bool:
     """Whether *event* moved its ticket into a complete stage, which ends waits on it."""
     stage = event.payload.get("stage")
@@ -420,7 +426,11 @@ def _finished_stage(event: TicketEvent) -> bool:
 def _saved_notice_entries(event: TicketEvent | PendingNotification) -> Sequence[object]:
     if not isinstance(event, TicketEvent):
         return ()
-    return event.payload.get(BATCH_PAYLOAD_KEY, {}).get(NOTICE_KEY, ())
+    batch = event.payload.get(BATCH_PAYLOAD_KEY, {})
+    if not isinstance(batch, Mapping):
+        return ()
+    entries = batch.get(NOTICE_KEY, ())
+    return entries if isinstance(entries, (list, tuple)) else ()
 
 
 class _WaitingNames(NamedTuple):
@@ -1549,7 +1559,7 @@ class FactoryNotifications:
             decision = decision or Decision()
             entries = _saved_notice_entries(event)
             waiting = _waiting_names(event) if expired and isinstance(event, TicketEvent) else None
-            # Most settles have nothing to post; skip the flag read for them.
+            # Skip the flag read only with no saved entries, decision notices or waiting names.
             if not entries and not decision.notices and waiting is None:
                 return
             if not self._undelivered_notices_enabled():
@@ -1822,6 +1832,9 @@ class FactoryNotifications:
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
+                coordinator_id=self._router_id(project, load_roles)
+                if _changes_labels(event)
+                else None,
             )
             if wakes_now(wake):
                 urgent.add(event.id)
@@ -2479,6 +2492,10 @@ class FactoryNotifications:
             await asyncio.to_thread(task_outcomes.post_outcome, self._runtime, project, event)
             # A chat's task follows the agent ticket it was handed to, as that ticket moves.
             await asyncio.to_thread(hand_off_link.sync_from_event, self._runtime, project, event)
+            # The task a request was filed for hears how it ended, unasked.
+            await asyncio.to_thread(
+                filed_reports.report_filed_finish, self._runtime, project, event
+            )
         if isinstance(plan, int):
             return event, NOTIFICATION_QUEUED if any(route.get("done", {}).values()) else plan
         actor = TurnActor(event.actor.user_id)
@@ -3228,6 +3245,10 @@ class FactoryNotifications:
         router_id = effective_router(factory_settings(project.config), list(roles))
         return router_id in mentioned_roles(text, {role.id: role.name for role in roles.values()})
 
+    @staticmethod
+    def _router_id(project: Project, load_roles: _HopRoles) -> str | None:
+        return effective_router(factory_settings(project.config), list(load_roles()))
+
     def _roles(self, project: Project) -> dict[str, ProjectIdentity]:
         retired = retired_identities(factory_settings(project.config))
         page = self._runtime.identities.list_identities(project.id, limit=IDENTITY_PAGE_MAX)
@@ -3470,10 +3491,14 @@ class FactoryNotifications:
         )
         text = str(event.payload.get("text") or "")
         author = event.actor.user_id
+        ticket_stage = project_stages(settings).get(ticket.stage_id)
+        finished = ticket_stage is not None and ticket_stage.is_complete
 
         def delivery(session: Conversation, why: str) -> _Delivery:
             worker = router is None or session.id != router.id
-            return _Delivery(session, comment_turn(ticket, author, text, why), worker)
+            return _Delivery(
+                session, comment_turn(ticket, author, text, why, finished=finished), worker
+            )
 
         if route.get("after"):
             workers = self._worker_tiers(

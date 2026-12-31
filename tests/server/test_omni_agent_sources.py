@@ -88,7 +88,10 @@ async def test_without_connections_each_source_is_named_with_how_to_connect(
         omni_id = await _omni_with_team(client, db_uri)
         failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
         assert not failed, checked
-        assert checked["summary"] == "Not connected: GitHub, Slack, Calendar."
+        assert checked["summary"] == (
+            "Not connected on this server: GitHub, Slack, Calendar; "
+            "read them with your own tools if they can."
+        )
         by_id = {source["id"]: source for source in checked["sources"]}
         assert set(by_id) == {"github", "slack", "calendar"}
         assert all(not source["connected"] for source in by_id.values())
@@ -136,7 +139,10 @@ async def test_connected_sources_list_waiting_pull_requests_and_the_mcp_service_
         omni_id = await _omni_with_team(client, db_uri)
         failed, checked = await _call(client, _session(db_uri, omni_id, ALICE), SOURCES_TOOL_NAME)
         assert not failed, checked
-        assert checked["summary"] == "Connected: GitHub, Slack. Not connected: Calendar."
+        assert checked["summary"] == (
+            "Connected: GitHub, Slack. Not connected on this server: Calendar; "
+            "read them with your own tools if they can."
+        )
         by_id = {source["id"]: source for source in checked["sources"]}
         assert by_id["github"]["items"] == [
             {
@@ -221,7 +227,7 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
     assert_lives_in("skill:omni-board", f"`{SOURCES_TOOL_NAME}`")
-    assert "stays a draft" in flat(OMNI_GUIDANCE)
+    assert "draft it on its task" in flat(OMNI_GUIDANCE)
 
 
 def test_a_catch_up_starts_with_the_sources_and_only_offers_tidy_ups() -> None:
@@ -272,7 +278,10 @@ async def test_the_first_board_read_of_a_turn_carries_the_owners_sources(
         assert not failed, board
         sources = board.pop(omni_board_sources.SOURCES_RESULT_KEY)
         assert sources["checked_first"] is True
-        assert sources["summary"] == "Not connected: GitHub, Slack, Calendar."
+        assert sources["summary"] == (
+            "Not connected on this server: GitHub, Slack, Calendar; "
+            "read them with your own tools if they can."
+        )
         assert {source["id"] for source in sources["sources"]} == {"github", "slack", "calendar"}
         assert board, "the board read keeps its own result"
 

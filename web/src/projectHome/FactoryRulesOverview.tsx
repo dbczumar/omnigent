@@ -410,6 +410,7 @@ export function FactoryRulesOverview({
                   key={projectId}
                   projectId={projectId}
                   readers={settings.board_readers}
+                  active={active && selected === "people"}
                 />
               ) : (
                 <p>Board readers: Not available yet</p>

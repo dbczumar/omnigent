@@ -46,6 +46,7 @@ import {
   type MessageResponseProps,
 } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { renderLocalReviewComment } from "./LocalReviewCommentPreview";
 import { omitIncompleteLocalReviewComment } from "@/lib/localReviewComments";
 import { DesignRequestBody } from "@/components/BrowserPane/designTools/DesignRequestMessage";
@@ -61,7 +62,12 @@ import {
   isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
-import { TurnQuietNotice } from "./TurnQuietNotice";
+import {
+  TurnQuietNotice,
+  turnItemsProgress,
+  useLateReplyGraceOver,
+  useWatchedTurnEndAt,
+} from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -71,6 +77,7 @@ import {
   TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { TaskProgressCard } from "@/components/blocks/TaskProgressCard";
 import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
 import { FiledTaskLine } from "@/components/chat/FiledTaskLine";
@@ -84,6 +91,7 @@ import {
 } from "@/lib/systemMessage";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { runningAgentStepLine } from "@/lib/agentRunningStep";
 import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
@@ -146,7 +154,6 @@ import {
 } from "@/components/chat/conversationScope";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { isSessionScopedDecision, showsRoutingDecisionChip } from "@/lib/routingDecision";
-import { useWorkingLabelTick } from "@/hooks/useWorkingLabelTick";
 import { useForkDialog } from "@/shell/ForkDialogContext";
 import { useTerminalFirst } from "@/shell/TerminalFirstContext";
 import { ImageAttachmentPlaceholder, InlineImage, SessionImage } from "@/components/SessionImage";
@@ -797,29 +804,7 @@ export function bubbleKey(bubble: Bubble): string {
   return `assistant:${bubble.stableId}`;
 }
 
-/**
- * Playful labels the idle-but-busy indicator rotates through (one per
- * `ROTATE_MS`). Index 0 MUST stay "Working…": it's the label a fresh tick
- * (and every unit test) lands on.
- */
-export const WORKING_MESSAGES = [
-  "Working…",
-  "Cooking…",
-  "Crunching…",
-  "Tinkering…",
-  "Pondering…",
-  "Brewing…",
-  "Noodling…",
-  "Wrangling…",
-  "Conjuring…",
-  "Assembling…",
-  "Percolating…",
-  "Untangling…",
-  "Scheming…",
-  "Finagling…",
-  "Whirring…",
-  "Puzzling…",
-] as const;
+const WORKING_LABEL = "Working…";
 
 /**
  * Busy only because background tasks outlive a FINISHED turn. While the turn
@@ -884,19 +869,13 @@ function hasPendingElicitationBlock(blocks: readonly AnyBlock[]): boolean {
   return pending;
 }
 
-/**
- * The label shown next to the working shimmer. When the agent is parked on a
- * dialog (`blockedOn`) it says so; otherwise it rotates through
- * `WORKING_MESSAGES` by wall-clock `tick`.
- *
- * @param options.answerableInChat - A pending chat card can answer the block.
- * @param options.terminalView - The Chat/Terminal toggle reaches the agent's terminal.
- */
 /** Shown while an Interrupt waits for the server to take it. */
 const STOPPING_LABEL = "Stopping…";
+const STARTING_LABEL = "Starting…";
+/** How long a sent message may wait for the agent to start before the chat says so. */
+export const STARTING_LABEL_DELAY_MS = 2000;
 
 export function workingIndicatorLabel(
-  tick = 0,
   blockedOn: string | null = null,
   { answerableInChat = false, terminalView = false } = {},
 ): string {
@@ -918,10 +897,14 @@ export function workingIndicatorLabel(
         : `Waiting for you in the agent's terminal (${blockedOn}).`;
     return terminalView ? `${waiting} Open the Terminal view to respond.` : waiting;
   }
-  return WORKING_MESSAGES[tick % WORKING_MESSAGES.length]!;
+  return WORKING_LABEL;
 }
 
-export function WorkingIndicator() {
+type ReplyHandoff = "awaiting" | "preview" | "answer" | undefined;
+
+const ASSISTANT_ACTION_ROW_SIZE = "min-h-4 mobile-touch-target";
+
+export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
   const scopedConversationId = useContext(ConversationScopeContext);
   const scopedState = useConversationEntryState(scopedConversationId);
   const rootBgCount = useChatStore((s) => s.backgroundTaskCount);
@@ -935,7 +918,10 @@ export function WorkingIndicator() {
   );
   const rootAgentWorking = useAgentTurnActive();
   const rootConversationId = useChatStore((s) => s.conversationId);
+  const rootTurnShown = useChatStore((s) => s.activeResponse !== null);
   const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
+  const agentThread = useIsOmniAgentThread(scopedConversationId ?? rootConversationId);
+  const rootRunningStep = useChatStore((s) => runningAgentStepLine(s.blocks));
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
   const blockedOn = scopedConversationId ? scopedState.blockedOn : rootBlockedOn;
@@ -946,7 +932,6 @@ export function WorkingIndicator() {
   const agentWorking = scopedConversationId
     ? computeIsTurnActive(scopedState.sessionStatus, scopedState.status === "streaming")
     : rootAgentWorking;
-  const tick = useWorkingLabelTick();
   const backgroundAgents = scopedConversationId
     ? scopedState.backgroundAgents
     : rootBackgroundAgents;
@@ -955,6 +940,14 @@ export function WorkingIndicator() {
     backgroundAgents,
     blockedOn,
     scopedConversationId ? scopedState.status === "streaming" : rootLocalSending,
+  );
+  const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
+  const turnShown = scopedConversationId ? scopedState.activeResponse !== null : rootTurnShown;
+  // Lit only by this tab's own send while the server shows no turn: the agent hasn't started.
+  const notStarted = useDelayedFlag(
+    !blockedOn && !turnShown && (sessionStatus === "idle" || sessionStatus === "launching"),
+    STARTING_LABEL_DELAY_MS,
+    scopedConversationId ?? rootConversationId,
   );
   // A stop still waiting for the server outranks what the session waits on.
   if (waitsOnBackgroundAgents && !stopRequested) {
@@ -1002,20 +995,36 @@ export function WorkingIndicator() {
   }
   const label = stopRequested
     ? STOPPING_LABEL
-    : workingIndicatorLabel(tick, blockedOn, {
-        answerableInChat: hasOwnPendingElicitation,
-        // The toggle switches to the root session's terminal, not a side chat's.
-        terminalView: !scopedConversationId && (terminalFirst?.isTerminalFirst ?? false),
-      });
+    : notStarted
+      ? STARTING_LABEL
+      : workingIndicatorLabel(blockedOn, {
+          answerableInChat: hasOwnPendingElicitation,
+          // The toggle switches to the root session's terminal, not a side chat's.
+          terminalView: !scopedConversationId && (terminalFirst?.isTerminalFirst ?? false),
+        });
+  const shimmersWorking = label === WORKING_LABEL || label === STARTING_LABEL;
+  if (shimmersWorking && handoff === "answer") return null;
+  const reserveReply = shimmersWorking && handoff === "awaiting";
+  // An agent's chat folds its work away, so a quiet step still says what it is.
+  const runningStep = scopedConversationId
+    ? runningAgentStepLine(scopedState.blocks)
+    : rootRunningStep;
+  const shownLabel = (label === WORKING_LABEL && agentThread && runningStep) || label;
   return (
     <>
-      {/* Sole aria-live region: a stable "Working…" or block reason, so the rotating
-          label isn't re-announced. The visible shimmer below stays aria-hidden. */}
       <span role="status" aria-live="polite" className="sr-only">
-        {blockedOn || stopRequested ? label : "Working…"}
+        {shownLabel}
       </span>
-      <Message from="assistant" data-testid="working-indicator" aria-hidden="true">
-        <MessageContent>
+      <Message
+        from="assistant"
+        className={cn(
+          shimmersWorking && "pb-3",
+          reserveReply && "pb-0 mobile-app:gap-0 [.chat-conversation-content_&]:pt-2",
+        )}
+        data-testid="working-indicator"
+        aria-hidden="true"
+      >
+        <MessageContent className={reserveReply ? "min-h-[1lh] text-message" : undefined}>
           <div className="flex items-center gap-1.5 py-0.5">
             {threadAgent && threadAgent.icon !== "starfish" ? (
               // A created agent's chat shows that agent working, not Omni.
@@ -1040,11 +1049,12 @@ export function WorkingIndicator() {
               </span>
             ) : (
               <Shimmer className="text-sm" duration={1.5}>
-                {label}
+                {shownLabel}
               </Shimmer>
             )}
           </div>
         </MessageContent>
+        {reserveReply && <span className={ASSISTANT_ACTION_ROW_SIZE} />}
       </Message>
     </>
   );
@@ -1057,12 +1067,47 @@ const WORKING_ROW_CLOSE: KeyframeAnimationOptions = {
   fill: "forwards",
 };
 
+const REPLY_HANDOFF_TIMEOUT_MS = 1000;
+
+export function isEmptyAssistantBubble(bubble: Bubble): boolean {
+  if (bubble.kind !== "assistant") return false;
+  if (bubble.items.length === 0) return true;
+  const item = bubble.items[0];
+  return (
+    bubble.items.length === 1 &&
+    bubble.lifecycle === "streaming" &&
+    item?.kind === "text" &&
+    !item.previewInterrupted &&
+    !item.text.trimStart()
+  );
+}
+
+export function replyHandoff(bubbles: readonly Bubble[]): ReplyHandoff {
+  const tail = bubbles.findLast((bubble) => !isEmptyAssistantBubble(bubble));
+  if (tail?.kind === "user" && !tail.undelivered && !tail.uploadFailure && !tail.rateLimited) {
+    return "awaiting";
+  }
+  if (tail?.kind !== "assistant" || tail.items.length !== 1 || tail.continued) return;
+  const item = tail.items[0];
+  if (item?.kind !== "text" || item.phase === "commentary" || !item.text.trimStart()) return;
+  // A native preview can look final before the harness identifies it as commentary.
+  return item.final && item.phase === "final_answer" ? "answer" : "preview";
+}
+
 /**
  * The Working row, kept while it eases closed after the turn ends, so a
  * transcript scrolled to its end doesn't drop by the row's height in one frame.
  */
-export const WorkingIndicatorRow = memo(function WorkingIndicatorRow({ show }: { show: boolean }) {
+export const WorkingIndicatorRow = memo(function WorkingIndicatorRow({
+  show,
+  handoff,
+}: {
+  show: boolean;
+  handoff?: ReplyHandoff;
+}) {
+  const awaitingReply = handoff === "awaiting";
   const rowRef = useRef<HTMLDivElement>(null);
+  const activeReplyHandoff = useRef<ReplyHandoff>(undefined);
   const [shown, setShown] = useState(show);
   const [closing, setClosing] = useState(false);
   if (shown !== show) {
@@ -1070,8 +1115,20 @@ export const WorkingIndicatorRow = memo(function WorkingIndicatorRow({ show }: {
     setClosing(!show);
   }
   useLayoutEffect(() => {
+    if (!show && !closing) activeReplyHandoff.current = undefined;
+    if (show && (awaitingReply || activeReplyHandoff.current)) activeReplyHandoff.current = handoff;
     const row = rowRef.current;
     if (!closing || !row) return;
+    // An already-visible preview has its own space. Ease Working closed below it.
+    const wasReservingSpace = activeReplyHandoff.current === "awaiting";
+    if (!row.firstElementChild || (wasReservingSpace && !awaitingReply)) {
+      setClosing(false);
+      return;
+    }
+    if (wasReservingSpace) {
+      const timeout = window.setTimeout(() => setClosing(false), REPLY_HANDOFF_TIMEOUT_MS);
+      return () => window.clearTimeout(timeout);
+    }
     if (
       typeof row.animate !== "function" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
@@ -1090,11 +1147,17 @@ export const WorkingIndicatorRow = memo(function WorkingIndicatorRow({ show }: {
     );
     animation.onfinish = () => setClosing(false);
     return () => animation.cancel();
-  }, [closing]);
+  }, [awaitingReply, closing, handoff, show]);
   if (!shown && !closing) return null;
   return (
-    <div ref={rowRef} aria-hidden={closing || undefined}>
-      <WorkingIndicator />
+    <div
+      ref={rowRef}
+      aria-hidden={closing || undefined}
+      className={cn("empty:hidden", closing && awaitingReply && "invisible")}
+    >
+      <WorkingIndicator
+        handoff={handoff === "answer" && !activeReplyHandoff.current ? undefined : handoff}
+      />
     </div>
   );
 });
@@ -1119,6 +1182,11 @@ export function shouldShowWorkingIndicator(showsWorking: boolean, bubbles: Bubbl
 export function isSystemBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
   return isSystemUserContent(bubble.content);
+}
+
+/** Whether a bubble is a card's item folded into the card it updates, so it renders nothing. */
+export function isFoldedNoticeBubble(bubble: Bubble): boolean {
+  return bubble.kind === "task_notice" && bubble.folded === true;
 }
 
 function CompactionLoadingIndicator({ createdAtS }: { createdAtS?: number }) {
@@ -1191,7 +1259,10 @@ export const BubbleView = memo(
     if (bubble.kind === "harness_switch") {
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
-    if (bubble.kind === "task_notice")
+    if (bubble.kind === "task_notice") {
+      // Its answer shows on the Waiting card it answered.
+      if (isFoldedNoticeBubble(bubble)) return null;
+      if (bubble.card) return <TaskProgressCard card={bubble.card} detail={bubble.detail} />;
       return (
         <TaskNotice
           text={bubble.text}
@@ -1200,6 +1271,7 @@ export const BubbleView = memo(
           ticketId={bubble.ticketId}
         />
       );
+    }
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
     }
@@ -2060,8 +2132,24 @@ function AssistantBubble({
   );
   const agentName = useOmniAgentName(conversationId);
   const stoppedByPerson = useStoppedByPerson(bubble.responseId);
+  const turnSettled =
+    !showsWorking &&
+    sessionStatus !== "running" &&
+    sessionStatus !== "launching" &&
+    sessionStatus !== "waiting";
+  // A native harness reports the end before its forwarder posts the last tool result
+  // and the reply, so a turn this tab watched end isn't called stopped until they can land.
+  const watchedTurnEndAt = useWatchedTurnEndAt(
+    isLastAssistant && turnSettled,
+    turnItemsProgress(items),
+    bubble.createdAtS,
+  );
+  const lateReplyGraceOver = useLateReplyGraceOver(watchedTurnEndAt);
+  const quietNoticeEndedAt = scopedConversationId
+    ? watchedTurnEndAt
+    : Math.max(rootTurnEndedAt ?? 0, watchedTurnEndAt ?? 0) || null;
 
-  if (items.length === 0 && !turnSettings) return null;
+  if (isEmptyAssistantBubble(bubble) && !turnSettings) return null;
 
   const markdownText = collectBubbleMarkdown(items);
   const ts = formatBubbleTimestamp(bubble.createdAtS);
@@ -2090,9 +2178,8 @@ function AssistantBubble({
     !showsWorking &&
     !hasPendingElicitation &&
     (bubble.lifecycle === "completed" || bubble.lifecycle === "incomplete") &&
-    sessionStatus !== "running" &&
-    sessionStatus !== "launching" &&
-    sessionStatus !== "waiting" &&
+    turnSettled &&
+    lateReplyGraceOver &&
     !items.some((item) => item.kind === "error") &&
     turnEndedWithoutReply(items);
 
@@ -2190,7 +2277,7 @@ function AssistantBubble({
             <TurnQuietNotice
               items={mainItems}
               lifecycle={bubble.lifecycle}
-              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              endedAt={quietNoticeEndedAt}
               live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,
@@ -2215,8 +2302,10 @@ function AssistantBubble({
             {visibilityToggle}
             <div
               id={actionsId}
+              data-assistant-actions=""
               className={cn(
                 "flex mobile-app:flex-wrap items-center gap-3 mobile-app:py-0",
+                ASSISTANT_ACTION_ROW_SIZE,
                 visibilityClassName,
                 // The open menu takes hover and focus off the message; keep its trigger shown.
                 "md:has-[[aria-expanded=true]]:opacity-100",

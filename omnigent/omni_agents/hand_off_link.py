@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import OmnigentError
 from omnigent.factory.access import FactoryCaller, project_access
 from omnigent.factory.asks import answers, needs_human
-from omnigent.factory.project_settings import factory_enabled
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
@@ -55,7 +54,12 @@ from omnigent.omni_agents.hand_offs import (
     sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
-from omnigent.planes.project_records import EventActor, TicketChange, factory_settings
+from omnigent.planes.project_records import (
+    EventActor,
+    TicketChange,
+    factory_enabled,
+    factory_settings,
+)
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

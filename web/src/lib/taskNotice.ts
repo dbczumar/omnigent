@@ -11,11 +11,79 @@ export const TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice";
 /** The `event_type` of the notice that an automation stopped on the model's budget. */
 export const BUDGET_STOP_NOTICE_EVENT_TYPE = "omni.agent.budget_stop_notice";
 
+/** The `event_type` of a progress card for a task the chat recorded. */
+export const TASK_PROGRESS_EVENT_TYPE = "omni.task.progress_update";
+
+/** The `event_type` of the line shown the moment the chat's agent starts recording a task. */
+export const TASK_RECORDING_EVENT_TYPE = "omni.task.recording_notice";
+
+/** The `event_type` marking a recording line's record call finished. */
+export const TASK_RECORDING_SETTLED_EVENT_TYPE = "omni.task.recording_settled";
+
 const NOTICE_EVENT_TYPES: readonly unknown[] = [
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
   TASK_OUTCOME_EVENT_TYPE,
   BUDGET_STOP_NOTICE_EVENT_TYPE,
+  TASK_PROGRESS_EVENT_TYPE,
+  TASK_RECORDING_EVENT_TYPE,
 ];
+
+/** A recording line, or the item that settles one, keyed by the line's id. */
+export interface TaskRecording {
+  id: string;
+  /** Set on the settling item, which renders nothing itself. */
+  settles?: true;
+  /** On the settling item: the task the call filed, or null when it filed none. */
+  ticketId?: string | null;
+}
+
+/** The question a Waiting card shows: an open ask on the task or one of its sub-tasks. */
+export interface TaskProgressAsk {
+  /** Tells one question apart from a later one on the same ticket. */
+  key: string;
+  /** The asking ticket, which the answer is written to. */
+  ticketId: string;
+  projectId: string;
+  title: string;
+  reason: string;
+  question: string | null;
+  options: string[];
+  needsHuman: string | null;
+  /** Once answered: the reply that answered it, or null when it wasn't a reply. */
+  answer?: string | null;
+  /** Once answered: whether the chat's own person wrote the reply. */
+  answeredByYou?: boolean;
+}
+
+const CARD_STATES = ["new", "progress", "done", "waiting", "answered", "retired"] as const;
+
+const isCardState = (value: unknown): value is (typeof CARD_STATES)[number] =>
+  (CARD_STATES as readonly unknown[]).includes(value);
+
+/** A task's progress card, as the server filled it in from the board. */
+export interface TaskProgressCard {
+  ticketId: string;
+  number: number | null;
+  title: string;
+  state: (typeof CARD_STATES)[number];
+  done: number;
+  total: number;
+  /** Sub-tasks finished since the task's last card. */
+  finished: string[];
+  /** A new task's planned sub-tasks. */
+  planned: string[];
+  /** The agent's short take, in markdown. */
+  take: string;
+  next: string | null;
+  /** Questions waiting on the person. */
+  questions: number;
+  /** A question's card's question: waiting, answered, or no longer needed. */
+  ask?: TaskProgressAsk;
+  /** The agent that did a handed-off task, on its Done card. */
+  doer?: string;
+  /** When the card was posted, in epoch seconds; null on a card from before it was kept. */
+  postedAt: number | null;
+}
 
 /** A notice's text and, for a task's outcome line, how it ended and which task it names. */
 export interface TaskNoticeFields {
@@ -24,18 +92,100 @@ export interface TaskNoticeFields {
   ticketId?: string;
   /** The task's full result, in markdown, when the line shows only its first part. */
   detail?: string;
+  /** The card that shows in place of the line. */
+  card?: TaskProgressCard;
+  recording?: TaskRecording;
+}
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+
+/** A notice's progress card, or undefined when it has none or it's malformed. */
+export function readTaskProgressCard(value: unknown): TaskProgressCard | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const card = value as Record<string, unknown>;
+  const { ticket_id, title, state, done, total } = card;
+  if (typeof ticket_id !== "string" || typeof title !== "string") return undefined;
+  if (!isCardState(state)) return undefined;
+  if (typeof done !== "number" || typeof total !== "number") return undefined;
+  const ask = readAsk(card.ask);
+  // A question's card is nothing without its question.
+  if ((state === "waiting" || state === "answered" || state === "retired") && !ask)
+    return undefined;
+  return {
+    ticketId: ticket_id,
+    number: typeof card.number === "number" ? card.number : null,
+    title,
+    state,
+    done,
+    total,
+    finished: strings(card.finished),
+    planned: strings(card.planned),
+    take: typeof card.take === "string" ? card.take : "",
+    next: typeof card.next === "string" && card.next.trim() ? card.next : null,
+    questions: typeof card.questions === "number" ? card.questions : 0,
+    ...(ask ? { ask } : {}),
+    ...(typeof card.doer === "string" && card.doer.trim() ? { doer: card.doer } : {}),
+    postedAt: typeof card.posted_at === "number" ? card.posted_at : null,
+  };
+}
+
+function readAsk(value: unknown): TaskProgressAsk | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const ask = value as Record<string, unknown>;
+  const { key, ticket_id, project_id, title, reason } = ask;
+  if (
+    typeof key !== "string" ||
+    typeof ticket_id !== "string" ||
+    typeof project_id !== "string" ||
+    typeof title !== "string" ||
+    typeof reason !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    key,
+    ticketId: ticket_id,
+    projectId: project_id,
+    title,
+    reason,
+    question: typeof ask.question === "string" ? ask.question : null,
+    options: strings(ask.options),
+    needsHuman: typeof ask.needs_human === "string" ? ask.needs_human : null,
+    ...("answer" in ask ? { answer: typeof ask.answer === "string" ? ask.answer : null } : {}),
+    ...(ask.answered_by_you === true ? { answeredByYou: true } : {}),
+  };
 }
 
 /** The notice's fields from a persisted or live notice item, or null for any other item. */
 export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields | null {
-  if (item.type !== "resource_event" || !NOTICE_EVENT_TYPES.includes(item.event_type)) {
-    return null;
-  }
+  if (item.type !== "resource_event") return null;
   const resource = item.resource;
   if (!resource || typeof resource !== "object") return null;
-  const { text, outcome, detail } = resource as Record<string, unknown>;
+  const recordingId = typeof item.resource_id === "string" ? item.resource_id : "";
+  if (item.event_type === TASK_RECORDING_SETTLED_EVENT_TYPE) {
+    if (!recordingId) return null;
+    const ticket = (resource as Record<string, unknown>).ticket_id;
+    return {
+      text: "",
+      recording: {
+        id: recordingId,
+        settles: true,
+        ticketId: typeof ticket === "string" ? ticket : null,
+      },
+    };
+  }
+  if (!NOTICE_EVENT_TYPES.includes(item.event_type)) return null;
+  const { text, outcome, detail, card } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
+  if (item.event_type === TASK_RECORDING_EVENT_TYPE) {
+    if (!recordingId) return null;
+    notice.recording = { id: recordingId };
+    return notice;
+  }
+  const progress = readTaskProgressCard(card);
+  if (progress) notice.card = progress;
   // Only an outcome line names a task whose later line can settle it.
   if (typeof outcome === "string") {
     notice.outcome = outcome;
@@ -79,6 +229,143 @@ export function resolveStuckNotices<T extends ResolvableNotice>(entries: T[]): T
     out ??= entries.slice();
     out[i] = { ...entry, resolved };
   }
+  return out ?? entries;
+}
+
+interface FoldableNotice {
+  kind: string;
+  card?: TaskProgressCard;
+  folded?: boolean;
+}
+
+/**
+ * Show each task's New card and each question's card once, where it was first posted, as
+ * the latest item says: a New card the plan reached since, a question answered or no
+ * longer needed. The later items fold away; a card whose first item isn't loaded shows as
+ * is. Returns the same array when nothing changes; changed entries are copies.
+ */
+export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
+  const first = new Map<string, number>();
+  let out: T[] | null = null;
+  entries.forEach((entry, index) => {
+    const card = entry.kind === "task_notice" ? entry.card : undefined;
+    if (!card) return;
+    if (card.state === "done" && !card.ask) {
+      // A finished task's card stands for its New card, which folds away. A later New card
+      // for the same task then starts a fresh one, as after a reopen.
+      const newKey = `new:${card.ticketId}`;
+      const newAt = first.get(newKey);
+      if (newAt !== undefined) {
+        const head = (out ?? entries)[newAt]!;
+        if (!head.folded) (out ??= entries.slice())[newAt] = { ...head, folded: true };
+        first.delete(newKey);
+      }
+      return;
+    }
+    const key = card.ask
+      ? `ask:${card.ticketId}:${card.ask.key}`
+      : card.state === "new"
+        ? `new:${card.ticketId}`
+        : undefined;
+    if (key === undefined) return;
+    const at = first.get(key);
+    if (at === undefined) {
+      first.set(key, index);
+      return;
+    }
+    const head = (out ?? entries)[at]!;
+    if (head.card && card.state !== "waiting") {
+      const same =
+        head.card === card ||
+        (card.state !== "new" && head.card.state === card.state && head.card.ask === card.ask);
+      if (!same) {
+        const latest =
+          card.state === "new"
+            ? // It stays where, and says when, the task's first card was posted.
+              { ...card, postedAt: head.card.postedAt }
+            : { ...head.card, state: card.state, ask: card.ask };
+        (out ??= entries.slice())[at] = { ...head, card: latest };
+      }
+    }
+    if (!entry.folded) (out ??= entries.slice())[index] = { ...entry, folded: true };
+  });
+  return out ?? entries;
+}
+
+function isOpenNewCard(entry: RecordingNotice, ticketId: string): boolean {
+  return (
+    entry.kind === "task_notice" &&
+    !entry.folded &&
+    entry.card?.state === "new" &&
+    entry.card.ticketId === ticketId
+  );
+}
+
+interface RecordingNotice {
+  kind: string;
+  itemId?: string;
+  card?: TaskProgressCard;
+  folded?: boolean;
+  recording?: TaskRecording;
+}
+
+/**
+ * Show each recording line only until its record call ends. Its task's New card then
+ * takes the line's place, wherever the card was posted; a call that filed nothing, or a
+ * task with no New card, leaves the line folded away. Settling items never show. Run
+ * before {@link foldAnsweredCards}, so later New cards update the one in the line's place.
+ * Returns the same array when nothing changes; changed entries are copies.
+ */
+export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[] {
+  const lines = new Map<string, number>();
+  const settledFor = new Map<string, number>();
+  let out: T[] | null = null;
+  const put = (index: number, entry: T) => {
+    (out ??= entries.slice())[index] = entry;
+  };
+  const fold = (index: number) => {
+    const entry = (out ?? entries)[index]!;
+    if (!entry.folded) put(index, { ...entry, folded: true });
+  };
+  // It keeps the line's id, so the row doesn't remount where the line stood.
+  const takeSlot = (at: number, index: number, card: T) => {
+    put(at, { ...card, itemId: (out ?? entries)[at]!.itemId, folded: false });
+    fold(index);
+  };
+  entries.forEach((entry, index) => {
+    if (entry.kind !== "task_notice") return;
+    const recording = entry.recording;
+    if (recording && !recording.settles) {
+      lines.set(recording.id, index);
+      return;
+    }
+    if (recording?.settles) {
+      fold(index);
+      const at = lines.get(recording.id);
+      if (at === undefined) return;
+      lines.delete(recording.id);
+      fold(at);
+      const ticketId = recording.ticketId;
+      if (!ticketId) return;
+      // A task filed with its plan posts its New card before the call ends.
+      for (let posted = at + 1; posted < index; posted++) {
+        const earlier = (out ?? entries)[posted]!;
+        if (isOpenNewCard(earlier, ticketId)) {
+          takeSlot(at, posted, earlier);
+          return;
+        }
+      }
+      settledFor.set(ticketId, at);
+      return;
+    }
+    const card = entry.card;
+    if (!card) return;
+    const at = settledFor.get(card.ticketId);
+    if (at === undefined) return;
+    // Only the task's next card can be the one its call filed.
+    settledFor.delete(card.ticketId);
+    if (isOpenNewCard(entry, card.ticketId)) takeSlot(at, index, entry);
+  });
   return out ?? entries;
 }
 

@@ -69,6 +69,7 @@ from omnigent.tools.builtins.scheduled_tasks import (
     SysScheduledTaskCreateTool,
     SysScheduledTaskDeleteTool,
     SysScheduledTaskListTool,
+    SysScheduledTaskRunTool,
     SysScheduledTaskUpdateTool,
     SysTriggerSubscriptionUpdateTool,
 )
@@ -96,7 +97,11 @@ from omnigent.tools.builtins.timer import (
     SysTimerSetTool,
 )
 from omnigent.tools.builtins.update_comment import UpdateCommentTool
-from omnigent.tools.builtins.user_inbox import SysUserInboxListTool, SysUserInboxPostTool
+from omnigent.tools.builtins.user_inbox import (
+    SysUserInboxListTool,
+    SysUserInboxPostTool,
+    SysUserInboxWithdrawTool,
+)
 from omnigent.tools.builtins.watch import (
     SysWatchCancelTool,
     SysWatchSetTool,
@@ -137,6 +142,7 @@ __all__ = [
     "SysScheduledTaskCreateTool",
     "SysScheduledTaskDeleteTool",
     "SysScheduledTaskListTool",
+    "SysScheduledTaskRunTool",
     "SysScheduledTaskUpdateTool",
     "SysSessionAnswerQuestionTool",
     "SysSessionCloseTool",
@@ -155,6 +161,7 @@ __all__ = [
     "SysTriggerSubscriptionUpdateTool",
     "SysUserInboxListTool",
     "SysUserInboxPostTool",
+    "SysUserInboxWithdrawTool",
     "SysWatchCancelTool",
     "SysWatchSetTool",
     "UpdateCommentTool",

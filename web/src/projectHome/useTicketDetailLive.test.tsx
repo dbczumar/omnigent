@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { type Subtask, taskSubtaskKeys } from "@/lib/globalTasksApi";
+import type * as SessionUpdatesSocketModule from "@/lib/sessionUpdatesSocket";
 import type { SessionUpdatesFrame } from "@/lib/sessionUpdatesSocket";
 import type { TicketWatch } from "@/lib/sharedSessionUpdates";
 
@@ -42,8 +43,16 @@ vi.mock("@/lib/ticketActivityUpdates", () => ({
   },
 }));
 
+// Whether the tab's updates socket is up; the hook only asks.
+let socketUp = true;
+vi.mock("@/lib/sessionUpdatesSocket", async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionUpdatesSocketModule>()),
+  factoryUpdatesSocket: { isConnected: () => socketUp },
+}));
+
 const {
   OFF_ROUTE_SUBTASK_POLL_MS,
+  SOCKET_DOWN_SUBTASK_POLL_MS,
   SUBTASK_REFRESH_DELAY_MS,
   WATCHED_SUBTASK_LIMIT,
   useTicketDetailLive,
@@ -86,6 +95,7 @@ const invalidatedKeys = () =>
 beforeEach(() => {
   vi.useFakeTimers();
   routed = null;
+  socketUp = true;
   client = new QueryClient();
   invalidate = vi.spyOn(client, "invalidateQueries");
 });
@@ -157,5 +167,15 @@ it("on a board's own connection, watches that board's sub-tasks and re-reads the
   mount([subtask("here", { project_id: "proj" }), subtask("away")]);
   expect(sets[0].tickets).toEqual([{ project_id: "proj", ticket_id: "here" }]);
   act(() => vi.advanceTimersByTime(OFF_ROUTE_SUBTASK_POLL_MS));
+  expect(invalidatedKeys()).toEqual([SUBTASKS_KEY]);
+});
+
+it("re-reads sub-tasks while the updates socket is down, and stops once it's back", () => {
+  socketUp = false;
+  mount([subtask("a")]);
+  act(() => vi.advanceTimersByTime(SOCKET_DOWN_SUBTASK_POLL_MS));
+  expect(invalidatedKeys()).toEqual([SUBTASKS_KEY]);
+  socketUp = true;
+  act(() => vi.advanceTimersByTime(SOCKET_DOWN_SUBTASK_POLL_MS * 3));
   expect(invalidatedKeys()).toEqual([SUBTASKS_KEY]);
 });

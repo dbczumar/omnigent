@@ -2372,6 +2372,7 @@ SandboxLaunchStage = Literal[
     "cloning",
     "starting",
     "connecting",
+    "reconnecting",
     "ready",
     "failed",
 ]
@@ -2393,7 +2394,8 @@ class SandboxStatus(BaseModel):
         (cloning the repository workspace; skipped when the session
         has none) → ``starting`` (starting the in-sandbox host) →
         ``connecting`` (launching the agent runner) → ``ready`` /
-        ``failed``.
+        ``failed``. ``reconnecting`` is a saved first message waiting for its
+        restarted host to start the runner again.
     :param provider: Sandbox provider being launched, or ``None`` when unknown.
     :param details: What the user needs to do when
         ``stage == "action_required"``, e.g. ``"Sign in on your laptop."``.
@@ -6912,6 +6914,8 @@ class SessionProjectSummary(BaseModel):
     :param factory_enabled: Whether the project's config enables Factory.
     :param omni_agent_id: The Omni Agent the project backs, or ``None`` for a plain
         project. Agent projects are hidden from the Projects list.
+    :param sessions_follow_project_acl: Whether the project's Share alone gives its sessions'
+        access now, so they refuse their own shares. Sent only when true.
     """
 
     id: str
@@ -6920,6 +6924,7 @@ class SessionProjectSummary(BaseModel):
     muted: bool = False
     factory_enabled: bool = False
     omni_agent_id: str | None = None
+    sessions_follow_project_acl: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 _BARE_ID_NAME = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)

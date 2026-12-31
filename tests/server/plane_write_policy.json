@@ -42,7 +42,8 @@
       "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.reset_dispatch_cursors",
       "omnigent.server.accounts_store:",
       "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.clear_project_id",
-      "omnigent.stores.host_store:HostStore._repoint_rotated_scheduled_tasks"
+      "omnigent.stores.host_store:HostStore._repoint_rotated_scheduled_tasks",
+      "omnigent.omni_agents.deletion:"
     ]
   },
   "session_scopes": {
@@ -78,7 +79,8 @@
       "omnigent.server.routes.scheduled_tasks:"
     ],
     "scheduled_tasks": [
-      "omnigent.server.proactive_agent:"
+      "omnigent.server.proactive_agent:",
+      "omnigent.omni_agents.check_in:"
     ]
   },
   "implementations": {
@@ -113,7 +115,7 @@
     "host_store _host_store": "omnigent.stores.host_store:HostStore",
     "proactive_agent_settings_store _proactive_agent_settings_store": "omnigent.stores.proactive_agent_settings_store:ProactiveAgentSettingsStore",
     "conversation_store _conversation_store _sessions conv_store": "omnigent.stores.conversation_store.sqlalchemy_store:SqlAlchemyConversationStore",
-    "scheduled_task_store _scheduled_task_store": "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore",
+    "scheduled_task_store _scheduled_task_store task_store": "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore",
     "memory_store _memory_store": "omnigent.stores.memory_store.sqlalchemy_store:SqlAlchemyMemoryStore",
     "permission_store _permission_store": "omnigent.stores.permission_store.sqlalchemy_store:SqlAlchemyPermissionStore",
     "inbox_item_store _inbox_item_store": "omnigent.stores.inbox_item_store.sqlalchemy_store:SqlAlchemyInboxItemStore",
@@ -136,7 +138,8 @@
     "github_store": "omnigent.connections.github:GithubConnectionStore"
   },
   "returns": {
-    "omnigent.factory.access:factory_for": "omnigent.factory.runtime:FactoryRuntime"
+    "omnigent.factory.access:factory_for": "omnigent.factory.runtime:FactoryRuntime",
+    "omnigent.factory.beta.agent_memory:_personal_store": "omnigent.stores.memory_store.sqlalchemy_store:SqlAlchemyMemoryStore"
   },
   "callbacks": {
     "omnigent.factory.runtime:FactoryRuntime.call_tool": [
@@ -170,6 +173,9 @@
     ]
   },
   "scope_types": {
+    "omnigent.factory.ticket_store:_delete_child_batch": {
+      "model": "omnigent.db.db_models:SqlProjectTicketEvent omnigent.db.db_models:SqlProjectTicketSession"
+    },
     "omnigent.factory.beta.pr_metrics:_start_cursor": {
       "store": "omnigent.factory.beta.store:SqlAlchemyBetaFactoryStore"
     },

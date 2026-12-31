@@ -100,6 +100,19 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
     assert "ask on the same ticket" in REQUESTER_STEPS_GUIDANCE
     assert "`needs-human`" in REQUESTER_STEPS_GUIDANCE
     assert "the ticket's `hand_back_to`" in REQUESTER_STEPS_GUIDANCE
+
+
+def test_workers_send_in_the_requesters_name_only_for_their_job() -> None:
+    # The job's workers do its items, so they must not stop on every reply the job covers.
+    steps = " ".join(REQUESTER_STEPS_GUIDANCE.split())
+    assert (
+        "If the mandate gives the agent a job for the requester, a message, PR review comment "
+        "or calendar reply in their name that the job covers goes out without asking." in steps
+    )
+    assert (
+        "Draft one on the ticket for their OK only where the person's words for the job, their "
+        "preferences or the mandate say so." in steps
+    )
     assert "PR ready, needs your approval" in REQUESTER_STEPS_GUIDANCE
     # As a sub-task: an ordinary ticket on the Lead, escalating to the requester.
     assert "assigned to the Lead, with `escalates-to` set to the requester" in (

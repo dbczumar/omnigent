@@ -1,0 +1,161 @@
+// A task row's ⋯ runs the same state moves as the task's State picker, and a click in it never opens the task.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type * as FactoryApi from "@/lib/factoryApi";
+import type { FactoryStage } from "@/lib/factoryApi";
+import type { GlobalTask } from "@/lib/globalTasksApi";
+
+import { TaskRow } from "./TaskList";
+
+const { getFactorySettings, updateTicket, toast } = vi.hoisted(() => ({
+  getFactorySettings: vi.fn(),
+  updateTicket: vi.fn(),
+  toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
+}));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApi>()),
+  getFactorySettings,
+  updateTicket,
+}));
+vi.mock("sonner", () => ({ toast }));
+
+const ME = "me@example.com";
+const EDIT = 2;
+
+const STAGES: FactoryStage[] = [
+  { id: "todo", name: "To do", is_complete: false, outcome: null },
+  { id: "doing", name: "Doing", is_complete: false, outcome: null },
+  { id: "done", name: "Done", is_complete: true, outcome: "done" },
+  { id: "dropped", name: "Canceled", is_complete: true, outcome: "cancelled" },
+];
+
+function task(overrides: Partial<GlobalTask> = {}): GlobalTask {
+  return {
+    id: "t-1",
+    number: 1,
+    project_id: "p-1",
+    project_name: "Omni",
+    title: "Plan the trip",
+    latest_update: "",
+    stage: { id: "doing", name: "Doing", is_complete: false, outcome: null },
+    state: "in_progress",
+    canceled: false,
+    requested_by: ME,
+    owner_id: null,
+    agent: "Omni",
+    agent_id: "p-agent",
+    target_date: null,
+    created_at: 0,
+    updated_at: 0,
+    ask: null,
+    needs_you: false,
+    needs_human: null,
+    mine: true,
+    stuck: false,
+    ...overrides,
+  } as GlobalTask;
+}
+
+function settings(permissionLevel: number) {
+  return { stages: { stages: STAGES }, permission_level: permissionLevel } as never;
+}
+
+function renderRow(row: GlobalTask, viewerId: string | null = ME) {
+  return render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <MemoryRouter>
+        <TaskRow task={row} onOpen={() => undefined} context={{ viewerId }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function openMenu(row: GlobalTask) {
+  await userEvent.click(screen.getByRole("button", { name: `Actions for ${row.title}` }));
+}
+
+beforeEach(() => {
+  getFactorySettings.mockResolvedValue(settings(EDIT));
+  updateTicket.mockResolvedValue({});
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("TaskRowMenu", () => {
+  it("lists a requester's open-task moves: mark done and cancel", async () => {
+    renderRow(task());
+    await openMenu(task());
+    expect(await screen.findByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Cancel task…/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Reopen/ })).toBeNull();
+  });
+
+  it("gives a non-requester no cancel", async () => {
+    renderRow(task(), "other@example.com");
+    await openMenu(task());
+    expect(await screen.findByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Cancel task/ })).toBeNull();
+  });
+
+  it("offers only reopen on a finished task", async () => {
+    const finished = task({
+      stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+    });
+    renderRow(finished);
+    await openMenu(finished);
+    expect(await screen.findByRole("menuitem", { name: /Reopen/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Mark done/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Cancel task/ })).toBeNull();
+  });
+
+  it("says so when the viewer cannot edit the board", async () => {
+    getFactorySettings.mockResolvedValue(settings(0));
+    renderRow(task());
+    await openMenu(task());
+    expect(await screen.findByRole("menuitem", { name: /No moves for you/ })).toBeInTheDocument();
+  });
+
+  it("marks a task done and offers Undo back to the stage it was in", async () => {
+    renderRow(task());
+    await openMenu(task());
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Mark done/ }));
+    await waitFor(() =>
+      expect(updateTicket).toHaveBeenCalledWith("p-1", "t-1", { stage_id: "done" }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked done", expect.anything()));
+
+    const [, options] = toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    updateTicket.mockClear();
+    options.action.onClick();
+    await waitFor(() =>
+      expect(updateTicket).toHaveBeenCalledWith("p-1", "t-1", { stage_id: "doing" }),
+    );
+  });
+
+  it("opens the cancel confirm instead of writing, and a click in the menu does not open the task", async () => {
+    const onOpen = vi.fn();
+    const row = task();
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <TaskRow task={row} onOpen={onOpen} context={{ viewerId: ME }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await openMenu(row);
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Cancel task…/ }));
+    expect(await screen.findByRole("dialog", { name: "Cancel this task?" })).toBeInTheDocument();
+    expect(updateTicket).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});

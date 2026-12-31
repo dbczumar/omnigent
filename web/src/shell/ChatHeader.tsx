@@ -1,3 +1,5 @@
+import { Link } from "@/lib/routing";
+import { useFactorySessionProjectSharePath } from "@/projectHome/useFactorySessionRole";
 import { createPortal } from "react-dom";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { isIndentedSibling } from "@/lib/sessionFamilies";
@@ -642,7 +644,8 @@ export function ChatHeader({
         )}
       </>
     ) : null;
-  const showShare = !pending && canShare;
+  const projectSharePath = useFactorySessionProjectSharePath(actionConversation);
+  const showShare = !pending && canShare && !projectSharePath;
   // Session actions (pin/share/rename/project/archive/delete). Desktop hangs
   // them off the breadcrumb title; mobile puts the kebab in the right-hand
   // control cluster instead — the native iOS/Android shells hide the
@@ -655,7 +658,7 @@ export function ChatHeader({
         workingDirectory={workingDirectory}
         currentProject={projectName}
         projectReadOnly={projectReadOnly}
-        canShare={canShare}
+        canShare={canShare && !projectSharePath}
         canFork={canFork}
         forkDisabledReason={forkDisabledReason}
         shareDisabled={shareDisabled}
@@ -1023,7 +1026,7 @@ export function ChatHeader({
                     Fork
                   </SessionActionMenuItem>
                 )}
-                {canShare && (
+                {canShare && !projectSharePath && (
                   <DropdownMenuItem
                     onSelect={
                       shareDisabled
@@ -1060,6 +1063,24 @@ export function ChatHeader({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+        {!pending && canShare && projectSharePath && (
+          // The session's access comes from its project, so the usual Share button opens the
+          // project's Share; it keeps the session Share's look rather than reading as a stray label.
+          <Button
+            asChild
+            aria-label="Share project"
+            title="People get access to this session from its project."
+            componentId="chat.header.project_share"
+            className="share-button-glassy hidden h-6 gap-1 rounded-[6px] px-2 text-ui font-normal text-white md:inline-flex"
+          >
+            <Link to={projectSharePath}>
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                <UserPlusIcon />
+              </span>
+              Share
+            </Link>
+          </Button>
+        )}
         {showShare && shareDisabled && shareDisabledReason ? (
           <Tooltip>
             <TooltipTrigger asChild>

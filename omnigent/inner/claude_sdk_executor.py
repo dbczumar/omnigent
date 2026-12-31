@@ -75,6 +75,9 @@ from omnigent.llms.adapters._content import parse_data_uri as _parse_replay_data
 from omnigent.models import model_catalog
 from omnigent.models.claude_model_vocabulary import (
     ALIAS_MODEL_ENV_VARS,
+    CLAUDE_MODEL_REFUSED_CODE,
+    model_refused_message,
+    refused_claude_model,
     served_alias_pins,
     served_canonical_overrides,
 )
@@ -2029,24 +2032,26 @@ def _claude_settings_payload(
     model_overrides: dict[str, str],
     *,
     disable_claude_ai_connectors: bool = False,
-) -> str | None:
+) -> str:
     """Serialize the invocation-local settings Claude Code launches with.
 
     :param api_key_helper: The gateway ``apiKeyHelper`` command, or ``None``.
     :param model_overrides: Canonical-to-served model id rewrites.
     :param disable_claude_ai_connectors: Stop the CLI from auto-fetching the
         logged-in account's claude.ai MCP connectors.
-    :returns: Compact JSON for ``ClaudeAgentOptions.settings``, or ``None``
-        when there is nothing to configure.
+    :returns: Compact JSON for ``ClaudeAgentOptions.settings``. Always carries
+        ``autoCompactEnabled`` so a full context compacts instead of refusing turns.
     """
-    settings: dict[str, Any] = {}
+    # Unattended sessions never type /compact, and a user's autoCompactEnabled: false
+    # would otherwise be read from their own settings files. Mirrors the native launch.
+    settings: dict[str, Any] = {"autoCompactEnabled": True}
     if api_key_helper:
         settings["apiKeyHelper"] = api_key_helper
     if model_overrides:
         settings["modelOverrides"] = model_overrides
     if disable_claude_ai_connectors:
         settings["disableClaudeAiConnectors"] = True
-    return json.dumps(settings, separators=(",", ":")) if settings else None
+    return json.dumps(settings, separators=(",", ":"))
 
 
 # The helper carries only a path; the client owns the private credential file.
@@ -5013,6 +5018,7 @@ class ClaudeSDKExecutor(Executor):
         system_diagnostics: list[str] = []
         terminal_error: str | None = None
         terminal_auth_failure = False
+        terminal_model_refused = False
         auth_remediation = self._provider_auth_hint()
         compaction_occurred: bool = False
 
@@ -5446,9 +5452,21 @@ class ClaudeSDKExecutor(Executor):
                             # The model signer refused the request body; no credential
                             # change fixes it, so it gets no auth advice.
                             signing_rejected = SIGNING_REJECTED_ERROR_CODE in failure_text
-                            rejected = error_status in {401, 403} and not signing_rejected
+                            # A 403 that refuses one model is not a credential failure: the
+                            # person's sign-in works, and another model can be picked.
+                            refused_model = (
+                                None
+                                if signing_rejected or is_claude_auth_failure_text(failure_text)
+                                else refused_claude_model(failure_text)
+                            )
+                            rejected = (
+                                error_status in {401, 403}
+                                and not signing_rejected
+                                and refused_model is None
+                            )
                             terminal_auth_failure = not signing_rejected and (
-                                rejected or is_claude_auth_failure_text(failure_text)
+                                refused_model is None
+                                and (rejected or is_claude_auth_failure_text(failure_text))
                             )
                             # Keep the next step in the message too: the REPL and
                             # SDK stream render only code/message.
@@ -5458,6 +5476,9 @@ class ClaudeSDKExecutor(Executor):
                                     "Claude SDK model request refused by the model signing policy"
                                     f" (status={error_status}): {failure_line}."
                                 )
+                            elif refused_model is not None:
+                                terminal_error = model_refused_message(refused_model)
+                                terminal_model_refused = True
                             elif rejected:
                                 terminal_error = (
                                     "Claude SDK provider authentication failed"
@@ -5706,6 +5727,14 @@ class ClaudeSDKExecutor(Executor):
                     code=CLAUDE_AUTH_FAILED_CODE,
                     title=CLAUDE_AUTH_FAILED_TITLE,
                     remediation=auth_remediation,
+                    runtime_connection=runtime_connection,
+                    preserve_session=self._has_replacement_client(session_key, client),
+                )
+            elif terminal_model_refused:
+                yield ExecutorError(
+                    message=terminal_error,
+                    usage=turn_usage,
+                    code=CLAUDE_MODEL_REFUSED_CODE,
                     runtime_connection=runtime_connection,
                     preserve_session=self._has_replacement_client(session_key, client),
                 )

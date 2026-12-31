@@ -16,17 +16,15 @@ import {
 } from "./projectHomeNavigation";
 import { useFactoryLead, useFactoryLeadStart, useStartFactoryLead } from "./useFactoryLead";
 
-/** Whether the URL names a current team session as the project's open side panel. */
+/** Whether the URL names a current team session as the side panel beside the project's view. */
 export function isProjectSessionPanelOpen(search: URLSearchParams, sessionId: string): boolean {
   return (
-    search.get(PROJECT_PANEL_SESSION_PARAM) === sessionId &&
-    !search.has(PROJECT_PANEL_TICKET_PARAM) &&
-    !search.has("tab")
+    search.get(PROJECT_PANEL_SESSION_PARAM) === sessionId && !search.has(PROJECT_PANEL_TICKET_PARAM)
   );
 }
 
 /**
- * Toggles the current Lead's session beside the board. Opening re-reads the roster first,
+ * Toggles the current Lead's session beside the project's view. Opening re-reads the roster first,
  * so a replaced Lead session never leaves a dead panel link.
  */
 export function useProjectLeadToggle(
@@ -200,6 +198,8 @@ export function ProjectLeadButton({
 }) {
   const { lead, sessionId, open, toggle } = useProjectLeadToggle(projectId, { onOpen });
   if (!lead || !sessionId) return null;
+  const name = lead.name;
+  const label = open ? `Close ${name} chat` : `Open ${name} chat`;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -208,7 +208,7 @@ export function ProjectLeadButton({
           variant={plain ? "ghost" : "outline"}
           className={cn("mobile-touch-target", plain && "border-none bg-transparent shadow-none")}
           size="icon"
-          aria-label="Chat"
+          aria-label={label}
           aria-expanded={open}
           aria-controls={open ? "project-session-panel" : undefined}
           data-testid="project-lead-button"
@@ -218,7 +218,7 @@ export function ProjectLeadButton({
           <MessageCircleIcon />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">Chat</TooltipContent>
+      <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>
   );
 }

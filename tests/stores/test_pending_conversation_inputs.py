@@ -1772,3 +1772,17 @@ def test_bounded_pending_inputs_read_rejects_queue_over_cap(db_uri, count):
             with pytest.raises(OmnigentError) as raised:
                 call()
             assert raised.value.code == ErrorCode.CONFLICT
+
+
+def test_cancelling_saved_inputs_reports_the_unsent_ones_it_deleted(db_uri):
+    # The interrupt names these to the client, which clears exactly their bubbles.
+    store = SqlAlchemyConversationStore(db_uri)
+    conversation = store.create_conversation(labels={STARTUP_LABEL: "ready"})
+    submitted, queued = store.append(
+        conversation.id, [_input().model_copy(update={"status": "incomplete"}), _input()]
+    )
+    cancellation = store.cancel_pending_inputs(conversation.id)
+    assert cancellation.submitted == [submitted.id]
+    assert cancellation.deleted == [queued.id]
+    assert store.list_pending_inputs(conversation.id) == [submitted]
+    assert store.cancel_pending_inputs(conversation.id).deleted == []

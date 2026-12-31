@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from omnigent.host import git_clone
 from omnigent.host.frames import HostCloneRepositoryFrame
 from omnigent.host.git_clone import clone_repository
 from omnigent.host.git_worktree import create_worktree
@@ -254,3 +255,150 @@ def test_clone_timeout_stops_process_tree_and_keeps_partial_checkout(
     process_id = int(child_pid.read_text())
     # SIGKILL delivery is asynchronous; a surviving child would still be sleeping.
     poll_until(lambda: not _proc.process_alive(process_id), timeout_s=5, interval_s=0.05)
+
+
+def test_refresh_fetches_the_clone_without_touching_its_files(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A refresh brings in what reached the repo since, leaving the checkout as it was."""
+    destination = tmp_path / "checkout"
+    made = clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    assert made.status == "ok", made.error
+    author = ["-c", "user.name=Example", "-c", "user.email=a@example.com"]
+    subprocess.run(
+        ["git", "-C", str(local_repository), *author, "commit", "--allow-empty", "-qm", "Later"],
+        check=True,
+    )
+
+    refreshed = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+
+    assert refreshed.status == "ok", refreshed.error
+    log = subprocess.run(
+        ["git", "-C", str(destination), "log", "-1", "--format=%s", "origin/HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert log.stdout.strip() == "Later"
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_refresh_refuses_a_clone_of_another_repo(local_repository: Path, tmp_path: Path) -> None:
+    """A refresh never fetches another repo's remote."""
+    destination = tmp_path / "checkout"
+    clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    other = "https://git.example.com/team/other.git"
+
+    refused = clone_repository(
+        HostCloneRepositoryFrame("r", other, str(destination), refresh=True)
+    )
+
+    assert refused.error_code == "invalid_input"
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_refresh_clones_a_missing_clone_and_replaces_a_folder_that_isnt_one(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A refresh with no clone in place clones one; a folder or file there with no .git goes."""
+    missing = tmp_path / "missing"
+    made = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(missing), refresh=True)
+    )
+    assert made.status == "ok", made.error
+    assert (missing / "README").read_text() == "initial checkout\n"
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "leftover").write_text("partial\n")
+    stray = tmp_path / "stray"
+    stray.write_text("not a folder\n")
+
+    for destination in (plain, stray):
+        remade = clone_repository(
+            HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+        )
+        assert remade.status == "ok", remade.error
+        assert (destination / "README").read_text() == "initial checkout\n"
+    assert not (plain / "leftover").exists()
+    assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_a_refresh_that_cant_read_the_clone_keeps_it_and_its_worktrees(
+    local_repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Git failing to say what the clone is fails the refresh; it never clears the clone."""
+    destination = tmp_path / "checkout"
+    clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    worktree = create_worktree(repo_path=str(destination), branch_name="work")
+    real_run = subprocess.run
+
+    def failing_rev_parse(command: list[str], *args: object, **kwargs: object) -> object:
+        if "rev-parse" in command:
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(command, 60)
+            return subprocess.CompletedProcess(command, 128, "", "fatal: unable to read")
+        return real_run(command, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(git_clone.subprocess, "run", failing_rev_parse)
+        result = clone_repository(
+            HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+        )
+
+    assert result.error_code == "fetch_failed", result
+    assert (destination / "README").read_text() == "initial checkout\n"
+    status = subprocess.run(
+        ["git", "-C", worktree.worktree_path, "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    assert status.returncode == 0, status.stderr
+    assert (Path(worktree.worktree_path) / "README").read_text() == "initial checkout\n"
+
+
+def test_a_stopped_refresh_clone_leaves_nothing_that_passes_for_the_clone(
+    local_repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clone that runs out of time is removed, so the next refresh clones afresh."""
+    real_run_git = git_clone._run_git
+
+    def stopped(command: list[str], what: str) -> int | None:
+        # Git got as far as making the folder, then was stopped.
+        Path(command[-1]).mkdir()
+        (Path(command[-1]) / ".git").mkdir()
+        return None
+
+    destination = tmp_path / "checkout"
+    monkeypatch.setattr(git_clone, "_run_git", stopped)
+    timed_out = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+    assert timed_out.error_code == "clone_timeout"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["source"]
+
+    monkeypatch.setattr(git_clone, "_run_git", real_run_git)
+    made = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+    assert made.status == "ok", made.error
+    assert (destination / "README").read_text() == "initial checkout\n"
+
+
+def test_a_refresh_that_cant_fetch_keeps_the_clone_and_says_so(
+    local_repository: Path, tmp_path: Path
+) -> None:
+    """A failed fetch is told apart from a failed clone: the clone there is still whole."""
+    destination = tmp_path / "checkout"
+    clone_repository(HostCloneRepositoryFrame("c", REPOSITORY_URL, str(destination)))
+    local_repository.rename(tmp_path / "moved")
+
+    stale = clone_repository(
+        HostCloneRepositoryFrame("r", REPOSITORY_URL, str(destination), refresh=True)
+    )
+
+    assert stale.error_code == "fetch_failed"
+    assert (destination / "README").read_text() == "initial checkout\n"

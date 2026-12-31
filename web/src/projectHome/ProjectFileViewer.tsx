@@ -1,6 +1,6 @@
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { isIOSShell } from "@/lib/nativeBridge";
-import { FileViewer } from "@/shell/FileViewer";
+import { FileViewer } from "@/shell/lazyWorkspaceViews";
 import { FileViewerContext } from "@/shell/FileViewerContext";
 import {
   ProjectFileScopeContext,
@@ -20,7 +20,7 @@ import { projectHomePath } from "./projectHomeNavigation";
 import { stripBasePath, withBasePath } from "@/lib/basePath";
 import { projectHrefWithoutSliceKey } from "@/lib/projectUrl";
 import { SLICE_KEY_PARAM } from "@/lib/routingKey";
-import { Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
 import {
   useLayoutEffect,
   useEffect,
@@ -69,7 +69,8 @@ import {
   type ProjectFileAction,
 } from "./ProjectFiles";
 import { ProjectLinkForm } from "./ProjectLinks";
-import { useFactoryFeature } from "./useFactoryProject";
+import { readFactorySettings, useFactoryFeature } from "./useFactoryProject";
+import { isLastingRefusal } from "@/lib/queryRetry";
 
 import { allowedVideoType } from "@/lib/videoFetch";
 import { FACTORY_MEDIA_MAX_BYTES } from "./factoryTicketMediaFormat";
@@ -645,6 +646,7 @@ function ProjectDocumentBody({
   registerLeaveGuard,
   onReadDenied,
   portalContainer,
+  mobileOverlay,
 }: {
   /** A dialog's title is Radix's, which only renders inside its Dialog. */
   inDialog: boolean;
@@ -667,7 +669,9 @@ function ProjectDocumentBody({
   /** Controls shown beside the close button, such as a panel's own toggle. */
   toolbarTrailing?: ReactNode;
   onReadDenied: (refusedAt?: number) => void;
-  registerLeaveGuard: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  /** A phone's full-screen sheet, as the file viewer's own mobile overlay. */
+  mobileOverlay?: boolean;
 }) {
   const owner = useWorkspaceDraftOwner();
   const client = useQueryClient();
@@ -675,7 +679,7 @@ function ProjectDocumentBody({
   const [readRefused, setReadRefused] = useState(false);
   const mime = mimeEssence(file.content_type);
   const text = isProjectTextFile(mime, file.filename);
-  // Only explicit preview types select a renderer. Extension fallbacks stay plain text.
+  // Unrelated MIME types keep their own renderer even with a Markdown filename.
   const textExtension: Record<string, string> = {
     "text/html": "html",
     "text/markdown": "md",
@@ -686,10 +690,23 @@ function ProjectDocumentBody({
     "application/xml": "xml",
   };
   const extension =
-    mime === "text/plain" && /\.(md|markdown)$/i.test(file.filename)
+    [
+      "text/plain",
+      "application/octet-stream",
+      "text/md",
+      "text/x-web-markdown",
+      "application/markdown",
+    ].includes(mime) && /\.(md|markdown)$/i.test(file.filename)
       ? "md"
       : (textExtension[mime] ?? "txt");
   const renderPath = text ? `${file.id}.${extension}` : file.filename;
+  // Beside the title: the folder, plus the file name only when a title of its own hides it.
+  const headerDetail = [
+    file.folder,
+    file.title && file.title !== file.filename ? file.filename : "",
+  ]
+    .filter(Boolean)
+    .join("/");
   const scope = useMemo(
     () => ({
       projectId,
@@ -770,6 +787,40 @@ function ProjectDocumentBody({
           open
           frameless
           syncUrl={false}
+          mobileOverlayClassName="project-file-sheet"
+          footer={
+            <>
+              {manage && canManage && (
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
+                  <Input
+                    aria-label="Move to folder"
+                    value={folder}
+                    onChange={(e) => setFolder(e.target.value)}
+                    placeholder="Folder path (empty for root)"
+                    disabled={move.isPending}
+                  />
+                  <Button
+                    disabled={move.isPending || normalizeFolderPath(folder) === file.folder}
+                    onClick={() => move.mutate()}
+                  >
+                    Move
+                  </Button>
+                  <ProjectFileDelete
+                    projectId={projectId}
+                    file={file}
+                    onDeleted={onDeleted}
+                    disabled={move.isPending}
+                  />
+                </div>
+              )}
+              {moveResult && (
+                <p role="status" className="p-2 text-sm text-muted-foreground">
+                  {moveResult}
+                </p>
+              )}
+              {move.error && <FileError error={move.error} />}
+            </>
+          }
           agentId={null}
           conversationId={projectFileScopeId(projectId, file.id)}
           path={renderPath}
@@ -779,6 +830,7 @@ function ProjectDocumentBody({
           permissionLevel={level}
           linkedCommentId={search.get("comment") ?? undefined}
           registerLeaveGuard={registerLeaveGuard}
+          mobileOverlay={mobileOverlay}
           onOpenInNewTab={() => {
             const next = new URL(link);
             next.searchParams.set("full", "1");
@@ -788,12 +840,14 @@ function ProjectDocumentBody({
           onCloseTab={onClose}
           pathHeader={
             <div className="flex min-w-0 items-center gap-3">
-              <TitleTag className="truncate !min-h-0 !pr-0 text-sm font-medium">
+              <TitleTag className="min-w-0 truncate !min-h-0 !pr-0 text-sm font-medium">
                 {file.title || file.filename}
               </TitleTag>
-              <span className="truncate text-xs text-muted-foreground">
-                {[file.folder, file.filename].filter(Boolean).join("/")}
-              </span>
+              {headerDetail && (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  {headerDetail}
+                </span>
+              )}
             </div>
           }
           projectFallback={fallback ? <p className="p-4">{fallback}</p> : undefined}
@@ -815,67 +869,94 @@ function ProjectDocumentBody({
                   )}
                 </Button>
               )}
-              <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
-                <XIcon className="size-4" />
-              </Button>
+              {/* On a phone the sheet's back button is the close, and it asks before losing edits. */}
+              {!mobileOverlay && (
+                <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
+                  <XIcon className="size-4" />
+                </Button>
+              )}
             </>
           }
         />
-        {manage && canManage && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
-            <Input
-              aria-label="Move to folder"
-              value={folder}
-              onChange={(e) => setFolder(e.target.value)}
-              placeholder="Folder path (empty for root)"
-              disabled={move.isPending}
-            />
-            <Button
-              disabled={move.isPending || normalizeFolderPath(folder) === file.folder}
-              onClick={() => move.mutate()}
-            >
-              Move
-            </Button>
-            <ProjectFileDelete
-              projectId={projectId}
-              file={file}
-              onDeleted={onDeleted}
-              disabled={move.isPending}
-            />
-          </div>
-        )}
-        {moveResult && (
-          <p role="status" className="p-2 text-sm text-muted-foreground">
-            {moveResult}
-          </p>
-        )}
-        {move.error && <FileError error={move.error} />}
       </ProjectFileScopeContext.Provider>
     </FileViewerContext.Provider>
   );
 }
 
 /**
+ * The phone sheet for a project file's states the file viewer doesn't draw (loading, a failed
+ * read, a link). Its top bar's back button is the way out, as the viewer's own sheet bar is.
+ */
+function ProjectFileStateSheet({
+  mobileOverlay,
+  onClose,
+  children,
+}: {
+  mobileOverlay?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (!mobileOverlay) return children;
+  return (
+    <div className="project-file-sheet fixed inset-0 z-50 flex flex-col overflow-hidden bg-card shadow-lg">
+      <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Close file viewer"
+          onClick={onClose}
+        >
+          <ArrowLeftIcon className="size-4" />
+        </Button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
+    </div>
+  );
+}
+
+/**
  * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
- * has no project permission of its own, so the file reads at the ticket-link level.
+ * is not on the project page, so the caller's level comes from the project's Factory
+ * settings, the same read the page uses; read-only while that read is pending, after a
+ * lasting refusal, and on other failures.
  */
 export function ProjectFileTabViewer({
   projectId,
   fileId,
   onClose,
   toolbarTrailing,
+  registerLeaveGuard,
+  mobileOverlay,
 }: {
   projectId: string;
   fileId: string;
   onClose: () => void;
   /** The panel's own controls, kept beside the file's toolbar. */
   toolbarTrailing?: ReactNode;
+  /** The host's registrar, which asks before the tab leaves unsaved edits. */
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  /** On a phone, the file fills the screen as a sheet rather than sitting in the chat's column. */
+  mobileOverlay?: boolean;
 }) {
   const file = useQuery({
     queryKey: factoryKeys.file(projectId, fileId),
     queryFn: () => getProjectFile(projectId, fileId),
     retry: false,
   });
+  const featureOn = useFactoryFeature();
+  const settings = useQuery({
+    queryKey: factoryKeys.settings(projectId),
+    queryFn: () => readFactorySettings(projectId),
+    enabled: featureOn,
+    staleTime: 30_000,
+    retry: false,
+  });
+  // A refused read may still hold the last level; a refusal means no write access now.
+  const level =
+    featureOn && !isLastingRefusal(settings.error) && settings.data?.permission_level != null
+      ? settings.data.permission_level
+      : LEVEL_READ;
   const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
   const [readRevision, setReadRevision] = useState(0);
   const { refetch } = file;
@@ -885,43 +966,49 @@ export function ProjectFileTabViewer({
   }, [refetch]);
   if (file.isPending)
     return (
-      <p role="status" className="p-4">
-        Loading file…
-      </p>
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <p role="status" className="p-4">
+          Loading file…
+        </p>
+      </ProjectFileStateSheet>
     );
   if (file.isError || !file.data) {
     return (
-      <div className="grid gap-3 p-4">
-        <FileError error={file.error} />
-        <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
-          Retry file
-        </Button>
-      </div>
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <div className="grid gap-3 p-4">
+          <FileError error={file.error} />
+          <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
+            Retry file
+          </Button>
+        </div>
+      </ProjectFileStateSheet>
     );
   }
   if (file.data.type === "link")
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        {toolbarTrailing && <div className="flex justify-end p-1">{toolbarTrailing}</div>}
-        <div className="p-4">
-          <FileBody
-            projectId={projectId}
-            file={file.data}
-            level={LEVEL_READ}
-            onDeleted={onClose}
-            onReadDenied={revalidateReadDenial}
-            initialAction="view"
-            onClose={onClose}
-          />
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {toolbarTrailing && <div className="flex justify-end p-1">{toolbarTrailing}</div>}
+          <div className="p-4">
+            <FileBody
+              projectId={projectId}
+              file={file.data}
+              level={level}
+              onDeleted={onClose}
+              onReadDenied={revalidateReadDenial}
+              initialAction="view"
+              onClose={onClose}
+            />
+          </div>
         </div>
-      </div>
+      </ProjectFileStateSheet>
     );
   return (
     <ProjectDocumentBody
       inDialog={false}
       projectId={projectId}
       file={file.data}
-      level={LEVEL_READ}
+      level={level}
       portalContainer={null}
       onRetryRead={retryRead}
       readRecoveryPending={false}
@@ -930,14 +1017,12 @@ export function ProjectFileTabViewer({
       onDeleted={onClose}
       fullScreen={false}
       toolbarTrailing={toolbarTrailing}
-      registerLeaveGuard={noopLeaveGuard}
+      registerLeaveGuard={registerLeaveGuard}
       onReadDenied={revalidateReadDenial}
+      mobileOverlay={mobileOverlay}
     />
   );
 }
-
-/** A panel tab has no edits to guard, so leaving it never waits on a decision. */
-const noopLeaveGuard = () => () => undefined;
 
 /** Titles of the project files open as panel tabs, from the same cache the viewer reads. */
 export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<string, string> {
