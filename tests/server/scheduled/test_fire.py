@@ -3003,6 +3003,50 @@ async def test_offline_connected_host_records_no_session(
 
 
 @pytest.mark.asyncio
+@_OFFLINE_HOST_OUTCOMES
+async def test_agent_host_dropping_before_preflight_is_refused_like_a_pinned_host(
+    rrule: str, run_now: bool, status: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's host is the run's only host, even while another owner host is live."""
+    owner = "alice@example.com"
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={
+            "task_1": _task(
+                user_id=owner, rrule=rrule, host_id=None, workspace=None, project_id="agent_1"
+            )
+        }
+    )
+    registry = FakeHostRegistry(online={"host_1", "host_2"})
+    live = int(time.time())
+    hosts = FakeHostStore(
+        {
+            "host_1": _FakeHost("host_1", owner),
+            "host_2": _FakeHost("host_2", owner, status="online", updated_at=live),
+        }
+    )
+
+    async def _placement(deps: Any, task: Any) -> tuple[str, str]:
+        return "host_1", "/home/alice/omni-agents/reader"
+
+    resolve = fire_mod._resolve_connected_target
+
+    async def _resolve_then_drop(*args: Any, **kwargs: Any) -> Any:
+        effective = await resolve(*args, **kwargs)
+        registry.online.discard("host_1")  # Disconnects before the preflight runs.
+        return effective
+
+    monkeypatch.setattr(fire_mod, "_agent_placement", _placement)
+    monkeypatch.setattr(fire_mod, "_resolve_connected_target", _resolve_then_drop)
+    deps = _deps(store, conversation_store=conv_store, host_store=hosts, host_registry=registry)
+
+    await _fire_legacy(deps, run_now=run_now)
+
+    assert conv_store.created == []
+    assert [(run["status"], run["error_code"]) for run in store.runs] == [(status, "host_offline")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seconds_since_start", [10, 600])
 async def test_run_due_while_hosts_reconnect_after_a_server_start_waits_for_its_host(
     seconds_since_start: int, monkeypatch: pytest.MonkeyPatch
