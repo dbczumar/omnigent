@@ -133,6 +133,13 @@ def test_a_chat_says_who_it_is_with_and_whose_agent_it_is() -> None:
     assert "Its owner is Alice, who isn't in this chat" in editor
     assert "Call this person Bob, never Alice." in editor
     assert "a Manager of this agent" in who_block(BOB, ALICE, LEVEL_MANAGE)
+    # A sign-in id that isn't an email has no name in it: the chat says so, not a made-up one.
+    signed_in = "3f2b9c1e-8a7d-4e21-9b0c-5d6e7f8a9b0c"
+    unnamed = who_block(signed_in, ALICE, LEVEL_EDIT)
+    assert f"This chat is with the person signed in as {signed_in}, an Editor" in unnamed
+    assert "Their name isn't on file: if they ask, say so, give that sign-in id" in unnamed
+    assert "Never call this person Alice." in unnamed
+    assert "3f2b9c1e 8a7d" not in unnamed
     # It counts toward the preferences part, even with nothing saved.
     size = startup_text_size("## Omni Agent\nGuidance.\n\n" + editor)
     assert set(size.parts) == {"omni_guidance", "preferences"}

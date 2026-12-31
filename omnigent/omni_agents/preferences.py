@@ -187,19 +187,35 @@ def sorting_block(person: str, level: int | None, *, shared: bool) -> str:
     )
 
 
+def _known_name(user_id: str) -> str | None:
+    """A name read from an email-style sign-in id; any other id, such as a uuid, has none."""
+    return _display_name(person_display_name(user_id)) if "@" in user_id else None
+
+
 def who_block(person: str, owner: str, level: int | None) -> str:
     """Who this chat is with and, in someone else's agent, whose it is."""
-    name = _display_name(person_display_name(person))
+    name = _known_name(person)
     handle = _display_name(person)
+    who = f"{name} ({handle})" if name else f"the person signed in as {handle}"
+    unnamed = (
+        ""
+        if name
+        else " Their name isn't on file: if they ask, say so, give that sign-in id, and use "
+        "a name they tell you."
+    )
     if person == owner:
-        return f"{WHO_HEADING}\nThis chat is with {name} ({handle}), the owner of this agent."
+        return f"{WHO_HEADING}\nThis chat is with {who}, the owner of this agent.{unnamed}"
     role = "a Manager" if level is not None and level >= LEVEL_MANAGE else "an Editor"
-    owner_name = _display_name(person_display_name(owner))
+    owner_name = _known_name(owner) or _display_name(owner)
     return (
-        f"{WHO_HEADING}\nThis chat is with {name} ({handle}), {role} of this agent. "
+        f"{WHO_HEADING}\nThis chat is with {who}, {role} of this agent.{unnamed} "
         f"Its owner is {owner_name}, who isn't in this chat: where the mandate, memory or "
-        f"a task names {owner_name}, that's the owner. Call this person {name}, never "
-        f"{owner_name}."
+        f"a task names {owner_name}, that's the owner. "
+        + (
+            f"Call this person {name}, never {owner_name}."
+            if name
+            else f"Never call this person {owner_name}."
+        )
     )
 
 
