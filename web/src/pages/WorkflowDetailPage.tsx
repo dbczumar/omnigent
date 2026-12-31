@@ -606,6 +606,9 @@ function WorkflowDescription({
   const reviewing = proposed !== null;
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const editorRef = useRef<HTMLFormElement>(null);
+  const editButtonRef = useRef<HTMLButtonElement>(null);
+  // Set by a keyboard cancel, so the Edit description button takes focus back once it returns.
+  const refocusEditRef = useRef(false);
   const headingId = useId();
   const errorId = useId();
   const update = useSaveWorkflowDescription(workflowId);
@@ -630,6 +633,13 @@ function WorkflowDescription({
     input.setSelectionRange(input.value.length, input.value.length);
   }, [editing]);
 
+  // Canceling removes the focused editor; hand focus back to the button that opened it.
+  useEffect(() => {
+    if (editing || !refocusEditRef.current) return;
+    refocusEditRef.current = false;
+    editButtonRef.current?.focus();
+  }, [editing]);
+
   // Saving disables the editor, which drops its focus; a failed save hands it back.
   useEffect(() => {
     if (update.isError) editorRef.current?.querySelector("textarea")?.focus();
@@ -652,9 +662,12 @@ function WorkflowDescription({
     }
     update.mutate(next, { onSuccess: close });
   };
-  const cancel = () => {
+  // A keyboard cancel hands focus back to Edit description. A pointer cancel doesn't, since
+  // focusing the button then would open its tooltip.
+  const cancel = (fromKeyboard: boolean) => {
     const changed = draft !== null && draft.trim() !== draftStart.trim();
     if (changed && !window.confirm("Discard your description changes?")) return;
+    refocusEditRef.current = fromKeyboard;
     close();
   };
   // The editor starts from the chosen description.
@@ -689,6 +702,7 @@ function WorkflowDescription({
         {!editing && !readOnly && (
           <KeyboardShortcutTooltip label="Edit description">
             <Button
+              ref={editButtonRef}
               variant="ghost"
               size="icon-xs"
               aria-label="Edit description"
@@ -723,7 +737,7 @@ function WorkflowDescription({
               if (isImeCompositionKeyEvent(event)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
-                cancel();
+                cancel(true);
               } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 save();
@@ -750,7 +764,8 @@ function WorkflowDescription({
               size="sm"
               variant="ghost"
               disabled={update.isPending}
-              onClick={cancel}
+              // Enter or Space on the button clicks with detail 0; a pointer click counts from 1.
+              onClick={(event) => cancel(event.detail === 0)}
             >
               Cancel
             </Button>
