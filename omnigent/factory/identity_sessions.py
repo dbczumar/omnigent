@@ -262,6 +262,10 @@ async def _ticket_worktree_branch(
         # Slow or gone, not a plain folder: the start goes on to the host with the branch.
         _logger.info("Could not check %s for a worktree; making one", workspace)
     except WorktreeProxyError as exc:
+        if str(exc).startswith("host returned "):
+            # A malformed answer is the host's fault, not a sign the folder is plain.
+            _logger.info("Host answered badly for %s; making a worktree anyway", workspace)
+            return ticket.branch_name, None
         _logger.info("The worker for ticket %s starts in %s: %s", ticket.ticket_id, workspace, exc)
         name = getattr(conn.hello, "name", None) or host_id
         detail = str(exc).removeprefix("worktree listing failed: ")

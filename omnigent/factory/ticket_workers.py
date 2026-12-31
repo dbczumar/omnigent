@@ -868,6 +868,9 @@ NO_WORKTREE_COMMENT = (
     "in its host's shared folder and won't commit there until it has a branch of its own."
 )
 
+#: How the note that a worker with a branch was kept rather than moved begins.
+NOT_MOVED_COMMENT_START = "Kept this worker on host"
+
 
 def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
     """The first turn the back office gets for a ticket: route it, don't work it."""
@@ -1439,7 +1442,8 @@ class TicketWorkers:
         ):
             return None
         host = await asyncio.to_thread(hosts.get_host, old_host)
-        if host is not None and host_is_live(host) and not restarted:
+        old_host_live = host is not None and host_is_live(host)
+        if old_host_live and not restarted:
             return None
         # The same lock reconcile takes, so a reconcile can't start a second worker mid-move.
         key = (project.id, ticket.id)
@@ -1447,7 +1451,7 @@ class TicketWorkers:
         try:
             async with lock:
                 return await self._move_worker_locked(
-                    project, ticket, role_id, worker, old_host, set(moved_from)
+                    project, ticket, role_id, worker, old_host, set(moved_from), old_host_live
                 )
         finally:
             if not lock.locked() and self._locks.get(key) is lock:
@@ -1461,6 +1465,7 @@ class TicketWorkers:
         worker: Conversation,
         old_host: str,
         moved_from: set[str],
+        old_host_live: bool = False,
     ) -> tuple[str, str | None, str] | None:
         from omnigent.factory.identity_sessions import NoWorktreeForWorker
         from omnigent.factory.session_overlay import uses_sandbox_placement
@@ -1513,14 +1518,15 @@ class TicketWorkers:
         )
         try:
             await self._archive(project, ticket, worker, involvement, ended=_MOVED)
-            # A worker that had its own branch is kept, to restart where it was, rather than
-            # replaced by one that can't commit in the new host's shared folder.
+            # A worker with its own branch on a live host is kept, to restart there, rather
+            # than replaced by one that can't commit in the new host's shared folder. One on a
+            # dead host could only restart there until flagged Stuck, so it moves regardless.
             session_id = await self._start(
                 project,
                 ticket,
                 role_id,
                 placement_override=(target, chat_folder(project)),
-                require_worktree=worker.git_branch is not None,
+                require_worktree=worker.git_branch is not None and old_host_live,
             )
         except NoWorktreeForWorker as exc:
             await self._restore_worker(project, ticket, worker, involvement)
@@ -1544,16 +1550,28 @@ class TicketWorkers:
     def _say_not_moved(
         self, project: Project, ticket: Ticket, worker: Conversation, target: str, cause: str
     ) -> None:
-        """Say on *ticket*, as its *worker*, why it wasn't moved to *target*."""
+        """Say on *ticket*, as its *worker*, why it wasn't moved to *target*.
+
+        Once per worker: each restart try that declines the move again doesn't repeat it.
+        """
         from omnigent.factory.access import agent_caller
         from omnigent.factory.tickets import comment_on_ticket
 
         text = (
-            f"Kept this worker on host {worker.host_id} rather than move it to host {target}: "
+            f"{NOT_MOVED_COMMENT_START} {worker.host_id} rather than move it to host {target}: "
             f"no git worktree of its own could be made there, since {cause}. It restarts "
             f"where its branch `{worker.git_branch}` is."
         )
         try:
+            said = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            if any(
+                event.actor.session_id == worker.id
+                and str(event.payload.get("text") or "").startswith(NOT_MOVED_COMMENT_START)
+                for event in said
+            ):
+                return
             caller = agent_caller(
                 self._factory, project, worker.id, None, credential_owner=project.user_id
             )
