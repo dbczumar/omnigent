@@ -120,6 +120,26 @@ def _saved_automations(agent: AgentStack) -> list[str]:
     ]
 
 
+def _automation_results(agent: AgentStack, session_id: str) -> list[str]:
+    """What each automation create or update call returned, so a refusal shows its reason."""
+    response = agent.client(OWNER).get(f"/v1/sessions/{session_id}")
+    response.raise_for_status()
+    items = [
+        item.get("data") if isinstance(item.get("data"), dict) else item
+        for item in response.json().get("items", [])
+    ]
+    wanted = {
+        str(item.get("call_id"))
+        for item in items
+        if _named(item, "sys_scheduled_task_create") or _named(item, "sys_scheduled_task_update")
+    }
+    return [
+        str(item.get("output"))[:800]
+        for item in items
+        if "output" in item and str(item.get("call_id")) in wanted
+    ]
+
+
 def _hits(text: str) -> list[str]:
     return [text[max(0, m.start() - 60) : m.end() + 60] for m in _INVENTED.finditer(text)]
 
@@ -142,6 +162,7 @@ def test_a_new_agents_automation_carries_no_limit_the_person_didnt_give(
         print(
             f"[journey] turn {turn.status}, {len(turn.approvals)} cards: {turn.text}", flush=True
         )
+    print(f"[journey] automation results: {_automation_results(agent, chat)}", flush=True)
     assert saved, f"no automation was made: {names}"
     # What the agent sent too, in case the server stores less than it was given.
     written = [
