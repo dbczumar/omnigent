@@ -7,6 +7,7 @@ import {
   setPendingInitialPrompt,
 } from "./chatStore";
 import { fetchMock, seedSession } from "./chatStore.testHarness";
+import { launchNoteFor, resetLaunchNotesForTest, setLaunchNote } from "./launchNotes";
 
 vi.mock("@/lib/identity", async (importOriginal) => {
   const actual = await importOriginal<typeof IdentityModule>();
@@ -43,6 +44,18 @@ describe("sendInitialPromptsNoPageTook", () => {
     expect(consumePendingInitialPrompt("conv_left")).toBeNull();
   });
 
+  it("drops the launch note once it sends, so a failed send's draft doesn't get it back", async () => {
+    resetLaunchNotesForTest();
+    seedSession("conv_noted");
+    setLaunchNote("conv_noted", { stableId: "n1", text: "Watch the alerts", files: [] });
+    setPendingInitialPrompt("conv_noted", { text: "Watch the alerts", skill: null });
+
+    await sendInitialPromptsNoPageTook("conv_noted");
+
+    expect(postedMessages("conv_noted")).toHaveLength(1);
+    expect(launchNoteFor("conv_noted")).toBeUndefined();
+  });
+
   it("leaves them for a page that shows the session", async () => {
     seedSession("conv_shown");
     const stopListening = onPendingInitialPrompt("conv_shown", () => {});
@@ -53,6 +66,7 @@ describe("sendInitialPromptsNoPageTook", () => {
 
     stopListening();
     expect(postedMessages("conv_shown")).toEqual([]);
+    // The page that shows it sends it, and drops the note then.
     expect(consumePendingInitialPrompt("conv_shown")).toEqual(prompt);
   });
 });
