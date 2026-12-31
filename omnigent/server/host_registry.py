@@ -228,6 +228,16 @@ def _fail_pending_worktrees(conn: HostConnection) -> None:
         _fail_pending_inventory(pending, conn.host_id)
 
 
+def _fail_pending_fs_probes(conn: HostConnection) -> None:
+    """Fail stat, listing and folder requests as soon as their host disappears.
+
+    A scheduled run's workspace check would otherwise wait out its whole timeout for a
+    reply the dropped tunnel can't bring.
+    """
+    for pending in (conn.pending_stats, conn.pending_list_dirs, conn.pending_create_dirs):
+        _fail_pending_inventory(pending, conn.host_id)
+
+
 def _fail_pending_clones(conn: HostConnection) -> None:
     """Fail clone requests as soon as their host disappears."""
     _fail_pending_inventory(conn.pending_clones, conn.host_id)
@@ -934,6 +944,7 @@ class HostRegistry:
                 _fail_pending_skills(old)
                 _fail_pending_mcp_servers(old)
                 _fail_pending_worktrees(old)
+                _fail_pending_fs_probes(old)
                 _fail_pending_clones(old)
                 _fail_pending_harness_rpcs(old)
                 _fail_pending_chrome_profile_rpcs(old)
@@ -1021,6 +1032,7 @@ class HostRegistry:
         _fail_pending_skills(removed)
         _fail_pending_mcp_servers(removed)
         _fail_pending_worktrees(removed)
+        _fail_pending_fs_probes(removed)
         _fail_pending_clones(removed)
         _fail_pending_harness_rpcs(removed)
         _fail_pending_chrome_profile_rpcs(removed)
