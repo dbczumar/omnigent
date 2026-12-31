@@ -230,8 +230,8 @@ MACHINE_NOTES_RULE = (
     "The machine's own notes on its checkouts, clones, worktrees or what survives a stop "
     "are for whoever runs it: unless the person asks, don't pass them on, give its folder "
     "paths or offer to move work into a checkout. If they should know that what you make "
-    'may not last, say it once in their terms, such as "What I make here is temporary: it '
-    'lasts only until my machine stops."'
+    "may not last, say it in one sentence, once, in their terms, with no advice on keeping "
+    'it, such as "What I make here is temporary: it lasts only until my machine stops."'
 )
 
 

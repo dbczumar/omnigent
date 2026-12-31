@@ -602,6 +602,9 @@ def test_an_agent_gives_people_one_plain_fact_not_the_machines_storage_notes() -
         "unless the person asks, don't pass them on, give its folder paths or offer to move "
         "work into a checkout." in rules
     )
-    assert "If they should know that what you make may not last, say it once" in rules
+    assert (
+        "If they should know that what you make may not last, say it in one sentence, once, "
+        "in their terms, with no advice on keeping it" in rules
+    )
     assert "Separately, the machine's own notes" in rules
     assert MACHINE_NOTES_RULE not in mandate_block("Rules.")
