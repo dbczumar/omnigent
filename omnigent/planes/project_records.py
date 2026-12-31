@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import OmnigentError
 from omnigent.factory.identity_store import (
+    AUDITOR_IDENTITY_UUID,
+    AUDITOR_NAME,
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
     IDENTITY_PAGE_MAX,
@@ -46,6 +48,8 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
 
 __all__ = [
+    "AUDITOR_IDENTITY_UUID",
+    "AUDITOR_NAME",
     "BACK_OFFICE_IDENTITY_UUID",
     "BACK_OFFICE_NAME",
     "FAMILY_DEPTH_MAX",

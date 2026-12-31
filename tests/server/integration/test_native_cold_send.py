@@ -431,7 +431,8 @@ async def test_a_message_sent_while_the_first_waits_for_its_host_goes_out_after_
         await poll_until_async(lambda: runner.ensures >= 1, timeout_s=budget(5.0))
         later = await _send(client, session_id, "second")
         assert later.status_code == 202, later.text
-        await asyncio.sleep(1.0)
+        # The runner stays away past the reconnect grace before it comes back.
+        await asyncio.sleep(1.0)  # custom-lint: disable=sleep-then-assert -- an outage window
         app.state.tunnel_registry.register(runner_id, _NoopRunnerWS(), _runner_hello())
 
         await poll_until_async(lambda: len(runner.messages) == 2, timeout_s=budget(10.0))

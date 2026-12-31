@@ -57,6 +57,7 @@ from omnigent.entities.scheduled_task import (
     agent_reported_failure,
 )
 from omnigent.runtime import pending_elicitations
+from omnigent.server.scheduled.schedule import HOST_BUSY_STARTUP_ERROR_CODE
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
@@ -85,6 +86,9 @@ _host_session_recoverer: HostSessionRecoverer | None = None
 # alongside ``_store`` by :func:`configure`; ``None`` disables the hook (the
 # runner process and unit tests that never configure it are unaffected).
 _scheduled_task_store: ScheduledTaskStore | None = None
+# Whether a busy-host startup failure gets its one free retry. Read only when such a
+# failure arrives, so an unconfigured process never consults a flag.
+_host_busy_retries_enabled: Callable[[], bool] | None = None
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
 _run_succeeded_hooks: list[Callable[[ScheduledTaskRun], None]] = []
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
@@ -135,6 +139,7 @@ def configure(
     scheduled_task_store: ScheduledTaskStore | None = None,
     *,
     host_session_recoverer: HostSessionRecoverer | None = None,
+    host_busy_retries_enabled: Callable[[], bool] | None = None,
 ) -> None:
     """
     Wire (or clear) the stores live-state writes go to.
@@ -146,12 +151,17 @@ def configure(
         (:func:`persist_scheduled_run_completion`); ``None`` disables it.
     :param host_session_recoverer: Configured recovery integration; ``None`` keeps
         recovery lifecycle writes disabled.
+    :param host_busy_retries_enabled: Whether a run failed at the busy-host startup
+        check gets its one free retry (:func:`persist_scheduled_run_completion`);
+        ``None`` disables it.
     """
     global _store, _scheduled_task_store, _host_session_recoverer, _pending_count_configuration
+    global _host_busy_retries_enabled
     _pending_count_configuration = (store, _pending_count_configuration[1] + 1)
     _store = store
     _host_session_recoverer = host_session_recoverer
     _scheduled_task_store = scheduled_task_store
+    _host_busy_retries_enabled = host_busy_retries_enabled
     _run_succeeded_hooks.clear()
     _turn_ended_hooks.clear()
     _last_status.clear()
@@ -509,12 +519,19 @@ def persist_scheduled_run_completion(
                 step_failed = reported is not None
             if reported is not None:
                 status, (code, detail) = "failed", reported
+        # Passed only when set, so stores that predate the keyword keep working.
+        extra = (
+            {"retry_host_busy": True}
+            if _host_busy_retry_allowed(conversation_id, run.id, status, code)
+            else {}
+        )
         updated = store.update_run(
             run.id,
             status=status,
             finished_at=int(time.time()),
             error=detail,
             error_code=code,
+            **extra,
         )
         # A run failed by its steps still answered, so its reply is recorded like any other.
         if updated is not None and (updated.status == "succeeded" or step_failed):
@@ -527,6 +544,26 @@ def persist_scheduled_run_completion(
             _fire_turn_ended_hooks(conversation_id, "failed", error_code)
 
     submit("scheduled_run_completion", _transition)
+
+
+def _host_busy_retry_allowed(
+    conversation_id: str, run_id: str, status: str, code: str | None
+) -> bool:
+    """Whether a run failed at the busy-host check gets its retry.
+
+    The agent must not have worked on the run: a busy failure after it did would send the
+    prompt a second time. A flag that can't be read counts as off, so the run still fails.
+    """
+    if status != "failed" or code != HOST_BUSY_STARTUP_ERROR_CODE:
+        return False
+    if _host_busy_retries_enabled is None:
+        return False
+    try:
+        enabled = bool(_host_busy_retries_enabled())
+    except Exception:
+        _logger.exception("run %s: reading the host-busy retry flag failed; not retrying", run_id)
+        return False
+    return enabled and not _agent_worked_on_run(conversation_id, run_id)
 
 
 def _fire_turn_ended_hooks(conversation_id: str, run_status: str, error_code: str | None) -> None:

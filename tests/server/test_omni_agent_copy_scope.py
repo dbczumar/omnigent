@@ -151,7 +151,8 @@ async def test_a_copy_holding_a_task_asks_on_its_own_board_before_using_builder(
         assert task["id"] in {ticket.id for ticket in _tickets(db_uri, copy_id)}
 
         # The person allows it: the next pick records the link, and later ones ask nothing.
-        await _answer(client, copy_id, task["id"], ALLOW)
+        # As the ticket panel's one-click choice posts it.
+        await _answer(client, copy_id, task["id"], f"Decision: {ALLOW}")
         for _ in range(2):
             failed, picked = await _call(client, office, AGENT_USE_TOOL_NAME, agent_id=builder_id)
             assert not failed, picked

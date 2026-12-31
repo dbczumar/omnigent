@@ -624,7 +624,7 @@ async def _validate_caller_settings(
                         if identity is None:
                             identity = observed_identity
                         elif observed_identity != identity:
-                            if remembered is not None:
+                            if remembered is not None and probe_key is not None:
                                 _PROBED_DOCTOR_IDENTITIES.pop(probe_key, None)
                                 raise _StaleProbes
                             raise _ValidationUnavailable

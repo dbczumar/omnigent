@@ -60,7 +60,7 @@ async def test_a_runs_home_lookup_is_asked_again_once_its_dropped_host_is_back()
         await asyncio.sleep(0.01)
     # The host restarts under the stat, and comes back.
     registry.deregister(HOST)
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(0.2)  # custom-lint: disable=sleep-then-assert -- an outage window
     back = _register(registry)
     await asyncio.wait_for(_answer_stat(back, "/home/alice"), 8.0)
 

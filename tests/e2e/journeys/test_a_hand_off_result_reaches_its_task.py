@@ -118,7 +118,12 @@ def _wait_closed(agent: AgentStack, chat_id: str, said: str) -> dict[str, Any]:
     tasks: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
         tasks = _hand_off_tasks(agent, chat_id)
-        closed = [task for task in tasks if task.get("completed_at") is not None]
+        # The board's listing carries no completion date, only a ticket read does.
+        closed = [
+            read
+            for read in (agent.ticket(OWNER, str(task["id"])) for task in tasks)
+            if read.get("completed_at") is not None
+        ]
         if closed:
             return _with_report(agent, str(closed[0]["id"]))
         time.sleep(_POLL_S)

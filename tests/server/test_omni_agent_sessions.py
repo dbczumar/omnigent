@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from omnigent.entities import Conversation
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, FactoryInstructionsProvider
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore, factory_settings
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
@@ -23,6 +24,8 @@ from omnigent.omni_agents.guidance import (
     DEFAULT_AGENT_PURPOSE,
     DELIVERABLES_GUIDANCE,
     KEEP_GOING_GUIDANCE,
+    LEAD_KEEP_GOING_GUIDANCE,
+    LEAD_OMNI_GUIDANCE,
     OMNI_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
@@ -208,6 +211,18 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         assert KEEP_GOING_GUIDANCE in role_text
         assert SCRATCH_FILES_GUIDANCE in role_text
         assert DELIVERABLES_GUIDANCE in role_text
+
+        # The Lead does no ticket work itself, so it keeps only the short rules.
+        conversations.set_labels(conv.id, {PROJECT_IDENTITY_LABEL_KEY: LEAD_IDENTITY_UUID})
+        lead = conversations.get_conversation(conv.id)
+        assert lead is not None
+        lead_text = current_session_instructions(lead) or ""
+        assert lead_text.startswith(
+            LEAD_OMNI_GUIDANCE.format(name="On-call helper", purpose=purpose)
+        )
+        assert LEAD_KEEP_GOING_GUIDANCE in lead_text
+        assert SCRATCH_FILES_GUIDANCE not in lead_text
+        assert DELIVERABLES_GUIDANCE not in lead_text
     finally:
         for stop in unregister:
             stop()

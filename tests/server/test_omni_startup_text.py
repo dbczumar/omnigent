@@ -132,7 +132,8 @@ async def test_front_lead_and_lead_startup_text_is_measured(
             "skills",
         ]
         mandate_bytes = front_size.parts["mandate"][0]
-        assert MANDATE_TARGET_BYTES < mandate_bytes < MANDATE_TARGET_BYTES + 1_000
+        # The part also holds the agent-rules preamble and its tags, about 1.5 KB.
+        assert MANDATE_TARGET_BYTES < mandate_bytes < MANDATE_TARGET_BYTES + 2_000
         assert lead_size.parts["working_state"][0] <= WORKING_STATE_GUIDANCE_BYTES
         for size in reports.values():
             assert not size.over_budget, size.summary()

@@ -6108,6 +6108,7 @@ _SCHEDULED_TASK_CREATE_FIELDS = (
     "workflow_id",
     "workflow_details",
     "trigger_template",
+    "state",
 )
 # Fields the update tool forwards to PATCH /v1/scheduled-tasks/{id}.
 _SCHEDULED_TASK_UPDATE_FIELDS = (

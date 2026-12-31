@@ -1357,8 +1357,11 @@ function walkBubbles(
 
     lastBubbleStart = groupStart;
     lastBubbleCount = 1 + noticeBubbles.length;
-    // A notice is stamped when the sub-agent reported, not when this turn worked.
-    const workBlocks = groupBlocks.filter((bk) => !isSubagentActivityBlock(bk));
+    // A notice is stamped when the sub-agent reported, not when this turn worked, and a
+    // setting echo when a later model switch restarted the session.
+    const workBlocks = groupBlocks.filter(
+      (bk) => !isSubagentActivityBlock(bk) && !isSettingEcho(bk),
+    );
     const workedForS = turnWorkedForS(workBlocks);
     const lastActivityAtS = turnLastActivityAtS(workBlocks);
     // Freshest stamp in the group — server stamp on cold load, client
@@ -1649,6 +1652,16 @@ function sameRoutingVerdict(a: RoutingDecisionBlock, b: RoutingDecisionBlock): b
 /** Lifecycle markers that produce no bubble of their own. */
 /** Claude Code commands that only echo a setting the composer chip shows. */
 const SETTING_ECHO_COMMANDS: ReadonlySet<string> = new Set(["model", "effort"]);
+
+/** A `/model` or `/effort` echo the chat hides; it says nothing about the turn's work. */
+function isSettingEcho(b: AnyBlock): boolean {
+  return (
+    b.type === "slash_command" &&
+    b.kind === "command" &&
+    SETTING_ECHO_COMMANDS.has(b.name) &&
+    !b.output
+  );
+}
 
 function isNonRenderingBlock(b: AnyBlock): boolean {
   return b.type === "response_start" || b.type === "response_end";
@@ -2034,7 +2047,7 @@ function buildAssistantItems(
       // The composer chip already shows a model or effort change; its
       // `/model <id>` echo would only repeat it as a raw id.
       // A failed `/model` keeps its row: its output is the only feedback.
-      if (b.kind === "command" && SETTING_ECHO_COMMANDS.has(b.name) && !b.output) {
+      if (isSettingEcho(b)) {
         i += 1;
         continue;
       }
