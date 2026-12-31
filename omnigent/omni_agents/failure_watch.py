@@ -92,6 +92,7 @@ from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE
+from omnigent.omni_agents.hand_off_check_in import CHECK_IN_WHAT, due_check_in
 from omnigent.omni_agents.hand_off_delivery import (
     DELIVERY_NOTE_KIND,
     delivery_state,
@@ -1252,6 +1253,8 @@ class FailureWatch:
                 applies=applies,
             )
             return
+        if started is True and receiver is not None and not ours:
+            await self._check_in(workspace, project, ticket, receiver, agent, reference)
         if waited < HAND_OFF_STALL_SECONDS:
             return
         if started is None:
@@ -1279,6 +1282,40 @@ class FailureWatch:
                 f"them in one line whether to send it to {agent} again or have you do it."
             ),
             seed="omni-hand-off-stalled",
+        )
+
+    async def _check_in(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        receiver: Ticket,
+        agent: str,
+        reference: str,
+    ) -> None:
+        """Tell the chat where a started hand-off stands once its agent has gone quiet."""
+        if has_label(ticket, NEEDS_HUMAN_LABEL) or has_label(receiver, NEEDS_HUMAN_LABEL):
+            # Waiting on the person, whose question the chat already shows.
+            return
+        their = f"T-{receiver.number}" if receiver.number else reference
+        due = await asyncio.to_thread(
+            due_check_in,
+            self._factory,
+            self._conversations,
+            ticket,
+            receiver,
+            agent=agent,
+            reference=their,
+            now=self._clock(),
+        )
+        if due is None:
+            return
+        await self._notify_chat(
+            workspace,
+            project,
+            ticket,
+            f"{watch_notice_header(CHECK_IN_WHAT, due.quiet_seconds)}\n{due.body}",
+            due.stable,
         )
 
     async def _flag_hand_off_failed(
