@@ -1037,6 +1037,51 @@ describe("BlockRenderer dispatch", () => {
       expect(container.textContent).not.toContain("mcp__");
     });
 
+    it("shows a setup-only hello as one reply, greeting first, with no fold", () => {
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Hi Corey! I'm ready.", final: true },
+        tool(1, "mcp__omnigent___omnigent_factory__omni_agent_introduce"),
+        tool(2, "mcp__omnigent__sys_journal_write_note"),
+        { kind: "text", itemId: "m1", text: "Send over the next change.", final: true },
+      ];
+      const { container } = render(
+        <BlockRenderer items={items} sessionStatus="idle" foldNarration />,
+      );
+      expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Worked/ })).toBeNull();
+      expect(container.textContent).not.toContain("introduce");
+      const text = container.textContent ?? "";
+      expect(text.indexOf("Hi Corey!")).toBeGreaterThanOrEqual(0);
+      expect(text.indexOf("Hi Corey!")).toBeLessThan(text.indexOf("Send over the next change."));
+      expect(rendersOnlyWorkedFold({ items, sessionStatus: "idle", foldNarration: true })).toBe(
+        false,
+      );
+    });
+
+    it("folds a hello that thought first as before", () => {
+      const items: RenderItem[] = [
+        { kind: "reasoning", itemId: "r0", text: "Pick a name.", duration: undefined },
+        { kind: "text", itemId: "m0", text: "Hi Corey! I'm ready.", final: true },
+        tool(1, "mcp__omnigent___omnigent_factory__omni_agent_introduce"),
+        { kind: "text", itemId: "m1", text: "Send over the next change.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" foldNarration />);
+      expect(screen.getByRole("button", { name: "Worked" })).toBeDefined();
+    });
+
+    it("folds a hello that also ran a shell step as before", () => {
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Hi Corey! I'm ready.", final: true },
+        tool(1, "mcp__omnigent___omnigent_factory__omni_agent_introduce"),
+        tool(2, "Bash"),
+        { kind: "text", itemId: "m1", text: "Send over the next change.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" foldNarration />);
+      expect(screen.getByRole("button", { name: "Worked" })).toBeDefined();
+      expect(screen.queryByText("Hi Corey! I'm ready.")).toBeNull();
+      expect(screen.getByText("Send over the next change.")).toBeDefined();
+    });
+
     it("uses a compact accessible trigger and pins expanded work to a vertical line", () => {
       const items: RenderItem[] = [
         tool(1),

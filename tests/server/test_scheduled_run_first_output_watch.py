@@ -7,6 +7,7 @@ only counts time the session isn't parked on an approval or input card.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -41,16 +42,19 @@ class _Conversations:
 
     def __init__(self, **fields: Any) -> None:
         self.conv = SimpleNamespace(
-            id=CONV_ID,
-            root_conversation_id=CONV_ID,
-            labels={SCHEDULED_TASK_RUN_LABEL_KEY: RUN_ID},
-            pending_elicitation_count=None,
-            blocked_on=None,
-            model_override=OPUS,
-            reported_model=None,
-            host_id=HOST,
-            runner_id="runner_1",
-            **fields,
+            **{
+                "id": CONV_ID,
+                "root_conversation_id": CONV_ID,
+                "labels": {SCHEDULED_TASK_RUN_LABEL_KEY: RUN_ID},
+                "pending_elicitation_count": None,
+                "blocked_on": None,
+                "model_override": OPUS,
+                "reported_model": None,
+                "host_id": HOST,
+                "runner_id": "runner_1",
+                "project_id": None,
+                **fields,
+            }
         )
 
     def get_conversation(self, conversation_id: str, label_keys: Any = None) -> Any:
@@ -63,13 +67,14 @@ class _Conversations:
 class _ScheduledRuns:
     """Scheduled-task-store stand-in for one run, with the conditional ``update_run``."""
 
-    def __init__(self, status: str = "running") -> None:
+    def __init__(self, status: str = "running", fired_at: int | None = None) -> None:
         self.status = status
+        self.fired_at = fired_at
         self.error: str | None = None
         self.error_code: str | None = None
 
     def get_run(self, run_id: str) -> Any:
-        return SimpleNamespace(id=run_id, status=self.status)
+        return SimpleNamespace(id=run_id, status=self.status, fired_at=self.fired_at)
 
     def update_run(
         self,
@@ -117,9 +122,11 @@ def runner(monkeypatch: pytest.MonkeyPatch) -> _RunnerClient:
 def _forget_skips() -> Any:
     launch_defaults._budget_exhausted.clear()
     launch_defaults._unresponsive.clear()
+    launch_defaults.reset_answered_models()
     yield
     launch_defaults._budget_exhausted.clear()
     launch_defaults._unresponsive.clear()
+    launch_defaults.reset_answered_models()
 
 
 def _deps(conversations: _Conversations, runs: _ScheduledRuns, app: Any = None) -> Any:
@@ -160,6 +167,47 @@ async def test_a_silent_run_fails_with_no_first_output_and_its_model_is_skipped(
     # The next launch on that host picks another model; another host keeps this one.
     assert await _default_model_for(HOST) == "sonnet"
     assert await _default_model_for("host-b") == "opus"
+
+
+@pytest.mark.parametrize("known_by", ["agent", "host"])
+async def test_a_silent_run_on_a_model_out_of_budget_fails_naming_the_budget(
+    runner: _RunnerClient, known_by: str
+) -> None:
+    """A model out of budget can leave a run's turn retrying with no output: say so."""
+    conversations, runs = _Conversations(project_id="agent-1"), _ScheduledRuns()
+    if known_by == "agent":
+        # The agent's chat was refused on the model, by a refusal that named no model.
+        refused = SimpleNamespace(
+            id="chat", project_id="agent-1", host_id=HOST, model_override=OPUS, labels={}
+        )
+        launch_defaults.note_budget_refusal(refused, None, "claude-native", "403 Budge…")
+    else:
+        launch_defaults.note_budget_exhausted(HOST, "claude-native", OPUS)
+
+    await fire._watch_first_output(_deps(conversations, runs), 0, RUN_ID, CONV_ID)
+
+    assert (runs.status, runs.error_code) == ("failed", "budget_exhausted")
+    assert runs.error == f"{OPUS}'s budget is used up. Pick another model to keep going."
+    assert conversations.conv.labels[_LAST_TASK_ERROR_CODE_LABEL_KEY] == "budget_exhausted"
+
+
+@pytest.mark.parametrize("why", ["marked_before_the_run", "only_the_old_model_reported"])
+async def test_a_silent_run_is_not_blamed_on_a_budget_that_does_not_explain_it(
+    runner: _RunnerClient, why: str
+) -> None:
+    fired_at = int(time.time()) - 10
+    if why == "marked_before_the_run":
+        conversations = _Conversations()
+        launch_defaults.note_budget_exhausted(HOST, "claude-native", OPUS, failed_ago_s=100)
+    else:
+        # The pane still reports the spent model it is moving off; the pick is fine.
+        conversations = _Conversations(model_override="claude-sonnet-5-5", reported_model=OPUS)
+        launch_defaults.note_budget_exhausted(HOST, "claude-native", OPUS)
+    runs = _ScheduledRuns(fired_at=fired_at)
+
+    await fire._watch_first_output(_deps(conversations, runs), 0, RUN_ID, CONV_ID)
+
+    assert (runs.status, runs.error_code) == ("failed", "no_first_output")
 
 
 async def test_a_run_that_finishes_as_the_watch_fires_is_left_alone(

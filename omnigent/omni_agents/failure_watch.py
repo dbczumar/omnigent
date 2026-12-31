@@ -134,6 +134,7 @@ from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fal
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused, task_chat_or
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -506,8 +507,16 @@ def _lower_first(text: str) -> str:
 
 
 def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
-    """A hand-off's Stuck reason for the receiving *agent*'s task *theirs*, stuck for *reason*."""
-    return f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(reason)}"
+    """A task's Stuck reason for its sub-task *theirs* on *agent*'s board, stuck for *reason*.
+
+    The task's own line says it's stuck, and both boards number from T-1, so the sub-task is
+    named by its agent and doesn't say "is stuck" again.
+    """
+    reference = f"{agent}'s {_reference(theirs)}"
+    own = "Work on it "
+    if reason.startswith(own):
+        return f"Work on {reference} {reason[len(own) :]}"
+    return f"waiting on {reference}: {_lower_first(reason)}"
 
 
 def _sub_task_reason(reference: str, reason: str) -> str:
@@ -836,6 +845,10 @@ class FailureWatch:
         self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
+        from omnigent.omni_agents.own_failures import OwnFailureWatch
+
+        # An agent's own chat and standing jobs, which fail outside any task.
+        self._own_failures = OwnFailureWatch(factory, conversations, self._flag_stuck, clock)
 
     def note_hand_off(self, workspace: int, project_id: str) -> None:
         """Look at *project_id*'s hand-offs every few seconds until they've started."""
@@ -1018,6 +1031,10 @@ class FailureWatch:
             if not await asyncio.to_thread(self._factory.project_active, project):
                 return
             await self._hand_offs(workspace, project)
+            try:
+                await self._own_failures.check(project)
+            except Exception:
+                _logger.warning("Failure watch skipped an agent's own chat", exc_info=True)
             # An agent at its monthly limit keeps its work paused; a new month resumes it.
             if (
                 self._budget is not None
@@ -1705,7 +1722,18 @@ class FailureWatch:
             if child is None or reason is None:
                 continue
             if label_value(child, STUCK_VIA_LABEL) is None:
-                reason = _sub_task_reason(_reference(child), reason)
+                board = (
+                    await asyncio.to_thread(
+                        self._factory.project, child.project_id, refresh_gate=False
+                    )
+                    if child.project_id != project.id
+                    else None
+                )
+                reason = (
+                    _their_reason(board.name, child, reason)
+                    if board is not None
+                    else _sub_task_reason(_reference(child), reason)
+                )
             await self._roll_up(project, ticket, f"{child.project_id}:{child.id}", reason)
             return True
         if via is not None:
@@ -2976,20 +3004,31 @@ class FailureWatch:
         )
         if initial is not None:
             self._board_open[project.id] = (initial, list(page.items))
-        if not page.items:
+        # The watch's own notices about the agent's chat or jobs are not work for its roles.
+        open_work = [ticket for ticket in page.items if not is_watch_flag(ticket)]
+        if not open_work:
             return roles
-        anchor = _anchor_ticket(page.items)
-        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in page.items):
+        anchor = _anchor_ticket(open_work)
+        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in open_work):
             _logger.warning(
                 "Every open ticket on %s is flagged, so a board role's line goes on the oldest",
                 project.id,
             )
         revived = False
+        # A task handed to another agent is that agent's to work, so it gives this board's
+        # back office nothing to do and no reason to start one.
         back_office = [
             role
             for role in roles.names
             if role not in roles.retired and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
         ]
+        if all(label_value(t, HANDED_OFF_LABEL) is not None for t in open_work):
+            # Nothing to do is as good as running: a flag it raised before the hand-off lifts.
+            for role in back_office:
+                self._gave_up.discard((project.id, role))
+                self._no_host_asked.discard((project.id, role))
+                await self._clear_board_flag(project, role, "back office", page.items)
+            back_office = []
         board_roles = [
             (roles.router, "coordinator"),
             *((role, "back office") for role in back_office),
