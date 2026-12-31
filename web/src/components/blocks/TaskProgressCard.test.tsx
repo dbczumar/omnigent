@@ -224,7 +224,10 @@ describe("TaskProgressCard", () => {
 
   it("marks a Done card and its finished parts with the green Done check", () => {
     const { container } = renderCard(DONE);
-    expect(screen.getByLabelText("Done")).toBeTruthy();
+    // The header's check is hidden: the status after the title already says Done.
+    const header = container.querySelector('[data-testid="task-progress-card"] > div > svg');
+    expect(header?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryByLabelText("Done")).toBeNull();
     expect(screen.getByLabelText("Finished")).toBeTruthy();
     expect(container.innerHTML).toContain("var(--status-green)");
   });

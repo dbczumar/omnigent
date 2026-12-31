@@ -116,7 +116,8 @@ export function TaskProgressCard({
     >
       <div className="flex min-w-0 items-start gap-1.5">
         {card.state === "done" ? (
-          <TaskStateIcon state="done" className="mt-0.5 size-3.5" />
+          // The status after the title says Done, so the icon isn't read twice.
+          <TaskStateIcon state="done" className="mt-0.5 size-3.5" decorative />
         ) : (
           <ListTodoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         )}

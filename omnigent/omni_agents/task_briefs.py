@@ -43,6 +43,7 @@ from omnigent.factory.sub_tasks import (
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.progress_cards import (
+    FiledChats,
     progress_wake,
     sub_task_title,
     sync_task_cards,
@@ -348,6 +349,7 @@ class TaskBriefs:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._filed = FiledChats()
         self._remove: Callable[[], None] | None = None
         self._stopped = False
 
@@ -542,7 +544,7 @@ class TaskBriefs:
         if project is None or agent_block(project.config) is None:
             return 0
         task = factory.tickets.get_ticket(project.id, ticket_id)
-        return sync_task_cards(factory, project, task) if task is not None else 0
+        return sync_task_cards(factory, project, task, self._filed) if task is not None else 0
 
     def _reconcile(
         self,

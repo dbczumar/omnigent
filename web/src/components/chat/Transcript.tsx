@@ -93,6 +93,7 @@ import {
   collectPendingElicitations,
   computeIsWorking,
   extractUserText,
+  isFoldedNoticeBubble,
   isSystemBubble,
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
@@ -286,6 +287,7 @@ export function visibleTranscriptBubbles(
       isEmptyAssistantBubble(bubble) ||
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
+      isFoldedNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble)) ||
       (hideBackgroundWakes && isFinishedBackgroundWakeBubble(bubble)) ||
       (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
@@ -1822,8 +1824,7 @@ export function VirtualBubbleList({
     return (
       <div className="flex w-full flex-col" style={{ rowGap: ROW_GAP_PX }}>
         {bubbles.map((bubble, index) => (
-          // A row that renders nothing, as a folded card, takes no row gap.
-          <div key={rowKey(bubble)} className="relative empty:hidden">
+          <div key={rowKey(bubble)} className="relative">
             <BubbleView
               bubble={bubble}
               isLastAssistant={index === lastAssistantIndex}
@@ -1862,7 +1863,7 @@ export function VirtualBubbleList({
             data-index={item.index}
             data-bubble-key={rowKey(bubble)}
             ref={measureRow}
-            className="relative empty:hidden"
+            className="relative"
           >
             <BubbleView
               bubble={bubble}

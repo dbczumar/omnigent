@@ -1155,6 +1155,11 @@ export function isSystemBubble(bubble: Bubble): boolean {
   return isSystemUserContent(bubble.content);
 }
 
+/** Whether a bubble is a card's item folded into the card it updates, so it renders nothing. */
+export function isFoldedNoticeBubble(bubble: Bubble): boolean {
+  return bubble.kind === "task_notice" && bubble.folded === true;
+}
+
 function CompactionLoadingIndicator({ createdAtS }: { createdAtS?: number }) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -1227,7 +1232,7 @@ export const BubbleView = memo(
     }
     if (bubble.kind === "task_notice") {
       // Its answer shows on the Waiting card it answered.
-      if (bubble.folded) return null;
+      if (isFoldedNoticeBubble(bubble)) return null;
       if (bubble.card) return <TaskProgressCard card={bubble.card} detail={bubble.detail} />;
       return (
         <TaskNotice

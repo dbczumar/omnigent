@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -101,6 +102,34 @@ def creating_thread(factory: FactoryRuntime, project: Project, task: Ticket) -> 
     ):
         return None
     return chat.id
+
+
+#: Tasks whose filing chat is remembered; past it the oldest entry goes.
+_FILED_CHATS_MAX = 2000
+
+
+class FiledChats:
+    """The chat that filed each task itself, by ticket id, for the life of its syncing object.
+
+    A ticket's creator never changes, so an entry needs no expiry: a miss, or a task with no
+    such chat, is remembered as ``None`` too.
+    """
+
+    def __init__(self, limit: int = _FILED_CHATS_MAX) -> None:
+        self._limit = limit
+        self._chats: dict[str, str | None] = {}
+        self._lock = threading.Lock()
+
+    def chat(self, factory: FactoryRuntime, project: Project, task: Ticket) -> str | None:
+        with self._lock:
+            if task.id in self._chats:
+                return self._chats[task.id]
+        found = creating_thread(factory, project, task)
+        with self._lock:
+            self._chats[task.id] = found
+            while len(self._chats) > self._limit:
+                del self._chats[next(iter(self._chats))]
+        return found
 
 
 def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> list[str] | None:
@@ -282,8 +311,8 @@ def post_new_card(
         if ticket is None:
             return None
         card = build_card(factory, project, ticket, "new")
-        # Posted once, with its plan: a task planned later gets it when its plan lands.
-        if card["total"] == 0:
+        # Posted once, with its plan and before any part finishes: the same rule as the sync.
+        if not (card["total"] > 0 and card["done"] == 0):
             return None
         return card if post_card(factory, project, chat_id, card) else None
     except Exception:  # noqa: BLE001 -- The task is recorded either way.
@@ -294,9 +323,8 @@ def post_new_card(
 def done_card(
     factory: FactoryRuntime, project: Project, chat_id: str, ticket: Ticket, take: str
 ) -> dict[str, Any] | None:
-    """The Done card for a task the chat recorded, or ``None`` when it can't be read."""
-    if recording_chat(ticket) != chat_id:
-        return None
+    """The Done card for a task in *chat_id*, the chat the caller resolved, or ``None`` when
+    it can't be read."""
     try:
         store = factory.conversation_store
         shown = last_card_done(store, chat_id, ticket.id) if store is not None else None
@@ -505,7 +533,12 @@ def wake_saved(factory: FactoryRuntime, chat_id: str, stable_id: str) -> bool:
     return store is not None and store.get_item(chat_id, stable_id) is not None
 
 
-def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> int:
+def sync_task_cards(
+    factory: FactoryRuntime,
+    project: Project,
+    task: Ticket,
+    filed: FiledChats | None = None,
+) -> int:
     """Bring the task's cards in the chat that recorded it in line with the board; returns
     how many items it wrote.
 
@@ -513,19 +546,20 @@ def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> 
       finishes. A task worked with no plan has its question and Done cards.
     - Each new question gets a Waiting card, and each one asked no more is marked answered,
       or no longer needed when nothing answered it. A task the agent's chat filed itself
-      shows its questions there too.
+      gets the same cards in that chat as a recorded one.
 
     Ids come from the task and what each item says, so a repeat finds its item already there.
+
+    :param filed: The filing chats the caller keeps across passes; a fresh one when omitted.
     """
-    recorded = recording_chat(task)
-    chat_id = recorded or creating_thread(factory, project, task)
+    chat_id = recording_chat(task) or (filed or FiledChats()).chat(factory, project, task)
     store = factory.conversation_store
     if not chat_id or store is None:
         return 0
     waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
     # A question already carded is the task's first card; a New one after it would be late.
-    if recorded and newest is None and not progressed and not waiting and not settled:
+    if newest is None and not progressed and not waiting and not settled:
         card = build_card(factory, project, task, "new")
         stage = project_stages(factory_settings(project.config)).get(task.stage_id)
         if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):

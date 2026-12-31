@@ -233,7 +233,7 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
         const latest =
           card.state === "new"
             ? // It stays where, and says when, the task's first card was posted.
-              { ...card, postedAt: head.card.postedAt ?? card.postedAt }
+              { ...card, postedAt: head.card.postedAt }
             : { ...head.card, state: card.state, ask: card.ask };
         (out ??= entries.slice())[at] = { ...head, card: latest };
       }

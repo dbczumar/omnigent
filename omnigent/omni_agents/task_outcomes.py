@@ -40,7 +40,7 @@ from omnigent.omni_agents.hand_offs import (
     same_chat_duplicate,
     sent_hand_offs,
 )
-from omnigent.omni_agents.progress_cards import done_card
+from omnigent.omni_agents.progress_cards import creating_thread, done_card
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
@@ -413,6 +413,20 @@ def _chat_for(
     return None
 
 
+def _filed_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> tuple[str, None] | None:
+    """The chat that filed a top-level task itself, when no chat recorded it.
+
+    Its Done card goes there, as a recorded task's does, resolved as the task's cards are.
+    """
+    family = factory.tickets.get_family(project.id, ticket.id)
+    if family is not None and family.parent is not None:
+        return None
+    chat_id = creating_thread(factory, project, ticket)
+    return (chat_id, None) if chat_id else None
+
+
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
     """Write the chat's line for *event*, if it ends or sticks a task a chat recorded.
 
@@ -452,6 +466,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
                 _logger.warning("Could not write a task's final update", exc_info=True)
         # A sub-task that's done is part of a recorded task's stream: it posts nothing.
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
+        if chat is None and outcome == "done":
+            chat = _filed_chat(factory, project, ticket)
         if chat is None:
             return
         reason = _final_update(factory, project, ticket, outcome)

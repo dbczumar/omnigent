@@ -17,14 +17,16 @@ import pytest
 
 from omnigent.factory.stages import project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
-from omnigent.omni_agents import budget
+from omnigent.omni_agents import budget, progress_cards
 from omnigent.omni_agents.guidance import PROGRESS_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.progress_cards import (
     DONE_TAKE_MAX_CHARS,
     PROGRESS_CARD_EVENT_TYPE,
+    FiledChats,
     build_card,
     card_line,
     post_card,
+    post_new_card,
     short_take,
     sync_task_cards,
 )
@@ -787,7 +789,7 @@ async def test_a_task_the_agents_chat_filed_itself_shows_its_question_there(
         [waiting] = _cards(db_uri, chat_id)
         assert waiting["card"]["state"] == "waiting"
         assert waiting["card"]["ask"]["ticket_id"] == filed["id"]
-        # No New card: the chat didn't record it as a task of its own.
+        # No New card yet: the task has no plan.
         await briefs.heard(board, filed["id"])
         assert len(_cards(db_uri, chat_id)) == 1
         # A ticket another session filed isn't this chat's to show.
@@ -805,6 +807,123 @@ async def test_a_task_the_agents_chat_filed_itself_shows_its_question_there(
     finally:
         for remove in unregister:
             remove()
+
+
+async def test_a_task_the_agents_chat_filed_itself_gets_new_waiting_and_done_cards_there(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task the chat filed on the board itself, with sub-tasks, gets the same
+    cards there as a recorded one: New as its plan lands, Waiting on its question, and Done
+    on its outcome line."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        failed, filed = await _call(
+            client,
+            chat,
+            "ticket_create",
+            title="Draft the update",
+            related_ids=[receipt["id"]],
+        )
+        assert not failed, filed
+        task = filed["id"]
+        draft = await _sub_task(client, office, board, task, "Write the draft")
+        await _sub_task(client, office, board, task, "Check the draft")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.sync_cards(board, task)
+        [new] = _cards(db_uri, chat_id)
+        assert new["card"]["state"] == "new"
+        assert (new["card"]["done"], new["card"]["total"]) == (0, 2)
+
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            add_labels=[{"key": "needs-human", "value": "Ship it?"}],
+            comment=f"@{ALICE} Ship it now?",
+        )
+        assert not failed, asked
+        await briefs.sync_cards(board, task)
+        assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "waiting"
+        answered = await client.post(
+            f"/v1/projects/{board}/tickets/{task}/comments",
+            headers=HEADERS,
+            json={"text": "Ship it"},
+        )
+        assert answered.status_code in (200, 201), answered.text
+        await briefs.sync_cards(board, task)
+        assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "answered"
+
+        await _finish(client, office, draft, _FINAL)
+        await _finish(client, office, task, _FINAL)
+        closed = next(
+            event
+            for event in factory.tickets.list_events(board, task, newest_first=True).items
+            if event.kind == "updated"
+            and (event.payload.get("changes") or {}).get("stage_id") == "done"
+        )
+        post_outcome(factory, factory.project(board, refresh_gate=False), closed)
+        assert [entry["card"]["state"] for entry in _cards(db_uri, chat_id)] == [
+            "new",
+            "waiting",
+            "answered",
+            "done",
+        ]
+        done = _cards(db_uri, chat_id)[-1]
+        assert done["event_type"] == TASK_OUTCOME_EVENT_TYPE
+        assert done["outcome"] == "done"
+        assert (done["card"]["done"], done["card"]["total"]) == (1, 2)
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_task_recorded_with_a_finished_part_gets_no_new_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a New card is posted only while no part of the task has finished, as the
+    sync's is."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        part = await _sub_task(client, office, board, receipt["id"], "Tag the release")
+        await _finish(client, office, part, _FINAL)
+        project = factory.project(board, refresh_gate=False)
+        assert post_new_card(factory, project, chat_id, receipt["id"]) is None
+        assert _cards(db_uri, chat_id) == []
+    finally:
+        for remove in unregister:
+            remove()
+
+
+def test_a_filed_chat_is_looked_up_once_per_task_and_bounded(monkeypatch: Any) -> None:
+    """Guards that the filing chat is read once per ticket, misses included, and that the
+    memory stays bounded by dropping the oldest."""
+    looked_up: list[str] = []
+
+    def creating(_factory: Any, _project: Any, task: Any) -> str | None:
+        looked_up.append(task.id)
+        return None if task.id == "b" else f"chat-{task.id}"
+
+    monkeypatch.setattr(progress_cards, "creating_thread", creating)
+    filed = FiledChats(limit=2)
+    for ticket in ("a", "a", "b", "b", "c"):
+        assert filed.chat(None, None, SimpleNamespace(id=ticket)) == (
+            None if ticket == "b" else f"chat-{ticket}"
+        )
+    assert looked_up == ["a", "b", "c"]
+    # "a" was the oldest past the bound, so it is read again.
+    assert filed.chat(None, None, SimpleNamespace(id="a")) == "chat-a"
+    assert looked_up == ["a", "b", "c", "a"]
 
 
 def test_a_done_cards_take_is_its_first_paragraph_and_short() -> None:
