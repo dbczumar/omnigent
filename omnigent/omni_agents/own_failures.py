@@ -12,8 +12,13 @@ the board says so. Each pass reads both for the agents it visits:
 Either files one task on the agent's board, flagged Stuck with a question for the owner,
 the same flag the watch puts on a task whose worker keeps failing, so it shows under
 Needs you. A label on that task names what it is about, so the next pass finds it and
-files nothing more. Once the chat answers or a run succeeds, the task is closed as done
-with one line saying so; a later failure files a new one.
+files nothing more. The task is a notice, not work: nothing wakes or starts the board's
+roles over it (see :mod:`omnigent.omni_agents.watch_flags`). Once the chat answers or a run
+succeeds, or the chat or job is gone, the task is closed as done with one line saying so;
+a later failure files a new one.
+
+A turn the runner was cut from (a restart or a lost connection) neither failed nor
+answered, so it is passed over.
 """
 
 from __future__ import annotations
@@ -26,11 +31,11 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
-from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.failure_watch import (
     _LASTING_FAILURES,
+    _RUNNER_CUT_CODES,
     _SESSION_LABEL_KEYS,
     MARKER_KEY,
     STUCK_LABEL,
@@ -38,6 +43,7 @@ from omnigent.omni_agents.failure_watch import (
     budget_used_up,
 )
 from omnigent.omni_agents.hand_offs import message_text
+from omnigent.omni_agents.watch_flags import WATCH_FLAG_AGENT_ID, WATCH_FLAG_LABEL
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
 from omnigent.runner.launch_failure import classify_native_turn_error, is_budget_exhausted_reply
 
@@ -53,7 +59,7 @@ CHAT_FAILS_TO_FLAG = 2
 #: Failed runs in a row that say a standing job has stopped working.
 JOB_FAILS_TO_FLAG = 3
 #: On a task this module filed: what it is about, ``chat:<session id>`` or ``job:<task id>``.
-OWN_FAILURE_LABEL = "watch-flag"
+OWN_FAILURE_LABEL = WATCH_FLAG_LABEL
 #: The marker cycle of this module's flags and lines.
 OWN_CYCLE = "own"
 
@@ -64,7 +70,12 @@ _CHAT_SCAN = 60
 _CHAT_ITEMS_READ = 60
 _RUNS_READ = 10
 _AUTOMATIONS_READ = 100
-_TICKET_PAGES = 2
+#: Open-ticket pages read for this module's tasks the first time a board is visited; after
+#: that each task is followed by its id, so a busy board's newer tickets don't hide it.
+_TICKET_PAGES = 20
+_EVENTS_READ = 50
+#: Turn errors that mean the runner went away under the chat, not that the turn failed.
+_CUT_CODES = frozenset({*_RUNNER_CUT_CODES, "server_restarted"})
 _LABEL_MAX = 200
 #: A run's error code, in the person's words.
 _RUN_CAUSES = {
@@ -86,6 +97,12 @@ _JOB_CLOSES = "This closes by itself once a run succeeds."
 #: Flags a ticket Stuck with a question, as :meth:`FailureWatch._flag_stuck` does.
 FlagStuck = Callable[..., Awaitable[bool]]
 
+#: What a pass found for a chat or job that isn't failing: it works, or it is gone.
+WORKING = "working"
+GONE = "gone"
+#: Neither: nothing yet to go by, so an open flag stays as it is.
+_UNKNOWN = "unknown"
+
 
 @dataclass(frozen=True)
 class OwnFailure:
@@ -105,7 +122,8 @@ class OwnFailure:
 @dataclass(frozen=True)
 class _Turn:
     #: ``None`` for a turn that answered; the error's code otherwise, ``""`` when the turn
-    #: ended with nothing written and no error recorded.
+    #: ended with nothing written and no error recorded. :data:`_CUT_CODES` for a turn the
+    #: runner was cut from.
     code: str | None
     message: str = ""
 
@@ -125,7 +143,10 @@ def _turns(items: Sequence[Any]) -> list[_Turn]:
             code = str(getattr(item.data, "code", "") or "")
             message = str(getattr(item.data, "message", "") or "")
             if error is None:
-                error = (classify_native_turn_error(code, message), message)
+                error = (
+                    code if code in _CUT_CODES else classify_native_turn_error(code, message),
+                    message,
+                )
         elif item.type == "message" and role == "assistant":
             if last_reply is None:
                 last_reply = message_text(item)
@@ -146,32 +167,40 @@ def failing_turns(session: Conversation, items: Sequence[Any]) -> tuple[str, str
     """The error the chat's latest turns failed with, its message, and how many in a row.
 
     *items* are newest first. The newest turn's error comes from the session's own record
-    when the turn wrote none. An older turn that wrote nothing at all counts as the same
-    failure. ``("", "", 0)`` when the newest turn answered.
+    when the turn wrote none. Turns the runner was cut from are passed over; one that wrote
+    nothing at all, or failed otherwise, ends the run. ``("", "", 0)`` when the newest turn
+    answered.
     """
     turns = _turns(items)
-    if not turns or turns[0].code is None:
+    if turns and not turns[0].code and turns[0].code is not None:
+        label_code = session.labels.get("omnigent.last_task_error_code") or ""
+        label_message = session.labels.get("omnigent.last_task_error_message") or ""
+        if label_code in _CUT_CODES:
+            turns[0] = _Turn(label_code)
+        elif label_code:
+            turns[0] = _Turn(classify_native_turn_error(label_code, label_message), label_message)
+    turns = [turn for turn in turns if turn.code not in _CUT_CODES]
+    if not turns or not turns[0].code:
         return "", "", 0
     code, message = turns[0].code, turns[0].message
-    if not code:
-        label_code = session.labels.get("omnigent.last_task_error_code") or ""
-        message = session.labels.get("omnigent.last_task_error_message") or ""
-        code = classify_native_turn_error(label_code, message) if label_code else ""
-    if not code:
-        return "", "", 0
     count = 0
     for turn in turns:
-        if turn.code is None or (turn.code and turn.code != code):
+        if turn.code != code:
             break
         count += 1
     return code, message, count
+
+
+def chat_failed(session: Conversation, now: float) -> bool:
+    """Whether *session* reads as failed, before any of its items is read."""
+    return _agent_state(session, int(now)) in ("error", "failed")
 
 
 def chat_failure(
     name: str, session: Conversation, items: Sequence[Any], now: float
 ) -> OwnFailure | None:
     """The flag for *name*'s chat *session*, when it has stopped, else ``None``."""
-    if _agent_state(session, int(now)) not in ("error", "failed"):
+    if not chat_failed(session, now):
         return None
     code, message, count = failing_turns(session, items)
     if count < CHAT_FAILS_TO_FLAG:
@@ -241,13 +270,15 @@ class OwnFailureWatch:
         self._conversations = conversations
         self._flag = flag
         self._clock = clock
+        #: Per board read once: its open tasks of this module's, by key, as ticket ids.
+        self._filed: dict[str, dict[str, str]] = {}
 
     async def check(self, project: Project) -> None:
         """One look at *project*'s own chat and standing jobs, when it is an agent's."""
         if agent_block(project.config) is None:
             return
         name = agent_name(project.name, project.config)
-        found: dict[str, OwnFailure | None] = {}
+        found: dict[str, OwnFailure | str] = {}
         jobs_read = False
         try:
             found.update(await self._chats(project, name))
@@ -267,27 +298,38 @@ class OwnFailureWatch:
                 except Exception:
                     _logger.warning("Failure watch couldn't read a flagged chat", exc_info=True)
                     continue
-            elif key.startswith("job:") and key not in found and not jobs_read:
-                continue
-            # A job no longer active, or a chat archived, has nothing left to wait for.
-            if found.get(key) is None:
-                await self._close(project, ticket, key, name)
+            elif key.startswith("job:") and key not in found:
+                if not jobs_read:
+                    continue
+                # Deleted, paused or no longer the agent's: nothing is left to wait for.
+                found[key] = GONE
+            now = found.get(key)
+            if isinstance(now, OwnFailure):
+                await self._reflag(project, ticket, now)
+            elif now in (WORKING, GONE):
+                await self._close(project, ticket, key, name, gone=now == GONE)
         for key, failure in found.items():
-            if failure is not None and key not in flagged:
+            if isinstance(failure, OwnFailure) and key not in flagged:
                 await self._raise(project, failure)
 
-    async def _chat(self, name: str, session_id: str) -> OwnFailure | None:
+    async def _chat(self, name: str, session_id: str) -> OwnFailure | str:
         session = await asyncio.to_thread(
             self._conversations.get_conversation, session_id, label_keys=_SESSION_LABEL_KEYS
         )
         if session is None or session.archived:
-            return None
+            return GONE
+        return await self._chat_state(name, session, self._clock())
+
+    async def _chat_state(self, name: str, session: Conversation, now: float) -> OwnFailure | str:
+        # A chat that doesn't read as failed costs no read of its items.
+        if not chat_failed(session, now):
+            return WORKING
         items = await asyncio.to_thread(
             self._conversations.list_items, session.id, limit=_CHAT_ITEMS_READ, order="desc"
         )
-        return chat_failure(name, session, items.data, self._clock())
+        return chat_failure(name, session, items.data, now) or WORKING
 
-    async def _chats(self, project: Project, name: str) -> dict[str, OwnFailure | None]:
+    async def _chats(self, project: Project, name: str) -> dict[str, OwnFailure | str]:
         from omnigent.server.omni_agents import THREAD_LABEL_KEY
 
         if not project.user_id or not project.name:
@@ -309,88 +351,113 @@ class OwnFailureWatch:
             ids,
             label_keys=(*_SESSION_LABEL_KEYS, THREAD_LABEL_KEY),
         )
-        found: dict[str, OwnFailure | None] = {}
+        found: dict[str, OwnFailure | str] = {}
         now = self._clock()
         for session in sessions.values():
             if session.archived or session.labels.get(THREAD_LABEL_KEY) != project.id:
                 continue
-            items = await asyncio.to_thread(
-                self._conversations.list_items, session.id, limit=_CHAT_ITEMS_READ, order="desc"
-            )
-            found[f"chat:{session.id}"] = chat_failure(name, session, items.data, now)
+            found[f"chat:{session.id}"] = await self._chat_state(name, session, now)
         return found
 
-    async def _jobs(self, project: Project, name: str) -> dict[str, OwnFailure | None]:
+    async def _jobs(self, project: Project, name: str) -> dict[str, OwnFailure | str]:
         store = getattr(self._factory, "scheduled_task_store", None)
         if store is None:
             return {}
         tasks, _ = await asyncio.to_thread(
             store.list_for_project, project.id, limit=_AUTOMATIONS_READ
         )
-        found: dict[str, OwnFailure | None] = {}
+        found: dict[str, OwnFailure | str] = {}
         for task in tasks:
             if task.kind != "automation" or task.state != "active":
                 continue
             runs, _ = await asyncio.to_thread(store.list_runs, task.id, limit=_RUNS_READ)
             if not _finished(runs):
+                # Nothing finished to go by yet: neither failing nor working.
+                found[f"job:{task.id}"] = _UNKNOWN
                 continue
-            found[f"job:{task.id}"] = job_failure(name, task, runs)
+            found[f"job:{task.id}"] = job_failure(name, task, runs) or WORKING
         return found
 
     async def _open_flags(self, project: Project) -> dict[str, Ticket]:
         """This module's open tasks on the board, by what each is about."""
         settings = await asyncio.to_thread(factory_settings, project.config)
-        stages = [stage.id for stage in project_stages(settings).stages if not stage.is_complete]
+        open_stages = {
+            stage.id for stage in project_stages(settings).stages if not stage.is_complete
+        }
+        filed = self._filed.get(project.id)
+        if filed is None:
+            filed = await self._scan_flags(project, sorted(open_stages))
+            self._filed[project.id] = filed
         flagged: dict[str, Ticket] = {}
+        for key, ticket_id in list(filed.items()):
+            ticket = await asyncio.to_thread(
+                self._factory.tickets.get_ticket, project.id, ticket_id
+            )
+            if ticket is None or ticket.stage_id not in open_stages or _flag_key(ticket) != key:
+                del filed[key]
+                continue
+            flagged[key] = ticket
+        return flagged
+
+    async def _scan_flags(self, project: Project, stages: Sequence[str]) -> dict[str, str]:
+        filed: dict[str, str] = {}
         after = None
         for _ in range(_TICKET_PAGES):
             page = await asyncio.to_thread(
                 self._factory.tickets.scan_ticket_page, project.id, stages, after=after
             )
             for ticket in page.items:
-                key = next(
-                    (
-                        str(label.get("value") or "")
-                        for label in ticket.labels
-                        if label.get("key") == OWN_FAILURE_LABEL
-                    ),
-                    "",
-                )
-                if key:
-                    flagged.setdefault(key, ticket)
+                if key := _flag_key(ticket):
+                    filed.setdefault(key, ticket.id)
             after = page.next_cursor
             if after is None:
                 break
-        return flagged
+        return filed
 
     def _actor(self, project: Project) -> EventActor:
-        return EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        return EventActor(user_id=project.user_id, agent_id=WATCH_FLAG_AGENT_ID)
 
     async def _raise(self, project: Project, failure: OwnFailure) -> None:
         settings = await asyncio.to_thread(factory_settings, project.config)
         initial = project_stages(settings).initial.id
-        actor = self._actor(project)
         ticket, events, _ = await asyncio.to_thread(
             self._factory.tickets.create_ticket_recording,
             project.id,
             title=failure.sentence[:_LABEL_MAX],
             description=failure.question,
-            actor=actor,
+            actor=self._actor(project),
             stage_id=initial,
             labels=[{"key": OWN_FAILURE_LABEL, "value": failure.key[:_LABEL_MAX]}],
             requested_by=project.user_id,
         )
+        self._filed.setdefault(project.id, {})[failure.key[:_LABEL_MAX]] = ticket.id
         self._factory.ticket_events_written(ticket, events)
+        await self._flag_ticket(project, ticket, failure)
+
+    async def _flag_ticket(self, project: Project, ticket: Ticket, failure: OwnFailure) -> None:
         await self._flag(
             project,
             ticket,
-            actor,
+            self._actor(project),
             reason=failure.sentence,
             question=failure.question,
             marker={"kind": "stuck", "cycle": OWN_CYCLE, "flag": failure.key},
         )
 
-    async def _close(self, project: Project, ticket: Ticket, key: str, name: str) -> None:
+    async def _reflag(self, project: Project, ticket: Ticket, failure: OwnFailure) -> None:
+        """Flag a filed task whose flag never landed; one a person cleared stays clear."""
+        if any(label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in ticket.labels):
+            return
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events, project.id, ticket.id, limit=_EVENTS_READ
+        )
+        if any(_own_marker(event, "stuck") for event in events.items):
+            return
+        await self._flag_ticket(project, ticket, failure)
+
+    async def _close(
+        self, project: Project, ticket: Ticket, key: str, name: str, *, gone: bool
+    ) -> None:
         settings = await asyncio.to_thread(factory_settings, project.config)
         done = next(
             (stage for stage in project_stages(settings).end_stages if stage.outcome != CANCELLED),
@@ -398,11 +465,19 @@ class OwnFailureWatch:
         )
         if done is None:
             return
-        text = (
-            f"{name}'s chat is answering again."
-            if key.startswith("chat:")
-            else f"{name}'s scheduled job is running again."
-        )
+        chat = key.startswith("chat:")
+        if gone:
+            text = (
+                f"{name}'s chat is no longer watched: it was archived or deleted."
+                if chat
+                else f"{name}'s scheduled job is no longer watched: it was paused or deleted."
+            )
+        else:
+            text = (
+                f"{name}'s chat is answering again."
+                if chat
+                else f"{name}'s scheduled job is running again."
+            )
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
             if locked.stage_id == done.id:
@@ -429,5 +504,26 @@ class OwnFailureWatch:
             actor=self._actor(project),
             edit=edit,
         )
+        self._filed.get(project.id, {}).pop(key, None)
         if written is not None and written[1]:
             self._factory.ticket_events_written(written[0], written[1])
+
+
+def _flag_key(ticket: Ticket) -> str:
+    return next(
+        (
+            str(label.get("value") or "")
+            for label in ticket.labels
+            if label.get("key") == OWN_FAILURE_LABEL
+        ),
+        "",
+    )
+
+
+def _own_marker(event: Any, kind: str) -> bool:
+    marker = (getattr(event, "payload", None) or {}).get(MARKER_KEY)
+    return (
+        isinstance(marker, dict)
+        and marker.get("kind") == kind
+        and marker.get("cycle") == OWN_CYCLE
+    )

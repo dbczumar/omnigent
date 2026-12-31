@@ -134,6 +134,7 @@ from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fal
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused, task_chat_or
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -2980,10 +2981,12 @@ class FailureWatch:
         )
         if initial is not None:
             self._board_open[project.id] = (initial, list(page.items))
-        if not page.items:
+        # The watch's own notices about the agent's chat or jobs are not work for its roles.
+        open_work = [ticket for ticket in page.items if not is_watch_flag(ticket)]
+        if not open_work:
             return roles
-        anchor = _anchor_ticket(page.items)
-        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in page.items):
+        anchor = _anchor_ticket(open_work)
+        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in open_work):
             _logger.warning(
                 "Every open ticket on %s is flagged, so a board role's line goes on the oldest",
                 project.id,
