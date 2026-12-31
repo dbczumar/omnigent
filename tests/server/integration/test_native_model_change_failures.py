@@ -603,6 +603,41 @@ async def test_claude_pending_prompt_blocks_model_pick_without_answering_it(
     assert session.tunnel.dispatch_errors == []
 
 
+@pytest.mark.parametrize(
+    ("screen", "next_step"),
+    [
+        (None, "The model wasn't switched. It's still running on its previous model."),
+        (_QUESTION, "Answer the question first, then switch models."),
+    ],
+    ids=["unconfirmed", "question"],
+)
+async def test_a_refused_switch_without_a_host_keeps_the_running_model(
+    client: httpx.AsyncClient,
+    native_session: _NativeSession,
+    monkeypatch: pytest.MonkeyPatch,
+    screen: str | None,
+    next_step: str,
+) -> None:
+    """With no host to wake, a refusal still restores the model and names its next step."""
+    session = native_session
+    assert session.claude is not None
+    session.store.clear_host_binding(session.session_id, keep_runner=True)
+    if screen is None:
+        session.claude.confirm = False
+        monkeypatch.setattr(claude_bridge, "inject_slash_command", session.claude.inject)
+    else:
+        monkeypatch.setattr(claude_bridge, "_capture_pane", lambda *_args: screen)
+        monkeypatch.setattr(claude_bridge, "_run_tmux", lambda *_args: None)
+
+    response = await _pick_model(client, session)
+
+    assert response.status_code == 503, response.text
+    shown = [item["message"] for item in [*session.errors, *session.notices]]
+    assert shown == [next_step]
+    session.assert_model(session.previous_model)
+    assert session.tunnel.dispatch_errors == []
+
+
 async def test_repeated_blocked_switches_leave_one_notice(
     client: httpx.AsyncClient,
     native_session: _NativeSession,

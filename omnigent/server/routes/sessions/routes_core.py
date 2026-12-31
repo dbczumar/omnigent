@@ -7173,10 +7173,11 @@ def register_core_routes(
                         conversation_store,
                     )
                 )
+                # A pane that refused keeps its model, so the row and picker must too.
                 if conv is not None and (
                     unsupported is not None
-                    or (wake_for_model_change and (_model_forward is None or forward_failed))
-                    or (forward_failed and configured_snapshot(conv.inference_snapshot))
+                    or forward_failed
+                    or (wake_for_model_change and _model_forward is None)
                 ):
                     if combined_model_forward:
                         # The lost request also carried the effort, so restore both.
