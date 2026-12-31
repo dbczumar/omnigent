@@ -10254,7 +10254,7 @@ def _native_terminal_start_error_payload(
         }
     if host_busy:
         _logger.warning(
-            "Native %s terminal start skipped the settings check on a busy host; error_id=%s: %s",
+            "Native %s terminal start refused: settings check timed out; error_id=%s: %s",
             runtime_name,
             error_id,
             exc,

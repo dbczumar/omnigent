@@ -126,7 +126,7 @@ class CallerSettingsError(OmnigentError):
         if not isinstance(reason, CallerSettingsErrorReason):
             raise TypeError("reason must be a CallerSettingsErrorReason")
         self.reason = reason
-        # A timeout is a busy host, not a missing harness, so the scheduler may retry it.
+        # A timeout is a busy host, not a missing harness, so a later attempt may succeed.
         code = (
             ErrorCode.HARNESS_CHECK_TIMED_OUT
             if reason is CallerSettingsErrorReason.VALIDATION_TIMED_OUT

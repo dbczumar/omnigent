@@ -101,6 +101,7 @@ def test_caller_settings_error_refuses_arbitrary_messages() -> None:
         "changed-build",
         "unexpected-reference",
         "timeout",
+        "inner-timeout",
     ],
 )
 async def test_validator_requires_complete_controls_and_keeps_the_full_document(
@@ -170,6 +171,9 @@ async def test_validator_requires_complete_controls_and_keeps_the_full_document(
                     await asyncio.Event().wait()
                 finally:
                     deadline_cancelled.set()
+            elif fault == "inner-timeout":
+                # A timeout the budget didn't cause says nothing about a busy host.
+                raise TimeoutError
         return body, stderr
 
     monkeypatch.setattr(validation, "_run_doctor", doctor)
