@@ -1374,6 +1374,81 @@ async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_mess
         assert BUDGET_MOVED_MODEL_LABEL_KEY not in moved.labels
 
 
+async def test_a_session_the_gateway_refused_one_model_moves_and_its_host_passes_that_model_over(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    refused = {
+        "omnigent.last_task_error_code": "claude_sdk_auth_failed",
+        "omnigent.last_task_error_message": (
+            f"API Error: 403 {DEFAULT_OPUS} is not available for this profile"
+        ),
+    }
+    try:
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            )
+            store.update_conversation_with_changes(
+                conv.id, model_override=DEFAULT_OPUS, label_updates=refused
+            )
+            fresh = store.get_conversation(conv.id)
+            assert fresh is not None
+            moved_to = await repin_budget_exhausted_session(fresh, store, app.state.host_registry)
+            assert moved_to == STANDARD_FALLBACK
+            assert launch_defaults.is_budget_exhausted(host_id, "claude-native", DEFAULT_OPUS)
+    finally:
+        launch_defaults._budget_exhausted.clear()
+
+
+async def test_a_recorded_model_refusal_passes_that_model_over_for_new_picks(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    """A refusal is noted when it's recorded, so a new pick on the host skips the model."""
+    from omnigent.server.routes._sessions.helpers import _persist_session_status_error_labels
+    from omnigent.server.schemas import ErrorDetail
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    try:
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+            )
+            refusal = ErrorDetail(
+                code="model_refused",
+                message=f"{DEFAULT_OPUS.split('.')[-1]} isn't available for this profile.",
+            )
+            await _persist_session_status_error_labels(conv.id, refusal, store)
+            skip = launch_defaults.skipped_models(host_id, "claude-native")
+            assert (
+                pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == STANDARD_FALLBACK
+            )
+    finally:
+        launch_defaults._budget_exhausted.clear()
+
+
 async def test_a_session_out_of_budget_on_the_model_it_fell_back_to_moves_again(
     client_for: Any,  # noqa: F811
     db_uri: str,

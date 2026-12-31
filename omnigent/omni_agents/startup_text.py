@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from omnigent.omni_agents.mandate_edits import estimate_tokens
-from omnigent.omni_agents.preferences import PREFERENCES_HEADING
+from omnigent.omni_agents.preferences import PREFERENCES_HEADING, WHO_HEADING
 from omnigent.omni_agents.skills import SKILLS_HEADING
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
@@ -39,7 +39,7 @@ _PARTS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("start_guidance", ("## Work start guidance\n",), "</project_start_guidance>"),
     ("board_guidance", ("## Lead skill\n", "## Router\n", "## Working on tickets\n"), None),
     ("skills", (SKILLS_HEADING,), "SKILLS>>>"),
-    ("preferences", (PREFERENCES_HEADING,), "PREFERENCES>>>"),
+    ("preferences", (WHO_HEADING, PREFERENCES_HEADING), "PREFERENCES>>>"),
 )
 
 

@@ -334,7 +334,7 @@ describe("taskGrouping", () => {
       ];
       const groups = groupTasks(tasks, "state", [stillDown]);
       expect(groups.needsYou.map((t) => t.id)).toEqual(["older"]);
-      expect(tasksHeldUp(groups.needsYou[0], groups.recoveries)).toBe(2);
+      expect(tasksHeldUp(groups.needsYou[0], groups)).toBe(2);
       expect(needsYouItemCount(tasks, [stillDown])).toBe(1);
     });
 
@@ -508,5 +508,42 @@ describe("taskGrouping", () => {
     expect(isOverdue(task("b", { target_date: "2027-01-10" }), today)).toBe(false);
     expect(isOverdue(task("c"), today)).toBe(false);
     expect(isOverdue(task("d", { target_date: "2027-01-01", state: "done" }), today)).toBe(false);
+  });
+});
+
+describe("the Source filter", () => {
+  const sourceOf = (kind: string, name: string, who: string | null = null) => ({
+    kind,
+    name,
+    where: null,
+    who,
+    when: null,
+    url: null,
+    quote: null,
+    automation: null,
+  });
+
+  it("offers the kind an older task's via label names, and filters by it", () => {
+    const viaOnly = task("via", {
+      labels: [{ key: "source", value: "via PagerDuty · Triage incidents" }],
+    });
+    const slack = task("slack", { source: sourceOf("slack", "Slack") });
+    const none = task("none");
+    const tasks = [viaOnly, slack, none];
+    const options = filterOptions(tasks, { doneOpen: false }).source;
+    expect(options).toEqual([
+      { value: "pagerduty", label: "PagerDuty", count: 1 },
+      { value: "slack", label: "Slack", count: 1 },
+    ]);
+    expect(
+      applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, source: ["pagerduty"] }).map((t) => t.id),
+    ).toEqual(["via"]);
+  });
+
+  it("labels the person kind People, whether the request is the viewer's or another's", () => {
+    const own = task("own", { source: sourceOf("person", "You", "a@example.com") });
+    const copied = task("copied", { source: sourceOf("person", "Someone") });
+    const options = filterOptions([own, copied], { doneOpen: false }).source;
+    expect(options).toEqual([{ value: "person", label: "People", count: 2 }]);
   });
 });

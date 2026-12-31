@@ -39,6 +39,7 @@ import {
   isSubagentRoutingEligible,
   isUnboundCodingFork,
   mergePendingBubbles,
+  offlineSendRoute,
   opensResumePicker,
   reorderCommittedRequestElicitations,
   shouldSendInitialPrompt,
@@ -1969,6 +1970,20 @@ describe("unboundSessionResumableInApp", () => {
     for (const src of ["kimi", "kiro", "qwen"]) {
       expect(unboundSessionResumableInApp({ ...owner, importSource: src })).toBe(false);
     }
+  });
+});
+
+describe("offlineSendRoute", () => {
+  it("holds a send while a task's chat is launching, even where the picker would open", () => {
+    expect(offlineSendRoute({ taskChatLaunching: true, resumePicker: true })).toBe("hold");
+    expect(offlineSendRoute({ taskChatLaunching: true, resumePicker: false })).toBe("hold");
+  });
+
+  it("routes to the picker or sends once no launch is in flight", () => {
+    expect(offlineSendRoute({ taskChatLaunching: false, resumePicker: true })).toBe(
+      "resume-picker",
+    );
+    expect(offlineSendRoute({ taskChatLaunching: false, resumePicker: false })).toBe("send");
   });
 });
 

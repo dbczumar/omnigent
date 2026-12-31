@@ -6,9 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { OMNI_AGENT_TASK_CHAT_LABEL } from "@/lib/omniAgentsApi";
 import {
   getFocusedTask,
+  openTask,
   resetTaskFocusForTesting,
+  showTaskDetail,
   useTaskDetailHostedByPanel,
 } from "@/store/taskFocus";
 import { AgentTasksPanel } from "./AgentTasksPanel";
@@ -18,11 +21,29 @@ vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
 // The detail reads a ticket's full record from other endpoints and has its own tests; here it
 // only needs to say which task the panel opened and offer the way back.
 vi.mock("./TaskDetail", () => ({
-  TaskDetail: ({ ticketId, onBack }: { ticketId: string; onBack: () => void }) => (
+  TaskDetail: ({
+    projectId,
+    ticketId,
+    onBack,
+    backLabel,
+    onOpenTask,
+  }: {
+    projectId: string;
+    ticketId: string;
+    onBack: () => void;
+    backLabel?: string;
+    onOpenTask?: (task: { projectId: string; ticketId: string; title: string }) => void;
+  }) => (
     <div data-testid="task-detail">
       Detail of {ticketId}
       <button type="button" onClick={onBack}>
-        Tasks
+        {backLabel ?? "Tasks"}
+      </button>
+      <button
+        type="button"
+        onClick={() => onOpenTask?.({ projectId, ticketId: "t-related", title: "Related task" })}
+      >
+        Open related
       </button>
     </div>
   ),
@@ -149,7 +170,7 @@ function renderPanel(
         status: 200,
       });
     }
-    const thread = /^\/v1\/omni-agents\/([^/]+)\/thread$/.exec(url);
+    const thread = /^\/v1\/omni-agents\/([^/]+)\/(?:thread|tasks\/[^/]+\/chat)$/.exec(url);
     if (thread) {
       const chat = threads[thread[1]!];
       // An agent the viewer can't chat with reads as missing.
@@ -209,8 +230,9 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
-// The viewer's thread with each agent: its chat id, null before its first message, or
-// "forbidden" when the viewer can't chat with the agent.
+// The viewer's chat with each agent, read for its thread and for its chat about any task:
+// the chat's id, null before there is one, or "forbidden" when the viewer can't chat with
+// the agent.
 let threads: Record<string, string | null | "forbidden"> = { "p-agent": "conv_1" };
 
 afterEach(() => {
@@ -790,6 +812,42 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
   });
 
+  it("lists each source in the Filter menu with its icon and count, and filters by it", async () => {
+    const from = (kind: string, name: string) => ({
+      kind,
+      name,
+      where: null,
+      who: null,
+      when: null,
+      url: null,
+      quote: null,
+      automation: null,
+    });
+    renderPanel([
+      task({ id: "t-s1", number: 21, title: "Answer the thread", source: from("slack", "Slack") }),
+      task({ id: "t-s2", number: 22, title: "Answer the other", source: from("slack", "Slack") }),
+      task({ id: "t-gh", number: 23, title: "Review the issue", source: from("github", "GitHub") }),
+      task({ id: "t-old", number: 24, title: "Filed long ago", source: null }),
+    ]);
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-source"));
+    expect(await screen.findByTestId("agent-tasks-filter-count-source-slack")).toHaveTextContent(
+      "2",
+    );
+    expect(screen.getByTestId("agent-tasks-filter-count-source-github")).toHaveTextContent("1");
+    // Only kinds present are listed: no task came from chat, and an unrecorded one is under none.
+    const choices = screen.getAllByRole("menuitemcheckbox");
+    expect(choices.map((choice) => choice.textContent)).toEqual(["Slack2", "GitHub1"]);
+    expect(choices[0].querySelector("[data-source-kind='slack'] svg")).not.toBeNull();
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: /Slack/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-gh")).toBeNull());
+    expect(screen.getByTestId("global-task-t-s1")).toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-s2")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-old")).toBeNull();
+    expect(screen.getByTestId("agent-tasks-chip-source")).toHaveTextContent(/Source is\s*Slack/);
+  });
+
   it("counts a category's Done tasks in the menu only while Done is open", async () => {
     renderPanel([
       task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),
@@ -952,6 +1010,19 @@ describe("AgentTasksPanel", () => {
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("goes back from a task opened from another task to that task, then to the list", async () => {
+    renderPanel();
+    await userEvent.click(await screen.findByTestId("global-task-t-work"));
+    const workTitle = getFocusedTask("conv_1")!.title;
+    await userEvent.click(await screen.findByRole("button", { name: "Open related" }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-related");
+    await userEvent.click(screen.getByRole("button", { name: workTitle }));
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(await screen.findByTestId("global-task-t-work")).toBeVisible();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
   });
 
   it("opens a waiting question's task the same way", async () => {
@@ -1247,5 +1318,55 @@ describe("AgentTasksPanel", () => {
   it("hosts the task detail for its chat while shown", async () => {
     renderPanel();
     expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
+  });
+});
+
+describe("AgentTasksPanel over a chat about one task", () => {
+  const TASK_REF = { projectId: "p-agent", ticketId: "t-work", number: 1, title: "Work" };
+
+  function renderTaskChatDetail(ticketId: string, onCloseToChat?: () => void) {
+    const client = new QueryClient();
+    client.setQueryData(["session", "conv_task"], {
+      id: "conv_task",
+      projectId: "p-agent",
+      labels: { [OMNI_AGENT_TASK_CHAT_LABEL]: ticketId },
+    });
+    openTask("conv_task", TASK_REF);
+    showTaskDetail("conv_task");
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentTasksPanel
+            projectId="p-agent"
+            conversationId="conv_task"
+            onCloseToChat={onCloseToChat}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("goes back to the chat from the task it is about", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-work", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(closeToChat).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("task-detail")).toBeNull();
+  });
+
+  it("goes back to the task a sub-task was opened from, still in the panel", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-work", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Open related" }));
+    await userEvent.click(screen.getByRole("button", { name: "Work" }));
+    expect(closeToChat).not.toHaveBeenCalled();
+    expect(screen.getByTestId("task-detail")).toHaveTextContent("Detail of t-work");
+  });
+
+  it("goes back to the list from another task, or where nothing closes the panel", async () => {
+    const closeToChat = vi.fn();
+    renderTaskChatDetail("t-other", closeToChat);
+    await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(closeToChat).not.toHaveBeenCalled();
   });
 });

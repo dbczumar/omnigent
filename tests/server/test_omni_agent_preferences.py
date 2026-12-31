@@ -28,9 +28,11 @@ from omnigent.omni_agents.preferences import (
     PREFERENCES_LABEL,
     SHARE_REVIEW_HEADING,
     SHARE_REVIEW_TOOL_NAME,
+    WHO_HEADING,
     OmniPreferencesInstructionsProvider,
     preferences_block,
     sorting_block,
+    who_block,
 )
 from omnigent.omni_agents.startup_text import startup_text_size
 from omnigent.omni_agents.tools import OmniTaskTools
@@ -122,6 +124,30 @@ def test_sorting_follows_the_role_and_whether_others_use_the_agent() -> None:
     assert "say in one line" in editor
 
 
+def test_a_chat_says_who_it_is_with_and_whose_agent_it_is() -> None:
+    owner = who_block(ALICE, ALICE, LEVEL_OWNER)
+    assert f"This chat is with Alice ({ALICE}), the owner of this agent." in owner
+    editor = who_block(BOB, ALICE, LEVEL_EDIT)
+    assert f"This chat is with Bob ({BOB}), an Editor of this agent." in editor
+    # The owner's name in the mandate or memory isn't the person in this chat.
+    assert "Its owner is Alice, who isn't in this chat" in editor
+    assert "Call this person Bob, never Alice." in editor
+    assert "a Manager of this agent" in who_block(BOB, ALICE, LEVEL_MANAGE)
+    # A sign-in id that isn't an email has no name in it: the chat says so, not a made-up one.
+    signed_in = "3f2b9c1e-8a7d-4e21-9b0c-5d6e7f8a9b0c"
+    unnamed = who_block(signed_in, ALICE, LEVEL_EDIT)
+    assert f"This chat is with the person signed in as {signed_in}, an Editor" in unnamed
+    assert "Their name isn't on file: if they ask, say so, give that sign-in id" in unnamed
+    assert "Never call this person Alice." in unnamed
+    assert "3f2b9c1e 8a7d" not in unnamed
+    # Two people whose ids read as the same name are told apart by their sign-in ids.
+    twin = who_block("alice@other.example", ALICE, LEVEL_EDIT)
+    assert f"Call this person alice@other.example, never {ALICE}." in twin
+    # It counts toward the preferences part, even with nothing saved.
+    size = startup_text_size("## Omni Agent\nGuidance.\n\n" + editor)
+    assert set(size.parts) == {"omni_guidance", "preferences"}
+
+
 def test_guidance_sorts_by_what_a_remark_is_about() -> None:
     assert_lives_in(
         "skill:omni-feedback-and-memory",
@@ -182,7 +208,14 @@ async def test_preferences_load_for_their_person_only(
 
         # The chat's text comes after the agent's rules and says who's talking.
         text = _launch(db_uri, bob)
-        assert text.index("## Saved preferences of") > text.index("## Omni Agent")
+        assert text.index(WHO_HEADING) > text.index("## Omni Agent")
+        assert text.index("## Saved preferences of") > text.index(WHO_HEADING)
+        assert f"This chat is with Bob ({BOB}), an Editor" in text and "never Alice" in text
+        assert f"This chat is with Alice ({ALICE}), the owner" in _launch(db_uri, alice)
+        # A worker talks with no one, so it names no one as its chat partner.
+        assert WHO_HEADING not in _launch(
+            db_uri, _worker(client, db_uri, project_id, bobs_task, name="F")
+        )
         assert f"{BOB} is an Editor here" in text and "Other people use this agent" in text
         assert SHARE_REVIEW_HEADING not in text
     finally:

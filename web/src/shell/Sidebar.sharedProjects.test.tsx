@@ -108,7 +108,10 @@ class SidebarSocket {
 }
 
 let client: QueryClient;
+// Whether the viewer's own project is a Factory board, which lists under Projects.
+let ownedProjectIsBoard = false;
 afterEach(() => {
+  ownedProjectIsBoard = false;
   cleanup();
   sessionUpdatesSocket.stop();
   SidebarSocket.instances = [];
@@ -159,7 +162,11 @@ function renderSharedProjects(
     identityWait: null as Promise<void> | null,
     moves: [] as { id: string; project_id: string }[],
   };
-  const own = { id: "b".repeat(32), name: "Personal roadmap" };
+  const own = {
+    id: "b".repeat(32),
+    name: "Personal roadmap",
+    ...(ownedProjectIsBoard ? { factory_enabled: true } : {}),
+  };
   const other = {
     id: "a".repeat(32),
     name: "Shared launch plan",
@@ -768,7 +775,7 @@ it("reserves roster watches across two folders within the shared 500-id cap", as
 });
 
 it.each([false, true])(
-  "does not probe ordinary owned folders after expansion, Expand all or a cold remount (factory: %s)",
+  "does not probe ordinary owned folders after expansion or a cold remount (factory: %s)",
   async (factoryOn) => {
     const { own, namesake, sharing, remount } = renderSharedProjects("all", factoryOn);
     const factoryReads = () =>
@@ -789,11 +796,7 @@ it.each([false, true])(
     fireEvent.click(header(namesake.name).querySelector("[data-section-toggle]")!);
     await expandedAndEmpty(namesake.name);
     expect(factoryReads()).toEqual([]);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Project list actions" }), {
-      button: 0,
-      ctrlKey: false,
-    });
-    fireEvent.click(screen.getByTestId("expand-all-projects"));
+    fireEvent.click(header(own.name).querySelector("[data-section-toggle]")!);
     await expandedAndEmpty(own.name);
     expect(factoryReads()).toEqual([]);
     const beforeRemount = sharing.sessionRequests.length;
@@ -1108,6 +1111,7 @@ it.each([true, false])(
 );
 
 it("expands only owned folders and collapses manually opened shared folders", async () => {
+  ownedProjectIsBoard = true;
   const { own, other, sharing, remount } = renderSharedProjects("all", true);
   const sharedKey = `shared-project:${other.id}`;
   const savedExpansion = () =>

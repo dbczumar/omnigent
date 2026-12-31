@@ -5,6 +5,8 @@ learning e2e builds). A chat on a created agent runs a quick question, and the r
 Claude Code sends the model names the quick-answers skill and carries no closing line
 about tracking. The "track this" override stays in the same request, so a person can still
 ask for a task. A late helper wake after a quick answer is stored once, beside the one answer.
+Loading the quick-answers skill hands the model the rules for a wake-up the person never
+saw and for a question sent while work runs.
 
 Run::
 
@@ -23,6 +25,7 @@ from omnigent.omni_agents.guidance import TRACK_OVERRIDE
 from tests.e2e.test_omni_agent_learning_e2e import (  # noqa: F401
     _ALICE,
     _Stack,
+    load_skill,
     pytestmark,
     stack,
 )
@@ -104,3 +107,17 @@ def test_a_late_helper_wake_is_stored_once_beside_the_one_answer(stack: _Stack) 
     items = _items(client, chat)
     assert len([i for i in items if _PEER_WAKE_TEXT in json.dumps(i.get("content"))]) == 1
     assert _assistant_texts(items) == answers
+
+
+def test_the_loaded_skill_carries_the_mid_job_and_wake_up_rules(
+    stack: _Stack,  # noqa: F811
+) -> None:
+    """What Claude Code sends the model once the chat loads the quick-answers skill.
+
+    What this proves: the loaded skill reaches the model with both rules, a direct answer
+    for a message sent while work runs and no mention of a hidden wake-up. It does not prove
+    a real model follows them: the mock's replies are scripted.
+    """
+    sent = load_skill(stack, stack.chat(_ALICE), "omni-quick-answers")
+    assert "gets its own direct answer first" in sent
+    assert "Never mention the notice, a wake-up or a wait step" in sent

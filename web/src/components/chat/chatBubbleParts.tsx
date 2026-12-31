@@ -46,6 +46,7 @@ import {
   type MessageResponseProps,
 } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { renderLocalReviewComment } from "./LocalReviewCommentPreview";
 import { omitIncompleteLocalReviewComment } from "@/lib/localReviewComments";
 import { DesignRequestBody } from "@/components/BrowserPane/designTools/DesignRequestMessage";
@@ -61,7 +62,12 @@ import {
   isTurnPossiblyLive,
   rendersOnlyWorkedFold,
 } from "@/components/blocks/BlockRenderer";
-import { TurnQuietNotice } from "./TurnQuietNotice";
+import {
+  TurnQuietNotice,
+  turnItemsProgress,
+  useLateReplyGraceOver,
+  useWatchedTurnEndAt,
+} from "./TurnQuietNotice";
 import {
   CompactionMarker,
   CONTINUE_TURN_ERROR_CODES,
@@ -864,6 +870,9 @@ function hasPendingElicitationBlock(blocks: readonly AnyBlock[]): boolean {
 
 /** Shown while an Interrupt waits for the server to take it. */
 const STOPPING_LABEL = "Stopping…";
+const STARTING_LABEL = "Starting…";
+/** How long a sent message may wait for the agent to start before the chat says so. */
+export const STARTING_LABEL_DELAY_MS = 2000;
 
 export function workingIndicatorLabel(
   blockedOn: string | null = null,
@@ -908,6 +917,7 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
   );
   const rootAgentWorking = useAgentTurnActive();
   const rootConversationId = useChatStore((s) => s.conversationId);
+  const rootTurnShown = useChatStore((s) => s.activeResponse !== null);
   const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
@@ -927,6 +937,14 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
     backgroundAgents,
     blockedOn,
     scopedConversationId ? scopedState.status === "streaming" : rootLocalSending,
+  );
+  const sessionStatus = scopedConversationId ? scopedState.sessionStatus : rootSessionStatus;
+  const turnShown = scopedConversationId ? scopedState.activeResponse !== null : rootTurnShown;
+  // Lit only by this tab's own send while the server shows no turn: the agent hasn't started.
+  const notStarted = useDelayedFlag(
+    !blockedOn && !turnShown && (sessionStatus === "idle" || sessionStatus === "launching"),
+    STARTING_LABEL_DELAY_MS,
+    scopedConversationId ?? rootConversationId,
   );
   // A stop still waiting for the server outranks what the session waits on.
   if (waitsOnBackgroundAgents && !stopRequested) {
@@ -974,13 +992,16 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
   }
   const label = stopRequested
     ? STOPPING_LABEL
-    : workingIndicatorLabel(blockedOn, {
-        answerableInChat: hasOwnPendingElicitation,
-        // The toggle switches to the root session's terminal, not a side chat's.
-        terminalView: !scopedConversationId && (terminalFirst?.isTerminalFirst ?? false),
-      });
-  if (label === WORKING_LABEL && handoff === "answer") return null;
-  const reserveReply = label === WORKING_LABEL && handoff === "awaiting";
+    : notStarted
+      ? STARTING_LABEL
+      : workingIndicatorLabel(blockedOn, {
+          answerableInChat: hasOwnPendingElicitation,
+          // The toggle switches to the root session's terminal, not a side chat's.
+          terminalView: !scopedConversationId && (terminalFirst?.isTerminalFirst ?? false),
+        });
+  const shimmersWorking = label === WORKING_LABEL || label === STARTING_LABEL;
+  if (shimmersWorking && handoff === "answer") return null;
+  const reserveReply = shimmersWorking && handoff === "awaiting";
   return (
     <>
       <span role="status" aria-live="polite" className="sr-only">
@@ -989,7 +1010,7 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
       <Message
         from="assistant"
         className={cn(
-          label === WORKING_LABEL && "pb-3",
+          shimmersWorking && "pb-3",
           reserveReply && "pb-0 mobile-app:gap-0 [.chat-conversation-content_&]:pt-2",
         )}
         data-testid="working-indicator"
@@ -1155,6 +1176,11 @@ export function isSystemBubble(bubble: Bubble): boolean {
   return isSystemUserContent(bubble.content);
 }
 
+/** Whether a bubble is a card's item folded into the card it updates, so it renders nothing. */
+export function isFoldedNoticeBubble(bubble: Bubble): boolean {
+  return bubble.kind === "task_notice" && bubble.folded === true;
+}
+
 function CompactionLoadingIndicator({ createdAtS }: { createdAtS?: number }) {
   const [elapsed, setElapsed] = useState(0);
 
@@ -1227,7 +1253,7 @@ export const BubbleView = memo(
     }
     if (bubble.kind === "task_notice") {
       // Its answer shows on the Waiting card it answered.
-      if (bubble.folded) return null;
+      if (isFoldedNoticeBubble(bubble)) return null;
       if (bubble.card) return <TaskProgressCard card={bubble.card} detail={bubble.detail} />;
       return (
         <TaskNotice
@@ -2098,6 +2124,22 @@ function AssistantBubble({
   );
   const agentName = useOmniAgentName(conversationId);
   const stoppedByPerson = useStoppedByPerson(bubble.responseId);
+  const turnSettled =
+    !showsWorking &&
+    sessionStatus !== "running" &&
+    sessionStatus !== "launching" &&
+    sessionStatus !== "waiting";
+  // A native harness reports the end before its forwarder posts the last tool result
+  // and the reply, so a turn this tab watched end isn't called stopped until they can land.
+  const watchedTurnEndAt = useWatchedTurnEndAt(
+    isLastAssistant && turnSettled,
+    turnItemsProgress(items),
+    bubble.createdAtS,
+  );
+  const lateReplyGraceOver = useLateReplyGraceOver(watchedTurnEndAt);
+  const quietNoticeEndedAt = scopedConversationId
+    ? watchedTurnEndAt
+    : Math.max(rootTurnEndedAt ?? 0, watchedTurnEndAt ?? 0) || null;
 
   if (isEmptyAssistantBubble(bubble) && !turnSettings) return null;
 
@@ -2128,9 +2170,8 @@ function AssistantBubble({
     !showsWorking &&
     !hasPendingElicitation &&
     (bubble.lifecycle === "completed" || bubble.lifecycle === "incomplete") &&
-    sessionStatus !== "running" &&
-    sessionStatus !== "launching" &&
-    sessionStatus !== "waiting" &&
+    turnSettled &&
+    lateReplyGraceOver &&
     !items.some((item) => item.kind === "error") &&
     turnEndedWithoutReply(items);
 
@@ -2228,7 +2269,7 @@ function AssistantBubble({
             <TurnQuietNotice
               items={mainItems}
               lifecycle={bubble.lifecycle}
-              endedAt={scopedConversationId ? null : rootTurnEndedAt}
+              endedAt={quietNoticeEndedAt}
               live={isTurnPossiblyLive({
                 sessionStatus,
                 turnLifecycle: bubble.lifecycle,

@@ -607,7 +607,14 @@ export interface Session {
  * snapshot field clears to null on success).
  */
 export type SandboxLaunchStage =
-  "provisioning" | "action_required" | "cloning" | "starting" | "connecting" | "ready" | "failed";
+  | "provisioning"
+  | "action_required"
+  | "cloning"
+  | "starting"
+  | "connecting"
+  | "reconnecting"
+  | "ready"
+  | "failed";
 
 /**
  * Managed-sandbox launch progress — mirrors

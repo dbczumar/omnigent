@@ -85,7 +85,9 @@ vi.mock("@/hooks/useConversations", async () => {
       isError: false,
     }),
     useBulkMoveToProject: () => ({ mutate: bulkMoveMock.mutate, isPending: false, isError: false }),
-    useProjects: () => ({ data: projectsMock.map((name: string) => ({ id: `p_${name}`, name })) }),
+    useProjects: () => ({
+      data: projectsMock.map((name: string) => ({ id: `p_${name}`, name, factory_enabled: true })),
+    }),
     useProjectSessions: (project: string, enabled: boolean) => {
       const override = projectSessionsMock.current[project];
       const rows = !enabled

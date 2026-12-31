@@ -12,11 +12,15 @@ import { useContext, useId, useState } from "react";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { Button } from "@/components/ui/button";
 import { sessionQueryOptions } from "@/hooks/useSession";
+import { useViewerId } from "@/hooks/useViewerId";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useNavigate } from "@/lib/routing";
 import type { TaskProgressCard as TaskProgressCardFields } from "@/lib/taskNotice";
 import { cn } from "@/lib/utils";
 import { AnswerOnTicket } from "@/pages/globalTasks/AnswerInPlace";
+import { questionSentence, TaskStateIcon } from "@/pages/globalTasks/TaskList";
+import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
+import { questionForViewer, splitAskContext } from "@/projectHome/factoryTicketLabels";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { TaskNoticeResult } from "./StatusBlocks";
@@ -25,6 +29,14 @@ import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const CARD_QUERY_CLIENT = new QueryClient();
+
+// Phone controls meet the 44px touch floor; the desktop keeps the compact size.
+const CARD_BUTTON_CLASS = "max-md:h-11 max-md:px-4";
+
+/** The question alone, as the Tasks row shows it: no address, lead-up or "Waiting: …". */
+export function cardQuestion(question: string, viewerId: string | null): string {
+  return questionSentence(splitAskContext(questionForViewer(question, viewerId)).question);
+}
 
 /** The card's status after its title, e.g. "New · 0 of 4 done" or "2 of 4 done". */
 export function taskProgressStatus(card: TaskProgressCardFields): string {
@@ -75,6 +87,7 @@ export function TaskProgressCard({
   const detailId = useId();
   const navigate = useNavigate();
   const [replying, setReplying] = useState(false);
+  const viewerId = useViewerId();
   const status = taskProgressStatus(card);
   const rows = card.state === "new" ? card.planned : card.finished;
   const ask = card.ask;
@@ -97,13 +110,14 @@ export function TaskProgressCard({
       data-testid="task-progress-card"
       data-state={card.state}
       className={cn(
-        "not-prose my-1 flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm",
+        "not-prose flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-left text-sm",
         TOOL_SURFACE_WIDTH_CLASS,
       )}
     >
       <div className="flex min-w-0 items-start gap-1.5">
         {card.state === "done" ? (
-          <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0 text-brand-accent" aria-hidden />
+          // The status after the title says Done, so the icon isn't read twice.
+          <TaskStateIcon state="done" className="mt-0.5 size-3.5" decorative />
         ) : (
           <ListTodoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         )}
@@ -128,7 +142,22 @@ export function TaskProgressCard({
             · {status}
           </span>
         )}
+        {card.postedAt !== null && (
+          <time
+            className="ml-auto shrink-0 pl-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            dateTime={new Date(card.postedAt * 1000).toISOString()}
+            title={formatWhenFull(card.postedAt)}
+            data-testid="task-progress-time"
+          >
+            {formatWhen(card.postedAt)}
+          </time>
+        )}
       </div>
+      {card.state === "done" && card.doer && (
+        <div className="min-w-0 pl-5 text-muted-foreground" data-testid="task-progress-doer">
+          Done by {card.doer}
+        </div>
+      )}
       {rows.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-5">
           {rows.map((title, index) => (
@@ -141,10 +170,7 @@ export function TaskProgressCard({
                   aria-label="Planned"
                 />
               ) : (
-                <CircleCheckIcon
-                  className="mt-0.5 size-3.5 shrink-0 text-brand-accent"
-                  aria-label="Finished"
-                />
+                <TaskStateIcon state="done" className="mt-0.5 size-3.5" label="Finished" />
               )}
               <span className="min-w-0 break-words">{title}</span>
             </li>
@@ -153,23 +179,26 @@ export function TaskProgressCard({
       )}
       {ask && (
         <>
-          <div className="flex min-w-0 items-start gap-1.5" data-testid="task-progress-asker">
-            <MessageCircleQuestionMarkIcon
-              className={cn(
-                "mt-0.5 size-3.5 shrink-0",
-                waiting ? "text-brand-accent" : "text-muted-foreground",
-              )}
-              aria-hidden
-            />
-            <span className="min-w-0 text-muted-foreground">{ask.title} needs you</span>
-          </div>
+          {/* The header names the task; a sub-task's question says which part asks. */}
+          {ask.title !== card.title && (
+            <div className="flex min-w-0 items-start gap-1.5" data-testid="task-progress-asker">
+              <MessageCircleQuestionMarkIcon
+                className={cn(
+                  "mt-0.5 size-3.5 shrink-0",
+                  waiting ? "text-brand-accent" : "text-muted-foreground",
+                )}
+                aria-hidden
+              />
+              <span className="min-w-0 text-muted-foreground">{ask.title} needs you</span>
+            </div>
+          )}
           {ask.question && (
             <div
               className="min-w-0 wrap-anywhere text-foreground"
               data-testid="task-progress-question"
             >
               <FilePathAwareMessageResponse mode="static">
-                {ask.question}
+                {cardQuestion(ask.question, viewerId)}
               </FilePathAwareMessageResponse>
             </div>
           )}
@@ -204,7 +233,7 @@ export function TaskProgressCard({
           <Button
             variant="link"
             size="sm"
-            className="h-auto p-0"
+            className="mobile-hit-area h-auto p-0 text-link"
             aria-expanded={showDetail}
             aria-controls={showDetail ? detailId : undefined}
             data-testid="task-progress-detail-toggle"
@@ -234,6 +263,12 @@ export function TaskProgressCard({
           {waiting && (
             <Button
               size="sm"
+              // The theme's link pink, as the Tasks row's Reply: white on primary is under 4.5:1.
+              className={cn(
+                CARD_BUTTON_CLASS,
+                "bg-link text-primary-foreground hover:bg-link/90",
+                replying && "ring-2 ring-link/30",
+              )}
               aria-expanded={replying}
               componentId="task-progress.reply-open"
               onClick={() => setReplying(!replying)}
@@ -242,7 +277,7 @@ export function TaskProgressCard({
             </Button>
           )}
           {chat && (
-            <Button variant="outline" size="sm" onClick={open}>
+            <Button variant="outline" size="sm" className={CARD_BUTTON_CLASS} onClick={open}>
               Open task
             </Button>
           )}

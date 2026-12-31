@@ -410,6 +410,7 @@ export function ticketQuestionMatches(
         snapshot.replace(/…$/, "").replace(/&(?:#x?[0-9a-f]*|[a-z]*)$/i, ""),
       ).replace(/[‹>](?: *[‹>])*$/, "")
     : ticketQuestionKey(snapshot);
+  // Only asks raised before the server kept whole questions were capped, at 500 code points.
   // The cap is read from the stored question, before flattening can shorten it.
   const capped = Array.from(question).length === 500;
   const text = flat ? flatText(question) : question;
@@ -420,7 +421,7 @@ export function ticketQuestionMatches(
     key.startsWith(questionKey) ||
     (completedOpening !== text && key.startsWith(ticketQuestionKey(completedOpening)));
   // A cut keeps the snapshot's start. It can run past the question only when the server
-  // capped the question at 500 characters; an uncapped question is the whole text.
+  // capped an older question at 500 characters; an uncapped question is the whole text.
   if (cut)
     return (
       snapshotKey.length > 0 &&

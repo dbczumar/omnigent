@@ -14197,3 +14197,40 @@ async def test_folder_listing_logs_each_runner_answer_it_turns_into_502(
     for private in ("bazel-out", "/srv/cache", _RUNNER_REFUSAL):
         assert private not in record.getMessage()
         assert private not in str(record.attributes)
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_terminal_ready_outwaits_the_runners_settings_check() -> None:
+    """The ensure request waits longer than the runner's own settings-check budget.
+
+    The runner validates the native harness's settings before it starts the
+    terminal. If the server gave up first, a busy host's slow check would fail
+    the message as an unreachable runner although the terminal was still
+    starting.
+    """
+    from omnigent.harnesses.claude_native import settings_validation
+    from omnigent.server.routes.sessions import _ensure_native_terminal_ready
+
+    store = _ConversationStore()
+    conv = _host_bound_native_conv(store)
+    read_timeouts: list[float | None] = []
+
+    def _runner(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/v1/sessions/{conv.id}/resources/terminals":
+            read_timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_runner), base_url="http://runner"
+    ) as client:
+        outcome = await _ensure_native_terminal_ready(
+            client,
+            conv.id,
+            conv,
+            runner_router=_ReconnectWaitRouter(reconnects=True),  # type: ignore[arg-type]
+        )
+
+    assert outcome.error is None
+    assert len(read_timeouts) == 1
+    assert read_timeouts[0] is not None
+    assert read_timeouts[0] > settings_validation._VALIDATION_TIMEOUT

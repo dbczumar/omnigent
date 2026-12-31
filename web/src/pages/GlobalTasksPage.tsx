@@ -236,6 +236,7 @@ function leadWith(groups: TaskGroups, id: string | undefined): TaskGroups {
   };
   return {
     recoveries: groups.recoveries,
+    tasksPerAsk: groups.tasksPerAsk,
     needsYou: lead(groups.needsYou),
     active: groups.active.map((group) => ({ ...group, tasks: lead(group.tasks) })),
     done: groups.done,

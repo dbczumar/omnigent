@@ -198,6 +198,7 @@ from omnigent.stores.conversation_store import (
     DeliveryClaim,
     LabelChange,
     LoopSessionSupersededError,
+    PendingInputCancellation,
     ProfileHostBinding,
     ProjectFence,
     ProjectFenceOptions,
@@ -5908,8 +5909,15 @@ class SqlAlchemyConversationStore(ConversationStore):
 
     def settle_pending_inputs(self, conversation_id: str, *, cancel: bool = False) -> list[str]:
         """Settle startup and queued inputs under the same lock as claims and appends."""
+        return self._settle_pending_inputs(conversation_id, cancel=cancel).submitted
 
-        def write(session: Session) -> list[str]:
+    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
+        return self._settle_pending_inputs(conversation_id, cancel=True)
+
+    def _settle_pending_inputs(
+        self, conversation_id: str, *, cancel: bool
+    ) -> PendingInputCancellation:
+        def write(session: Session) -> PendingInputCancellation:
             self._lock_conversation(session, conversation_id)
             rows = _pending_inputs_to_settle(session, conversation_id)
             submitted = [row.id for row in rows if row.status == encode_item_status("incomplete")]
@@ -5926,14 +5934,16 @@ class SqlAlchemyConversationStore(ConversationStore):
                 for row in rows:
                     if row.status == encode_item_status("in_progress"):
                         row.status = encode_item_status("failed")
-                return submitted
+                return PendingInputCancellation(submitted, [])
             remaining = rows
+            deleted: list[str] = []
             if cancel:
                 remaining = []
                 for row in rows:
                     if row.status == encode_item_status("incomplete"):
                         remaining.append(row)
                     else:
+                        deleted.append(row.id)
                         session.delete(row)
             if not remaining:
                 session.execute(
@@ -5957,7 +5967,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 )
                 if label is not None and label.value == "failed":
                     _clear_launch_failure(session, conversation_id, clear_claim=False)
-            return submitted
+            return PendingInputCancellation(submitted, deleted)
 
         return run_write_transaction(self._conv_session_immediate, "settle_pending_inputs", write)
 

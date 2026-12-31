@@ -3653,7 +3653,9 @@ export function useUpdateProjectConfig() {
       // cached value during the 30s staleTime window while a refetch is still
       // in flight.
       queryClient.setQueryData<ProjectConfig>(["project-config", project.id], project.config ?? {});
-      // Keep cached project icons and mute settings current immediately.
+      // Keep cached project icons and mute settings current immediately. The rest of a
+      // listed summary stays: without its agent or Factory marks, an agent's project
+      // would list as a folder and a board would leave Projects until the refetch.
       queryClient.setQueryData<ProjectSummary[]>(["projects"], (prev) => {
         if (!prev) return prev;
         const summary = {
@@ -3661,9 +3663,10 @@ export function useUpdateProjectConfig() {
           name: project.name,
           icon: project.config?.icon,
           muted: project.config?.muted === true,
+          factory_enabled: project.config?.factory?.enabled === true,
         };
         return prev.some((p) => p.name === project.name)
-          ? prev.map((p) => (p.name === project.name ? summary : p))
+          ? prev.map((p) => (p.name === project.name ? { ...p, ...summary } : p))
           : [...prev, summary];
       });
       void queryClient.invalidateQueries({ queryKey: ["project-config"] });

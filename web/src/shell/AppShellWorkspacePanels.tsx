@@ -217,6 +217,7 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
                 projectId={sheetBoardId}
                 conversationId={conversationId}
                 shown={tasksPanelOpen}
+                onCloseToChat={() => setTasksPanelOpen(false)}
               />
             </RenderErrorBoundary>
           ) : (
