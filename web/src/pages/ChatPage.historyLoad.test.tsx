@@ -5,6 +5,7 @@ import type { UserMessageBlock } from "@/lib/blocks";
 import { DIFF_REVIEW_SCROLLBAR } from "@/components/diff-review/reviewLayout";
 import { TRANSCRIPT_SCROLLBAR_DRAG_EVENT, TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { useChatStore } from "@/store/chatStore";
+import { CHAT_TRANSCRIPT_DESKTOP_PADDING } from "@/pages/chatLayout";
 import {
   HistoryAutoLoader,
   JumpToTopButton,
@@ -1881,6 +1882,33 @@ describe("JumpToTopButton", () => {
 
     render(<JumpToTopButton containerEl={container} scroller={scroller} hasMoreHistory />);
     expect(pill().parentElement).toHaveClass("max-md:hidden");
+  });
+
+  it("sits in the right gutter the transcript keeps clear of text", () => {
+    const { container, scroller } = makeScroller({
+      scrollTop: 100,
+      scrollHeight: 500,
+      clientHeight: 200,
+    });
+
+    render(<JumpToTopButton containerEl={container} scroller={scroller} hasMoreHistory />);
+    const anchor = pill().parentElement!;
+    // Not centered over the column, where it covered the first visible line.
+    expect(anchor).not.toHaveClass("inset-x-0");
+    expect(anchor).not.toHaveClass("justify-center");
+    expect(anchor).toHaveClass("right-5");
+    expect(pill()).toHaveClass("size-7");
+
+    // The transcript keeps a right gap of max(gutter, G) beside the text, where
+    // G clears the pill's offset plus its width (0.25rem Tailwind units).
+    const rightPadding =
+      /md:pr-\[clamp\(0px,calc\(var\(--chat-column-width\)\*0\.5\+([\d.]+)rem-50cqi\),([\d.]+)rem\)\]/.exec(
+        CHAT_TRANSCRIPT_DESKTOP_PADDING,
+      );
+    expect(rightPadding).not.toBeNull();
+    const [, gapRem, capRem] = rightPadding!;
+    expect(capRem).toBe(gapRem);
+    expect(Number(gapRem)).toBeGreaterThanOrEqual((5 + 7) * 0.25 + 0.25);
   });
 
   it("stays non-interactive at the first message (nothing above)", () => {
