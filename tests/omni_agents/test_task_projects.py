@@ -182,7 +182,7 @@ class _Tickets:
         return {}
 
 
-def _realized(task_labels: list[dict[str, str]], linked: Any, owner: str = "ann") -> bool:
+def _moved_step(task_labels: list[dict[str, str]], linked: Any, owner: str = "ann") -> Any:
     from omnigent.factory.sub_tasks import read_sub_tasks
     from omnigent.factory.ticket_store import Ticket, TicketFamily, TicketRef
 
@@ -219,15 +219,25 @@ def _realized(task_labels: list[dict[str, str]], linked: Any, owner: str = "ann"
     )
     family = TicketFamily(None, [TicketRef("p1", "step")])
     (step,) = read_sub_tasks(factory, board, {"task": family})["task"]
-    return step.named
+    return step
 
 
-def test_a_moved_step_is_named_only_when_both_ends_link_and_one_person_owns_both() -> None:
+def test_a_moved_step_is_realized_only_when_both_ends_link_and_one_person_owns_both() -> None:
     link = {"board": "board", "ticket_id": "task"}
-    assert _realized([LINK], link)
+    assert _moved_step([LINK], link).realized
     # The project's config alone, the task naming another project, or another owner's
-    # project keeps the step's title hidden.
-    assert not _realized([], link)
-    assert not _realized([{"key": TASK_PROJECT_LABEL, "value": "p2"}], link)
-    assert not _realized([LINK], link, owner="bob")
-    assert not _realized([LINK], {"board": "board", "ticket_id": "other"})
+    # project isn't the project the task scaled up into.
+    assert not _moved_step([], link).realized
+    assert not _moved_step([{"key": TASK_PROJECT_LABEL, "value": "p2"}], link).realized
+    assert not _moved_step([LINK], link, owner="bob").realized
+    assert not _moved_step([LINK], {"board": "board", "ticket_id": "other"}).realized
+
+
+def test_a_moved_step_is_named_on_its_owners_boards_but_not_another_persons() -> None:
+    link = {"board": "board", "ticket_id": "task"}
+    # Another of the task owner's boards shows the step's title, linked or not.
+    assert _moved_step([LINK], link).named
+    assert _moved_step([], link).named
+    # Another person's board hides it, even when both ends link.
+    assert not _moved_step([LINK], link, owner="bob").named
+    assert not _moved_step([], link, owner="bob").named
