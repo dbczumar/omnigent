@@ -22,6 +22,8 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.stages import project_stages
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, ticket_category
 
@@ -115,18 +117,37 @@ def is_read_only_command(command: object) -> bool:
     return any(tuple(words[: len(prefix)]) == prefix for prefix in READ_ONLY_COMMANDS)
 
 
-def filed_by_standing_job_worker(factory: FactoryRuntime, conversation: Conversation) -> bool:
-    """Whether *conversation* is the live worker of a task a standing job filed."""
-    from omnigent.factory.ticket_workers import filed_by_standing_job, worker_ticket_id
+def filed_by_standing_job_worker(
+    factory: FactoryRuntime, conversation: Conversation, *, finished: bool = False
+) -> bool:
+    """Whether *conversation* is the live worker of a task a standing job filed.
+
+    With *finished*, also a worker archived because its task reached an end stage.
+    """
+    from omnigent.factory.ticket_workers import (
+        ended_with_its_ticket,
+        filed_by_standing_job,
+        worker_ticket_id,
+    )
 
     ticket_id = worker_ticket_id(conversation.labels)
-    if ticket_id is None or conversation.project_id is None or conversation.archived:
+    if ticket_id is None or conversation.project_id is None:
+        return False
+    if conversation.archived and not finished:
         return False
     project = factory.project(conversation.project_id, refresh_gate=False)
     if project is None:
         return False
     ticket = factory.tickets.get_ticket(project.id, ticket_id)
-    return ticket is not None and filed_by_standing_job(factory, project, ticket)
+    if ticket is None:
+        return False
+    if conversation.archived:
+        stage = project_stages(factory_settings(project.config)).get(ticket.stage_id)
+        if stage is None or not stage.is_complete:
+            return False
+        if not ended_with_its_ticket(factory, project, ticket.id, conversation.id):
+            return False
+    return filed_by_standing_job(factory, project, ticket)
 
 
 def read_rules(factory: FactoryRuntime, conversation: Conversation) -> list[dict[str, Any]]:
@@ -214,7 +235,9 @@ def answers_own_ticket_prompt(
     if not isinstance(named, str) or not named or own is None or conversation.project_id is None:
         return False
     try:
-        if not filed_by_standing_job_worker(factory, conversation):
+        # The final move archives the worker, and its receipt is what asks for the category.
+        finished = bool(labels) and set(tool_input) <= {"ticket_id", "add_labels"}
+        if not filed_by_standing_job_worker(factory, conversation, finished=finished):
             return False
         # Read as the tool reads it, so whatever form names the ticket, it's this one.
         ticket = factory.tickets.get_ticket(conversation.project_id, named)

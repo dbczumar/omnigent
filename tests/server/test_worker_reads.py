@@ -14,7 +14,13 @@ from typing import Any
 import pytest
 
 from omnigent.errors import OmnigentError
-from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, _asking_mode
+from omnigent.factory.ticket_workers import (
+    _ENDED,
+    _REPLACED,
+    _WORKING,
+    TICKET_WORKER_LABEL_KEY,
+    _asking_mode,
+)
 from omnigent.factory.worker_reads import READ_ONLY_CLAUDE_RULES, is_read_only_command
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import standing_approvals as sa
@@ -343,3 +349,66 @@ def test_only_the_servers_read_rules_are_applied() -> None:
     with pytest.raises(OmnigentError):
         sa.normalized_rule("claude", {"type": "read", "rule": "Bash(gh pr view:*)"})
     assert sa.rule_label({"type": "read", "rule": read}) == f"Read with `{read}`"
+
+
+@pytest.mark.asyncio
+async def test_a_standing_jobs_worker_names_its_category_after_its_final_move(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id = await _setup(client, db_uri)
+        worker, ticket_id = await _worker_for(client, db_uri, agent_id, scheduled=True)
+        conversations = SqlAlchemyConversationStore(db_uri)
+        sessions = f"/v1/projects/{agent_id}/tickets/{ticket_id}/sessions"
+        category = {"ticket_id": ticket_id, "add_labels": [{"key": "category", "value": "Code"}]}
+
+        async def link(session_id: str, involvement: str) -> None:
+            linked = await client.put(
+                f"{sessions}/{session_id}", json={"involvement": involvement}, headers=HEADERS
+            )
+            assert linked.status_code in (200, 201), linked.text
+
+        async def asks(name: str, tool_input: dict[str, Any]) -> None:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(_tool_prompt(client, worker.id, name, tool_input), 1.0)
+
+        await link(worker.id, _WORKING)
+        # Archived while its task is still open, as a person might, it isn't the worker.
+        assert conversations.archive_conversation_if_project(
+            worker.id, expected_project_id=agent_id
+        )
+        await asks("ticket_update", category)
+
+        moved = await client.patch(
+            f"/v1/projects/{agent_id}/tickets/{ticket_id}",
+            json={"stage_id": "done"},
+            headers=HEADERS,
+        )
+        assert moved.status_code == 200, moved.text
+        # Archived with the task done but replaced rather than ended, it still isn't.
+        await link(worker.id, _REPLACED)
+        await asks("ticket_update", category)
+
+        # Ended when its task closed: its final move's receipt asks for the category.
+        await link(worker.id, _ENDED)
+        answered = await asyncio.wait_for(
+            _tool_prompt(client, worker.id, "ticket_update", category), 5.0
+        )
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+        # Only the category: anything else from a finished worker still asks.
+        await asks("ticket_update", {**category, "comment": "One more thing."})
+        await asks("ticket_comment", {"ticket_id": ticket_id, "text": "One more thing."})
+
+        # A newer worker took the task on: the older one's turn has passed.
+        newer = _session(db_uri, agent_id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+        conversations.set_labels(newer, {TICKET_WORKER_LABEL_KEY: ticket_id})
+        await link(newer, _ENDED)
+        await asks("ticket_update", category)
+    finally:
+        for undo in unregister:
+            undo()
