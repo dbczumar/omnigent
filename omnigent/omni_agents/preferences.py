@@ -31,6 +31,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.errors import OmnigentError
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
+from omnigent.factory.mentions import person_display_name
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.memory import (
     PREFERENCES_LEAF,
@@ -54,6 +55,8 @@ PREFERENCES_HEADING = "## Saved preferences of "
 PREFERENCES_LABEL = "PREFERENCES"
 #: A chat's note on where a person's remarks are saved.
 SORTING_HEADING = "## Where this person's remarks are saved"
+#: A chat's note on who it's with, so the owner's name elsewhere isn't taken for them.
+WHO_HEADING = "## Who this chat is with"
 #: The owner's one-time review once the agent is shared opens with this.
 SHARE_REVIEW_HEADING = "## First share review"
 #: The tool the owner's chat calls once it has shown the review.
@@ -184,6 +187,22 @@ def sorting_block(person: str, level: int | None, *, shared: bool) -> str:
     )
 
 
+def who_block(person: str, owner: str, level: int | None) -> str:
+    """Who this chat is with and, in someone else's agent, whose it is."""
+    name = _display_name(person_display_name(person))
+    handle = _display_name(person)
+    if person == owner:
+        return f"{WHO_HEADING}\nThis chat is with {name} ({handle}), the owner of this agent."
+    role = "a Manager" if level is not None and level >= LEVEL_MANAGE else "an Editor"
+    owner_name = _display_name(person_display_name(owner))
+    return (
+        f"{WHO_HEADING}\nThis chat is with {name} ({handle}), {role} of this agent. "
+        f"Its owner is {owner_name}, who isn't in this chat: where the mandate, memory or "
+        f"a task names {owner_name}, that's the owner. Call this person {name}, never "
+        f"{owner_name}."
+    )
+
+
 def share_review_block(owner: str) -> str:
     """The owner's one-time review, once the agent is first shared."""
     name = _display_name(owner)
@@ -245,14 +264,18 @@ class OmniPreferencesInstructionsProvider:
                 _logger.warning("Couldn't read saved preferences", exc_info=True)
                 text = None
             blocks = []
-            if text and text.strip():
-                blocks.append(preferences_block(person, text, for_chat=for_chat))
-            if for_chat and self._runtime.personal_memory(person) is not None:
+            level = None
+            if for_chat:
                 level = (
                     LEVEL_OWNER
                     if person == project.user_id
                     else self._runtime.project_level(project, person)
                 )
+            if for_chat and self._runtime.authenticated and project.user_id:
+                blocks.append(who_block(person, project.user_id, level))
+            if text and text.strip():
+                blocks.append(preferences_block(person, text, for_chat=for_chat))
+            if for_chat and self._runtime.personal_memory(person) is not None:
                 shared = self._runtime.project_has_other_editors(project)
                 blocks.append(sorting_block(person, level, shared=shared))
                 if person == project.user_id and share_review_pending(self._runtime, project):
