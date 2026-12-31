@@ -47,7 +47,15 @@ const commitApproval = {
   action: null,
 };
 
-function Panel({ position = 1, withAsk = false }: { position?: number; withAsk?: boolean }) {
+function Panel({
+  position = 1,
+  withAsk = false,
+  ticketId = "ticket",
+}: {
+  position?: number;
+  withAsk?: boolean;
+  ticketId?: string;
+}) {
   const client = useQueryClient();
   const answer = useMutation({ mutationFn: async (text: string) => text });
   const approve = useMutation({
@@ -61,7 +69,7 @@ function Panel({ position = 1, withAsk = false }: { position?: number; withAsk?:
   return (
     <FactoryTicketSignOffs
       projectId="project"
-      ticket={{ id: "ticket", last_position: position }}
+      ticket={{ id: ticketId, last_position: position }}
       viewerId="manager@example.test"
       active
       updating={false}
@@ -547,4 +555,23 @@ it("keeps the approvals on screen while a moved ticket's are read again", async 
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Approve Risk approval" })).toBeEnabled(),
   );
+});
+
+it("doesn't show another ticket's approvals while this one's are read", async () => {
+  let reads = 0;
+  const { client, rerender } = setup(async () => {
+    reads += 1;
+    if (reads === 1) return [200, initial];
+    return new Promise<never>(() => {});
+  });
+  await screen.findByRole("button", { name: "Approve Risk approval" });
+  rerender(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Panel ticketId="other" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(reads).toBe(2));
+  expect(screen.queryByRole("button", { name: "Approve Risk approval" })).toBeNull();
 });

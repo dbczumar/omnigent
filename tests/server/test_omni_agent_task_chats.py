@@ -195,6 +195,39 @@ def test_a_simultaneous_first_open_keeps_one_chat_and_archives_the_other(db_uri:
     assert not conversations.get_conversation(older).archived
 
 
+def test_an_older_chat_labelled_after_a_newer_claim_wins_and_archives_it(db_uri: str) -> None:
+    from types import SimpleNamespace
+
+    from omnigent.server.omni_agents import OmniAgentThreads
+
+    project_id = "d" * 32
+    conversations = SqlAlchemyConversationStore(db_uri)
+    older = conversations.create_conversation(project_id=project_id).id
+    time.sleep(1.1)  # Chats order by creation second, then id.
+    newer = conversations.create_conversation(project_id=project_id).id
+    threads = OmniAgentThreads(conversations, None)
+    agent: Any = SimpleNamespace(project=SimpleNamespace(id=project_id), id=project_id)
+    real_task_chat = threads.task_chat
+    reads = 0
+
+    def task_chat(user_id: str | None, agent: Any, ticket_id: str) -> str | None:
+        # The other tab labels and claims the newer chat between this claim's two reads.
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            threads.task_chat = real_task_chat  # type: ignore[method-assign]
+            assert threads.claim_task_chat(None, agent, ticket_id, newer) == (newer, True)
+            threads.task_chat = task_chat  # type: ignore[method-assign]
+            return None
+        return real_task_chat(user_id, agent, ticket_id)
+
+    threads.task_chat = task_chat  # type: ignore[method-assign]
+    assert threads.claim_task_chat(None, agent, "ticket_1", older) == (older, True)
+    assert not conversations.get_conversation(older).archived
+    assert conversations.get_conversation(newer).archived
+    assert threads.task_chat(None, agent, "ticket_1") == older
+
+
 def test_a_clear_of_a_task_chat_moves_it_to_the_replacement(db_uri: str) -> None:
     from types import SimpleNamespace
 

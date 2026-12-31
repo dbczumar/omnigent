@@ -2250,6 +2250,51 @@ describe("chatStore — send (first-send ordering)", () => {
     expect(useChatStore.getState().queuedMessages).toEqual([]);
   });
 
+  it("fails what was written while a task's chat starts when its launch fails twice", async () => {
+    useChatStore.setState({
+      conversationId: "conv_task",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      status: "idle",
+      sessionStatus: "idle",
+      blocks: [],
+      pendingUserMessages: [],
+      queuedMessages: [],
+    });
+    const posts: string[] = [];
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input).endsWith("/v1/sessions/conv_task/events")) {
+        posts.push(String(init?.body));
+        return mockResponse({ queued: true, item_id: "item_1" });
+      }
+      return defaultFetchHandler(input, init);
+    });
+    let attempts = 0;
+    let fail!: () => void;
+    const launched = launchTaskChat("conv_task", () => {
+      attempts += 1;
+      return new Promise<void>((_resolve, reject) => {
+        fail = () => reject(new Error("no host"));
+      });
+    });
+    useChatStore
+      .getState()
+      .enqueueMessage("first", undefined, undefined, "conv_task", { waitingForHost: true });
+    fail();
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    fail();
+    await launched;
+    expect(isTaskChatLaunching("conv_task")).toBe(false);
+    expect(posts).toEqual([]);
+    const [held] = useChatStore.getState().queuedMessages;
+    expect(held).toMatchObject({ text: "first", requiresRetry: true });
+    expect(held?.waitingForHost).toBeUndefined();
+    expect(useChatStore.getState().blocks.at(-1)).toMatchObject({
+      type: "error",
+      title: "Message not sent",
+    });
+  });
+
   it("sends nothing early while a conversation has a message waiting for its host", () => {
     const sendSpy = vi.fn().mockResolvedValue(undefined);
     useChatStore.setState({

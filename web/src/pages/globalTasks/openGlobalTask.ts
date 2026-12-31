@@ -17,7 +17,7 @@ import {
   openTask as focusTask,
   showTaskDetail,
 } from "@/store/taskFocus";
-import { launchTaskChat } from "@/store/taskChatLaunches";
+import { isTaskChatLaunching, launchTaskChat } from "@/store/taskChatLaunches";
 import { markTaskOpened } from "@/store/taskOpened";
 
 /**
@@ -64,6 +64,21 @@ async function startTaskChat(
       ? { launch: () => launchRunner(launchOn.hostId, chat.id, launchOn.workspace) }
       : {}),
   };
+}
+
+/**
+ * Start *chatId*'s runner on its thread's host and folder when it has neither host nor runner,
+ * as a chat whose first launch failed is left. A later open so repairs it.
+ */
+async function relaunchStrandedTaskChat(agentId: string, chatId: string): Promise<void> {
+  if (isTaskChatLaunching(chatId)) return;
+  const chat = await getSession(chatId);
+  if (chat.hostId || chat.runnerId) return;
+  const { conversation_id: threadId } = await getOmniAgentThread(agentId);
+  if (!threadId) return;
+  const { hostId, workspace } = await getSession(threadId);
+  if (!hostId || !workspace) return;
+  await launchTaskChat(chatId, () => launchRunner(hostId, chatId, workspace));
 }
 
 /**
@@ -115,6 +130,7 @@ export async function openAgentTask(
   openTasksTab(chatId);
   if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
   if (launch) void launchTaskChat(chatId, launch);
+  else if (ownChat) void relaunchStrandedTaskChat(agent.id, ownChat).catch(() => {});
 }
 
 /**
