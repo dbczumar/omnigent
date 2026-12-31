@@ -155,12 +155,16 @@ function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
 }
 
 // A stalled hand-off's task always posts a "T-N is stuck" line in the chat that handed it
-// off, so the failure watch's own status line for it would say the same thing again.
+// off, and a task another agent takes on posts its "Change of plan" card, so the failure
+// watch's own status line for either would say the same thing again.
 function isCoveredHandOffNoticeBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user" || bubble.origin !== FAILURE_WATCH_ORIGIN) return false;
   if (!bubble.content.every(isTextBlock)) return false;
   const parsed = parseSystemMessage(extractUserText(bubble.content), { origin: bubble.origin });
-  return parsed?.kind === "watch_notice" && parsed.label.startsWith("Hand-off not started");
+  return (
+    parsed?.kind === "watch_notice" &&
+    (parsed.label.startsWith("Hand-off not started") || parsed.label === "Change of plan")
+  );
 }
 
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */

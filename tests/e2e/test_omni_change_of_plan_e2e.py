@@ -110,7 +110,7 @@ async def test_a_taken_back_task_routed_to_a_new_agent_tells_the_chat_once(
     )
     assert not failed, placed
 
-    reference = f"T-{sent['number']}"
+    reference = '"Fix the dashboard"'
     lines = await _until(lambda: _lines_now(db_uri, chat_id), bool)
     [line] = lines
     assert line["ticket"] == sent["id"]

@@ -1,0 +1,157 @@
+"""A change of plan is said once: the chat's card, and no reply repeating it.
+
+The person has the agent's chat hand a task to a helper. Someone on the board then names
+another agent on that hand-off, so the app posts its "Change of plan" card in the chat and
+tells the chat's agent. The person already reads the card, which names the task by its
+title, so the agent must take that turn without writing anything.
+
+It runs the real server, host and Claude Code on a real model, and asserts the lines the
+app posts and whether the agent wrote at all, never the model's wording.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
+from tests.e2e.journeys.conftest import OWNER
+from tests.e2e.learning._stack import AgentStack, assistant_text, pin_app_model
+
+_POLL_S = 5.0
+_APPROVAL_ROUNDS = 3
+#: How long the hand-off's task, the card and the agent's turn on it may each take.
+_WAIT_S = 180.0
+_NEW_DOER = "Release Crew"
+
+
+def _items(agent: AgentStack, session_id: str) -> list[dict[str, Any]]:
+    response = agent.client(OWNER).get(f"/v1/sessions/{session_id}")
+    response.raise_for_status()
+    return list(response.json().get("items", []))
+
+
+def _data(item: dict[str, Any]) -> dict[str, Any]:
+    data = item.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _rerouted(items: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """Each change-of-plan card in the chat, as its item's index and its text."""
+    return [
+        (index, str((_data(item).get("resource") or {}).get("text")))
+        for index, item in enumerate(items)
+        if item.get("type") == "resource_event"
+        and _data(item).get("event_type") == TASK_OUTCOME_EVENT_TYPE
+        and (_data(item).get("resource") or {}).get("outcome") == "rerouted"
+    ]
+
+
+def _wake(items: list[dict[str, Any]]) -> int | None:
+    """The index of the app's change-of-plan turn to the chat's agent, once it's there."""
+    for index, item in enumerate(items):
+        if item.get("type") != "message" or FAILURE_WATCH_ORIGIN not in (
+            _data(item).get("origin"),
+            item.get("origin"),
+        ):
+            continue
+        blocks = _data(item).get("content") or []
+        if any(
+            isinstance(block, dict)
+            and str(block.get("text", "")).startswith("[System: Change of plan]")
+            for block in blocks
+        ):
+            return index
+    return None
+
+
+def _settled(agent: AgentStack, chat: str) -> bool:
+    """Whether the chat has sat idle across two reads, so its agent's turn is over."""
+    for _ in range(2):
+        snapshot = agent.client(OWNER).get(
+            f"/v1/sessions/{chat}", params={"include_items": "false"}
+        )
+        snapshot.raise_for_status()
+        if snapshot.json().get("status") != "idle":
+            return False
+        time.sleep(_POLL_S)
+    return True
+
+
+def _labels(ticket: dict[str, Any]) -> dict[str, str]:
+    return {str(label["key"]): str(label.get("value") or "") for label in ticket["labels"]}
+
+
+def _hand_off_task(agent: AgentStack, chat: str) -> dict[str, Any] | None:
+    response = agent.client(OWNER).get(f"/v1/projects/{agent.project_id}/tickets")
+    assert response.status_code == 200, response.text
+    return next(
+        (
+            ticket
+            for ticket in response.json().get("data", [])
+            if _labels(ticket).get(HAND_OFF_CHAT_LABEL) == chat
+            and _labels(ticket).get(HANDED_OFF_LABEL)
+        ),
+        None,
+    )
+
+
+def _until(read: Any, what: str, agent: AgentStack) -> Any:
+    deadline = time.monotonic() + _WAIT_S
+    while (found := read()) in (None, [], False):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{what}\n{agent.stack.log_tail()}")
+        time.sleep(_POLL_S)
+    return found
+
+
+def test_a_change_of_plan_shows_one_card_and_no_reply_repeating_it(agent: AgentStack) -> None:
+    client = agent.client(OWNER)
+    created = client.post(
+        "/v1/omni-agents",
+        json={"name": "Notes Helper", "instructions": "You write short release notes."},
+    )
+    assert created.status_code == 200, created.text
+    helper = str(created.json()["id"])
+    assert client.post(f"/v1/omni-agents/{helper}/activate").status_code == 200
+    pin_app_model(client, helper, agent.gateway)
+    chat = agent.chat(OWNER)
+
+    turn = agent.send(
+        OWNER,
+        chat,
+        "Hand this to Notes Helper: write a three-line release note for version 2.4 of the "
+        "export tool. Don't write it yourself.",
+    )
+    for _ in range(_APPROVAL_ROUNDS):
+        if not turn.approvals:
+            break
+        turn = agent.approve(OWNER, chat, turn)
+    assert turn.status != "failed", turn.text
+    task = _until(lambda: _hand_off_task(agent, chat), "the chat recorded no hand-off", agent)
+
+    # Someone on the board names another agent on the hand-off.
+    labels = [
+        {**label, "value": _NEW_DOER} if label["key"] == HANDED_OFF_LABEL else label
+        for label in task["labels"]
+    ]
+    moved = client.patch(
+        f"/v1/projects/{agent.project_id}/tickets/{task['id']}", json={"labels": labels}
+    )
+    assert moved.status_code == 200, moved.text
+
+    _until(lambda: _rerouted(_items(agent, chat)), "no change-of-plan card in the chat", agent)
+    woke = _until(lambda: _wake(_items(agent, chat)), "the chat's agent was never told", agent)
+    _until(lambda: _settled(agent, chat), "the chat's agent never finished its turn", agent)
+
+    items = _items(agent, chat)
+    cards = _rerouted(items)
+    # One card, naming the task by its title: people never see board numbers.
+    assert len(cards) == 1, cards
+    assert cards[0][1].startswith(f'Change of plan: {_NEW_DOER} is doing "'), cards
+    assert "T-" not in cards[0][1], cards
+    said = assistant_text(items[woke + 1 :])
+    assert not said.strip(), f"the agent repeated the card:\n{said}"

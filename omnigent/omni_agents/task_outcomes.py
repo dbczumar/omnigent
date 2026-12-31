@@ -1617,10 +1617,14 @@ def _post_undelivered_report(factory: FactoryRuntime, source: Any, chat_id: str)
     )
 
 
-def change_of_plan_line(agent: str, reference: str, *, part: bool = False) -> str:
-    """The chat's line once *agent* does its task *reference*, or a *part* of it, instead."""
+def change_of_plan_line(agent: str, title: str, *, part: bool = False) -> str:
+    """The chat's line once *agent* does its task *title*, or a *part* of it, instead.
+
+    People never see board numbers, so the task goes by its title.
+    """
     return (
-        f"Change of plan: {_one_line(agent)} is doing {'part of ' if part else ''}{reference} now."
+        f"Change of plan: {_one_line(agent)} is doing {'part of ' if part else ''}"
+        f'"{_one_line(title)}" now.'
     )
 
 
@@ -1705,7 +1709,6 @@ def _post_doer_changes(
     if chat is None or not persons_chat(factory, project, chat):
         return []
     own = _own_hand_off(factory, task, chat_id)
-    reference = f"T-{task.number}"
     wakes: list[tuple[str, TurnDeliveryRequest]] = []
     told: set[str] = set()
     for doer in doers:
@@ -1717,7 +1720,7 @@ def _post_doer_changes(
         told.add(doer.key)
         stable_id = outcome_item_id(task.id, f"doer:{doer.key}")
         wake_id = outcome_item_id(task.id, f"doer-wake:{doer.key}")
-        line = change_of_plan_line(doer.name, reference, part=doer.part)
+        line = change_of_plan_line(doer.name, task.title, part=doer.part)
         if store.get_item(chat_id, stable_id) is not None:
             if not wake_saved(factory, chat_id, wake_id):
                 # Shown but not yet taken by the chat's agent: sent again on this write.
@@ -1938,8 +1941,9 @@ def _doer_wake(
     text = (
         f"{watch_notice_header('Change of plan')}\n"
         f'The chat now shows the person: "{line}" That is who does the work now. Don\'t '
-        "hand it off or record it again. If what you told them names another doer, you "
-        "may correct it in one line; otherwise write nothing."
+        "hand it off or record it again, and don't repeat or acknowledge the line: the "
+        "person already sees it, and it corrects anything you said about who does the work. "
+        "End your turn without writing anything."
     )
     return TurnDeliveryRequest(
         workspace_id=workspace_id,
