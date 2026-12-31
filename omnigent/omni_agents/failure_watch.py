@@ -197,8 +197,8 @@ _HOT_PROJECTS_MAX = 256
 _PASS: contextvars.ContextVar[str] = contextvars.ContextVar(
     "omni_failure_watch_pass", default="regular"
 )
-#: This server process, since each replica keeps its own quick-pass list.
-_REPLICA = f"{socket.gethostname()}:{os.getpid()}"
+#: This server process, hashed, since each replica keeps its own quick-pass list.
+_REPLICA = hashlib.sha256(f"{socket.gethostname()}:{os.getpid()}".encode()).hexdigest()[:12]
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
@@ -896,6 +896,7 @@ class FailureWatch:
                 continue
             # Its hand-offs that still wait put it back.
             self._hot.pop((workspace, project_id), None)
+            dropped = self._hot_dropped.get((workspace, project_id))
             try:
                 with background_scope(workspace):
                     project = await asyncio.to_thread(
@@ -907,6 +908,9 @@ class FailureWatch:
                     with scope:
                         if await asyncio.to_thread(self._factory.project_active, project):
                             await self._hand_offs(workspace, project)
+                if self._hot_dropped.get((workspace, project_id)) == dropped:
+                    # A clean look: a later flag shouldn't blame an old error.
+                    self._hot_dropped.pop((workspace, project_id), None)
             except Exception as error:
                 # A failed look keeps it on the quick pass, or its next note waits minutes.
                 self._hot.setdefault((workspace, project_id), deadlines[(workspace, project_id)])
@@ -1220,8 +1224,13 @@ class FailureWatch:
                             workspace, project, ticket, open_stages, initial, budget
                         )
                 except Exception as error:
-                    if label_value(ticket, HANDED_OFF_LABEL) is not None:
-                        # Looked at again soon, not only by the next regular pass.
+                    if (
+                        label_value(ticket, HANDED_OFF_LABEL) is not None
+                        and self._clock() - hand_off_sent_at(ticket)
+                        < 2 * HAND_OFF_STALL_SECONDS + _CHECK_SECONDS
+                    ):
+                        # Looked at again soon while a note may be due; later, or for good
+                        # errors, the regular pass tries it.
                         self.note_hand_off(workspace, project.id)
                         self._note_dropped(
                             (workspace, project.id), f"error {type(error).__name__}"

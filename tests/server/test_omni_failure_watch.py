@@ -1214,6 +1214,15 @@ async def test_a_failed_quick_look_keeps_a_stalled_hand_off_on_the_quick_pass(
         assert flags[0]["watch"]["dropped"] is None
         assert flags[1]["watch"]["dropped"].startswith("error RuntimeError at ")
         assert flags[1]["watch"]["replica"]
+        # An error that lasts past the notes' windows is left to the regular pass.
+        watch.note_hand_off(*key)
+        clock[0] = ticket.created_at + 2 * HAND_OFF_STALL_SECONDS + 61
+        with patch(
+            "omnigent.omni_agents.failure_watch.hand_off_progress",
+            side_effect=RuntimeError("thread read failed"),
+        ):
+            await watch.check_hot_once()
+        assert key not in watch._hot
     finally:
         for stop in unregister:
             stop()
