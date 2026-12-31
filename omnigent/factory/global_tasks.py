@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request, Response
@@ -34,7 +34,6 @@ from omnigent.factory.assignees import (
     Roles,
     assigned_identity,
     names_a_role,
-    project_roles,
     project_roles_many,
     shown_labels,
 )
@@ -44,6 +43,7 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import (
     STUCK_LABEL,
     TARGET_DATE_LABEL,
@@ -72,6 +72,7 @@ from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, 
 from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
+from omnigent.util.uuid import parse_uuid as parse_id
 
 _logger = logging.getLogger(__name__)
 
@@ -126,25 +127,137 @@ class _RepeatedReads:
 
 class _ListedTickets(_RepeatedReads):
     """Ticket reads, a batch read answering the tickets the list has already read, and those
-    a prefetch read for several boards."""
+    a prefetch read for several boards. Each card's ask and session links are kept by card,
+    so a batch read for many boards answers each board's own read of them."""
 
     def __init__(
-        self, store: Any, reads: frozenset[str], prefetched: Mapping[Any, Ticket]
+        self,
+        store: Any,
+        reads: frozenset[str],
+        prefetched: Mapping[Any, Ticket],
+        links: Mapping[tuple[str, str], list[str]] | None = None,
     ) -> None:
         super().__init__(store, reads)
         self._prefetched = prefetched
+        #: Each card's latest ask, ``None`` for one read without one.
+        self._asks: dict[tuple[str, str], Any] = {}
+        #: Each card's newest session links.
+        self._links: dict[tuple[str, str], list[str]] = dict(links or {})
+
+    def _known(self, project_id: str, ticket_id: str) -> tuple[bool, Ticket | None]:
+        """Whether the ticket is read already, and what was read (``None`` for none found)."""
+        key = ("get_ticket", (project_id, ticket_id), ())
+        if key in self._answers:
+            return True, self._answers[key]
+        ticket = self._prefetched.get((project_id, ticket_id))
+        return ticket is not None, ticket
+
+    def get_ticket(self, project_id: str, ticket_id: str, **kwargs: Any) -> Ticket | None:
+        if kwargs:
+            return cast(Ticket | None, self._store.get_ticket(project_id, ticket_id, **kwargs))
+        known, ticket = self._known(project_id, ticket_id)
+        if not known:
+            ticket = self._store.get_ticket(project_id, ticket_id)
+            self._answers[("get_ticket", (project_id, ticket_id), ())] = ticket
+        return ticket
 
     def get_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Ticket]:
         # A task's sub-tasks are mostly on its own board, so listed with it already.
-        known: dict[str, Ticket] = {}
+        found: dict[str, Ticket] = {}
+        missing: list[str] = []
         for ticket_id in ticket_ids:
-            ticket = self._answers.get(("get_ticket", (project_id, ticket_id), ()))
-            if ticket is None:
-                ticket = self._prefetched.get((project_id, ticket_id))
+            known, ticket = self._known(project_id, ticket_id)
             if ticket is not None:
-                known[ticket_id] = ticket
-        missing = [ticket_id for ticket_id in ticket_ids if ticket_id not in known]
-        return {**known, **(self._store.get_tickets(project_id, missing) if missing else {})}
+                found[ticket_id] = ticket
+            elif not known:
+                missing.append(ticket_id)
+        return {**found, **(self._store.get_tickets(project_id, missing) if missing else {})}
+
+    def read_families(self, cards: Iterable[tuple[str, str]]) -> None:
+        """Read the tickets and families of *cards* not read yet, across boards, so each
+        card's own ticket and family reads are answered; a card not found reads as missing."""
+        wanted = sorted(
+            {
+                card
+                for card in cards
+                if not self._known(*card)[0] or not self.has("get_family", card)
+            }
+        )
+        for start in range(0, len(wanted), TICKET_READ_MAX):
+            page = wanted[start : start + TICKET_READ_MAX]
+            read = self._store.get_families_across(
+                sorted({project_id for project_id, _ in page}),
+                sorted({ticket_id for _, ticket_id in page}),
+            )
+            for project_id, ticket_id in page:
+                entry = read.get((parse_id(project_id) or "", parse_id(ticket_id) or ""))
+                if not self._known(project_id, ticket_id)[0]:
+                    self.seed(
+                        "get_ticket",
+                        (project_id, ticket_id),
+                        entry[0] if entry is not None else None,
+                    )
+                if not self.has("get_family", (project_id, ticket_id)):
+                    self.seed(
+                        "get_family",
+                        (project_id, ticket_id),
+                        entry[1] if entry is not None else None,
+                    )
+
+    def card_asks(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        missing: list[str] = []
+        for ticket_id in dict.fromkeys(ticket_ids):
+            if (project_id, ticket_id) not in self._asks:
+                missing.append(ticket_id)
+            elif (event := self._asks[(project_id, ticket_id)]) is not None:
+                found[ticket_id] = event
+        if missing:
+            read = self._store.card_asks(project_id, missing)
+            for ticket_id in missing:
+                self._asks[(project_id, ticket_id)] = read.get(parse_id(ticket_id) or "")
+            found.update(read)
+        return found
+
+    def read_asks(self, cards: Iterable[tuple[str, str]]) -> None:
+        """Read the latest ask of each of *cards* not read yet, across boards."""
+        wanted = list(dict.fromkeys(card for card in cards if card not in self._asks))
+        for start in range(0, len(wanted), TICKET_PAGE_MAX):
+            page = wanted[start : start + TICKET_PAGE_MAX]
+            read = self._store.card_asks_across(page)
+            for card in page:
+                self._asks[card] = read.get((parse_id(card[0]) or "", parse_id(card[1]) or ""))
+
+    def card_session_ids_across(
+        self, cards: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[str]]:
+        missing = [card for card in dict.fromkeys(cards) if card not in self._links]
+        if missing:
+            self._links.update(self._store.card_session_ids_across(missing))
+        return {card: list(self._links[card]) for card in cards if card in self._links}
+
+
+class _ListedConversations(_RepeatedReads):
+    """Conversation reads, each repeated one answered once, and several sessions read at once."""
+
+    def read_conversations(self, conversation_ids: Iterable[str]) -> None:
+        """Read the sessions of *conversation_ids* not read yet in one read, which their own
+        reads then answer; a session not found reads as missing."""
+        wanted = sorted(
+            {
+                conversation_id
+                for conversation_id in conversation_ids
+                if not self.has("get_conversation", (conversation_id,))
+                # A malformed id is left to its own read, which reports it as before.
+                and parse_id(conversation_id) is not None
+            }
+        )
+        if not wanted:
+            return
+        found = self._store.get_conversations(wanted)
+        for conversation_id in wanted:
+            # Found under its stored spelling, which a label's spelling may differ from.
+            self.seed("get_conversation", (conversation_id,), found.get(parse_id(conversation_id)))
 
 
 _CONVERSATION_READS = frozenset(
@@ -166,10 +279,11 @@ class _ListReads:
             factory.tickets,
             _TICKET_READS,
             prefetch.tickets if prefetch is not None else {},
+            prefetch.links if prefetch is not None else None,
         )
         store = factory.conversation_store
         self.conversation_store = (
-            _RepeatedReads(store, _CONVERSATION_READS) if store is not None else None
+            _ListedConversations(store, _CONVERSATION_READS) if store is not None else None
         )
 
     def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
@@ -178,13 +292,15 @@ class _ListReads:
     def read_sub_task_boards(self, families: Mapping[tuple[str, str], TicketFamily]) -> None:
         """Read the boards of the families' sub-tasks in one read, which their own project reads
         then answer, rather than one read a board. A board not found reads as before."""
+        self.read_boards(ref.project_id for family in families.values() for ref in family.children)
+
+    def read_boards(self, board_ids: Iterable[str]) -> None:
+        """Read *board_ids* not read yet in one read, which their own project reads then
+        answer. A board not found reads as before."""
         kwargs = (("refresh_gate", False),)
-        boards = sorted(
-            {ref.project_id for family in families.values() for ref in family.children}
+        missing = sorted(
+            {board for board in board_ids if not self._projects.has("project", (board,), kwargs)}
         )
-        missing = [
-            board for board in boards if not self._projects.has("project", (board,), kwargs)
-        ]
         if not missing:
             return
         try:
@@ -598,12 +714,24 @@ class BoardsPrefetch:
         self.totals = totals
         self.links = links
         self.workers = workers
+        #: One memo of the store reads for every board's list, so what the boards' rows read
+        #: alike (asks, receivers, threads, boards) is read once for all of them.
+        self.reads: _ListReads | None = None
+        #: The prompts of every board's prompted tasks, read together, and which tasks those are.
+        self.approvals: dict[tuple[str, str], dict[str, Any]] | None = None
+        self.approval_keys: frozenset[tuple[str, str]] = frozenset()
 
 
 def prefetch_boards(
-    factory: FactoryRuntime, user_id: str | None, projects: Sequence[Project]
+    factory: FactoryRuntime,
+    user_id: str | None,
+    projects: Sequence[Project],
+    visible: Sequence[tuple[Project, int]] | None = None,
 ) -> BoardsPrefetch:
     """The shared reads for listing each of *projects* on its own, in a fixed number of reads.
+
+    *visible* is what the lists are passed as the caller's boards; with it the boards' prompts
+    are read together too.
 
     Each part is read on its own, and one that fails is left out, so its lists read it again.
     """
@@ -668,7 +796,7 @@ def prefetch_boards(
             workers = boards_ticket_workers(user_id, access, by_board)
         except Exception as exc:  # noqa: BLE001 -- As above.
             _logger.warning("Could not read task workers (%s)", type(exc).__name__)
-    return BoardsPrefetch(
+    prefetch = BoardsPrefetch(
         user_id,
         {project.id: recent.get(project.id, []) for project in projects},
         tickets,
@@ -677,6 +805,70 @@ def prefetch_boards(
         links,
         workers,
     )
+    reads = _ListReads(factory, prefetch)
+    try:
+        _warm_boards(reads, prefetch, stages)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read the boards' linked tickets (%s)", type(exc).__name__)
+    prefetch.reads = reads
+    if visible is not None:
+        try:
+            _prefetch_approvals(reads, prefetch, user_id, visible, stages)
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # Each board then reads its own, so one failure blanks no more than it did.
+            prefetch.approvals = None
+            _logger.warning("Could not read the boards' prompts (%s)", type(exc).__name__)
+    return prefetch
+
+
+def _warm_boards(reads: _ListReads, prefetch: BoardsPrefetch, stages: dict[str, Stages]) -> None:
+    """Warm *reads* with what every prefetched board's list reads, as each list warms its own."""
+    entries = [entry for found in prefetch.recent.values() for entry in found]
+    families = {(ticket.project_id, ticket.id): family for ticket, family in entries}
+    for ticket, family in entries:
+        reads.tickets.seed("get_ticket", (ticket.project_id, ticket.id), ticket)
+        reads.tickets.seed("get_family", (ticket.project_id, ticket.id), family)
+    reads.read_sub_task_boards(families)
+    listed = [ticket for ticket, _family in entries if ticket.project_id in stages]
+    _read_linked_items(reads, listed, stages)
+    _warm_reads(reads, listed, families)
+
+
+def _prefetch_approvals(
+    reads: _ListReads,
+    prefetch: BoardsPrefetch,
+    user_id: str | None,
+    visible: Sequence[tuple[Project, int]],
+    stages: dict[str, Stages],
+) -> None:
+    """Read the prompts every prefetched board's own list reads, for all the boards at once.
+
+    A board's list picks its tasks as :func:`list_tasks` does, so its answer is what its own
+    read would be; a board not in *visible* is left to read its own.
+    """
+    from omnigent.factory.task_approvals import pending_approvals
+
+    boards = {project.id: (project, level) for project, level in visible}
+    prompted = [
+        ticket
+        for board_id, entries in prefetch.recent.items()
+        if board_id in boards and board_id in stages
+        for ticket, _family in entries
+        if prompts_go_to(boards[board_id][0], boards[board_id][1], ticket, user_id)
+        and not _stage_view(stages[board_id], ticket.stage_id)["is_complete"]
+    ]
+    prefetch.approvals = pending_approvals(
+        cast(FactoryRuntime, reads),
+        user_id,
+        prompted,
+        strict=True,
+        theirs={
+            (ticket.project_id, ticket.id): boards[ticket.project_id][0]
+            for ticket in prompted
+            if agent_block(boards[ticket.project_id][0].config) is not None
+        },
+    )
+    prefetch.approval_keys = frozenset((ticket.project_id, ticket.id) for ticket in prompted)
 
 
 def _read_children(
@@ -1001,12 +1193,90 @@ def _read_linked_items(
         for ticket in tickets
         if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
         for ref in linked_item_refs(ticket)
+        if not store.has("get_item", ref)
     ]
+    if not refs:
+        return
+    _seed_items(store, refs)
+
+
+def _seed_items(store: Any, refs: list[tuple[str, str]]) -> None:
+    """Read the chat items *refs* in one read, which their own reads then answer. A ref whose
+    conversation id is malformed is left to its own read."""
+    refs = [ref for ref in refs if parse_id(ref[0]) is not None]
     if not refs:
         return
     found = store.get_items(refs)
     for ref in refs:
-        store.seed("get_item", ref, found.get(ref))
+        # Found under the conversation's stored spelling, which a label's may differ from.
+        store.seed("get_item", ref, found.get((parse_id(ref[0]), ref[1])))
+
+
+def _warm_reads(
+    reads: _ListReads, tickets: Sequence[Ticket], families: Mapping[tuple[str, str], TicketFamily]
+) -> None:
+    """Read what the rows' hand-off, receiver and ask lookups read, a batch per kind across
+    boards, so each row's own read is answered rather than made one row at a time.
+
+    Only warms the list's memo: a row reads exactly what it read before, so a part that
+    fails here is read by the rows as usual.
+    """
+    from omnigent.omni_agents.hand_off_link import ASKING_SUB_TASKS, link_of
+    from omnigent.omni_agents.hand_offs import HAND_OFF_THREAD_LABEL, hand_off_item_id
+
+    store = reads.conversation_store
+    listed = reads.tickets
+    children = [
+        (ref.project_id, ref.ticket_id) for family in families.values() for ref in family.children
+    ]
+    listed.read_families(children)
+    # A handed-off row reads its agent's thread for the agent's board, open or done.
+    handed = {
+        (ticket.id, thread)
+        for ticket in tickets
+        if _label(ticket, HANDED_OFF_LABEL) is not None
+        and (thread := _label(ticket, HAND_OFF_THREAD_LABEL)) is not None
+    }
+    threads = {thread for _ticket_id, thread in handed if parse_id(thread) is not None}
+    if store is not None and threads:
+        store.read_conversations(threads)
+        # And the request delivered there, which a row's agent is confirmed by.
+        delivered = [
+            ref
+            for ticket_id, thread in sorted(handed)
+            if not store.has("get_item", ref := (thread, hand_off_item_id(ticket_id, thread)))
+        ]
+        if delivered:
+            _seed_items(store, delivered)
+        reads.read_boards(
+            thread.project_id
+            for thread_id in threads
+            if (thread := store.get_conversation(thread_id)) is not None and thread.project_id
+        )
+    # A linked row reads its receiver, the receiver's sub-tasks for a question, and their boards.
+    receivers = [ref for ticket in tickets if (ref := link_of(ticket)) is not None]
+    listed.read_families(receivers)
+    receiver_children = [
+        (ref.project_id, ref.ticket_id)
+        for card in receivers
+        if (family := listed.get_family(*card)) is not None
+        for ref in family.children[:ASKING_SUB_TASKS]
+    ]
+    listed.read_families(receiver_children)
+    cards = [
+        *((ticket.project_id, ticket.id) for ticket in tickets),
+        *children,
+        *receivers,
+        *receiver_children,
+    ]
+    reads.read_boards(project_id for project_id, _ in [*receivers, *receiver_children])
+    # Every open ask the rows, their sub-tasks and their receivers read, in one read.
+    listed.read_asks(
+        (ticket.project_id, ticket.id)
+        for card in dict.fromkeys(cards)
+        if (ticket := listed.get_ticket(*card)) is not None
+        and needs_human(ticket.labels) is not None
+    )
 
 
 #: The agent chat's task filters, for one agent's board.
@@ -1062,7 +1332,13 @@ def list_tasks(
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
     phases = phases or ListPhases()
-    reads = _ListReads(factory, prefetch)
+    shared = prefetch.reads if prefetch is not None else None
+    # Several boards' lists in one request share one memo, warmed for all of them at once.
+    reads = (
+        shared
+        if shared is not None and shared._factory is factory
+        else _ListReads(factory, prefetch)
+    )
     factory = cast(FactoryRuntime, reads)
     # A caller that scans many boards passes the one read of what the caller can see.
     visible = list(visible) if visible is not None else factory.task_projects(user_id)
@@ -1132,6 +1408,13 @@ def list_tasks(
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
     stages = {key: project_stages(value) for key, value in settings.items()}
     _read_linked_items(reads, tickets, stages)
+    try:
+        _warm_reads(reads, tickets, families)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # The rows read what wasn't warmed themselves, as they did before.
+        _logger.warning(
+            "Could not read the list's linked tickets together (%s)", type(exc).__name__
+        )
     asked: dict[str, list[str]] = {}
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
@@ -1158,16 +1441,21 @@ def list_tasks(
     phases.mark("progress")
     # A sub-task on another board is an agent's only if its role still is, so that board's
     # roles are read too.
-    for subs in sub_tasks.values():
-        for sub in subs:
-            if sub.ticket is None or sub.project is None or sub.project.id in roles:
-                continue
-            if names_a_role(sub.ticket.labels):
-                roles[sub.project.id] = (
-                    known[sub.project.id]
-                    if sub.project.id in known
-                    else project_roles(factory.identities, sub.project)
-                )
+    sub_task_boards = {
+        sub.project.id: sub.project
+        for subs in sub_tasks.values()
+        for sub in subs
+        if sub.ticket is not None
+        and sub.project is not None
+        and sub.project.id not in roles
+        and names_a_role(sub.ticket.labels)
+    }
+    read_roles = project_roles_many(
+        factory.identities,
+        [board for key, board in sub_task_boards.items() if key not in known],
+    )
+    for key in sub_task_boards:
+        roles[key] = known[key] if key in known else read_roles[key]
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
     agents_by_name: dict[str, list[Project]] = {}
@@ -1204,16 +1492,29 @@ def list_tasks(
         )
         and not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
     ]
-    approvals = pending_approvals(
-        factory,
-        user_id,
-        prompted,
-        theirs={
-            (ticket.project_id, ticket.id): projects[ticket.project_id][0]
-            for ticket in prompted
-            if agent_block(projects[ticket.project_id][0].config) is not None
-        },
-    )
+    prompted_keys = {(ticket.project_id, ticket.id) for ticket in prompted}
+    if (
+        prefetch is not None
+        and prefetch.approvals is not None
+        and prefetch.user_id == user_id
+        and prompted_keys <= prefetch.approval_keys
+    ):
+        approvals = {
+            key: copy.deepcopy(value)
+            for key, value in prefetch.approvals.items()
+            if key in prompted_keys
+        }
+    else:
+        approvals = pending_approvals(
+            factory,
+            user_id,
+            prompted,
+            theirs={
+                (ticket.project_id, ticket.id): projects[ticket.project_id][0]
+                for ticket in prompted
+                if agent_block(projects[ticket.project_id][0].config) is not None
+            },
+        )
     phases.mark("approvals")
     # Each task's own start, before its sub-tasks' progress makes it read as started.
     own_started: dict[tuple[str, str], bool] = {}
