@@ -109,14 +109,17 @@ async def test_a_persons_chat_files_its_task_with_who_asked_and_what_they_said(
             stop()
 
 
-async def _mirrored(db_uri: str, session: dict[str, str], text: str, tmp_path: Path) -> None:
-    """A message a person sent a native chat from the web, as its transcript mirror stores it."""
+async def _mirrored(
+    db_uri: str, session: dict[str, str], text: str, tmp_path: Path, *, person: bool = True
+) -> None:
+    """A message sent to a native chat, by the person from the web unless *person* is false,
+    as its transcript mirror stores it."""
     conversation_id = session[ORCHESTRATION_SOURCE_HEADER]
     store = SqlAlchemyConversationStore(db_uri)
     conv = store.get_conversation(conversation_id)
     assert conv is not None
     content = [{"type": "input_text", "text": text}]
-    pending_inputs.record(conversation_id, content, created_by=ALICE)
+    pending_inputs.record(conversation_id, content, created_by=ALICE, user_authored=person)
     transcript = tmp_path / f"{uuid.uuid4().hex}.jsonl"
     record = {
         "uuid": uuid.uuid4().hex,
@@ -146,18 +149,13 @@ async def test_two_tasks_from_one_chat_each_quote_their_own_message(
         second = await _record(client, chat, title="Write the YAML anchors note")
         await _mirrored(db_uri, chat, "And a TOML one, please.", tmp_path)
         third = await _record(client, chat, title="Write the TOML note")
-        # A notice no one sent isn't the person's request.
-        SqlAlchemyConversationStore(db_uri).append(
-            chat[ORCHESTRATION_SOURCE_HEADER],
-            [
-                NewConversationItem(
-                    type="message",
-                    response_id=f"turn-{uuid.uuid4().hex}",
-                    data=MessageData(
-                        role="user", content=[{"type": "input_text", "text": "[System: note]"}]
-                    ),
-                )
-            ],
+        # Another agent's message has a sender too, but no person typed it.
+        await _mirrored(
+            db_uri,
+            chat,
+            "[Message from session abc] Also add an INI note.",
+            tmp_path,
+            person=False,
         )
         fourth = await _record(client, chat, title="Add a TOML example")
 
