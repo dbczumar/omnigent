@@ -140,9 +140,10 @@ from omnigent.omni_agents.progress_cards import (
     NEXT_MAX_CHARS,
     TAKE_MAX_CHARS,
     build_card,
-    last_card_done,
+    card_chats,
     post_card,
     post_new_card,
+    shown_done_ids,
 )
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
@@ -2454,13 +2455,15 @@ class OmniTaskTools:
             ),
             None,
         )
-        if ticket is None or chat != conversation.id:
+        # The recording chat, or the person's own chat about the task once they've opened one.
+        chats = card_chats(factory, project, ticket.id, chat) if ticket and chat else []
+        if ticket is None or conversation.id not in chats:
             return _error(f"{spec.task} isn't a task this chat recorded")
         stages = project_stages(factory_settings(project.config))
         stage = stages.get(ticket.stage_id)
         if stage is not None and stage.is_complete:
             return _error(f"{spec.task} is finished; its Done card is posted for it")
-        shown = last_card_done(store, conversation.id, ticket.id)
+        shown = shown_done_ids(store, chats, ticket.id)
         card = build_card(
             factory,
             project,
@@ -2473,7 +2476,7 @@ class OmniTaskTools:
         # Only a completion is news: between them, a card would say nothing new.
         if not card["finished"]:
             return _error(f"Nothing of {spec.task} finished since its last card; post nothing")
-        if not post_card(factory, project, conversation.id, card):
+        if not post_card(factory, project, chats[0], card):
             return _error(f"{spec.task}'s card for these parts is already posted")
         summary = {key: card[key] for key in ("done", "total", "finished", "next")}
         return {"result": {"output": json.dumps({"posted": True, **summary})}, "isError": False}

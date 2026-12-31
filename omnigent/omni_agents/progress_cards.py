@@ -75,9 +75,17 @@ def sub_task_title(sub_task: SubTask) -> str:
     return sub_task.ticket.title
 
 
+def closed_code(text: str) -> str:
+    """*text* without its last code tick's unmatched span, so a take never leaves the rest of
+    the card in code."""
+    if text.count("`") % 2 == 0:
+        return text
+    return text[: text.rfind("`")].rstrip()
+
+
 def _clip(text: str, limit: int) -> str:
     text = defuse_tags(text, WRAPPER_TAGS).strip()
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    return text if len(text) <= limit else closed_code(text[: limit - 1].rstrip()) + "…"
 
 
 def short_take(text: str) -> str:
@@ -138,10 +146,24 @@ class FiledChats:
         return found
 
 
-def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> list[str] | None:
-    """The sub-tasks done when the chat's last card for the task was posted, or ``None``."""
-    card = _last_progress_card(store, chat_id, ticket_id)
-    return None if card is None else [str(value) for value in card["done_ids"]]
+def shown_done_ids(store: ConversationStore, chats: list[str], ticket_id: str) -> list[str] | None:
+    """The sub-tasks the task's last progress card in each of *chats* showed as done, or
+    ``None`` when none of them has one."""
+    cards = [_last_progress_card(store, chat, ticket_id) for chat in chats]
+    found = [card for card in cards if card is not None]
+    if not found:
+        return None
+    return sorted({str(value) for card in found for value in card["done_ids"]})
+
+
+def _listed_ids(store: ConversationStore, chats: list[str], ticket_id: str) -> set[str]:
+    """The sub-tasks a task's last progress card in each of *chats* listed as finished."""
+    listed: set[str] = set()
+    for chat in chats:
+        card = _last_progress_card(store, chat, ticket_id)
+        if card is not None:
+            listed.update(str(value) for value in card.get("finished_ids") or ())
+    return listed
 
 
 def _last_progress_card(
@@ -251,6 +273,24 @@ def card_line(card: dict[str, Any]) -> str:
     if card.get("next"):
         line += f" Next: {card['next']}."
     return line
+
+
+def card_chat(factory: FactoryRuntime, project: Project, ticket_id: str, recorded: str) -> str:
+    """The chat a task's cards go to: the person's own chat about it once they've opened one,
+    else the chat that recorded it. Its Done line goes to the same place."""
+    from omnigent.omni_agents.task_outcomes import task_chat_or
+
+    return task_chat_or(factory, project, ticket_id, recorded)
+
+
+def card_chats(
+    factory: FactoryRuntime, project: Project, ticket_id: str, recorded: str
+) -> list[str]:
+    """The chats that may hold a task's cards, the one they go to first: the person's own chat
+    once they've opened one, then the chat that recorded the task, which keeps the cards it
+    got before they opened it."""
+    chat = card_chat(factory, project, ticket_id, recorded)
+    return [chat] if chat == recorded else [chat, recorded]
 
 
 def post_card(
@@ -370,7 +410,10 @@ def done_card(
     it can't be read."""
     try:
         store = factory.conversation_store
-        shown = last_card_done(store, chat_id, ticket.id) if store is not None else None
+        recorded = recording_chat(ticket)
+        # The chat it was recorded in can hold the cards posted before the person opened theirs.
+        chats = [chat_id] if recorded in (None, chat_id) else [chat_id, recorded]
+        shown = shown_done_ids(store, chats, ticket.id) if store is not None else None
         return build_card(factory, project, ticket, "done", take=take, shown_done=shown)
     except Exception:  # noqa: BLE001 -- The outcome line still says it's done.
         _logger.warning("Couldn't read a done task's card", exc_info=True)
@@ -386,27 +429,38 @@ def post_completion_card(
     No model writes it and no turn starts, so the chat says nothing else about the parts.
     Returns whether the chat is done with them: the card is there now, or never can be.
     """
-    chat_id = recording_chat(task)
-    if not chat_id:
+    recorded = recording_chat(task)
+    if not recorded:
         return True
     store = factory.conversation_store
     if store is None:
         return False
-    last = _last_progress_card(store, chat_id, task.id)
-    # Ones the last card already listed, say from the agent's own progress call.
-    listing = set(parts) - set((last or {}).get("finished_ids") or ())
+    chats = card_chats(factory, project, task.id, recorded)
+    # Ones a card already listed, in either chat, say from the agent's own progress call.
+    listing = set(parts) - _listed_ids(store, chats, task.id)
     if not listing:
         return True
+    from omnigent.omni_agents.task_briefs import results
+
     _derived, sub_tasks = task_progress(factory, project, task)
     done = {
         sub_task.ref.ticket_id
         for sub_task in sub_tasks
         if sub_task.counted and sub_task.status == "done"
     }
-    card = build_card(factory, project, task, "progress", shown_done=sorted(done - listing))
+    # What the listed parts delivered, each from its own final update.
+    listed = [
+        sub_task
+        for sub_task in sub_tasks
+        if sub_task.counted and sub_task.ref.ticket_id in listing and sub_task.status == "done"
+    ]
+    take, _said = results(factory, project, listed, keep_code=True)
+    card = build_card(
+        factory, project, task, "progress", take=take, shown_done=sorted(done - listing)
+    )
     if not card["finished"]:
         return True
-    return _write_card(factory, project, chat_id, card) != "failed"
+    return _write_card(factory, project, chats[0], card) != "failed"
 
 
 def _ask_view(project: Project, ticket: Ticket, ask: Ask, title: str) -> dict[str, Any]:
@@ -581,7 +635,7 @@ def sync_task_cards(
     task: Ticket,
     filed: FiledChats | None = None,
 ) -> int:
-    """Bring the task's cards in the chat that recorded it in line with the board; returns
+    """Bring the task's cards in the chats that hold them in line with the board; returns
     how many items it wrote.
 
     - The New card is posted once its plan lands, and follows the plan until a part
@@ -589,16 +643,34 @@ def sync_task_cards(
     - Each new question gets a Waiting card, and each one asked no more is marked answered,
       or no longer needed when nothing answered it. A task the agent's chat filed itself
       gets the same cards in that chat as a recorded one.
+    - Once the person opens their own chat about the task, its new cards go there, but the
+      cards already in the recording chat count: nothing is posted twice, and a settled
+      question is marked in the chat that holds its Waiting card.
 
     Ids come from the task and what each item says, so a repeat finds its item already there.
 
     :param filed: The filing chats the caller keeps across passes; a fresh one when omitted.
     """
-    chat_id = recording_chat(task) or (filed or FiledChats()).chat(factory, project, task)
+    recorded = recording_chat(task) or (filed or FiledChats()).chat(factory, project, task)
     store = factory.conversation_store
-    if not chat_id or store is None:
+    if not recorded or store is None:
         return 0
-    waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
+    chats = card_chats(factory, project, task.id, recorded)
+    chat_id = chats[0]
+    waiting: dict[str, tuple[str, dict[str, Any]]] = {}
+    settled: set[str] = set()
+    newest: tuple[str, str, dict[str, Any]] | None = None
+    progressed = False
+    for chat in chats:
+        chat_waiting, chat_settled, chat_newest, chat_progressed = _task_cards(
+            store, chat, task.id
+        )
+        for key, card in chat_waiting.items():
+            waiting.setdefault(key, (chat, card))
+        settled |= chat_settled
+        if newest is None and chat_newest is not None:
+            newest = (chat, *chat_newest)
+        progressed = progressed or chat_progressed
     written = 0
     # A question already carded is the task's first card; a New one after it would be late.
     if newest is None and not progressed and not waiting and not settled:
@@ -607,17 +679,18 @@ def sync_task_cards(
         if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
             written += post_card(factory, project, chat_id, card)
     elif newest is not None and not progressed:
-        follows, shown = newest
+        # The plan updates the New card where it is, not a second one in the other chat.
+        new_chat, follows, shown = newest
         card = build_card(factory, project, task, "new")
         if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):
-            written += post_card(factory, project, chat_id, card, follows=follows)
+            written += post_card(factory, project, new_chat, card, follows=follows)
     asks = open_asks(factory, project, task)
     for ask in asks:
         if ask["key"] not in waiting and ask["key"] not in settled:
             card = build_card(factory, project, task, "waiting", ask=ask)
             written += post_card(factory, project, chat_id, card)
     still_open = {ask["key"] for ask in asks}
-    for key, card in waiting.items():
+    for key, (holding, card) in waiting.items():
         if key in settled or key in still_open:
             continue
         answered, answer, author = _settled_by(factory, card["ask"])
@@ -626,7 +699,7 @@ def sync_task_cards(
         if answered:
             by_you = author is not None and author == _chat_person(factory, chat_id)
             ask.update(answer=answer, answered_by_you=by_you)
-        written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
+        written += post_card(factory, project, holding, {**card, "state": state, "ask": ask})
     closing = _done_event(factory, project, task)
     if closing is not None and closing.id not in _OUTCOMES_TRIED:
         # The notifier writes this line too, under the same id, so whichever pass runs first
@@ -634,7 +707,8 @@ def sync_task_cards(
         # notifier skipped its event never gets a Done card.
         from omnigent.omni_agents.task_outcomes import outcome_item_id, post_outcome
 
-        if store.get_item(chat_id, outcome_item_id(task.id, closing.id)) is None:
+        item_id = outcome_item_id(task.id, closing.id)
+        if all(store.get_item(chat, item_id) is None for chat in chats):
             post_outcome(factory, project, closing)
         # Some closings never get a line here (another chat, a sync close); try each once.
         _OUTCOMES_TRIED[closing.id] = None
