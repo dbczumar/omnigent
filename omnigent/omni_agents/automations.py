@@ -181,7 +181,6 @@ def note_agent_run(
     project: Project | None,
     task: ScheduledTask,
     *,
-    can_report: bool = True,
     previous: str | None = None,
 ) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's.
@@ -190,11 +189,7 @@ def note_agent_run(
     """
     slot = AGENT_RUN_BRIEF.get()
     if slot is not None and not slot and is_agent_project(project):
-        slot.append(
-            agent_run_brief(
-                task, match=AGENT_RUN_MATCH.get(), can_report=can_report, previous=previous
-            )
-        )
+        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get(), previous=previous))
 
 
 _NO_SUCCEEDED_RUN_NOTE = (
@@ -589,15 +584,13 @@ def agent_run_brief(
     task: ScheduledTask,
     *,
     match: str | None = None,
-    can_report: bool = True,
     previous: str | None = None,
 ) -> str:
     """How an agent run reports what it did, appended to the automation's prompt.
 
     A trigger check may instead list the items it found, so each runs on its own; the
-    run for one of them, *match*, is told to handle only it. Without *can_report* (a run
-    that continues a session, saved once its prompt is in), it isn't told to report a
-    job it couldn't do. *previous* says what the automation's previous run found.
+    run for one of them, *match*, is told to handle only it. *previous* says what the
+    automation's previous run found.
     """
     if match is not None:
         scope = (
@@ -620,8 +613,6 @@ def agent_run_brief(
         "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
         "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
         "stopped you.\n"
-        if can_report
-        else ""
     )
     return (
         f"{AGENT_RUN_BRIEF_MARKER}\n"

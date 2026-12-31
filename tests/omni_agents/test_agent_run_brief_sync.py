@@ -176,10 +176,6 @@ def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
     assert agent_run_brief(trigger, match=match) == expected(
         "Triage incidents", MATCH_SCOPE[0] + match + MATCH_SCOPE[1]
     )
-    # A run that continues a session can't report, so the web must hide it without that line.
-    assert agent_run_brief(_task(), can_report=False) == expected("Triage incidents", "").replace(
-        GUARDS[2], ""
-    )
 
 
 def test_a_fresh_sessions_note_of_its_previous_run_sits_where_the_web_matches_it() -> None:

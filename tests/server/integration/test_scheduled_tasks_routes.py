@@ -8869,13 +8869,12 @@ async def test_a_run_its_agent_reports_shows_in_the_inbox_with_its_reason(auth_c
     [
         # The run sent its prompt into the session an earlier run created.
         ("running", False, {"recorded": False, "reason": "continued_session_not_supported"}),
-        ("succeeded", False, {"recorded": False, "reason": "continued_session_not_supported"}),
         # The run that created the session ends with its turn, like any new session's.
         ("running", True, {"recorded": True}),
         ("succeeded", True, {"recorded": False, "reason": "no_running_run"}),
     ],
 )
-async def test_a_run_that_continues_a_session_cannot_report_its_outcome(
+async def test_a_run_that_creates_or_is_still_sending_into_a_session_reports_with_its_turn(
     auth_client, db_uri, run_status: str, created_the_session: bool, expected: dict[str, object]
 ):
     created = await auth_client.post(
@@ -8914,6 +8913,72 @@ async def test_a_run_that_continues_a_session_cannot_report_its_outcome(
     )
     labels = conversations.get_labels(session_id, (SCHEDULED_TASK_OUTCOME_LABEL_KEY,))
     assert bool(labels) is expected["recorded"]
+
+
+async def test_each_fire_of_a_continuing_automation_keeps_the_outcome_its_agent_reports(
+    auth_client, db_uri
+):
+    created = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(), headers=_headers()
+    )
+    task_id = created.json()["id"]
+    session_id = _owned_session(db_uri)
+    store = SqlAlchemyScheduledTaskStore(db_uri)
+    store.update(task_id, session_mode="continue", session_id=session_id)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    first_run, second_run = uuid.uuid4().hex, uuid.uuid4().hex
+    url = f"/v1/sessions/{session_id}/scheduled-run-outcome"
+    reports = {
+        first_run: {"outcome": "blocked", "reason": "No read access to the tracker"},
+        second_run: {"outcome": "failed", "reason": "The build broke"},
+    }
+    for scheduled_at, run_id in ((100, first_run), (200, second_run)):
+        # A continuing fire is saved as succeeded once its prompt is in the session.
+        store.create_run(
+            run_id=run_id,
+            scheduled_task_id=task_id,
+            status="succeeded",
+            scheduled_at=scheduled_at,
+            finished_at=scheduled_at + 1,
+            conversation_id=session_id,
+        )
+        conversations.set_labels(
+            session_id,
+            {
+                SCHEDULED_TASK_RUN_LABEL_KEY: run_id,
+                SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY: "the-run-that-made-the-session",
+            },
+        )
+        response = await auth_client.post(url, json=reports[run_id], headers=_headers())
+        assert response.json() == {"recorded": True, "run_id": run_id}
+
+    second = store.get_run(second_run)
+    assert (second.status, second.error_code, second.error, second.finished_at) == (
+        "failed",
+        "agent_reported_failed",
+        "The build broke",
+        201,
+    )
+    first = store.get_run(first_run)
+    assert (first.status, first.error_code, first.error) == (
+        "failed",
+        "agent_reported_blocked",
+        "No read access to the tracker",
+    )
+    # A later report in the same turn replaces the reason.
+    again = {"outcome": "blocked", "reason": "Waiting on the build host"}
+    assert (await auth_client.post(url, json=again, headers=_headers())).json()["recorded"]
+    second = store.get_run(second_run)
+    assert (second.error_code, second.error) == ("agent_reported_blocked", again["reason"])
+    inbox = await auth_client.get("/v1/scheduled-tasks/inbox", headers=_headers())
+    assert [(item["run_id"], item["reason"]) for item in inbox.json()["data"]] == [
+        (second_run, again["reason"])
+    ]
+    # Once the run's turn has its outcome recorded, a later turn's report changes nothing.
+    conversations.set_labels(session_id, {f"omni_agent.outcome:{second_run}": "OUTCOME: done"})
+    late = await auth_client.post(url, json=reports[second_run], headers=_headers())
+    assert late.json() == {"recorded": False, "reason": "no_running_run"}
+    assert store.get_run(second_run).error == again["reason"]
 
 
 async def test_automation_inbox_owner_scope_and_cursor(auth_client, db_uri):
