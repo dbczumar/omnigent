@@ -910,6 +910,56 @@ async def test_a_question_whose_label_is_only_edited_off_is_no_longer_needed(
             remove()
 
 
+async def test_a_question_the_new_card_counted_stops_counting_once_an_agent_clears_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the New card's "questions waiting" count comes down once the question
+    it counted is cleared, here by an agent with a note, as a board's Lead clears one."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        await _sub_task(client, office, board, task, "Tag the release")
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version goes in the notes?",
+        )
+        assert not failed, asked
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.sync_cards(board, task)
+        news = [e["card"] for e in _cards(db_uri, chat_id) if e["card"]["state"] == "new"]
+        assert [card["questions"] for card in news] == [1]
+        failed, cleared = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            remove_labels=["needs-human"],
+            comment="Use 2.4.",
+        )
+        assert not failed, cleared
+        await briefs.sync_cards(board, task)
+        news = [e["card"] for e in _cards(db_uri, chat_id) if e["card"]["state"] == "new"]
+        assert news[-1]["questions"] == 0, news
+        assert news[-1]["plan_ids"] == news[0]["plan_ids"]
+        # Read again, nothing more is posted.
+        count = len(_cards(db_uri, chat_id))
+        await briefs.sync_cards(board, task)
+        assert len(_cards(db_uri, chat_id)) == count
+    finally:
+        for remove in unregister:
+            remove()
+
+
 async def test_a_plan_that_goes_back_to_an_earlier_one_still_updates_the_new_card(
     client_for: Any,  # noqa: F811
     db_uri: str,
