@@ -63,7 +63,11 @@ class NoticeFeedStore:
         self._write = make_named_managed_session_maker(
             engine, query_name_prefix=prefix, immediate=True
         )
-        self.now = clock
+        self._clock = clock
+
+    def now(self) -> int:
+        """Current epoch seconds from the store's clock."""
+        return self._clock()
 
     def run_write(self, operation_name: str, callback: Callable[[Session], _T]) -> _T:
         """Run *callback* as one write transaction, replaying serialization failures."""

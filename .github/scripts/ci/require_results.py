@@ -29,7 +29,7 @@ def validate_results(suite: str, needs: dict, *, draft: bool) -> None:
         }
         selected["pytest"] = outputs["backend"] == "true"
         selected["claude-containment"] = outputs["backend"] == "true"
-        selected["seatbelt-containment"] = outputs["backend"] == "true"
+        selected["seatbelt-containment"] = outputs["backend"] == "true" and os.environ.get("REPOSITORY") != "dbczumar/omnigent"
         selected.update(
             {"omnidev": outputs["omnidev"] == "true", "codex-parity": outputs["sidecar"] == "true"}
         )

@@ -898,6 +898,7 @@ class SqlAlchemyProjectStore(ProjectStore):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        allow_omni_agent: bool = True,
     ) -> Project | None:
         """Update mutable fields of an owned project.
 
@@ -923,6 +924,8 @@ class SqlAlchemyProjectStore(ProjectStore):
             if row is None or row.user_id != user_id:
                 return None
             stored_config = decode_config(row.config)
+            if not allow_omni_agent and isinstance(stored_config.get("omni_agent"), dict):
+                return None
             if expected_runtime_config is not None and _runtime_config_state(
                 stored_config
             ) != _runtime_config_state(expected_runtime_config):

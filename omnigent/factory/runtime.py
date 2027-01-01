@@ -1395,7 +1395,10 @@ class FactoryRuntime:
         return (
             self._session_event_sender is not None
             or self._has_eligible_hooks(self._turn_callbacks)
-            or bool(self._extensions.list_extensions())
+            or (
+                bool(self._extensions.list_extensions())
+                and contextvars.Context().run(self.background_enabled)
+            )
         )
 
     def turn_end(
@@ -1445,6 +1448,7 @@ class FactoryRuntime:
                     )
             if (
                 self._extensions
+                and contextvars.Context().run(self.background_enabled)
                 and self.may_be_enabled()
                 and self.session_active(conversation, owner_id)
             ):
@@ -2672,10 +2676,6 @@ class FactoryRuntime:
             with self._lock:
                 self._cost_buffer_closed = False
             self._stop_beta_hooks = hooks.register(self)
-        if self._extensions.list_extensions():
-            with self._lock:
-                if self._unregister_hooks is None:
-                    self._unregister_hooks = register_session_hooks(self)
 
     def prepare_project_deletion(self, project: Project) -> bool:
         """Drain files, folders and file comments while the project still

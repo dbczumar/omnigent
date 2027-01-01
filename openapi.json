@@ -685,6 +685,35 @@
         "title": "AgentObject",
         "type": "object"
       },
+      "AnswerNeedsYouRequest": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "AnswerNeedsYouRequest",
+        "type": "object"
+      },
       "AutomaticSessionRenameRequest": {
         "additionalProperties": false,
         "description": "Proposed title for a framework or agent-initiated rename.",
@@ -1103,6 +1132,21 @@
           "args"
         ],
         "title": "BrowserActionRequestEvent",
+        "type": "object"
+      },
+      "BulkUnblockRequest": {
+        "properties": {
+          "group_key": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Group Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key"
+        ],
+        "title": "BulkUnblockRequest",
         "type": "object"
       },
       "CancelledEvent": {
@@ -2732,6 +2776,30 @@
         "title": "CreateDirectoryRequest",
         "type": "object"
       },
+      "CreateHandoffRequest": {
+        "properties": {
+          "target_agent_id": {
+            "title": "Target Agent Id",
+            "type": "string"
+          },
+          "target_ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ticket Id"
+          }
+        },
+        "required": [
+          "target_agent_id"
+        ],
+        "title": "CreateHandoffRequest",
+        "type": "object"
+      },
       "CreateInboxItemRequest": {
         "additionalProperties": false,
         "description": "Body for `POST /v1/inbox/items`.",
@@ -3168,6 +3236,112 @@
         "title": "CreateSessionPolicyRequest",
         "type": "object"
       },
+      "CreateTaskRequest": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "change_summary": {
+            "default": "",
+            "title": "Change Summary",
+            "type": "string"
+          },
+          "execution_mode": {
+            "$ref": "#/components/schemas/ExecutionMode",
+            "default": "direct_worker"
+          },
+          "form_factor": {
+            "$ref": "#/components/schemas/TaskFormFactor",
+            "default": "task"
+          },
+          "goal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Id"
+          },
+          "parent_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Task Id"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/TaskPriority",
+            "default": "normal"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "requester_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requester Session Id"
+          },
+          "source_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSourceKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "project_id",
+          "title"
+        ],
+        "title": "CreateTaskRequest",
+        "type": "object"
+      },
       "CreateWorkflowRequest": {
         "additionalProperties": false,
         "description": "Request body for `POST /v1/workflows`.",
@@ -3367,6 +3541,34 @@
           "level"
         ],
         "title": "DiskVolumeStatus",
+        "type": "object"
+      },
+      "DispatchPlainRequest": {
+        "properties": {
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Id"
+          },
+          "worker_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Session Id"
+          }
+        },
+        "title": "DispatchPlainRequest",
         "type": "object"
       },
       "ElicitationRequestEvent": {
@@ -3814,6 +4016,15 @@
         ],
         "title": "ErrorResponse",
         "type": "object"
+      },
+      "ExecutionMode": {
+        "enum": [
+          "direct_worker",
+          "delegated_handoff",
+          "scheduled"
+        ],
+        "title": "ExecutionMode",
+        "type": "string"
       },
       "ExtensionAssetErrorResponse": {
         "description": "Concise diagnostic for one unresolved browser bundle.",
@@ -4537,6 +4748,18 @@
         },
         "title": "HTTPValidationError",
         "type": "object"
+      },
+      "HandoffState": {
+        "enum": [
+          "dispatched",
+          "accepted",
+          "running",
+          "completed",
+          "failed",
+          "canceled"
+        ],
+        "title": "HandoffState",
+        "type": "string"
       },
       "HarnessEnvironment": {
         "properties": {
@@ -6783,6 +7006,15 @@
         },
         "title": "NativeUsageBaseline",
         "type": "object"
+      },
+      "NeedsYouStatus": {
+        "enum": [
+          "open",
+          "answered",
+          "cleared"
+        ],
+        "title": "NeedsYouStatus",
+        "type": "string"
       },
       "OpenFileRequest": {
         "additionalProperties": false,
@@ -17207,6 +17439,59 @@
         "title": "StoreHarnessCredentialRequest",
         "type": "object"
       },
+      "SystemNoticeStatus": {
+        "enum": [
+          "active",
+          "resolved",
+          "dismissed"
+        ],
+        "title": "SystemNoticeStatus",
+        "type": "string"
+      },
+      "TaskFormFactor": {
+        "enum": [
+          "task",
+          "plan",
+          "project"
+        ],
+        "title": "TaskFormFactor",
+        "type": "string"
+      },
+      "TaskLifecycleState": {
+        "enum": [
+          "queued",
+          "running",
+          "waiting_on_user",
+          "waiting_on_dependency",
+          "paused_budget",
+          "stuck",
+          "done",
+          "canceled"
+        ],
+        "title": "TaskLifecycleState",
+        "type": "string"
+      },
+      "TaskPriority": {
+        "enum": [
+          "low",
+          "normal",
+          "high",
+          "urgent"
+        ],
+        "title": "TaskPriority",
+        "type": "string"
+      },
+      "TaskSourceKind": {
+        "enum": [
+          "user",
+          "agent",
+          "schedule",
+          "handoff",
+          "external"
+        ],
+        "title": "TaskSourceKind",
+        "type": "string"
+      },
       "TerminalCommandData": {
         "description": "Data payload for a runner-side terminal command (`!cmd`) observed\nin a harness transcript (today: Claude Code's embedded TUI).\n\nListed in `NON_CONTENT_ITEM_TYPES` so the agent loop never\ninjects this as phantom content into the LLM's message history.\n\nClaude Code writes two sibling transcript records per `!cmd`\ninvocation: one `<bash-input>` record and one combined\n`<bash-stdout>`/`<bash-stderr>` record. Each maps to one\n`terminal_command` item with `kind=\"input\"` or\n`kind=\"output\"` respectively.",
         "properties": {
@@ -17386,6 +17671,70 @@
           "delta"
         ],
         "title": "ToolOutputDeltaEvent",
+        "type": "object"
+      },
+      "TransitionHandoffRequest": {
+        "properties": {
+          "result_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Summary"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HandoffState"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "TransitionHandoffRequest",
+        "type": "object"
+      },
+      "TransitionTaskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "blocker_group_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocker Group Key"
+          },
+          "change_summary": {
+            "title": "Change Summary",
+            "type": "string"
+          },
+          "result_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Summary"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskLifecycleState"
+          }
+        },
+        "required": [
+          "state",
+          "change_summary"
+        ],
+        "title": "TransitionTaskRequest",
         "type": "object"
       },
       "TurnCancelledEvent": {
@@ -20387,6 +20736,459 @@
         ]
       }
     },
+    "/v1/factory/handoffs/{handoff_id}": {
+      "patch": {
+        "operationId": "transition_handoff_v1_factory_handoffs__handoff_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "handoff_id",
+            "required": true,
+            "schema": {
+              "title": "Handoff Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransitionHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Transition Handoff V1 Factory Handoffs  Handoff Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transition Handoff",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/factory/tasks": {
+      "get": {
+        "operationId": "list_tasks_v1_factory_tasks_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "goal_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Goal Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "priority",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskPriority"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Priority"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Tasks V1 Factory Tasks Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Tasks",
+        "tags": [
+          "omni-agents"
+        ]
+      },
+      "post": {
+        "operationId": "create_task_v1_factory_tasks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Task V1 Factory Tasks Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Task",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/factory/tasks/{task_id}": {
+      "get": {
+        "operationId": "get_task_v1_factory_tasks__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Task V1 Factory Tasks  Task Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Task",
+        "tags": [
+          "omni-agents"
+        ]
+      },
+      "patch": {
+        "operationId": "transition_task_v1_factory_tasks__task_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransitionTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Transition Task V1 Factory Tasks  Task Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transition Task",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/factory/tasks/{task_id}/dispatch-plain": {
+      "post": {
+        "operationId": "dispatch_plain_v1_factory_tasks__task_id__dispatch_plain_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DispatchPlainRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Dispatch Plain V1 Factory Tasks  Task Id  Dispatch Plain Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dispatch Plain",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/factory/tasks/{task_id}/handoffs": {
+      "post": {
+        "operationId": "create_handoff_v1_factory_tasks__task_id__handoffs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Handoff V1 Factory Tasks  Task Id  Handoffs Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Handoff",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
     "/v1/harnesses": {
       "get": {
         "operationId": "list_harnesses_v1_harnesses_get",
@@ -22851,6 +23653,224 @@
         "summary": "Search Entries",
         "tags": [
           "memory"
+        ]
+      }
+    },
+    "/v1/needs-you": {
+      "get": {
+        "operationId": "list_needs_you_v1_needs_you_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "requester_session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Requester Session Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/NeedsYouStatus",
+              "default": "open"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Needs You V1 Needs You Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Needs You",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/needs-you/bulk-unblock": {
+      "post": {
+        "operationId": "bulk_unblock_v1_needs_you_bulk_unblock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkUnblockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Bulk Unblock V1 Needs You Bulk Unblock Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bulk Unblock",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/needs-you/{item_id}/answer": {
+      "post": {
+        "operationId": "answer_needs_you_v1_needs_you__item_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerNeedsYouRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Answer Needs You V1 Needs You  Item Id  Answer Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Needs You",
+        "tags": [
+          "omni-agents"
         ]
       }
     },
@@ -34409,6 +35429,139 @@
         "summary": "Revoke Space Permission",
         "tags": [
           "spaces"
+        ]
+      }
+    },
+    "/v1/system-notices": {
+      "get": {
+        "operationId": "list_system_notices_v1_system_notices_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SystemNoticeStatus",
+              "default": "active"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List System Notices V1 System Notices Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List System Notices",
+        "tags": [
+          "omni-agents"
+        ]
+      }
+    },
+    "/v1/system-notices/{notice_id}/dismiss": {
+      "post": {
+        "operationId": "dismiss_system_notice_v1_system_notices__notice_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notice_id",
+            "required": true,
+            "schema": {
+              "title": "Notice Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Dismiss System Notice V1 System Notices  Notice Id  Dismiss Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss System Notice",
+        "tags": [
+          "omni-agents"
         ]
       }
     },

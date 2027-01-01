@@ -1276,7 +1276,9 @@ def test_codex_compaction_model_failure_names_both_models_and_the_way_out(
     assert "fork" in diagnosis.remediation.lower()
     assert "continue on gpt-6-1-sol" in diagnosis.remediation
     # Only a budget can be raised; the other failures clear on their own or not at all.
-    assert ("raise that budget" in diagnosis.remediation) is (code == "budget_exhausted")
+    assert ("ask whoever manages the budget to raise it" in diagnosis.remediation) is (
+        code == "budget_exhausted"
+    )
     assert diagnosis.category is category
 
 

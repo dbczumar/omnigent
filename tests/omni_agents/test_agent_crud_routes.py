@@ -1,0 +1,372 @@
+"""Server integration tests for the ``/v1/omni-agents`` CRUD and thread routes."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from omnigent.omni_agents.models import TaskLifecycleState
+from omnigent.runtime.agent_cache import AgentCache
+from omnigent.server.app import create_app
+from omnigent.server.auth import LEVEL_OWNER, AuthProvider
+from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
+from omnigent.stores.artifact_store.local import LocalArtifactStore
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+
+class _HeaderAuthProvider(AuthProvider):
+    """Test auth provider that resolves the caller from ``X-Test-User``."""
+
+    def __init__(self, default_user: str = "alice@example.com") -> None:
+        self._default_user = default_user
+
+    def get_user_id(self, request) -> str | None:
+        return request.headers.get("x-test-user", self._default_user)
+
+
+def _make_client(
+    tmp_path: Path, *, multi_user: bool = False
+) -> tuple[TestClient, FastAPI, SqlAlchemyConversationStore]:
+    db_uri = f"sqlite:///{tmp_path / 'omni_agents_crud.db'}"
+    project_store = SqlAlchemyProjectStore(db_uri)
+    conversation_store = SqlAlchemyConversationStore(db_uri)
+    permission_store = SqlAlchemyPermissionStore(db_uri) if multi_user else None
+    auth_provider = _HeaderAuthProvider() if multi_user else None
+    artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
+    app = create_app(
+        agent_store=SqlAlchemyAgentStore(db_uri),
+        file_store=SqlAlchemyFileStore(db_uri),
+        conversation_store=conversation_store,
+        artifact_store=artifacts,
+        agent_cache=AgentCache(artifact_store=artifacts, cache_dir=tmp_path / "cache"),
+        project_store=project_store,
+        permission_store=permission_store,
+        auth_provider=auth_provider,
+    )
+    return TestClient(app), app, conversation_store
+
+
+def test_list_provisions_builtin_omni_and_composer_create_flow(tmp_path: Path) -> None:
+    """Mimics ``NewAgentLandingView.tsx``: list Omni, create unnamed agent, fetch thread."""
+    client, _app, _conv = _make_client(tmp_path)
+
+    listed = client.get("/v1/omni-agents")
+    assert listed.status_code == 200
+    data = listed.json()["data"]
+    assert len(data) == 1
+    omni = data[0]
+    assert omni["object"] == "omni_agent"
+    assert omni["builtin"] == "omni"
+    assert omni["icon"] == "starfish"
+    assert omni["id"] == omni["project_id"]
+
+    # Zero-form composer creation sends only instructions (no name).
+    created_res = client.post(
+        "/v1/omni-agents",
+        json={"instructions": "Watch my PR queue and follow up on stale reviews."},
+    )
+    assert created_res.status_code == 200
+    created = created_res.json()
+    assert created["object"] == "omni_agent"
+    assert created["name"] == "New agent"
+    assert created["unnamed"] is True
+    assert created["instructions"] == "Watch my PR queue and follow up on stale reviews."
+    assert created["icon"] != "starfish"
+
+    # Second unnamed agent gets a non-colliding placeholder name.
+    second_res = client.post("/v1/omni-agents", json={"instructions": "Track weekly KPIs."})
+    assert second_res.status_code == 200
+    assert second_res.json()["name"] == "New agent 2"
+
+    # Thread endpoint exists and returns null before first claim.
+    thread_res = client.get(f"/v1/omni-agents/{created['id']}/thread")
+    assert thread_res.status_code == 200
+    assert thread_res.json() == {"agent_id": created["id"], "conversation_id": None}
+
+    # Newly created agents appear in the list after Omni.
+    listed_after = client.get("/v1/omni-agents").json()["data"]
+    assert [agent["id"] for agent in listed_after] == [
+        omni["id"],
+        created["id"],
+        second_res.json()["id"],
+    ]
+
+
+def test_warm_lifecycle_update_order_and_soft_delete_restore_purge(tmp_path: Path) -> None:
+    client, _app, _conv = _make_client(tmp_path)
+
+    # Warm agent is hidden from list until claimed, or removed on discard.
+    warm_a = client.post("/v1/omni-agents", json={"warm": True}).json()
+    warm_b = client.post("/v1/omni-agents", json={"warm": True}).json()
+    assert warm_a["warm"] is True
+    listed_ids = [a["id"] for a in client.get("/v1/omni-agents").json()["data"]]
+    assert warm_a["id"] not in listed_ids
+    assert warm_b["id"] not in listed_ids
+
+    claimed = client.post(f"/v1/omni-agents/{warm_a['id']}/claim-warm")
+    assert claimed.status_code == 200
+    assert claimed.json()["warm"] is False
+    assert client.post(f"/v1/omni-agents/{warm_b['id']}/discard-warm").status_code == 204
+    assert client.get(f"/v1/omni-agents/{warm_b['id']}").status_code == 404
+
+    # Create a second active agent and test PATCH + ordering.
+    named = client.post(
+        "/v1/omni-agents",
+        json={"name": "Release Steward", "description": "Owns weekly releases", "icon": "orbit"},
+    ).json()
+    assert named["icon"] == "orbit"
+    assert named["unnamed"] is False
+
+    patched = client.patch(
+        f"/v1/omni-agents/{warm_a['id']}",
+        json={
+            "name": "PR Reviewer",
+            "description": "Reviews team PRs",
+            "monthly_limit_micros": 50_000_000,
+            "model": "claude-opus-5-5",
+            "effort": "medium",
+        },
+    )
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["name"] == "PR Reviewer"
+    assert body["unnamed"] is False
+    assert body["monthly_limit_micros"] == 50_000_000
+    assert body["model"] == "claude-opus-5-5"
+
+    # Explicit null clears monthly_limit_micros.
+    cleared = client.patch(
+        f"/v1/omni-agents/{warm_a['id']}",
+        json={"monthly_limit_micros": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["monthly_limit_micros"] is None
+
+    # Save custom sidebar order (Release Steward before PR Reviewer; Omni stays first).
+    order_res = client.put(
+        "/v1/omni-agents/order",
+        json={"ordered_agent_ids": [named["id"], warm_a["id"]]},
+    )
+    assert order_res.status_code == 204
+    ordered = client.get("/v1/omni-agents").json()["data"]
+    assert ordered[0]["builtin"] == "omni"
+    assert [a["id"] for a in ordered[1:]] == [named["id"], warm_a["id"]]
+
+    # Soft delete -> listed in /deleted -> restore -> purge.
+    deleted = client.delete(f"/v1/omni-agents/{warm_a['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted_at"] is not None
+    assert client.get(f"/v1/omni-agents/{warm_a['id']}").status_code == 404
+    deleted_list = client.get("/v1/omni-agents/deleted").json()["data"]
+    assert [a["id"] for a in deleted_list] == [warm_a["id"]]
+
+    restored = client.post(f"/v1/omni-agents/{warm_a['id']}/restore")
+    assert restored.status_code == 200
+    assert restored.json()["deleted_at"] is None
+    assert client.get(f"/v1/omni-agents/{warm_a['id']}").status_code == 200
+
+    assert client.post(f"/v1/omni-agents/{warm_a['id']}/purge").status_code == 204
+    assert client.get(f"/v1/omni-agents/{warm_a['id']}").status_code == 404
+
+    # Built-in Omni cannot be deleted or renamed.
+    omni_id = ordered[0]["id"]
+    assert client.delete(f"/v1/omni-agents/{omni_id}").status_code == 400
+    assert client.patch(f"/v1/omni-agents/{omni_id}", json={"name": "Not Omni"}).status_code == 400
+
+
+def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Path) -> None:
+    client, app, conv_store = _make_client(tmp_path)
+    agent = client.post("/v1/omni-agents", json={"name": "Ops Owner"}).json()
+    agent_id = agent["id"]
+
+    c1 = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Ops thread 1",
+    )
+    c2 = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Ops thread 2",
+    )
+
+    first_claim = client.put(
+        f"/v1/omni-agents/{agent_id}/thread",
+        json={"conversation_id": c1.id},
+    )
+    assert first_claim.status_code == 200
+    assert first_claim.json() == {"agent_id": agent_id, "conversation_id": c1.id, "claimed": True}
+
+    # Second concurrent claim converges on c1 and archives c2.
+    second_claim = client.put(
+        f"/v1/omni-agents/{agent_id}/thread",
+        json={"conversation_id": c2.id},
+    )
+    assert second_claim.status_code == 200
+    assert second_claim.json() == {
+        "agent_id": agent_id,
+        "conversation_id": c1.id,
+        "claimed": False,
+    }
+    c2_after = conv_store.get_conversation(c2.id)
+    assert c2_after is not None and c2_after.archived is True
+
+    # Task filing + working feed + task chat open (including "medium" priority from frontend).
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={
+            "title": "Investigate 5xx spike",
+            "description": "Check Grafana dashboard",
+            "priority": "medium",
+            "target_date": "2027-01-15",
+        },
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+    assert filed.json()["project_id"] == agent_id
+    assert filed.json()["priority"] == 2
+    assert filed.json()["labels"] == []
+
+    # Mark task running in the orchestration state machine and verify /working reflects it.
+    app.state.omni_agents.state_machine.transition_task(
+        task_id,
+        TaskLifecycleState.RUNNING,
+        change_summary="worker started",
+    )
+    working = client.get("/v1/omni-agents/working")
+    assert working.status_code == 200
+    assert agent_id in working.json()["agents"]
+    assert {"project_id": agent_id, "ticket_id": task_id} in working.json()["tasks"]
+
+    opened_chat = client.post(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat")
+    assert opened_chat.status_code == 200
+    assert opened_chat.json()["conversation_id"] == c1.id
+
+    # Settings sub-routes return well-formed 200 payloads instead of 404.
+    assert client.get(f"/v1/omni-agents/{agent_id}/deletion").json()["sessions"] >= 1
+    assert client.get(f"/v1/omni-agents/{agent_id}/spend").json()["object"] == "omni_agent.spend"
+    assert client.get(f"/v1/omni-agents/{agent_id}/sources").json()["data"] == []
+    assert client.get(f"/v1/omni-agents/{agent_id}/standing-approvals").json()["data"] == []
+    assert (
+        client.get(f"/v1/omni-agents/{agent_id}/slack/app").json()["object"]
+        == "omni_agent.slack_app"
+    )
+    assert client.post(f"/v1/omni-agents/{agent_id}/activate").json() == {"id": agent_id}
+
+
+def test_multi_user_isolation_hides_other_owners_agents(tmp_path: Path) -> None:
+    client, _app, _conv = _make_client(tmp_path, multi_user=True)
+    alice = {"x-test-user": "alice@example.com"}
+    bob = {"x-test-user": "bob@example.com"}
+
+    created = client.post(
+        "/v1/omni-agents",
+        headers=alice,
+        json={"name": "Alice Chief of Staff"},
+    )
+    assert created.status_code == 200
+    alice_agent_id = created.json()["id"]
+
+    # Bob cannot read, update, delete, or fetch the thread of Alice's agent.
+    assert client.get(f"/v1/omni-agents/{alice_agent_id}", headers=bob).status_code == 404
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{alice_agent_id}",
+            headers=bob,
+            json={"name": "Hijacked"},
+        ).status_code
+        == 404
+    )
+    assert client.delete(f"/v1/omni-agents/{alice_agent_id}", headers=bob).status_code == 404
+    assert client.get(f"/v1/omni-agents/{alice_agent_id}/thread", headers=bob).status_code == 404
+
+    # Each user gets their own distinct built-in Omni.
+    alice_omni = client.get("/v1/omni-agents", headers=alice).json()["data"][0]
+    bob_omni = client.get("/v1/omni-agents", headers=bob).json()["data"][0]
+    assert alice_omni["id"] != bob_omni["id"]
+
+    # Bob cannot claim Alice's conversation via his own agent's thread or task-chat endpoints.
+    alice_conv = _conv.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=alice_agent_id,
+        title="Alice private thread",
+    )
+    _app.state.permission_store.grant("alice@example.com", alice_conv.id, LEVEL_OWNER)
+    assert (
+        client.put(
+            f"/v1/omni-agents/{bob_omni['id']}/thread",
+            headers=bob,
+            json={"conversation_id": alice_conv.id},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.put(
+            f"/v1/omni-agents/{bob_omni['id']}/tasks/t-1/chat",
+            headers=bob,
+            json={"conversation_id": alice_conv.id},
+        ).status_code
+        == 404
+    )
+    refetched_alice = _conv.get_conversation(alice_conv.id)
+    assert refetched_alice is not None
+    assert refetched_alice.archived is False
+    assert refetched_alice.labels == {}
+
+
+def test_projects_isolation_order_transfer_and_warm_race_guards(tmp_path: Path) -> None:
+    client, _app, conv_store = _make_client(tmp_path)
+
+    # Create a plain project and two Omni Agents.
+    plain_proj = client.post("/v1/projects", json={"name": "Plain Workspace"}).json()
+    a1 = client.post("/v1/omni-agents", json={"name": "Agent Alpha"}).json()
+    a2 = client.post("/v1/omni-agents", json={"name": "Agent Beta"}).json()
+
+    # Omni Agents are hidden from /v1/projects and protected from generic PATCH/DELETE.
+    project_ids = [p["id"] for p in client.get("/v1/projects").json()["data"]]
+    assert plain_proj["id"] in project_ids
+    assert a1["id"] not in project_ids
+    assert a2["id"] not in project_ids
+    assert client.patch(f"/v1/projects/{a1['id']}", json={"name": "Corrupted"}).status_code == 404
+    assert client.delete(f"/v1/projects/{a1['id']}").status_code == 404
+
+    # Saving agent order does not overwrite the Projects sidebar order.
+    assert (
+        client.put(
+            "/v1/projects/order", json={"ordered_project_ids": [plain_proj["id"]]}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/v1/omni-agents/order", json={"ordered_agent_ids": [a2["id"], a1["id"]]}
+        ).status_code
+        == 204
+    )
+    assert client.get("/v1/projects/order").json()["ordered_project_ids"] == [plain_proj["id"]]
+    listed_ids = [a["id"] for a in client.get("/v1/omni-agents").json()["data"]]
+    assert listed_ids[1:3] == [a2["id"], a1["id"]]
+
+    # Owner cannot self-accept a transfer addressed to someone else.
+    transferred = client.post(
+        f"/v1/omni-agents/{a1['id']}/transfer",
+        json={"to": "recipient@example.com"},
+    )
+    assert transferred.status_code == 200
+    assert client.post(f"/v1/omni-agents/{a1['id']}/identity").status_code == 403
+
+    # Warm agent with an existing conversation is not deleted by racing discard-warm.
+    warm = client.post("/v1/omni-agents", json={"warm": True}).json()
+    conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=warm["id"],
+        title="First turn landed",
+    )
+    assert client.post(f"/v1/omni-agents/{warm['id']}/discard-warm").status_code == 204
+    assert client.get(f"/v1/omni-agents/{warm['id']}").status_code == 200

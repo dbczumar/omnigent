@@ -8,15 +8,17 @@ optional ``session`` so the state machine can compose writes in one transaction.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from itertools import batched
 
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from omnigent.db import omni_agents_models as codes
 from omnigent.db.db_models import current_workspace_id
 from omnigent.db.omni_agents_models import SqlOmniHandoff, SqlOmniTaskLifecycle
+from omnigent.db.utils import now_epoch
 from omnigent.omni_agents.feed_store import (
     MAX_OPEN_ITEMS_PER_TASK,
     MAX_TASKS_PER_BLOCKER_GROUP,
@@ -59,14 +61,34 @@ MAX_CHILD_TASKS = 500
 MAX_HANDOFFS_PER_TASK = 100
 _IN_CHUNK = 500
 _ALL_STATE_CODES = sorted(codes.TASK_STATE_CODES.values())
+_EMPTY_WORKSPACE_TTL_SECONDS = 5.0
 
 
 class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
     """Reads and writes the ``omni_*`` orchestration tables for the current workspace."""
 
+    def __init__(self, engine: Engine, *, clock: Callable[[], int] = now_epoch) -> None:
+        super().__init__(engine, clock=clock)
+        self._empty_checked_at: dict[int, float] = {}
+
+    def _is_known_empty(self) -> bool:
+        checked = self._empty_checked_at.get(current_workspace_id())
+        return checked is not None and (time.monotonic() - checked) < _EMPTY_WORKSPACE_TTL_SECONDS
+
+    def _maybe_mark_empty(self, session: Session) -> None:
+        workspace_id = current_workspace_id()
+        has_any = session.scalars(
+            select(SqlOmniTaskLifecycle.id)
+            .where(SqlOmniTaskLifecycle.workspace_id == workspace_id)
+            .limit(1)
+        ).first()
+        if has_any is None:
+            self._empty_checked_at[workspace_id] = time.monotonic()
+
     # ── Tasks ──────────────────────────────────────────
 
     def insert_task(self, session: Session, task: TaskLifecycle) -> None:
+        self._empty_checked_at.pop(current_workspace_id(), None)
         session.add(SqlOmniTaskLifecycle(**to_columns(task, TASK_CODECS)))
 
     def update_task(self, session: Session, task: TaskLifecycle) -> None:
@@ -106,6 +128,8 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
         session: Session | None = None,
     ) -> TaskLifecycle | None:
         """The task *worker_session_id* runs, or None; *owner_user_id* narrows it to one owner."""
+        if session is None and self._is_known_empty():
+            return None
         model = SqlOmniTaskLifecycle
         stmt = select(model).where(
             model.workspace_id == current_workspace_id(),
@@ -118,6 +142,8 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
                 (r for r in rows if owner_user_id is None or r.owner_user_id == owner_user_id),
                 None,
             )
+            if row is None and session is None:
+                self._maybe_mark_empty(active)
             return None if row is None else to_record(TaskLifecycle, row, TASK_CODECS)
 
     def list_tasks(
@@ -176,6 +202,8 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
 
         The cap applies per owner, so one owner's paused tasks never fail another's read.
         """
+        if session is None and self._is_known_empty():
+            return []
         model = SqlOmniTaskLifecycle
         stmt = select(model).where(
             model.workspace_id == current_workspace_id(), model.blocker_group_key == group_key
@@ -189,6 +217,8 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
                 MAX_TASKS_PER_BLOCKER_GROUP,
                 "tasks paused by one blocker",
             )
+            if not rows and session is None:
+                self._maybe_mark_empty(active)
             return [to_record(TaskLifecycle, row, TASK_CODECS) for row in rows]
 
     def list_stale_running_tasks(
