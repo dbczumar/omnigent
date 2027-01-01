@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,8 +24,11 @@ from omnigent.omni_agents.auditor import (
     AuditActionRecord,
     AuditActionStatus,
     AuditEditRefusedError,
+    DocAuditActionStore,
     InMemoryAuditActionStore,
+    InMemoryAuditDocBackend,
     TroubleSignal,
+    compute_edit_fingerprint,
     ensure_auditor,
 )
 from omnigent.omni_agents.auditor_passes import (
@@ -31,6 +36,7 @@ from omnigent.omni_agents.auditor_passes import (
     PASS_TICK_S,
     TROUBLE_WAKE_MAX_S,
     AuditorPasses,
+    TroubleEvent,
     pass_idempotency_key,
 )
 from omnigent.omni_agents.auditor_routes import create_omni_auditor_router
@@ -224,6 +230,133 @@ def test_undo_of_reverted_edit_does_not_revert_twice() -> None:
     assert len(layers.reverts) == 1
 
 
+def test_edit_fingerprint_is_full_sha256_hex_and_validated() -> None:
+    fingerprint = compute_edit_fingerprint(LearningLayer.MANDATE, "mandate", "after")
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+    store = InMemoryAuditActionStore()
+    assert _record(store).edit_fingerprint == fingerprint
+    given = compute_edit_fingerprint(LearningLayer.SKILL, "s", "x")
+    explicit = store.record_action(
+        AGENT,
+        layer=LearningLayer.SKILL,
+        target_id="s",
+        summary="s",
+        before_snapshot="a",
+        after_snapshot="x",
+        edit_fingerprint=given,
+    )
+    assert explicit.edit_fingerprint == given
+    for bad in ("fp-error-triage-step2", "A" * 32, "a" * 31, "a" * 65):
+        with pytest.raises(ValueError):
+            store.record_action(
+                AGENT,
+                layer=LearningLayer.SKILL,
+                target_id="s",
+                summary="s",
+                before_snapshot="a",
+                after_snapshot="y",
+                edit_fingerprint=bad,
+            )
+
+
+def test_personal_preferences_edit_requires_an_owner() -> None:
+    store = InMemoryAuditActionStore()
+    with pytest.raises(ValueError):
+        store.record_action(
+            AGENT,
+            layer=LearningLayer.PERSONAL_PREFERENCES,
+            target_id="prefs",
+            summary="s",
+            before_snapshot="a",
+            after_snapshot="b",
+        )
+    assert store.list_actions(AGENT) == []
+
+
+class FlakyBackend(InMemoryAuditDocBackend):
+    """A backend whose next write to a key with *fail_prefix* fails once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_prefix: str | None = None
+
+    def put(self, agent_id: str, key: str, payload: dict[str, Any]) -> None:
+        if self.fail_prefix is not None and key.startswith(self.fail_prefix):
+            self.fail_prefix = None
+            raise RuntimeError("store write failed")
+        super().put(agent_id, key, payload)
+
+
+def _flaky_store() -> tuple[DocAuditActionStore, FlakyBackend, Layers, AuditActionRecord]:
+    backend = FlakyBackend()
+    store = DocAuditActionStore(backend)
+    return store, backend, Layers(), _record(store)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("fail_prefix", ["blocked:", "action:"])
+def test_undo_store_failure_never_reverts_or_leaves_redo_unblocked(fail_prefix: str) -> None:
+    store, backend, layers, record = _flaky_store()
+    backend.fail_prefix = fail_prefix
+    with pytest.raises(RuntimeError):
+        store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=layers.revert)
+    # Nothing was reverted, so the record is rightly still applied and a retry is safe.
+    assert layers.reverts == []
+    assert store.get_action(AGENT, record.id).status is AuditActionStatus.APPLIED
+    if fail_prefix == "action:":
+        # The block went first: the auditor can't reapply what the person asked to undo.
+        with pytest.raises(AuditEditRefusedError):
+            _record(store)  # type: ignore[arg-type]
+    undone = store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=layers.revert)
+    assert undone.status is AuditActionStatus.UNDONE
+    assert layers.reverts == [record.id]
+    with pytest.raises(AuditEditRefusedError):
+        _record(store)  # type: ignore[arg-type]
+
+
+def test_undo_with_failing_revert_rolls_back_and_retries_once() -> None:
+    store, _backend, layers, record = _flaky_store()
+    calls: list[str] = []
+
+    def broken(rec: AuditActionRecord) -> None:
+        calls.append(rec.id)
+        raise RuntimeError("layer write failed")
+
+    with pytest.raises(RuntimeError):
+        store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=broken)
+    assert calls == [record.id]
+    assert store.get_action(AGENT, record.id).status is AuditActionStatus.APPLIED
+    store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=layers.revert)
+    store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=layers.revert)
+    assert layers.reverts == [record.id]
+
+
+def test_verify_store_failure_does_not_revert() -> None:
+    store, backend, layers, record = _flaky_store()
+    backend.fail_prefix = "action:"
+    with pytest.raises(RuntimeError):
+        store.verify_action(AGENT, record.id, improved=False, revert_fn=layers.revert, evidence="")
+    assert layers.reverts == []
+    assert store.get_action(AGENT, record.id).status is AuditActionStatus.APPLIED
+
+
+def test_version_mismatched_record_is_skipped_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    backend = InMemoryAuditDocBackend()
+    store = DocAuditActionStore(backend)
+    record = _record(store)  # type: ignore[arg-type]
+    backend.put(AGENT, f"action:{'f' * 32}", {"v": 99, "id": "f" * 32})
+    with caplog.at_level(logging.WARNING, logger="omnigent.omni_agents.auditor"):
+        assert [r.id for r in store.list_actions(AGENT)] == [record.id]
+    assert any("payload version" in message for message in caplog.messages)
+
+
+def test_get_action_with_malformed_id_is_none() -> None:
+    store = InMemoryAuditActionStore()
+    assert store.get_action(AGENT, "../etc") is None
+    assert store.get_action(AGENT, "A" * 32) is None
+
+
 # --- passes -------------------------------------------------------------------------
 
 
@@ -234,6 +367,7 @@ class FakeHost:
     changed: bool = True
     accept: bool = True
     delivered: list[tuple[str, str, str]] = field(default_factory=list)
+    fail_record: bool = False
 
     async def auditor_projects(self) -> Sequence[str]:
         return self.projects
@@ -242,6 +376,8 @@ class FakeHost:
         return self.last.get(project_id)
 
     async def record_pass(self, project_id: str, at: float) -> None:
+        if self.fail_record:
+            raise RuntimeError("record failed")
         self.last[project_id] = at
 
     async def changed_since(self, project_id: str, since: float) -> bool:
@@ -331,6 +467,102 @@ async def test_trouble_for_project_without_active_auditor_is_dropped() -> None:
     assert host.delivered == [] and passes.pending_trouble(PROJECT) == ()
 
 
+def test_idempotency_key_covers_the_trouble_it_names() -> None:
+    first = TroubleEvent(PROJECT, TroubleSignal.STUCK_WORK, "a", recorded_at=1.0)
+    second = TroubleEvent(PROJECT, TroubleSignal.REPEATED_ASK, "b", recorded_at=2.0)
+    last = 1_800_000_000.0
+    assert pass_idempotency_key(PROJECT, last, [first]) == pass_idempotency_key(
+        PROJECT, last, [first]
+    )
+    assert pass_idempotency_key(PROJECT, last, [first]) != pass_idempotency_key(PROJECT, last)
+    assert pass_idempotency_key(PROJECT, last, [first]) != pass_idempotency_key(
+        PROJECT, last, [first, second]
+    )
+
+
+async def test_new_trouble_after_unrecorded_pass_gets_a_new_key() -> None:
+    clock = FakeClock()
+    host = FakeHost(last={PROJECT: clock.now}, fail_record=True)
+    passes = AuditorPasses(host, clock=clock)
+    passes.record_trouble_signal(PROJECT, TroubleSignal.STUCK_WORK)
+    clock.now += PASS_TICK_S
+    await passes.check_once()
+    # Delivered, but the pass couldn't be recorded: its trouble stays queued.
+    assert len(host.delivered) == 1
+    host.fail_record = False
+    passes.record_trouble_signal(PROJECT, TroubleSignal.USER_FRUSTRATION, detail="new")
+    clock.now += PASS_TICK_S
+    await passes.check_once()
+    assert len(host.delivered) == 2
+    assert host.delivered[0][1] != host.delivered[1][1]
+    assert "user_frustration" in host.delivered[1][2]
+
+
+async def test_repeated_failures_back_off_and_reset_on_success() -> None:
+    clock = FakeClock()
+    host = FakeHost(accept=False, last={PROJECT: clock.now - PASS_INTERVAL_S})
+    passes = AuditorPasses(host, clock=clock)
+    attempts: list[float] = []
+    start = clock.now
+    for _ in range(int(600 / PASS_TICK_S)):
+        before = len(host.delivered)
+        await passes.check_once()
+        if len(host.delivered) > before:
+            attempts.append(clock.now - start)
+        clock.now += PASS_TICK_S
+    # 1st failure retries next tick; then 30 s, 60 s, 120 s, then 300 s at most.
+    assert attempts[:6] == [0, 15, 45, 105, 225, 525]
+    host.accept = True
+    clock.now += 300
+    await passes.check_once()
+    assert host.last[PROJECT] == clock.now
+    # After a success the backoff resets: the next failure retries on the next tick.
+    host.accept = False
+    host.last[PROJECT] = clock.now - PASS_INTERVAL_S
+    count = len(host.delivered)
+    await passes.check_once()
+    clock.now += PASS_TICK_S
+    await passes.check_once()
+    assert len(host.delivered) == count + 2
+
+
+@dataclass
+class SlowHost(FakeHost):
+    slow: str = PROJECT
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def deliver_pass(self, project_id: str, idempotency_key: str, text: str) -> bool:
+        if project_id == self.slow:
+            await self.release.wait()
+        return await super().deliver_pass(project_id, idempotency_key, text)
+
+
+async def test_slow_project_does_not_delay_another_projects_trouble_pass() -> None:
+    clock, other = FakeClock(), "c" * 32
+    host = SlowHost(projects=[PROJECT, other], last={PROJECT: clock.now, other: clock.now})
+    passes = AuditorPasses(host, clock=clock)
+    passes.record_trouble_signal(PROJECT, TroubleSignal.STUCK_WORK)
+    passes.record_trouble_signal(other, TroubleSignal.STUCK_WORK)
+    clock.now += PASS_TICK_S
+    first = asyncio.create_task(passes.check_once())
+    await asyncio.wait_for(_until(lambda: len(host.delivered) == 1), timeout=1)
+    assert host.delivered[0][0] == other
+    # A later tick runs while the slow project is still delivering, and skips it.
+    passes.record_trouble_signal(other, TroubleSignal.REPEATED_ASK)
+    clock.now += PASS_TICK_S
+    await asyncio.wait_for(passes.check_once(), timeout=1)
+    assert [project for project, _, _ in host.delivered] == [other, other]
+    assert not first.done()
+    host.release.set()
+    await asyncio.wait_for(first, timeout=1)
+    assert [project for project, _, _ in host.delivered] == [other, other, PROJECT]
+
+
+async def _until(condition: Any) -> None:
+    while not condition():
+        await asyncio.sleep(0)
+
+
 async def test_loop_starts_and_stops_cleanly() -> None:
     host = FakeHost()
     passes = AuditorPasses(host, tick_s=0.01)
@@ -348,7 +580,14 @@ class HeaderAuth(AuthProvider):
         return request.headers.get("x-user")
 
 
-LEVELS = {"manager": LEVEL_MANAGE, "editor": LEVEL_READ + 1, "viewer": LEVEL_READ}
+LEVELS = {
+    "manager": LEVEL_MANAGE,
+    "editor": LEVEL_READ + 1,
+    "viewer": LEVEL_READ,
+    "alice": LEVEL_READ + 1,
+    "bob": LEVEL_READ,
+    "carol": LEVEL_MANAGE,
+}
 
 
 def _client(store: InMemoryAuditActionStore, layers: Layers) -> TestClient:
@@ -401,3 +640,62 @@ def test_routes_list_and_manager_undo() -> None:
     assert layers.text["mandate"] == "before"
     missing = client.post(f"{base}/{'d' * 32}/undo", headers={"x-user": "manager"})
     assert missing.status_code == 404
+
+
+def test_invalid_action_id_is_not_found() -> None:
+    store, layers = InMemoryAuditActionStore(), Layers()
+    client = _client(store, layers)
+    base = f"/v1/omni-agents/{AGENT}/audit-actions"
+    for bad in ("not-hex", "A" * 32, "a" * 33, "%2e%2e"):
+        assert client.post(f"{base}/{bad}/undo", headers={"x-user": "manager"}).status_code == 404
+
+
+def test_personal_preferences_edit_is_private_to_its_owner() -> None:
+    store, layers = InMemoryAuditActionStore(), Layers()
+    layers.text["prefs"] = "alice after"
+    shared = _record(store)
+    personal = store.record_action(
+        AGENT,
+        layer=LearningLayer.PERSONAL_PREFERENCES,
+        target_id="prefs",
+        summary="Keep Alice's updates to three bullets",
+        before_snapshot="alice private before",
+        after_snapshot="alice private after",
+        owner="alice",
+    )
+    client = _client(store, layers)
+    base = f"/v1/omni-agents/{AGENT}/audit-actions"
+
+    def listed(user: str) -> dict[str, dict[str, Any]]:
+        response = client.get(base, headers={"x-user": user})
+        assert response.status_code == 200
+        return {a["id"]: a for a in response.json()["actions"]}
+
+    alice = listed("alice")
+    assert set(alice) == {shared.id, personal.id}
+    assert alice[personal.id]["after_snapshot"] == "alice private after"
+    assert alice[personal.id]["undo_available"] is True
+    assert alice[shared.id]["undo_available"] is False
+    for other in ("bob", "carol"):
+        seen = listed(other)
+        assert set(seen) == {shared.id}
+        assert "alice private" not in str(seen)
+    assert listed("carol")[shared.id]["undo_available"] is True
+
+    undo = f"{base}/{personal.id}/undo"
+    for other in ("bob", "carol"):
+        response = client.post(undo, headers={"x-user": other})
+        assert response.status_code == 404
+        assert "alice private" not in response.text
+    agent_call = client.post(undo, headers={"x-user": "alice", ORCHESTRATION_SOURCE_HEADER: "1"})
+    assert agent_call.status_code == 403
+    assert layers.reverts == []
+    assert store.get_action(AGENT, personal.id).status is AuditActionStatus.APPLIED
+
+    done = client.post(undo, headers={"x-user": "alice"})
+    assert done.status_code == 200
+    assert (done.json()["status"], done.json()["undone_by"]) == ("undone", "alice")
+    assert layers.text["prefs"] == "alice private before"
+    # Shared layers stay the Managers' to undo, even for the owner of a personal edit.
+    assert client.post(f"{base}/{shared.id}/undo", headers={"x-user": "alice"}).status_code == 403
+    assert client.post(f"{base}/{shared.id}/undo", headers={"x-user": "carol"}).status_code == 200

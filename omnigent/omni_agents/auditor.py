@@ -5,12 +5,16 @@ schedule and soon after a trouble sign (``auditor_passes``). Each fix it makes t
 learning layer is an :class:`AuditActionRecord`: visible in the agent's self-edit log,
 verified on the next similar case and reverted automatically when that case went
 worse, and undoable by a Manager. An undone edit is never applied again.
+
+An edit to one person's Preferences belongs to that person: only they see it in the
+log or undo it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import threading
 import time
 import uuid
@@ -18,7 +22,7 @@ from collections.abc import Callable, Mapping
 from enum import StrEnum
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.learning_triggers import LearningLayer
@@ -94,7 +98,11 @@ UNDOABLE_STATUSES = frozenset({AuditActionStatus.APPLIED, AuditActionStatus.VERI
 
 
 class AuditActionRecord(BaseModel):
-    """One edit the auditor made to a learning layer, with what it replaced."""
+    """One edit the auditor made to a learning layer, with what it replaced.
+
+    :param owner: Whose Preferences a ``PERSONAL_PREFERENCES`` edit changed; required
+        there, since only that person may see or undo it.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -113,6 +121,13 @@ class AuditActionRecord(BaseModel):
     undone_by: str | None = None
     evidence: str | None = None
     do_not_redo: bool = False
+    owner: str | None = None
+
+    @model_validator(mode="after")
+    def _personal_edits_have_an_owner(self) -> AuditActionRecord:
+        if self.layer is LearningLayer.PERSONAL_PREFERENCES and not self.owner:
+            raise ValueError("An edit to personal preferences needs its owner")
+        return self
 
     @property
     def undo_available(self) -> bool:
@@ -120,12 +135,35 @@ class AuditActionRecord(BaseModel):
 
 
 RevertFn = Callable[[AuditActionRecord], None]
+#: Checks, on the record as stored, that the caller may act on it; raises when not.
+AuthorizeFn = Callable[[AuditActionRecord], None]
 
 
-def fingerprint_edit(layer: LearningLayer, target_id: str, after_snapshot: str) -> str:
-    """A stable id for "this edit to this target", the same however often it is proposed."""
+#: What an edit fingerprint may be; the ``audit_do_not_redo`` key holds it as is.
+EDIT_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{32,64}")
+#: What an action id is.
+ACTION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+
+
+def compute_edit_fingerprint(layer: LearningLayer, target_id: str, after_snapshot: str) -> str:
+    """A stable id for "this edit to this target", the same however often it is proposed.
+
+    The 64-digit lowercase SHA-256 hex of the layer, target and new text.
+    """
     raw = f"{layer.value}\0{target_id}\0{after_snapshot}".encode()
-    return hashlib.sha256(raw).hexdigest()[:32]
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _edit_fingerprint(
+    given: str | None, layer: LearningLayer, target_id: str, after_snapshot: str
+) -> str:
+    if given is None:
+        return compute_edit_fingerprint(layer, target_id, after_snapshot)
+    if not EDIT_FINGERPRINT_PATTERN.fullmatch(given):
+        raise ValueError(
+            "An edit fingerprint is 32 to 64 lowercase hex digits; use compute_edit_fingerprint()"
+        )
+    return given
 
 
 class AuditActionStore(Protocol):
@@ -141,6 +179,7 @@ class AuditActionStore(Protocol):
         before_snapshot: str,
         after_snapshot: str,
         edit_fingerprint: str | None = None,
+        owner: str | None = None,
     ) -> AuditActionRecord: ...
 
     def get_action(self, agent_id: str, action_id: str) -> AuditActionRecord | None: ...
@@ -158,15 +197,39 @@ class AuditActionStore(Protocol):
     ) -> AuditActionRecord: ...
 
     def undo_action(
-        self, agent_id: str, action_id: str, *, actor_user_id: str, revert_fn: RevertFn
+        self,
+        agent_id: str,
+        action_id: str,
+        *,
+        actor_user_id: str,
+        revert_fn: RevertFn,
+        authorize: AuthorizeFn | None = None,
     ) -> AuditActionRecord: ...
+
+
+#: The beta document kind of ``action:<id>`` keys: the self-edit history, kept 90 days.
+AUDIT_ACTION_KIND = "audit_action"
+#: The beta document kind of ``blocked:<fingerprint>`` keys, which never expire.
+AUDIT_DO_NOT_REDO_KIND = "audit_do_not_redo"
+_ACTION_PREFIX = "action:"
+_BLOCKED_PREFIX = "blocked:"
+
+
+def audit_doc_kind(key: str) -> str:
+    """The beta document kind an :class:`AuditDocBackend` key is stored under."""
+    if key.startswith(_BLOCKED_PREFIX):
+        return AUDIT_DO_NOT_REDO_KIND
+    if key.startswith(_ACTION_PREFIX):
+        return AUDIT_ACTION_KIND
+    raise ValueError(f"Not an audit document key: {key!r}")
 
 
 class AuditDocBackend(Protocol):
     """Keyed JSON documents per agent, the shape of a beta document kind.
 
-    Payloads carry ``{"v": 1}``; keys are ``action:<id>`` and ``blocked:<fingerprint>``.
-    Action ids sort by time, so :meth:`list` returns the greatest keys first: newest first.
+    Payloads carry ``{"v": 1}``; keys are ``action:<id>`` and ``blocked:<fingerprint>``,
+    stored under the kinds :func:`audit_doc_kind` names. Action ids sort by time, so
+    :meth:`list` returns the greatest keys first: newest first.
     """
 
     def get(self, agent_id: str, key: str) -> dict[str, Any] | None: ...
@@ -237,11 +300,29 @@ class DocAuditActionStore:
 
     def _save(self, record: AuditActionRecord) -> None:
         payload = {"v": _PAYLOAD_VERSION, **record.model_dump(mode="json")}
-        self._backend.put(record.agent_id, f"action:{record.id}", payload)
+        self._backend.put(record.agent_id, f"{_ACTION_PREFIX}{record.id}", payload)
+
+    def _block(self, record: AuditActionRecord, actor_user_id: str) -> None:
+        self._backend.put(
+            record.agent_id,
+            f"{_BLOCKED_PREFIX}{record.edit_fingerprint}",
+            {"v": _PAYLOAD_VERSION, "action_id": record.id, "by": actor_user_id},
+        )
+
+    def _blocked(self, agent_id: str, fingerprint: str) -> bool:
+        return self._backend.get(agent_id, f"{_BLOCKED_PREFIX}{fingerprint}") is not None
 
     @staticmethod
     def _load(doc: Mapping[str, Any] | None) -> AuditActionRecord | None:
-        if doc is None or doc.get("v") != _PAYLOAD_VERSION:
+        if doc is None:
+            return None
+        if doc.get("v") != _PAYLOAD_VERSION:
+            _logger.warning(
+                "Skipping self-edit record %s with payload version %r (expected %d)",
+                doc.get("id"),
+                doc.get("v"),
+                _PAYLOAD_VERSION,
+            )
             return None
         return AuditActionRecord.model_validate({k: v for k, v in doc.items() if k != "v"})
 
@@ -255,14 +336,20 @@ class DocAuditActionStore:
         before_snapshot: str,
         after_snapshot: str,
         edit_fingerprint: str | None = None,
+        owner: str | None = None,
     ) -> AuditActionRecord:
         """Record an applied edit.
 
+        :param edit_fingerprint: Hex from :func:`compute_edit_fingerprint`; computed when
+            omitted.
+        :param owner: The person whose Preferences a ``PERSONAL_PREFERENCES`` edit changed.
         :raises AuditEditRefusedError: when a person undid the same edit before.
+        :raises ValueError: on a fingerprint that isn't 32-64 lowercase hex digits, or a
+            personal edit without its owner.
         """
-        fingerprint = edit_fingerprint or fingerprint_edit(layer, target_id, after_snapshot)
+        fingerprint = _edit_fingerprint(edit_fingerprint, layer, target_id, after_snapshot)
         with self._lock:
-            if self._backend.get(agent_id, f"blocked:{fingerprint}") is not None:
+            if self._blocked(agent_id, fingerprint):
                 raise AuditEditRefusedError(fingerprint)
             record = AuditActionRecord(
                 id=_time_ordered_id(self._clock()),
@@ -274,17 +361,20 @@ class DocAuditActionStore:
                 after_snapshot=after_snapshot,
                 edit_fingerprint=fingerprint,
                 created_at=self._clock(),
+                owner=owner,
             )
             self._save(record)
         return record
 
     def get_action(self, agent_id: str, action_id: str) -> AuditActionRecord | None:
-        return self._load(self._backend.get(agent_id, f"action:{action_id}"))
+        if not ACTION_ID_PATTERN.fullmatch(action_id):
+            return None
+        return self._load(self._backend.get(agent_id, f"{_ACTION_PREFIX}{action_id}"))
 
     def list_actions(self, agent_id: str, *, limit: int = 50) -> list[AuditActionRecord]:
         """The agent's self-edits, newest first."""
         bounded = max(1, min(limit, LIST_ACTIONS_MAX))
-        docs = self._backend.list(agent_id, "action:", limit=bounded)
+        docs = self._backend.list(agent_id, _ACTION_PREFIX, limit=bounded)
         return [record for record in map(self._load, docs) if record is not None]
 
     def _require(self, agent_id: str, action_id: str) -> AuditActionRecord:
@@ -304,6 +394,9 @@ class DocAuditActionStore:
     ) -> AuditActionRecord:
         """Judge an applied edit by the next similar case: keep it, or revert it.
 
+        A revert is recorded before it runs, so a failed store write can't leave a
+        reverted edit marked applied for a second revert; a failed revert is rolled back.
+
         :raises OmnigentError: ``CONFLICT`` when the edit was already judged or undone.
         """
         with self._lock:
@@ -317,26 +410,58 @@ class DocAuditActionStore:
                 changes: dict[str, Any] = {"status": AuditActionStatus.VERIFIED}
                 changes["verified_at"] = now
             else:
-                revert_fn(record)
                 changes = {"status": AuditActionStatus.REVERTED, "reverted_at": now}
             updated = record.model_copy(update={**changes, "evidence": evidence[:1_000]})
             self._save(updated)
+            if not improved:
+                self._revert_or_roll_back(record, revert_fn)
         return updated
 
+    def _revert_or_roll_back(self, previous: AuditActionRecord, revert_fn: RevertFn) -> None:
+        """Run *revert_fn*; when it fails, restore *previous* as stored and re-raise."""
+        try:
+            revert_fn(previous)
+        except BaseException:
+            try:
+                self._save(previous)
+            except Exception:
+                _logger.exception(
+                    "Self-edit %s of agent %s is marked reverted but its revert failed",
+                    previous.id,
+                    previous.agent_id,
+                )
+            raise
+
     def undo_action(
-        self, agent_id: str, action_id: str, *, actor_user_id: str, revert_fn: RevertFn
+        self,
+        agent_id: str,
+        action_id: str,
+        *,
+        actor_user_id: str,
+        revert_fn: RevertFn,
+        authorize: AuthorizeFn | None = None,
     ) -> AuditActionRecord:
         """A person's Undo: restore what the edit replaced, and never apply it again.
 
-        An edit already reverted isn't reverted twice; it is only marked. Undoing twice
-        returns the record unchanged.
+        The do-not-redo block is written first, then the record is marked undone, and
+        only then is the edit reverted, so no failed write leaves a reverted edit that a
+        retry would revert again or that the auditor could reapply. A failed revert puts
+        the record back as it was, so Undo can be retried; the block stays, as the person
+        asked. An edit already reverted isn't reverted twice; it is
+        only marked. Undoing twice returns the record unchanged.
+
+        :param authorize: Runs on the stored record before anything changes; raise to
+            refuse.
         """
         with self._lock:
             record = self._require(agent_id, action_id)
+            if authorize is not None:
+                authorize(record)
             if record.status is AuditActionStatus.UNDONE:
+                if not self._blocked(agent_id, record.edit_fingerprint):
+                    self._block(record, record.undone_by or actor_user_id)
                 return record
-            if record.status is not AuditActionStatus.REVERTED:
-                revert_fn(record)
+            self._block(record, actor_user_id)
             updated = record.model_copy(
                 update={
                     "status": AuditActionStatus.UNDONE,
@@ -345,12 +470,9 @@ class DocAuditActionStore:
                     "do_not_redo": True,
                 }
             )
-            self._backend.put(
-                agent_id,
-                f"blocked:{record.edit_fingerprint}",
-                {"v": _PAYLOAD_VERSION, "action_id": record.id, "by": actor_user_id},
-            )
             self._save(updated)
+            if record.status is not AuditActionStatus.REVERTED:
+                self._revert_or_roll_back(record, revert_fn)
         return updated
 
 
