@@ -65,12 +65,14 @@ describe("MobilePanelDrawer", () => {
     expect(drawer).not.toHaveClass("shadow-none");
   });
 
-  it("renders the title and a working Close button", () => {
+  it("renders the title and a working Close button with a >=44px mobile touch target", () => {
     const onClose = vi.fn();
     renderDrawer({ onClose });
 
     expect(screen.getByRole("heading", { name: "Shells" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    const closeButton = screen.getByRole("button", { name: "Close" });
+    expect(closeButton).toHaveClass("mobile-touch-target", "min-h-[44px]", "min-w-[44px]");
+    fireEvent.click(closeButton);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

@@ -20,18 +20,15 @@ import {
 import { collapseSystemicBlockers } from "@/lib/needsYouApi";
 import { useNavigate } from "@/lib/routing";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
-import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
+import { TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
-import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
+import { TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
   type FilterKey,
   filterOptions,
-  type GroupBy,
   groupTasks,
-  hasProject,
   needsYouItemCount,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
@@ -74,8 +71,6 @@ export function AgentTasksPanel({
   const viewerId = useViewerId();
   const [show, setShow] = useState<TaskShow>("mine");
   const [doneOpen, setDoneOpen] = useState(false);
-  const [grouping, setGrouping] = useState<GroupBy>("state");
-  const [sort, setSort] = useTaskSort();
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
 
   const scope = useMemo(() => {
@@ -102,11 +97,9 @@ export function AgentTasksPanel({
 
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => applyTaskFilters(rows, filters), [rows, filters]);
-  const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
-  const effectiveGrouping: GroupBy = grouping === "project" && !hasProjects ? "state" : grouping;
   const groups = useMemo(
-    () => groupTasks(filtered, effectiveGrouping, tasks.data?.recovery_asks, sort),
-    [filtered, effectiveGrouping, tasks.data?.recovery_asks, sort],
+    () => groupTasks(filtered, "state", tasks.data?.recovery_asks),
+    [filtered, tasks.data?.recovery_asks],
   );
 
   const handleOpen = (task: GlobalTask) => {
@@ -135,7 +128,10 @@ export function AgentTasksPanel({
           </div>
         ) : null}
 
-        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <div
+          className="mb-3 flex items-center justify-between gap-1.5"
+          data-testid="agent-tasks-toolbar"
+        >
           <TaskShowMenu show={show} onChange={setShow} idPrefix="agent-tasks" narrow />
           <TaskFilterControls
             keys={AGENT_PANEL_FILTER_KEYS}
@@ -144,15 +140,6 @@ export function AgentTasksPanel({
             onChange={setFilters}
             idPrefix="agent-tasks"
           />
-          <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
-          <div className="ml-auto">
-            <TaskDisplayMenu
-              grouping={effectiveGrouping}
-              hasProjects={hasProjects}
-              onGrouping={setGrouping}
-              idPrefix="agent-tasks"
-            />
-          </div>
         </div>
 
         {selectedGoalTitle ? (
@@ -184,7 +171,7 @@ export function AgentTasksPanel({
         ) : (
           <TaskList
             groups={groups}
-            grouping={effectiveGrouping}
+            grouping="state"
             onOpen={handleOpen}
             context={{ viewerId }}
             doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}

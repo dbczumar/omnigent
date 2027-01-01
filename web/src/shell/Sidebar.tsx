@@ -408,6 +408,7 @@ import {
 import { useHiddenSidebarNavItems } from "@/lib/sidebarHiddenNavItems";
 import { SidebarAgentsSection } from "@/components/omniAgents/SidebarAgentsSection";
 import { SidebarTasksLink } from "@/components/omniAgents/SidebarTasksLink";
+import { listOmniAgents, NEW_AGENT_PARAM, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { PrimaryNavLink } from "@/shell/PrimaryNavLink";
 import {
   SPACES_ICON,
@@ -847,10 +848,13 @@ function useActiveNavItem(): {
   const newSessionProjectName = requestedProject || null;
   // Exclude non-composer routes: they also have no `:conversationId`, so they
   // would otherwise light up the "New session" button. A project-prefilled
-  // new session belongs to that project row, and a nested-agent composer to
-  // its ghost row, instead of the global nav item.
+  // new session belongs to that project row, a nested-agent composer to its
+  // ghost row, and `?new-agent=1` to "+ New agent", instead of "New session".
   const isNewChatPage =
-    isNewSessionRoute && newSessionProjectName == null && !searchParams.get("sibling");
+    isNewSessionRoute &&
+    newSessionProjectName == null &&
+    !searchParams.get("sibling") &&
+    searchParams.get(NEW_AGENT_PARAM) !== "1";
   return {
     isNewChatPage,
     isInboxPage,
@@ -3500,8 +3504,33 @@ function ConversationList({
   );
   const workingIds = useSidebarWorkingIds(allConversations, startingId, statusView);
 
-  // First-class project folders for grouping sessions.
-  const { data: projects = EMPTY_PROJECTS } = useProjects();
+  // First-class project folders for grouping sessions. Exclude hidden backing
+  // projects that belong to persistent Omni Agents so agents appear once under
+  // the Agents section rather than duplicated under Projects.
+  const { data: rawProjects = EMPTY_PROJECTS } = useProjects();
+  const factoryAvailableForProjects =
+    serverInfo !== "loading" && serverInfo.factory_available === true;
+  const omniAgentsForProjectFilter = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    enabled: factoryAvailableForProjects,
+    staleTime: 15_000,
+  });
+  const omniAgentProjectIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const agent of omniAgentsForProjectFilter.data ?? []) {
+      ids.add(agent.id);
+      if (agent.project_id) ids.add(agent.project_id);
+    }
+    return ids;
+  }, [omniAgentsForProjectFilter.data]);
+  const projects = useMemo(
+    () =>
+      omniAgentProjectIds.size === 0
+        ? rawProjects
+        : rawProjects.filter((p) => p.id === null || !omniAgentProjectIds.has(p.id)),
+    [rawProjects, omniAgentProjectIds],
+  );
   const projectOrder = useProjectOrder();
   const saveOrder = useSaveProjectOrder();
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
