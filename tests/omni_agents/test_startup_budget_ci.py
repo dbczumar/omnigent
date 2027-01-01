@@ -1,0 +1,428 @@
+"""CI gate: the always-loaded guidance stays small, ordered and consistent with the skills.
+
+These fail the build when guidance grows past its budget, a startup layer moves out of
+order, any text forbids loading a skill, or a system skill stops loading cleanly.
+"""
+
+from __future__ import annotations
+
+import codecs
+import re
+
+import pytest
+
+from omnigent.errors import OmnigentError
+from omnigent.omni_agents import guidance, memory, skills, startup_text
+from omnigent.omni_agents.guidance import (
+    NEW_AGENT_GUIDANCE,
+    OMNI_GUIDANCE,
+    WORKER_OMNI_GUIDANCE,
+    GuidanceAudience,
+    OmniGuidanceProvider,
+    SessionGuidanceTarget,
+    guidance_for,
+)
+from omnigent.omni_agents.startup_text import (
+    ALWAYS_LOADED_GUIDANCE_MAX_CHARS,
+    GOALS_MAX_CHARS,
+    LAYER_HEADINGS,
+    ActiveGoal,
+    StartupBudgetExceededError,
+    StartupContext,
+    StartupLayer,
+    StartupLayerOrderError,
+    assemble_startup_text,
+    measure_startup_text,
+    render_active_goals,
+    render_skill_index,
+)
+from omnigent.omni_agents.system_skills import (
+    SKILL_FILE,
+    SYSTEM_SKILL_NAMES,
+    SYSTEM_SKILLS_DIR,
+    SystemSkillError,
+    is_system_skill,
+    load_system_skill,
+    parse_front_matter,
+    refuse_system_skill,
+    system_skill,
+    system_skills,
+    validate_front_matter,
+)
+
+ALWAYS_LOADED = {
+    "OMNI_GUIDANCE": OMNI_GUIDANCE,
+    "WORKER_OMNI_GUIDANCE": WORKER_OMNI_GUIDANCE,
+    "OMNI_GUIDANCE + NEW_AGENT_GUIDANCE": guidance_for(
+        GuidanceAudience.FRONT_CHAT, new_agent=True
+    ),
+}
+
+CANONICAL_ORDER = [
+    "## Identity & Rules",
+    "## Active Goals",
+    "## Agent Mandate",
+    "## Skills",
+    "## Memory & Preferences",
+]
+
+
+def _all_prompt_texts() -> dict[str, str]:
+    texts = dict(ALWAYS_LOADED)
+    texts["NEW_AGENT_GUIDANCE"] = NEW_AGENT_GUIDANCE
+    for folder in sorted(SYSTEM_SKILLS_DIR.iterdir()):
+        if (folder / SKILL_FILE).is_file():
+            texts[folder.name] = (folder / SKILL_FILE).read_text(encoding="utf-8")
+    return texts
+
+
+# 1. The budget.
+
+
+@pytest.mark.parametrize("name", sorted(ALWAYS_LOADED))
+def test_always_loaded_guidance_is_within_budget(name: str) -> None:
+    text = ALWAYS_LOADED[name]
+    assert len(text) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS == 6_000, (name, len(text))
+    report = measure_startup_text(
+        assemble_startup_text(StartupContext(identity_and_hard_rules=text)), enforce=True
+    )
+    assert report.ok
+    assert report.guidance_chars == len(text.strip())
+
+
+def test_budget_constant_is_shared() -> None:
+    assert (
+        guidance.ALWAYS_LOADED_GUIDANCE_MAX_CHARS == startup_text.ALWAYS_LOADED_GUIDANCE_MAX_CHARS
+    )
+    assert ALWAYS_LOADED_GUIDANCE_MAX_CHARS == 6_000
+
+
+def test_each_guidance_stays_near_its_own_target() -> None:
+    assert len(OMNI_GUIDANCE) <= 2_500
+    assert len(WORKER_OMNI_GUIDANCE) <= 2_500
+    assert len(NEW_AGENT_GUIDANCE) <= 600
+
+
+def test_over_budget_guidance_raises_when_enforced() -> None:
+    text = assemble_startup_text(
+        StartupContext(identity_and_hard_rules="x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
+    )
+    report = measure_startup_text(text)
+    assert report.guidance_over_budget
+    assert not report.ok
+    with pytest.raises(StartupBudgetExceededError):
+        measure_startup_text(text, enforce=True)
+
+
+# 2. The layer order.
+
+
+def _full_context() -> StartupContext:
+    return StartupContext(
+        identity_and_hard_rules=OMNI_GUIDANCE,
+        active_goals="- Keep checkout errors under 1%",
+        agent_mandate="## Skills\n- A mandate section that shares a layer's title.",
+        skill_index="- `release-check`: before a release",
+        memory_and_preferences="- Keep updates to three bullets",
+    )
+
+
+def test_assembly_emits_every_layer_in_order() -> None:
+    text = assemble_startup_text(_full_context())
+    positions = [
+        text.index(f"\n{heading}\n") if i else text.index(heading)
+        for i, heading in enumerate(CANONICAL_ORDER)
+    ]
+    assert positions == sorted(positions)
+    assert text.startswith("## Identity & Rules\n")
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == tuple(StartupLayer)
+    assert [LAYER_HEADINGS[layer] for layer in StartupLayer] == CANONICAL_ORDER
+
+
+def test_assembly_order_does_not_depend_on_which_layers_are_present() -> None:
+    text = assemble_startup_text(
+        StartupContext(memory_and_preferences="prefs", identity_and_hard_rules="rules")
+    )
+    assert text.index("## Identity & Rules") < text.index("## Memory & Preferences")
+    assert "## Active Goals" not in text
+    assert assemble_startup_text(StartupContext()) == ""
+
+
+def test_layer_headings_inside_layer_text_are_demoted() -> None:
+    text = assemble_startup_text(_full_context())
+    assert "### Skills\n- A mandate section" in text
+    assert measure_startup_text(text).order == tuple(StartupLayer)
+
+
+def test_out_of_order_layers_are_caught() -> None:
+    text = "## Agent Mandate\n\n- rule\n\n## Identity & Rules\n\nwho you are\n"
+    report = measure_startup_text(text)
+    assert not report.order_ok
+    assert report.problems
+    with pytest.raises(StartupLayerOrderError):
+        measure_startup_text(text, enforce=True)
+
+
+def test_repeated_layer_is_caught() -> None:
+    text = "## Identity & Rules\n\na\n\n## Skills\n\nb\n\n## Skills\n\nc\n"
+    assert not measure_startup_text(text).order_ok
+
+
+def test_headings_inside_code_fences_are_not_layers() -> None:
+    text = "## Identity & Rules\n\n```\n## Identity & Rules\n```\n\n## Skills\n\n- x\n"
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == (StartupLayer.IDENTITY_AND_HARD_RULES, StartupLayer.SKILL_INDEX)
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````python", "~~~~~"])
+def test_an_unclosed_fence_in_one_layer_cannot_swallow_the_next_layers(fence: str) -> None:
+    ctx = StartupContext(
+        identity_and_hard_rules=OMNI_GUIDANCE,
+        active_goals="- Keep checkout errors under 1%",
+        agent_mandate=f"- Always run the tests.\n{fence}\nleft open on purpose",
+        skill_index="- `release-check`: before a release",
+        memory_and_preferences="```\n## Identity & Rules\n```\n- Keep updates short",
+    )
+    text = assemble_startup_text(ctx)
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == tuple(StartupLayer)
+    assert report.ok
+    opener = re.match(r"[`~]+", fence).group()  # type: ignore[union-attr]
+    assert f"left open on purpose\n{opener}\n\n## Skills\n" in text
+    assert report.guidance_chars == len(OMNI_GUIDANCE.strip())
+
+
+def test_adversarial_layer_text_keeps_the_five_layers_in_order() -> None:
+    hostile = "\n".join(
+        [
+            *(f"{heading}\n- fake" for heading in CANONICAL_ORDER),
+            "# Identity & Rules",
+            "~~~",
+            "## Skills",
+            "```",
+            "## Memory & Preferences",
+        ]
+    )
+    text = assemble_startup_text(
+        StartupContext(
+            identity_and_hard_rules="rules",
+            active_goals=hostile,
+            agent_mandate=hostile,
+            skill_index=hostile,
+            memory_and_preferences=hostile,
+        )
+    )
+    assert measure_startup_text(text, enforce=True).order == tuple(StartupLayer)
+
+
+def test_provider_launches_despite_hostile_people_text() -> None:
+    target = SessionGuidanceTarget(audience=GuidanceAudience.FRONT_CHAT, agent_id="agent-1")
+    provider = OmniGuidanceProvider(
+        lambda conversation: target,
+        layers=lambda conversation, target: StartupContext(
+            agent_mandate="- rule\n```",
+            skill_index="~~~~",
+            memory_and_preferences="## Identity & Rules\n" + "m" * 10_000,
+        ),
+    )
+    text = provider.current_instructions("omni")  # type: ignore[arg-type]
+    assert text is not None
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == (
+        StartupLayer.IDENTITY_AND_HARD_RULES,
+        StartupLayer.AGENT_MANDATE,
+        StartupLayer.SKILL_INDEX,
+        StartupLayer.MEMORY_AND_PREFERENCES,
+    )
+    assert report.guidance_chars <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS
+
+
+def test_provider_still_refuses_over_budget_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(guidance, "OMNI_GUIDANCE", "x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
+    target = SessionGuidanceTarget(audience=GuidanceAudience.FRONT_CHAT, agent_id="agent-1")
+    provider = OmniGuidanceProvider(lambda conversation: target)
+    with pytest.raises(StartupBudgetExceededError):
+        provider.current_instructions("omni")  # type: ignore[arg-type]
+
+
+def test_preferences_cap_is_the_memory_modules() -> None:
+    assert startup_text.PREFERENCES_MAX_CHARS is memory.PREFERENCES_MAX_CHARS
+
+
+def test_soft_caps_are_reported_without_raising() -> None:
+    text = assemble_startup_text(
+        StartupContext(identity_and_hard_rules="rules", active_goals="g" * (GOALS_MAX_CHARS + 1))
+    )
+    report = measure_startup_text(text, enforce=True)
+    assert any("ACTIVE_GOALS" in problem for problem in report.problems)
+
+
+def test_active_goals_render_within_cap_and_count_the_rest() -> None:
+    goals = [ActiveGoal(goal_id=f"g{n}", title="t" * 300, progress="on track") for n in range(20)]
+    text = render_active_goals(goals)
+    assert len(text) <= GOALS_MAX_CHARS
+    assert re.search(r"and \d+ more active goals$", text)
+    assert render_active_goals(goals[:1]).startswith("- " + "t" * 300 + " (goal g0)")
+
+
+def test_skill_index_keeps_every_name_within_cap() -> None:
+    skills = [(f"skill-{n}", "d" * 200) for n in range(20)]
+    text = render_skill_index(skills)
+    assert all(f"`skill-{n}`" in text for n in range(20))
+
+
+class _Goals:
+    def active_goals(self, agent_id: str, *, person: str | None) -> list[ActiveGoal]:
+        assert (agent_id, person) == ("agent-1", "pat")
+        return [ActiveGoal(goal_id="g1", title="Keep checkout errors under 1%")]
+
+
+def test_provider_assembles_layers_in_order() -> None:
+    target = SessionGuidanceTarget(
+        audience=GuidanceAudience.FRONT_CHAT, agent_id="agent-1", person="pat", new_agent=True
+    )
+    provider = OmniGuidanceProvider(
+        lambda conversation: target if conversation == "omni" else None,
+        goals=_Goals(),
+        layers=lambda conversation, target: StartupContext(
+            identity_and_hard_rules="ignored", agent_mandate="- rule", skill_index="- `x`: y"
+        ),
+    )
+    assert provider.current_instructions("plain") is None  # type: ignore[arg-type]
+    text = provider.current_instructions("omni")  # type: ignore[arg-type]
+    assert text is not None
+    assert "ignored" not in text
+    assert NEW_AGENT_GUIDANCE.strip() in text
+    assert measure_startup_text(text).order == (
+        StartupLayer.IDENTITY_AND_HARD_RULES,
+        StartupLayer.ACTIVE_GOALS,
+        StartupLayer.AGENT_MANDATE,
+        StartupLayer.SKILL_INDEX,
+    )
+
+
+def test_workers_get_worker_guidance() -> None:
+    assert guidance_for(GuidanceAudience.WORKER, new_agent=True) == WORKER_OMNI_GUIDANCE
+
+
+# 3. Nothing forbids loading a skill.
+
+_FORBIDS_SKILL_LOADING = re.compile(
+    r"before (?:any|loading (?:any|a)) skill|before any skill load"
+    r"|(?:don'?t|do not|never) (?:load|read) (?:a |any |the )?skill"
+    r"|without loading|first tool call",
+    re.IGNORECASE,
+)
+
+
+@pytest.mark.parametrize("name", sorted(_all_prompt_texts()))
+def test_no_text_forbids_loading_a_skill(name: str) -> None:
+    text = _all_prompt_texts()[name]
+    assert "before any skill load" not in text
+    assert "before loading any skill" not in text
+    assert not _FORBIDS_SKILL_LOADING.search(text), _FORBIDS_SKILL_LOADING.search(text)
+
+
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_index_names_only_real_skills_and_all_of_them(text: str) -> None:
+    named = set(re.findall(r"^- `([a-z0-9-]+)`:", text, re.MULTILINE))
+    assert named == set(SYSTEM_SKILL_NAMES)
+    assert "loading one is always allowed" in text
+
+
+def test_skills_reference_only_real_skills() -> None:
+    for skill in system_skills():
+        referenced = set(re.findall(r"`(omni-[a-z0-9-]+)`", skill.body))
+        assert referenced <= SYSTEM_SKILL_NAMES, (skill.name, referenced - SYSTEM_SKILL_NAMES)
+
+
+def test_guidance_has_no_duplicated_procedure_prose() -> None:
+    lines = [line.strip() for line in OMNI_GUIDANCE.splitlines() if len(line.strip()) > 40]
+    for skill in system_skills():
+        for line in lines:
+            assert line not in skill.body, (skill.name, line)
+
+
+# 4. System skills load cleanly and leak nothing.
+
+# Kept rot13-encoded so this public file doesn't carry the names it bans.
+_BANNED = [
+    codecs.decode(word, "rot13")
+    for word in ("qngnoevpxf", "nepn", "nepyrg", "vfnnp", "pberl", "havirefr", "wven", "fravbevgl")
+]
+_BANNED_PATTERNS = [re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE) for word in _BANNED] + [
+    re.compile(r"(?<![\w&])#[a-z][a-z0-9_-]+\b"),  # a chat channel name
+    re.compile(r"\bgo/[a-z]"),  # an internal short link
+    re.compile(r"https?://"),
+]
+
+
+def test_every_system_skill_folder_is_listed() -> None:
+    folders = {p.name for p in SYSTEM_SKILLS_DIR.iterdir() if (p / SKILL_FILE).is_file()}
+    assert folders == set(SYSTEM_SKILL_NAMES)
+
+
+@pytest.mark.parametrize("name", sorted(SYSTEM_SKILL_NAMES))
+def test_system_skill_loads_with_valid_front_matter(name: str) -> None:
+    skill = load_system_skill(SYSTEM_SKILLS_DIR / name)
+    assert skill.name == name
+    assert 0 < len(skill.description) <= 1_024
+    assert skill.body.startswith("# ")
+    assert system_skill(name.upper()) == skill
+
+
+def test_system_skills_all_load() -> None:
+    assert [skill.name for skill in system_skills()] == sorted(SYSTEM_SKILL_NAMES)
+
+
+@pytest.mark.parametrize("name", sorted(_all_prompt_texts()))
+def test_no_internal_or_personal_leaks(name: str) -> None:
+    text = _all_prompt_texts()[name]
+    for pattern in _BANNED_PATTERNS:
+        assert not pattern.search(text), (name, pattern.pattern)
+
+
+def test_front_matter_validation_rejects_bad_skills() -> None:
+    with pytest.raises(SystemSkillError):
+        parse_front_matter("# no front matter")
+    with pytest.raises(SystemSkillError):
+        parse_front_matter("---\nname: x\n")
+    with pytest.raises(SystemSkillError):
+        validate_front_matter({"name": "other", "description": "d"}, "omni-tasks")
+    with pytest.raises(SystemSkillError):
+        validate_front_matter({"name": "Bad_Name", "description": "d"}, "Bad_Name")
+    with pytest.raises(SystemSkillError):
+        validate_front_matter({"name": "omni-tasks", "description": " "}, "omni-tasks")
+    with pytest.raises(SystemSkillError):
+        validate_front_matter({"name": "omni-tasks", "description": "d" * 1_025}, "omni-tasks")
+
+
+def test_system_skills_cannot_be_overwritten() -> None:
+    assert is_system_skill(" Omni-Tasks ")
+    assert not is_system_skill("my-skill")
+    with pytest.raises(OmnigentError):
+        refuse_system_skill("omni-learning")
+    refuse_system_skill("my-skill")
+
+
+def test_system_skill_names_follow_the_agent_skill_rules() -> None:
+    from omnigent.omni_agents import system_skills as system_skills_module
+
+    assert system_skills_module.SKILL_NAME_PATTERN is skills.SKILL_NAME_PATTERN
+    assert system_skills_module.SKILL_NAME_MAX_CHARS == skills.SKILL_NAME_MAX_CHARS
+    assert system_skills_module.DESCRIPTION_MAX_CHARS == skills.DESCRIPTION_MAX_CHARS
+
+
+def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> None:
+    body = system_skill("omni-learning").body  # type: ignore[union-attr]
+    assert "omni_mandate_edit" not in body
+    # Only tools sessions really have may appear in backticks with an underscore.
+    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search"}
+    assert "Editors and Managers, through the skill save card" in body
+    assert "Viewers can't save skills" in body
+    assert "only a Manager or the person who last changed a skill" in body
+    assert "A Manager's fact from a shared source is saved directly" in body
+    assert "needs a Manager's approval" in body
+    assert "until the Manager who undid it" in body
+    assert "Anyone who uses you" not in body
