@@ -64,13 +64,7 @@ jobs:
           POLICY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ -z "$POLICY_BASE" ] || [ "$POLICY_BASE" = "0000000000000000000000000000000000000000" ]; then
-            # First push of a branch has no "before" sha. Compare against the
-            # integration branch when this checkout has it, else the default branch.
-            if git rev-parse --verify -q origin/omni-agents-v2 >/dev/null; then
-              POLICY_BASE=origin/omni-agents-v2
-            else
-              POLICY_BASE=origin/main
-            fi
+            POLICY_BASE=origin/main
           elif ! git cat-file -e "${POLICY_BASE}^{commit}"; then
             git fetch --no-tags origin "$POLICY_BASE"
           fi

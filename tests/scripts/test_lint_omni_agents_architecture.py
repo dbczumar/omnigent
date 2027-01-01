@@ -118,11 +118,6 @@ def test_product_code_without_rank_rules_is_clean(tmp_path: Path) -> None:
         "omnigent/omni_agents/policy.py",
         "def allowed(recipient, rules):\n    return all(rule(recipient) for rule in rules)\n",
     )
-    _write(
-        tmp_path,
-        "omnigent/omni_agents/README.md",
-        "Send policy is loaded from runtime configuration.\n",
-    )
     assert lint.hardcoded_rank_rules(tmp_path) == []
 
 
@@ -135,37 +130,68 @@ def test_missing_omni_agents_directory_is_clean(tmp_path: Path) -> None:
     [
         "seniority_rule = {'min_level': 3}",
         "SENIORITY_GATE = True",
-        "vp_or_above = ['vp']",
+        "vp_or_above = True",
         "director_or_above = True",
         "skip_draft_for_peers = True",
         "executive_or_below = True",
         "rank_rule = 1",
+        "def check_seniority_rule():\n    return True",
+        "class vp_or_above:\n    pass",
+        "def route(*, is_vp_or_above=False):\n    return is_vp_or_above",
+        "policy.seniority_threshold = 3",
+        "async def skip_draft_for_managers(): ...",
     ],
 )
-def test_rank_rule_in_python_is_flagged(tmp_path: Path, line: str) -> None:
+def test_rank_rule_identifier_in_python_is_flagged(tmp_path: Path, line: str) -> None:
     _write(tmp_path, "omnigent/omni_agents/routing.py", f"{line}\n")
 
     violations = lint.hardcoded_rank_rules(tmp_path)
 
-    assert len(violations) == 1
-    assert violations[0].startswith("omnigent/omni_agents/routing.py:1: omni-agents-architecture:")
-    assert "hardcoded rank rule" in violations[0]
+    assert len(violations) >= 1
+    assert violations[0].startswith("omnigent/omni_agents/routing.py:")
+    assert "omni-agents-architecture: hardcoded rank rule" in violations[0]
 
 
-def test_rank_rule_in_markdown_is_flagged(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Comments and docstrings state the policy; they are prose, not code.
+        "# Never hardcode seniority rules; load them from runtime config.\nvalue = 1\n",
+        'def load():\n    """Never hardcode seniority rules or vp_or_above gates."""\n',
+        "NOTE = 'director_or_above is supplied at runtime'\n",
+        "# skip_draft_for_peers belongs in runtime configuration\nvalue = 1\n",
+    ],
+)
+def test_policy_prose_in_comments_and_docstrings_is_not_flagged(
+    tmp_path: Path, source: str
+) -> None:
+    _write(tmp_path, "omnigent/omni_agents/doc.py", source)
+    assert lint.hardcoded_rank_rules(tmp_path) == []
+
+
+def test_markdown_prose_is_not_flagged(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "omnigent/omni_agents/skills/send.md",
-        "# Send\n\nUse director_or_above before posting.\n",
+        "# Send\n\nNever hardcode seniority_rule or director_or_above here.\n",
+    )
+    assert lint.hardcoded_rank_rules(tmp_path) == []
+
+
+def test_identifier_violation_reports_path_and_line(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "omnigent/omni_agents/routing.py",
+        "# Never hardcode seniority rules.\n\nvp_or_above = True\nclean = 1\n",
     )
 
     violations = lint.hardcoded_rank_rules(tmp_path)
 
     assert [v.split(":")[1] for v in violations] == ["3"]
-    assert "omnigent/omni_agents/skills/send.md" in violations[0]
+    assert violations[0].startswith("omnigent/omni_agents/routing.py:3: ")
 
 
-def test_every_violating_line_is_reported(tmp_path: Path) -> None:
+def test_every_violating_identifier_is_reported(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "omnigent/omni_agents/routing.py",
@@ -175,7 +201,16 @@ def test_every_violating_line_is_reported(tmp_path: Path) -> None:
     assert [v.split(":")[1] for v in violations] == ["1", "2"]
 
 
-def test_unscanned_suffix_is_ignored(tmp_path: Path) -> None:
+def test_unparseable_omni_agents_file_is_reported(tmp_path: Path) -> None:
+    _write(tmp_path, "omnigent/omni_agents/broken.py", "def broken(:\n")
+
+    violations = lint.hardcoded_rank_rules(tmp_path)
+
+    assert len(violations) == 1
+    assert "cannot parse" in violations[0]
+
+
+def test_non_python_files_are_ignored(tmp_path: Path) -> None:
     _write(tmp_path, "omnigent/omni_agents/notes.txt", "seniority_rule\n")
     assert lint.hardcoded_rank_rules(tmp_path) == []
 
@@ -186,7 +221,7 @@ def test_rank_rules_outside_omni_agents_are_not_this_rules_scope(tmp_path: Path)
 
 
 def test_pycache_is_skipped(tmp_path: Path) -> None:
-    _write(tmp_path, "omnigent/omni_agents/__pycache__/cached.md", "vp_or_above\n")
+    _write(tmp_path, "omnigent/omni_agents/__pycache__/cached.py", "vp_or_above = 1\n")
     assert lint.hardcoded_rank_rules(tmp_path) == []
 
 

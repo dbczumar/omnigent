@@ -7,17 +7,27 @@ name: Sync omni-agents-v2
 # force-pushes: the push is a plain fast-forward, so a concurrent push to the
 # branch makes this run fail and the next scheduled run retries.
 #
+# The 6h schedule only activates once `omni-agents-v2` is the fork's default
+# branch (GitHub runs scheduled workflows from the default branch only).
+# `workflow_dispatch` works immediately on any branch.
+#
 # Conflict policy: conflicts are resolved in favour of omni-agents-v2 only in
 # the CI keeper workflows listed below, which carry this branch's required
-# `push: branches: [omni-agents-v2]` triggers. A conflict anywhere else aborts
-# the sync so a human resolves it.
+# `push: branches: [omni-agents-v2]` triggers. The upstream side of every
+# resolved hunk is written to the run's step summary. A conflict anywhere else
+# aborts the sync so a human resolves it.
 #
 # Before pushing, the merge is checked: every keeper workflow still triggers on
 # omni-agents-v2, and the Alembic migrations have exactly one head.
 #
 # A failed sync opens (or comments on) a tracking issue; the next successful
-# sync closes it. The push uses the omnigent-bot GitHub App token so the push
-# re-triggers the keeper workflows; GITHUB_TOKEN pushes would not.
+# sync closes it.
+#
+# Push credentials: the checkout uses the `OMNI_AGENTS_SYNC_TOKEN` secret when
+# it is set, else the workflow's `github.token`. `github.token` pushes the merge
+# but does not re-trigger the keeper workflows, and it cannot push changes under
+# `.github/workflows/` (that needs `workflows: write`). Set the secret, with
+# `contents: write` and `workflows: write`, to get both.
 
 on:
   schedule:
@@ -38,7 +48,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
       issues: write
     env:
       TARGET_BRANCH: omni-agents-v2
@@ -47,21 +57,12 @@ jobs:
       ISSUE_LABEL: omni-agents-v2-sync
       ISSUE_TITLE: "omni-agents-v2 upstream sync failed"
     steps:
-      - name: Mint App token
-        id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.OMNIGENT_BOT_APP_ID }}
-          private-key: ${{ secrets.OMNIGENT_BOT_APP_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-
       - name: Check out omni-agents-v2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ env.TARGET_BRANCH }}
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ secrets.OMNI_AGENTS_SYNC_TOKEN || github.token }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -93,7 +94,10 @@ jobs:
           fi
 
           echo "changed=true" >> "$GITHUB_OUTPUT"
-          if git merge --no-ff --no-commit "upstream/$UPSTREAM_BRANCH"; then
+          merge_msg="Merge upstream $UPSTREAM_BRANCH into $TARGET_BRANCH"
+          # diff3 would add base hunks between <<<<<<< and =======, which the
+          # conflict resolver below does not expect; force the two-sided style.
+          if git -c merge.conflictStyle=merge merge --no-ff --no-edit --signoff -m "$merge_msg" FETCH_HEAD; then
             echo "Merged cleanly."
           else
             conflicted="$(git diff --name-only --diff-filter=U)"
@@ -111,12 +115,16 @@ jobs:
             fi
             # Keep omni-agents-v2's side (the lines between <<<<<<< and =======)
             # of each conflict hunk; upstream's non-conflicting edits to the same
-            # file stay. Only keeper files reach this point.
+            # file stay. Only keeper files reach this point. The dropped upstream
+            # lines go to the step summary so a reviewer can see what was lost.
           python3 - $conflicted <<'PY'
+          import os
           import sys
 
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          summary = []
           for path in sys.argv[1:]:
-              kept, state = [], None
+              kept, dropped, state = [], [], None
               with open(path, encoding="utf-8") as handle:
                   for line in handle:
                       if line.startswith("<<<<<<< "):
@@ -129,17 +137,26 @@ jobs:
                           state = None
                           continue
                       if state == "theirs":
+                          dropped.append(line)
                           continue
                       kept.append(line)
               with open(path, "w", encoding="utf-8") as handle:
                   handle.writelines(kept)
+              if dropped:
+                  summary.append(f"### Dropped upstream lines in `{path}`")
+                  summary.append("```diff")
+                  summary.extend(line.rstrip("\n") for line in dropped)
+                  summary.append("```")
+          if summary_path and summary:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write("\n".join(summary) + "\n")
           PY
             for path in $conflicted; do
               echo "Kept $TARGET_BRANCH side of conflict hunks in $path"
               git add -- "$path"
             done
+            git commit --no-edit --signoff -m "$merge_msg"
           fi
-          git commit -m "Merge upstream $UPSTREAM_BRANCH into $TARGET_BRANCH"
           git log -1 --oneline
 
       - name: Verify keeper triggers and single Alembic head
