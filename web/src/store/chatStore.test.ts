@@ -14042,7 +14042,7 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
       status: "idle",
     });
 
-    const scheduled: Array<() => void> = [];
+    const scheduled: (() => void)[] = [];
     const sink = pushableStream();
     const controller = new AbortController();
     const pump = pumpStreamEvents("conv_buf_edge", sink.stream, controller, setState, getState, {
