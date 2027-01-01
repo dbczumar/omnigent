@@ -1,0 +1,546 @@
+"""An Omni Agent's skills: whole folders, latest version only, one document each.
+
+A skill is ``SKILL.md`` (front matter with its name and description, then its
+instructions) plus any scripts and reference files. Sessions write through
+:mod:`.skill_tools`, Managers through :mod:`.skill_routes`; a write a person must OK is
+held as a :class:`PendingSave` until they answer (:func:`decide_save`).
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import logging
+import re
+import threading
+import unicodedata
+import uuid
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import Any, Protocol
+
+from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents.memory import DocStore
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+
+_logger = logging.getLogger(__name__)
+
+SKILL_KIND = "agent_skill"
+SAVE_KIND = "agent_skill_save"
+SKILL_FILE = "SKILL.md"
+#: Claude Code's rule for a skill's name, so a folder can be delivered as-is.
+SKILL_NAME_MAX_CHARS = 64
+SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+DESCRIPTION_MAX_CHARS = 1024
+SKILL_FILES_MAX = 64
+SKILL_PATH_MAX_CHARS = 255
+SKILL_MAX_BYTES = 64 * 1024
+SKILLS_MAX = 100
+_PAGE = 50
+_VERSION = 1
+_SAVE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _invalid(message: str) -> OmnigentError:
+    return OmnigentError(message, code=ErrorCode.INVALID_INPUT)
+
+
+@dataclass(frozen=True)
+class AgentSkill:
+    """One skill's latest folder; *updated_by* is a person's id or ``session:<id>``."""
+
+    name: str
+    description: str
+    files: dict[str, str]
+    updated_at: int
+    updated_by: str | None
+
+    @property
+    def instructions(self) -> str:
+        """``SKILL.md`` after its front matter."""
+        return _body(self.files.get(SKILL_FILE, ""))
+
+
+def skill_name(raw: object) -> str:
+    """*raw* as a skill name: lowercase letters, digits and single hyphens."""
+    name = raw.strip() if isinstance(raw, str) else ""
+    if len(name) > SKILL_NAME_MAX_CHARS or not SKILL_NAME_PATTERN.fullmatch(name):
+        raise _invalid(f"A skill name is like 'review-migrations', {SKILL_NAME_MAX_CHARS} max")
+    return name
+
+
+def _description(raw: object) -> str:
+    text = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if not text or len(text) > DESCRIPTION_MAX_CHARS:
+        raise _invalid(f"A skill needs a description of at most {DESCRIPTION_MAX_CHARS} chars")
+    return text
+
+
+def _path(raw: object) -> str:
+    text = unicodedata.normalize("NFC", raw.strip()) if isinstance(raw, str) else ""
+    parts = PurePosixPath(text).parts
+    unsafe = "\\" in text or "\x00" in text or text.startswith("/")
+    if unsafe or not parts or len(text) > SKILL_PATH_MAX_CHARS or {".", ".."} & set(parts):
+        raise _invalid(f"{raw!r} isn't a relative path inside the skill's folder")
+    path = "/".join(parts)
+    # Case variants too: on a case-insensitive disk they'd replace the generated SKILL.md.
+    if path.casefold() == SKILL_FILE.casefold():
+        raise _invalid(f"Give {SKILL_FILE} as the skill's instructions, not as a file")
+    return path
+
+
+def _front_matter(name: str, description: str) -> str:
+    # A JSON string is a YAML double-quoted scalar, so any description parses.
+    return f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n---\n"
+
+
+def _body(skill_md: str) -> str:
+    if skill_md.startswith("---\n"):
+        end = skill_md.find("\n---\n", 4)
+        if end != -1:
+            return skill_md[end + 5 :].lstrip("\n")
+    return skill_md
+
+
+def _key(name: str) -> str:
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
+
+
+def _require_fits(payload: Mapping[str, Any]) -> None:
+    size = len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    if size > SKILL_MAX_BYTES:
+        raise _invalid(f"A skill holds at most {SKILL_MAX_BYTES // 1024} KiB; split it")
+
+
+@dataclass(frozen=True)
+class SkillChange:
+    """A requested write: a new skill needs *description* and *instructions*.
+
+    :param files: Paths to write, and ``None`` for each path to remove.
+    """
+
+    name: str
+    description: str | None = None
+    instructions: str | None = None
+    files: Mapping[str, str | None] | None = None
+
+    @classmethod
+    def parse(cls, arguments: Mapping[str, Any]) -> SkillChange:
+        """Check a write's arguments: ``name``, ``description``, ``instructions``, ``files``."""
+        description = arguments.get("description")
+        instructions = arguments.get("instructions")
+        if instructions is not None and not isinstance(instructions, str):
+            raise _invalid("instructions must be text")
+        raw_files = arguments.get("files")
+        files: dict[str, str | None] | None = None
+        if raw_files is not None:
+            if not isinstance(raw_files, Mapping):
+                raise _invalid("files maps each path to its text, or to null to remove it")
+            if not all(text is None or isinstance(text, str) for text in raw_files.values()):
+                raise _invalid("Each file's text must be text, or null to remove it")
+            files = {_path(path): text for path, text in raw_files.items()}
+        return cls(
+            name=skill_name(arguments.get("name")),
+            description=None if description is None else _description(description),
+            instructions=instructions,
+            files=files,
+        )
+
+    def renamed(self, name: str) -> SkillChange:
+        return SkillChange(name, self.description, self.instructions, self.files)
+
+    def as_arguments(self) -> dict[str, Any]:
+        files = dict(self.files) if self.files is not None else None
+        fields = {"description": self.description, "instructions": self.instructions}
+        stored = {"name": self.name, **fields, "files": files}
+        return {field: value for field, value in stored.items() if value is not None}
+
+    def applied(self, current: Mapping[str, Any] | None, *, by: str | None) -> dict[str, Any]:
+        """The stored payload after this change, from *current* or from nothing."""
+        if current is None and (self.description is None or self.instructions is None):
+            raise _invalid(f"A new skill {self.name!r} needs a description and instructions")
+        merged = {**((current or {}).get("files") or {}), **(self.files or {})}
+        files = {path: text for path, text in merged.items() if text is not None}
+        if len(files) + 1 > SKILL_FILES_MAX:
+            raise _invalid(f"A skill holds at most {SKILL_FILES_MAX} files, {SKILL_FILE} included")
+        base = current or {}
+        description = base["description"] if self.description is None else self.description
+        instructions = base["instructions"] if self.instructions is None else self.instructions
+        payload = {"v": _VERSION, "name": self.name, "description": description}
+        payload |= {"instructions": instructions, "files": files, "updated_by": by}
+        _require_fits(payload)
+        return payload
+
+
+def _skill(payload: Mapping[str, Any], updated_at: int) -> AgentSkill | None:
+    try:
+        name, description = payload["name"], payload["description"]
+        skill_md = _front_matter(name, description) + "\n" + payload["instructions"]
+        files = dict(payload.get("files") or {})
+    except (KeyError, TypeError):
+        return None
+    files = {SKILL_FILE: skill_md, **files}
+    return AgentSkill(name, description, files, updated_at, payload.get("updated_by"))
+
+
+def skill_view(skill: AgentSkill, *, full: bool = False) -> dict[str, Any]:
+    """The JSON shape tools and routes return for *skill*."""
+    view: dict[str, Any] = {"name": skill.name, "description": skill.description}
+    view["updated_at"] = skill.updated_at
+    if full:
+        view["instructions"] = skill.instructions
+        view["files"] = {path: text for path, text in skill.files.items() if path != SKILL_FILE}
+    return view
+
+
+# ── Listeners ──────────────────────────────────────────────────────────────
+
+_listeners: list[Callable[[str], None]] = []
+_listeners_lock = threading.Lock()
+
+
+def add_skills_listener(callback: Callable[[str], None]) -> Callable[[], None]:
+    """Call *callback* with the agent's id after each committed change; returns a remover."""
+    with _listeners_lock:
+        _listeners.append(callback)
+
+    def remove() -> None:
+        with _listeners_lock:
+            if callback in _listeners:
+                _listeners.remove(callback)
+
+    return remove
+
+
+def _changed(agent_id: str) -> None:
+    with _listeners_lock:
+        listeners = tuple(_listeners)
+    for callback in listeners:
+        try:
+            callback(agent_id)
+        except Exception:  # The change is saved; a failed push waits for the next launch.
+            _logger.warning("A skills listener failed", exc_info=True)
+
+
+class ProjectRef(Protocol):
+    id: str
+    user_id: str | None
+
+
+class SkillHomeLookup(Protocol):
+    """The project reads :func:`skills_home` needs.
+
+    ``linked_task`` is the ``(board_id, ticket_id)`` a project was scaled up from, and
+    ``task_project_id`` the project that task names back.
+    """
+
+    def project(self, project_id: str) -> ProjectRef | None: ...
+    def is_agent(self, project: ProjectRef) -> bool: ...
+    def linked_task(self, project: ProjectRef) -> tuple[str, str] | None: ...
+    def task_project_id(self, board_id: str, ticket_id: str) -> str | None: ...
+
+
+def skills_home(lookup: SkillHomeLookup, project: ProjectRef | None) -> ProjectRef | None:
+    """The agent whose skills *project*'s sessions use, or ``None``.
+
+    A project scaled up from an agent's task uses the agent's only when the task names it
+    back and both have one owner, so no one else's project can claim them.
+    """
+    if project is None or lookup.is_agent(project):
+        return project
+    link = lookup.linked_task(project)
+    board = lookup.project(link[0]) if link is not None else None
+    if board is None or board.user_id != project.user_id or not lookup.is_agent(board):
+        return None
+    return board if lookup.task_project_id(*link) == project.id else None  # type: ignore[misc]
+
+
+NOT_AN_EDITOR_SKILL = "Only an Editor of this agent can save a skill for everyone"
+#: What a person who may not replace a shared skill is told.
+NOT_YOURS_SKILL = (
+    "Only a Manager, or the person who last changed this skill, can replace or delete it. "
+    "A new skill needs a new name."
+)
+
+
+def may_replace(current: AgentSkill | None, level: int | None, person: str | None) -> bool:
+    """Whether *person* may replace *current*: a Manager any, others only their own."""
+    if current is None or (level or 0) >= LEVEL_MANAGE:
+        return True
+    return person is not None and current.updated_by == person
+
+
+def refuse_reserved(name: str, reserved: Collection[str]) -> None:
+    """Refuse a write to a built-in skill's name; callers that serve them check first."""
+    if name in reserved:
+        message = f"{name!r} is one of Omnigent's built-in skills, which can't be changed"
+        raise OmnigentError(message, code=ErrorCode.FORBIDDEN)
+
+
+def read_skills(docs: DocStore, agent_id: str) -> list[AgentSkill]:
+    """Every skill on the agent, latest folders, sorted by name. No access check."""
+    found: list[AgentSkill] = []
+    after: str | None = None
+    while len(found) < SKILLS_MAX:
+        page = docs.list_docs(agent_id, SKILL_KIND, after=after, limit=_PAGE)
+        found.extend(s for doc in page.items if (s := _skill(doc.payload, doc.updated_at)))
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    return sorted(found, key=lambda skill: skill.name)
+
+
+def read_skill(docs: DocStore, agent_id: str, name: str) -> AgentSkill | None:
+    name = skill_name(name)
+    doc = docs.get_doc(agent_id, SKILL_KIND, _key(name))
+    if doc is None or doc.payload.get("name") != name:
+        return None
+    return _skill(doc.payload, doc.updated_at)
+
+
+def write_skill(
+    docs: DocStore, agent_id: str, change: SkillChange, *, by: str | None
+) -> tuple[AgentSkill, bool]:
+    """Apply *change*, creating the skill if new; ``(skill, created)``. No access check."""
+    key = _key(change.name)
+    try:
+        # A new skill is inserted; an existing one, or one created meanwhile, is edited
+        # under the store's lock so concurrent edits to other fields are kept.
+        new = docs.get_doc(agent_id, SKILL_KIND, key) is None
+        created = new and docs.put_doc(
+            agent_id, SKILL_KIND, key, change.applied(None, by=by), insert_only=True
+        )
+        if not created and not docs.update_doc(
+            agent_id, SKILL_KIND, key, functools.partial(change.applied, by=by)
+        ):
+            raise OmnigentError("The skill is changing; try again", code=ErrorCode.CONFLICT)
+    except ValueError as error:
+        raise _invalid(f"Couldn't save the skill: {error}") from error
+    saved = read_skill(docs, agent_id, change.name)
+    if saved is None:
+        raise OmnigentError("The skill was deleted meanwhile", code=ErrorCode.CONFLICT)
+    _changed(agent_id)
+    return saved, created
+
+
+def delete_skill(docs: DocStore, agent_id: str, name: str) -> bool:
+    """Delete a skill; whether it existed. No access check."""
+    name = skill_name(name)
+    deleted = docs.delete_doc(agent_id, SKILL_KIND, _key(name))
+    if deleted:
+        _changed(agent_id)
+    return deleted
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(word for word in re.split(r"[^a-z0-9]+", text.casefold()) if word)
+
+
+#: Share of a skill's name words a topic must cover to count as that skill.
+MATCH_MIN_OVERLAP = 0.5
+
+
+def find_matching_skill(skills: Sequence[AgentSkill], name_or_topic: str) -> AgentSkill | None:
+    """The skill *name_or_topic* refers to: its exact name, else the one whose name words
+    the topic covers most, at least :data:`MATCH_MIN_OVERLAP` of them."""
+    wanted = name_or_topic.strip().casefold()
+    exact = [skill for skill in skills if skill.name == wanted]
+    topic = _words(wanted)
+
+    def overlap(skill: AgentSkill) -> float:
+        words = _words(skill.name)
+        return len(words & topic) / len(words) if words else 0.0
+
+    ranked = sorted(skills, key=overlap, reverse=True)
+    if exact or not ranked:
+        return exact[0] if exact else None
+    return ranked[0] if overlap(ranked[0]) >= MATCH_MIN_OVERLAP else None
+
+
+def update_skill_in_place(
+    docs: DocStore, agent_id: str, change: SkillChange, *, by: str | None
+) -> tuple[AgentSkill, bool]:
+    """Write *change* to the existing skill it refines, or create it when none matches."""
+    match = find_matching_skill(read_skills(docs, agent_id), change.name)
+    target = change.renamed(match.name) if match is not None else change
+    return write_skill(docs, agent_id, target, by=by)
+
+
+# ── A person's OK for a shared write ───────────────────────────────────────
+
+CARD_TYPE = "omni_skill_save"
+CHOICES = ("everyone", "discard")
+_ANSWERS = ("saved", "deleted", "discarded")
+
+
+@dataclass(frozen=True)
+class PendingSave:
+    """A skill write (or *delete*) held until its person answers.
+
+    :param from_task: A worker on the person's task asked, so their rights gate it.
+    :param proactive: The agent offered it unasked, after a procedure worked.
+    :param answered: ``"saved"``, ``"deleted"`` or ``"discarded"``; ``None`` while it waits.
+    """
+
+    id: str
+    person: str
+    session_id: str
+    change: SkillChange
+    created_at: int
+    delete: bool = False
+    from_task: bool = False
+    proactive: bool = False
+    answered: str | None = None
+
+
+def ask_person(
+    docs: DocStore,
+    agent_id: str,
+    change: SkillChange,
+    *,
+    person: str,
+    session_id: str,
+    delete: bool = False,
+    from_task: bool = False,
+    proactive: bool = False,
+) -> PendingSave:
+    """Hold *change*, or the deletion, until *person* OKs it; checked now, applied then."""
+    current = docs.get_doc(agent_id, SKILL_KIND, _key(change.name))
+    if delete and current is None:
+        raise OmnigentError(f"No skill named {change.name!r}", code=ErrorCode.NOT_FOUND)
+    if not delete:
+        change.applied(current.payload if current is not None else None, by=person)
+    save_id = uuid.uuid4().hex
+    payload: dict[str, Any] = {"v": _VERSION, "person": person, "session_id": session_id}
+    payload |= {"change": change.as_arguments(), "delete": delete, "from_task": from_task}
+    payload["proactive"] = proactive
+    _require_fits(payload)
+    try:
+        docs.put_doc(agent_id, SAVE_KIND, save_id, payload)
+    except ValueError as error:
+        raise _invalid(f"Couldn't hold the skill for an OK: {error}") from error
+    return PendingSave(
+        save_id, person, session_id, change, int(docs.now()), delete, from_task, proactive
+    )
+
+
+def save_card(agent_id: str, save_id: str) -> dict[str, str]:
+    """The structured card a chat renders from the tool result, for the person to answer."""
+    return {"type": CARD_TYPE, "agent": agent_id, "save": save_id}
+
+
+def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None:
+    if not _SAVE_ID.fullmatch(save_id or ""):
+        return None
+    doc = docs.get_doc(agent_id, SAVE_KIND, save_id)
+    if doc is None:
+        return None
+    payload = doc.payload
+    flags = {flag: bool(payload.get(flag)) for flag in ("delete", "from_task", "proactive")}
+    answered = payload.get("answered")
+    try:
+        change = SkillChange.parse(payload["change"])
+        person, session_id = payload["person"], payload["session_id"]
+    except (KeyError, TypeError, OmnigentError):
+        return None
+    return PendingSave(
+        save_id,
+        person,
+        session_id,
+        change,
+        doc.updated_at,
+        **flags,
+        answered=answered if answered in _ANSWERS else None,
+    )
+
+
+def decide_save(
+    docs: DocStore,
+    agent_id: str,
+    save_id: str,
+    *,
+    person: str | None,
+    choice: str,
+    level: int | None,
+) -> tuple[str, AgentSkill | None]:
+    """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
+
+    Saving needs an Editor, and for a worker's ask one who :func:`may_replace` the skill.
+    It's marked answered only once applied, so a refused write can be retried.
+    """
+    if choice not in CHOICES:
+        raise _invalid(f"choice is one of {', '.join(CHOICES)}")
+    pending = read_save(docs, agent_id, save_id)
+    if pending is None or pending.person != person or pending.answered is not None:
+        raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    skill: AgentSkill | None = None
+    status = "discarded"
+    if choice == "everyone":
+        current = read_skill(docs, agent_id, pending.change.name) if pending.from_task else None
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(NOT_AN_EDITOR_SKILL, code=ErrorCode.FORBIDDEN)
+        if pending.from_task and not may_replace(current, level, person):
+            raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
+        if pending.delete:
+            delete_skill(docs, agent_id, pending.change.name)
+            status = "deleted"
+        else:
+            skill, _created = write_skill(docs, agent_id, pending.change, by=person)
+            status = "saved"
+    answered = {"v": _VERSION, "person": pending.person, "session_id": pending.session_id}
+    answered |= {"change": {"name": pending.change.name}, "delete": pending.delete}
+    answered["answered"] = status
+    allowed = (None, "discarded") if choice == "everyone" else (None,)
+    marked = docs.update_doc(
+        agent_id,
+        SAVE_KIND,
+        save_id,
+        lambda _payload: answered,
+        # A save applied the change, so it wins over a discard that raced it.
+        matches=lambda payload: payload.get("answered") in allowed,
+        take_quota=False,
+    )
+    if not marked and choice == "discard":
+        raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    return status, skill
+
+
+# ── Startup text ───────────────────────────────────────────────────────────
+
+#: Most bytes of skill lines in the startup text; it counts against the startup budget.
+SKILL_INDEX_MAX_BYTES = 1_500
+INDEX_DESCRIPTION_MAX_CHARS = 120
+
+#: The index's two-line header: where skills rank, and their one trigger.
+SKILLS_HEADER = (
+    "## Skills (shared procedures, below the mandate)\n"
+    "When one fits the task, read it with `omni_skill_read` and follow it; when one was "
+    "wrong, fix that skill with `omni_skill_write`."
+)
+
+
+def _more_line(count: int) -> str:
+    return f"- …and {count} more: call `omni_skill_list`."
+
+
+def skills_index(skills: Sequence[AgentSkill]) -> str:
+    """One line per skill, within :data:`SKILL_INDEX_MAX_BYTES`."""
+    if not skills:
+        return "No skills yet."
+    lines: list[str] = []
+    for position, skill in enumerate(skills):
+        description = skill.description
+        if len(description) > INDEX_DESCRIPTION_MAX_CHARS:
+            description = description[: INDEX_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+        left = len(skills) - position - 1
+        candidate = [
+            *lines,
+            f"- `{skill.name}`: {description}",
+            *([_more_line(left)] * bool(left)),
+        ]
+        if len("\n".join(candidate).encode("utf-8")) > SKILL_INDEX_MAX_BYTES:
+            return "\n".join([*lines, _more_line(left + 1)])
+        lines = candidate[: len(lines) + 1]
+    return "\n".join(lines)
