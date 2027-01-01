@@ -567,7 +567,7 @@ async def test_loop_starts_and_stops_cleanly() -> None:
     host = FakeHost()
     passes = AuditorPasses(host, tick_s=0.01)
     passes.start()
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(_until(lambda: PROJECT in host.last), timeout=2)
     await passes.stop()
     assert PROJECT in host.last
 
