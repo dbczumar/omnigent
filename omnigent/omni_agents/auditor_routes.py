@@ -24,6 +24,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.auditor import (
     ACTION_ID_PATTERN,
     AuditActionRecord,
+    AuditActionStatus,
     AuditActionStore,
     RevertFn,
 )
@@ -36,6 +37,10 @@ from omnigent.server.routes.scheduled_task_permissions import request_from_agent
 AgentLevelFn = Callable[[Request, str, str | None], int | None]
 #: The revert that restores one edit's ``before_snapshot`` in its layer.
 RevertResolver = Callable[[Request, str], RevertFn]
+#: Refuses, by raising, an Undo whose revert would fail, before anything is written.
+RevertCheck = Callable[[Request, AuditActionRecord], None]
+
+_NOT_REVERTED_AGAIN = frozenset({AuditActionStatus.UNDONE, AuditActionStatus.REVERTED})
 
 MANAGERS_ONLY = "Only this agent's Managers can undo its self-edits."
 
@@ -77,11 +82,14 @@ def create_omni_auditor_router(
     auth_provider: AuthProvider | None,
     agent_level: AgentLevelFn,
     revert_for: RevertResolver,
+    check_revert: RevertCheck | None = None,
 ) -> APIRouter:
     """Build the self-edit routes; mount them under ``/v1``.
 
     :param agent_level: The caller's permission level on the agent.
     :param revert_for: The revert for the agent's layers, given the request and agent id.
+    :param check_revert: Runs after the caller may undo and before Undo writes its
+        do-not-redo block, so an edit that can't be restored leaves nothing behind.
     """
     router = APIRouter(include_in_schema=False)
 
@@ -128,6 +136,9 @@ def create_omni_auditor_router(
                     raise _edit_not_found()
                 if not may_undo(record, caller, held):
                     raise OmnigentError(MANAGERS_ONLY, code=ErrorCode.FORBIDDEN)
+                # An undone or already reverted edit isn't reverted again.
+                if check_revert is not None and record.status not in _NOT_REVERTED_AGAIN:
+                    check_revert(request, record)
 
             updated = store.undo_action(
                 agent_id,
@@ -145,6 +156,7 @@ def create_omni_auditor_router(
 
 __all__ = [
     "MANAGERS_ONLY",
+    "RevertCheck",
     "audit_action_view",
     "create_omni_auditor_router",
     "may_undo",

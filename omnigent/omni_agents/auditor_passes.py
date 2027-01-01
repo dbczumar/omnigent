@@ -361,6 +361,11 @@ def install(passes: AuditorPasses | None) -> None:
     _installed = passes
 
 
+def installed() -> AuditorPasses | None:
+    """The loop :func:`record_trouble_signal` reaches now, if any."""
+    return _installed
+
+
 def record_trouble_signal(
     project_id: str, signal: TroubleSignal, *, detail: str = "", links: Sequence[str] = ()
 ) -> None:
@@ -381,6 +386,7 @@ __all__ = [
     "AuditorPasses",
     "TroubleEvent",
     "install",
+    "installed",
     "pass_idempotency_key",
     "pass_text",
     "record_trouble_signal",
