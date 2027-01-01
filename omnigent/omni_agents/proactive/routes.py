@@ -85,6 +85,7 @@ def create_proactive_router(
     notice_sink: SystemNoticeSink | None = None,
     authorize_agent: AgentAuthorizer | None = None,
     active_goal_titles: Callable[[str], Sequence[str]] | None = None,
+    caller_user_id: Callable[[Request], str | None] | None = None,
 ) -> APIRouter:
     """Build the proactive router over *store*.
 
@@ -101,6 +102,8 @@ def create_proactive_router(
         that mounts the router.
     :param active_goal_titles: Returns the titles of the agent's active Goals, so a
         category a Goal already covers is not asked about again.
+    :param caller_user_id: Returns the authenticated user for the request. A discovery
+        records it as its owner, which the adopted Goal is created for.
     """
     engine = discovery_engine or CategoryDiscoveryEngine(store)
     goal_titles = active_goal_titles or (lambda _agent_id: ())
@@ -195,13 +198,16 @@ def create_proactive_router(
         return {"discoveries": [dump_record(r) for r in records], "count": len(records)}
 
     @router.post("/discoveries")
-    def create_discovery(agent_id: str, body: CategoryDiscoverFields) -> dict[str, Any]:
+    def create_discovery(
+        agent_id: str, body: CategoryDiscoverFields, request: Request
+    ) -> dict[str, Any]:
         # Fail closed: with no read-only launcher nothing can be read, so the ask is never made.
         if not engine.has_investigation_launcher:
             raise HTTPException(
                 status_code=503,
                 detail="no read-only investigation launcher is configured",
             )
+        owner_user_id = caller_user_id(request) if caller_user_id is not None else None
         with _http_errors():
             result = engine.discover(
                 agent_id=agent_id,
@@ -210,6 +216,7 @@ def create_proactive_router(
                 evidence_refs=body.evidence_refs,
                 recurrence_count=body.recurrence_count,
                 active_goal_titles=tuple(goal_titles(agent_id)),
+                owner_user_id=owner_user_id,
                 now=now_epoch(),
             )
         return discovery_payload(result)

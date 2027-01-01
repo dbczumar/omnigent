@@ -35,6 +35,16 @@ class _Resp:
         return self._body
 
 
+class _NonJsonResp(_Resp):
+    """A 2xx response whose body is not JSON, e.g. a proxy's HTML error page."""
+
+    def __init__(self, status_code: int = 200) -> None:
+        super().__init__(body=None, status_code=status_code)
+
+    def json(self) -> object:
+        raise json.JSONDecodeError("Expecting value", "<html>", 0)
+
+
 class _RecordingClient:
     def __init__(self, *responses: _Resp) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -49,13 +59,27 @@ class _RecordingClient:
         return self._responses.pop(0)
 
 
-async def _run(tool_name: str, args: object, client: Any, agent_id: str | None = AGENT) -> str:
+# The spec of an agent that opted into the proactive tool group.
+OPTED_IN = AgentSpec(spec_version=1, tool_groups=ToolGroupsConfig(proactive=True))
+
+
+async def _run(
+    tool_name: str,
+    args: object,
+    client: Any,
+    agent_id: str | None = AGENT,
+    *,
+    agent_spec: AgentSpec | None = OPTED_IN,
+    project_id: str | None = None,
+) -> str:
     return await execute_tool(
         tool_name=tool_name,
         arguments=args if isinstance(args, str) else json.dumps(args),
         server_client=client,
         conversation_id="conv_source",
         agent_id=agent_id,
+        agent_spec=agent_spec,
+        project_id=project_id,
     )
 
 
@@ -221,7 +245,80 @@ async def test_no_server_client_is_an_error_not_a_crash() -> None:
             server_client=None,
             conversation_id="conv_source",
             agent_id=AGENT,
+            agent_spec=OPTED_IN,
         )
     )
 
     assert "requires server access" in out["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent_spec",
+    [None, AgentSpec(spec_version=1)],
+    ids=["spec-less", "spec-without-proactive"],
+)
+async def test_a_call_without_the_proactive_group_is_refused_before_any_request(
+    agent_spec: AgentSpec | None,
+) -> None:
+    client = _RecordingClient()
+
+    out = json.loads(
+        await _run("omni_live_watch_start", _watch_args(), client, agent_spec=agent_spec)
+    )
+
+    assert "not enabled" in out["error"]
+    assert client.calls == []
+
+
+def _watch_args() -> dict[str, str]:
+    return {
+        "kind": "incident",
+        "target_ref": "inc-1",
+        "source": "pagerduty",
+        "title": "Checkout",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_session_project_id_names_the_omni_agent_over_the_agent_id() -> None:
+    client = _RecordingClient(_Resp({"watch": {"id": "w1"}}, 201))
+
+    await _run("omni_live_watch_start", _watch_args(), client, project_id="proj-42")
+
+    (call,) = client.calls
+    assert call["url"] == "/v1/omni-agents/proj-42/proactive/watches"
+
+
+@pytest.mark.asyncio
+async def test_the_agent_id_names_the_omni_agent_when_the_session_has_no_project() -> None:
+    client = _RecordingClient(_Resp({"watch": {"id": "w1"}}, 201))
+
+    await _run("omni_live_watch_start", _watch_args(), client, project_id=None)
+
+    (call,) = client.calls
+    assert call["url"] == f"{BASE}/watches"
+
+
+@pytest.mark.asyncio
+async def test_a_non_json_success_body_comes_back_as_an_error_not_an_exception() -> None:
+    client = _RecordingClient(_NonJsonResp())
+
+    out = json.loads(await _run("omni_live_watch_list", {}, client))
+
+    assert out["error"] == "invalid_response"
+
+
+@pytest.mark.asyncio
+async def test_a_non_json_outcome_body_sends_no_categories() -> None:
+    outcome = {
+        "run_id": "run-2",
+        "scheduled_task_id": "task-2",
+        "categories_discovered": [{"category_name": "Refunds", "source": "jira"}],
+    }
+    client = _RecordingClient(_NonJsonResp(status_code=201))
+
+    out = json.loads(await _run("omni_sweep_report_outcome", outcome, client))
+
+    assert out["error"] == "invalid_response"
+    assert [call["url"] for call in client.calls] == [f"{BASE}/outcomes"]

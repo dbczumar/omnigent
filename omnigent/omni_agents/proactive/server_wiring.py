@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 
 from omnigent.db.utils import SchemaPolicy
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents.agent_service import OmniAgentService
 from omnigent.omni_agents.proactive.category_discovery import (
     CategoryDiscoveryEngine,
     GoalAdopter,
@@ -28,6 +29,7 @@ from omnigent.server.auth import AuthProvider, effective_admin, local_single_use
 from omnigent.server.routes._auth_helpers import require_agent_owner, require_user
 from omnigent.stores.agent_store import AgentStore
 from omnigent.stores.permission_store import PermissionStore
+from omnigent.stores.project_store import ProjectStore
 
 _logger = logging.getLogger(__name__)
 
@@ -44,14 +46,25 @@ def _agent_authorizer(
     auth_provider: AuthProvider | None,
     permission_store: PermissionStore | None,
     agent_store: AgentStore | None,
+    project_store: ProjectStore | None = None,
 ) -> AgentAuthorizer:
-    """Require a user, and the agent's owner or a workspace admin, when permissions are set."""
+    """Require a user, and the agent's owner or a workspace admin, when permissions are set.
+
+    An Omni Agent lives in ``project_store``, so its owner is checked there first; the
+    legacy ``agent_store`` answers only for an agent that is not an Omni Agent project.
+    """
 
     def authorize(request: Request, agent_id: str) -> None:
         user_id = require_user(request, auth_provider)
         if permission_store is None or local_single_user_enabled():
             return
         if user_id is not None and effective_admin(permission_store.is_admin(user_id)):
+            return
+        if (
+            project_store is not None
+            and user_id is not None
+            and OmniAgentService(project_store).get_agent(agent_id, user_id) is not None
+        ):
             return
         agent = None if agent_store is None else agent_store.get(agent_id)
         if agent is None:
@@ -72,6 +85,7 @@ def mount_proactive(
     auth_provider: AuthProvider | None = None,
     permission_store: PermissionStore | None = None,
     agent_store: AgentStore | None = None,
+    project_store: ProjectStore | None = None,
     investigation_launcher: ReadOnlyInvestigationLauncher | None = None,
     goal_adopter: GoalAdopter | None = None,
     active_goal_titles: Callable[[str], Sequence[str]] | None = None,
@@ -84,7 +98,8 @@ def mount_proactive(
     :param auth_provider: Requires an authenticated caller on every route when set.
     :param permission_store: When set (and not the local single-user runtime), only
         the agent's owner or a workspace admin may use its proactive routes.
-    :param agent_store: Looks up the agent's owner for that check.
+    :param agent_store: Looks up the owner of a legacy, non-Omni-Agent agent for that check.
+    :param project_store: Looks up the owner of an Omni Agent for that check; checked first.
     :param investigation_launcher: Starts the read-only investigation of a new
         category. Without one, ``POST /discoveries`` answers 503.
     :param goal_adopter: Creates the Goal an adopted category becomes. Without one,
@@ -109,8 +124,11 @@ def mount_proactive(
             watch_manager=watch_manager,
             discovery_engine=discovery_engine,
             notice_sink=notice_sink,
-            authorize_agent=_agent_authorizer(auth_provider, permission_store, agent_store),
+            authorize_agent=_agent_authorizer(
+                auth_provider, permission_store, agent_store, project_store
+            ),
             active_goal_titles=active_goal_titles,
+            caller_user_id=lambda request: require_user(request, auth_provider),
         ),
         tags=["omni_proactive"],
     )

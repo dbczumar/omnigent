@@ -731,6 +731,30 @@ def test_watch_routes_reject_bad_input_and_missing_watches(client) -> None:
     assert bad_state.status_code == 422
 
 
+def test_a_rest_discovery_records_the_authenticated_caller_as_owner(
+    store, engine, sink, watch_manager
+) -> None:
+    app = FastAPI()
+    app.include_router(
+        create_proactive_router(
+            store,
+            watch_manager=watch_manager,
+            discovery_engine=engine,
+            notice_sink=sink,
+            caller_user_id=lambda request: request.headers.get("X-User"),
+        )
+    )
+    posted = TestClient(app).post(
+        f"{AGENT}/discoveries",
+        json={"category_name": "Billing", "source": "q"},
+        headers={"X-User": "alice"},
+    )
+
+    assert posted.status_code == 200, posted.text
+    (record,) = store.list_category_discoveries(agent_id="agent-1", state=None, limit=10)
+    assert record.owner_user_id == "alice"
+
+
 def test_discovery_routes_list_and_resolve(client, engine) -> None:
     found = engine.discover(agent_id="agent-1", category_name="Billing", source="q", now=NOW)
     listed = client.get(f"{AGENT}/discoveries", params={"state": "proposed"})

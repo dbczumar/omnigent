@@ -4191,6 +4191,7 @@ def create_app(
             auth_provider=auth_provider,
             permission_store=permission_store,
             agent_store=agent_store,
+            project_store=project_store,
         )
     app.state.harness_install = app_harness_install
     # Read by the import route per request.

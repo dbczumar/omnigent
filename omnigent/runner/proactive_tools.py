@@ -1,13 +1,17 @@
 """Runner-side handlers for the ``omni_*`` proactive tools.
 
 The runner has no proactive store, so each tool calls the server's
-``/v1/omni-agents/{agent_id}/proactive`` routes. ``agent_id`` is the calling
-agent's id from the runner's context. Any ``agent_id`` the model wrote is
-dropped, so a model cannot act on another agent's records.
+``/v1/omni-agents/{agent_id}/proactive`` routes. The path's id is the session's
+Omni Agent ``project_id`` when the session has one, else its ``agent_id``, taken
+from the runner's context. Any ``agent_id`` the model wrote is dropped, so a model
+cannot act on another agent's records.
 
-A sweep outcome that names discovered categories is posted once to ``/outcomes``
-and then each category goes to ``/discoveries``. The outcome route stores the
-categories but does not start their investigation, so the runner sends them on.
+``omni_sweep_report_outcome`` posts the outcome to ``/outcomes``, which stores it and
+its ``categories_discovered`` without starting any investigation. The runner then
+posts each category to ``/discoveries`` in order, and returns the outcome response
+with a ``discoveries`` list holding one entry per category: the server's answer, or
+an ``error`` entry for a malformed signal, which is not sent. If the outcome post
+fails, no category is sent and the error is returned alone.
 """
 
 from __future__ import annotations
@@ -58,7 +62,10 @@ def _detail(resp: httpx.Response) -> str:
 def _result(resp: httpx.Response) -> dict[str, Any]:
     """The JSON body of a successful response, or an ``error`` object for a failed one."""
     if 200 <= resp.status_code < 300:
-        body = resp.json()
+        try:
+            body = resp.json()
+        except ValueError:
+            return {"error": "invalid_response", "message": "server returned a non-JSON body"}
         return body if isinstance(body, dict) else {"result": body}
     return {"error": f"server returned {resp.status_code}", "message": _detail(resp)}
 
@@ -96,18 +103,23 @@ async def execute_proactive_tool(
     *,
     server_client: httpx.AsyncClient | None,
     agent_id: str | None,
+    project_id: str | None = None,
 ) -> str:
     """Run one proactive tool against the server and return its output as a JSON string.
 
     :param tool_name: One of :data:`PROACTIVE_TOOL_NAMES`.
     :param arguments: JSON-encoded arguments string from the model.
     :param server_client: HTTP client pointed at the Omnigent server; ``None`` returns an error.
-    :param agent_id: The calling agent, from the runner's context. Required.
+    :param agent_id: The session's agent id, from the runner's context. Used when
+        *project_id* is not set.
+    :param project_id: The session's Omni Agent project id, when it has one. It names the
+        Omni Agent in the route and takes precedence over *agent_id*.
     :returns: Tool output JSON string.
     """
     if server_client is None:
         return _error(f"{tool_name} requires server access")
-    if not agent_id:
+    target_agent = project_id or agent_id
+    if not target_agent:
         return _error(f"{tool_name} runs only for an agent that has an id")
     try:
         args = json.loads(arguments) if arguments.strip() else {}
@@ -117,7 +129,7 @@ async def execute_proactive_tool(
         return _error(f"{tool_name}: arguments must be an object")
     args.pop(_AGENT_FIELD, None)
 
-    base = f"/v1/omni-agents/{quote(agent_id, safe='')}/proactive"
+    base = f"/v1/omni-agents/{quote(target_agent, safe='')}/proactive"
 
     if tool_name == TOOL_REPORT_OUTCOME:
         outcome = await _post(server_client, f"{base}/outcomes", args)

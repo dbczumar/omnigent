@@ -566,6 +566,12 @@ _USER_INBOX_TOOLS = frozenset(
 # routes for the calling agent (see omnigent/runner/proactive_tools.py).
 _PROACTIVE_TOOLS = PROACTIVE_TOOL_NAMES
 
+
+def _proactive_tool_on(agent_spec: object) -> bool:
+    """Whether *agent_spec* opts into ``tool_groups.proactive``; a spec-less call is refused."""
+    return bool(getattr(getattr(agent_spec, "tool_groups", None), "proactive", False))
+
+
 # Priority 5l.3: Long-term memory — proxied to the server's /v1/memory routes, which
 # decide whose memory it is. Proxy them only for memory-enabled specs; otherwise
 # an agent's own tool may use these names.
@@ -9749,6 +9755,7 @@ async def execute_tool(
     conversation_id: str | None = None,
     task_id: str | None = None,
     agent_id: str | None = None,
+    project_id: str | None = None,
     agent_name: str | None = None,
     runner_workspace: Path | None = None,
     local_tool_workdir: Path | _UnsetLocalToolWorkdir | None = _UNSET_LOCAL_TOOL_WORKDIR,
@@ -10155,12 +10162,20 @@ async def execute_tool(
                 server_client=server_client,
                 conversation_id=conversation_id,
             )
-        elif tool_name in _PROACTIVE_TOOLS:
+        elif tool_name in _PROACTIVE_TOOLS and _proactive_tool_on(agent_spec):
             output = await execute_proactive_tool(
                 tool_name,
                 arguments,
                 server_client=server_client,
                 agent_id=agent_id,
+                project_id=project_id,
+            )
+        elif tool_name in _PROACTIVE_TOOLS:
+            output = json.dumps(
+                {
+                    "error": f"tool {tool_name!r} is not enabled: the agent spec does not set "
+                    "tool_groups.proactive"
+                }
             )
         elif tool_name in _MEMORY_TOOLS and _memory_tool_on(agent_spec, tool_name):
             output = await _execute_memory_tool(
@@ -10294,6 +10309,7 @@ async def dispatch_tool_locally(
     conversation_id: str | None = None,
     task_id: str | None = None,
     agent_id: str | None = None,
+    project_id: str | None = None,
     agent_name: str | None = None,
     runner_workspace: Path | None = None,
     local_tool_workdir: Path | _UnsetLocalToolWorkdir | None = _UNSET_LOCAL_TOOL_WORKDIR,
@@ -10350,6 +10366,7 @@ async def dispatch_tool_locally(
         conversation_id=conversation_id,
         task_id=task_id,
         agent_id=agent_id,
+        project_id=project_id,
         agent_name=agent_name,
         runner_workspace=runner_workspace,
         local_tool_workdir=local_tool_workdir,

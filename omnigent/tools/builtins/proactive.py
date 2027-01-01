@@ -1,7 +1,8 @@
 """Built-in tools an automation run uses to report sweeps, watch live targets, and adopt
 categories.
 
-Registered unless the agent spec sets ``tool_groups.proactive: false``. The runner
+Opt-in: registered only when the agent spec sets ``tool_groups.proactive: true``, which
+defaults to ``false``. The runner
 forwards each call to the server's ``/v1/omni-agents/{agent_id}/proactive`` routes,
 with the calling agent's id taken from the runner's own context, never from the
 arguments the model wrote. The names, descriptions, and input schemas come from
