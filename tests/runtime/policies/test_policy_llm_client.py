@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from omnigent.llms.errors import LLMErrorDetail, PermanentLLMError
 from omnigent.policies.function import FunctionPolicy, _build_event
 from omnigent.policies.types import EvaluationContext, PolicyLLMClient
 from omnigent.runtime.caps import RuntimeCaps
@@ -884,3 +885,221 @@ def test_resolve_server_llm_connection_none_returns_none() -> None:
     assert _resolve_server_llm_connection(None) is None
     bare = LLMConfig(model="openai/gpt-4o-mini")
     assert _resolve_server_llm_connection(bare) is None
+
+
+_BUDGET_BODY = (
+    '{"error_code":"PERMISSION_DENIED","message":"Budget \\"example-budget\\" '
+    'has reached its limit of $100."}'
+)
+
+
+def _budget_refusal() -> PermanentLLMError:
+    """A provider HTTP 403 for a spent budget, as the HTTP classifier raises it."""
+    return PermanentLLMError(
+        f"LLM returned HTTP 403: {_BUDGET_BODY}",
+        code="403",
+        detail=LLMErrorDetail(provider="databricks", status_code=403, response_body=_BUDGET_BODY),
+    )
+
+
+def _server_error() -> PermanentLLMError:
+    return PermanentLLMError(
+        "LLM returned HTTP 500",
+        code="500",
+        detail=LLMErrorDetail(status_code=500, response_body="internal error"),
+    )
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _policy_client(
+    fake_client: _FakeClient,
+    fallbacks: list[str],
+    *,
+    model: str = "databricks/primary",
+    clock: _Clock | None = None,
+) -> PolicyLLMClient:
+    kwargs: dict[str, Any] = {}
+    if clock is not None:
+        kwargs = {"_budget_clock": clock, "_budget_cooldown_seconds": 300.0}
+    return PolicyLLMClient(
+        _client=fake_client,
+        _model=model,
+        _connection={"api_key": "k"},
+        _request_timeout=60,
+        _fallback_models=fallbacks,
+        **kwargs,
+    )
+
+
+def _called_models(fake_client: _FakeClient) -> list[str]:
+    return [c.kwargs["model"] for c in fake_client.responses.create.await_args_list]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_switches_off_a_budget_exhausted_model() -> None:
+    """
+    A budget refusal on the primary moves the call to the fallback and
+    the primary is never retried.
+
+    What breaks if this fails: a spent model keeps getting retried, or a
+    budget failure is treated like a transient error and the fallback is
+    skipped.
+    """
+    fake_client = _FakeClient()
+    good = "fallback-response"
+    fake_client.responses.create = AsyncMock(side_effect=[_budget_refusal(), good])
+    policy_client = _policy_client(fake_client, ["databricks/backup"])
+
+    result = await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    assert result == good
+    assert _called_models(fake_client) == ["databricks/primary", "databricks/backup"]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_never_retries_a_model_that_failed_in_the_same_call() -> None:
+    """
+    A 500 on A, then a budget refusal on B, then success on C: the call
+    tries A, B, C once each and never goes back to A.
+
+    What breaks if this fails: a model that already failed for a transient
+    reason is retried, which wastes a round trip and can exceed the chain length.
+    """
+    fake_client = _FakeClient()
+    fake_client.responses.create = AsyncMock(
+        side_effect=[_server_error(), _budget_refusal(), "ok"]
+    )
+    policy_client = _policy_client(fake_client, ["model-b", "model-c"], model="model-a")
+
+    result = await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    assert result == "ok"
+    assert fake_client.responses.create.await_count == 3
+    assert _called_models(fake_client) == ["model-a", "model-b", "model-c"]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_skips_a_spent_primary_on_the_next_call() -> None:
+    """
+    After the primary reports a spent budget, the next call goes straight to
+    the fallback without a round trip to the primary.
+
+    What breaks if this fails: every call pays a wasted request to a model
+    already known to be out of budget.
+    """
+    fake_client = _FakeClient()
+    fake_client.responses.create = AsyncMock(side_effect=[_budget_refusal(), "first", "second"])
+    policy_client = _policy_client(fake_client, ["databricks/backup"])
+
+    await policy_client.create(input=[{"role": "user", "content": "hi"}])
+    await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    assert _called_models(fake_client) == [
+        "databricks/primary",
+        "databricks/backup",
+        "databricks/backup",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_logs_the_all_spent_notice_once_then_recovers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    When every model is spent, the notice is logged once across consecutive
+    calls, and a model becomes eligible again after the cooldown.
+
+    What breaks if this fails: the same notice repeats on every call, or a
+    recovered budget stays skipped forever.
+    """
+    clock = _Clock()
+    fake_client = _FakeClient()
+    fake_client.responses.create = AsyncMock(
+        side_effect=[_budget_refusal(), _budget_refusal(), "recovered"]
+    )
+    policy_client = _policy_client(fake_client, ["databricks/backup"], clock=clock)
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(PermanentLLMError, match="has reached its limit") as exc_first:
+            await policy_client.create(input=[{"role": "user", "content": "hi"}])
+        with pytest.raises(PermanentLLMError, match="has reached its limit") as exc_second:
+            await policy_client.create(input=[{"role": "user", "content": "hi"}])
+        with pytest.raises(PermanentLLMError, match="has reached its limit") as exc_third:
+            await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    # Consecutive all-spent calls raise fresh exceptions (never mutating one shared traceback).
+    assert exc_second.value is not exc_first.value
+    assert exc_third.value is not exc_second.value
+
+    notices = [r for r in caplog.records if "ask whoever manages the budget" in r.message]
+    assert len(notices) == 1
+    # The second call made no round trip: both models were already spent.
+    assert _called_models(fake_client) == ["databricks/primary", "databricks/backup"]
+
+    clock.now += 301
+    result = await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    assert result == "recovered"
+    assert _called_models(fake_client) == [
+        "databricks/primary",
+        "databricks/backup",
+        "databricks/primary",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_ignores_budget_wording_on_a_non_llm_exception() -> None:
+    """
+    A plain RuntimeError that merely contains budget wording does not mark the
+    primary spent, so the next call still tries it first.
+
+    What breaks if this fails: unrelated errors that mention a budget switch
+    models for every later call.
+    """
+    fake_client = _FakeClient()
+    fake_client.responses.create = AsyncMock(
+        side_effect=[RuntimeError(_BUDGET_BODY), "first", "second"]
+    )
+    policy_client = _policy_client(fake_client, ["databricks/backup"])
+
+    await policy_client.create(input=[{"role": "user", "content": "hi"}])
+    await policy_client.create(input=[{"role": "user", "content": "hi"}])
+
+    assert _called_models(fake_client) == [
+        "databricks/primary",
+        "databricks/backup",
+        "databricks/primary",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_policy_llm_client_handles_raw_httpx_403_budget_error() -> None:
+    """
+    Production adapter calls with ``retry=None`` raise raw ``httpx.HTTPStatusError``.
+    A 403 budget body marks the primary spent and skips it on the next call.
+    """
+    import httpx
+
+    req = httpx.Request("POST", "https://gateway.example/v1/responses")
+    resp = httpx.Response(403, text=_BUDGET_BODY, request=req)
+    http_403 = httpx.HTTPStatusError("403 Forbidden", request=req, response=resp)
+
+    fake_client = _FakeClient()
+    fake_client.responses.create = AsyncMock(side_effect=[http_403, "fallback-1", "fallback-2"])
+    policy_client = _policy_client(fake_client, ["databricks/backup"])
+
+    assert await policy_client.create(input=[{"role": "user", "content": "hi"}]) == "fallback-1"
+    assert await policy_client.create(input=[{"role": "user", "content": "hi"}]) == "fallback-2"
+    assert _called_models(fake_client) == [
+        "databricks/primary",
+        "databricks/backup",
+        "databricks/backup",
+    ]
+

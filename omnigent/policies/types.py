@@ -29,10 +29,17 @@ and :class:`PolicyResult` from here (or from the
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, cast
 
+from omnigent.llms.budget_fallback import (
+    BudgetExhaustedNotice,
+    ModelBudgetFallback,
+    is_budget_exhausted_llm_error,
+)
+from omnigent.llms.errors import LLMErrorDetail, PermanentLLMError
 from omnigent.spec.types import Phase, PolicyAction, StateUpdate
 
 if TYPE_CHECKING:
@@ -479,6 +486,10 @@ class PolicyLLMClient:
         primary and every fallback, so same-provider fallbacks are
         the reliable case (a cross-provider fallback only works when
         ``_connection`` is ``None``).
+    :param _budget_cooldown_seconds: How long a model that reported a
+        spent budget is skipped before it is tried again, e.g. ``300``.
+    :param _budget_clock: Monotonic clock used for the cooldown; tests
+        inject a fake.
     """
 
     _client: Client
@@ -486,6 +497,19 @@ class PolicyLLMClient:
     _connection: dict[str, str] | None
     _request_timeout: int
     _fallback_models: list[str] = field(default_factory=list)
+    _budget_cooldown_seconds: float = 300.0
+    _budget_clock: Callable[[], float] = time.monotonic
+    _budget_fallback: ModelBudgetFallback = field(init=False)
+    _budget_refusal_message: str | None = field(default=None, init=False)
+    _budget_refusal_detail: LLMErrorDetail | None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        self._budget_fallback = ModelBudgetFallback(
+            self._model,
+            tuple(self._fallback_models),
+            cooldown_seconds=self._budget_cooldown_seconds,
+            clock=self._budget_clock,
+        )
 
     async def create(
         self,
@@ -544,9 +568,20 @@ class PolicyLLMClient:
                 **kwargs,
             )
 
-        candidates = [self._model, *self._fallback_models]
+        # Spent models are remembered on this client for a cooldown window, so later
+        # calls skip them. Each model is tried at most once per call, so a model that
+        # failed for another reason is never retried.
+        attempted: set[str] = set()
         last_exc: Exception | None = None
-        for index, model in enumerate(candidates):
+        while True:
+            decision = self._budget_fallback.next_model(attempted)
+            if isinstance(decision, BudgetExhaustedNotice):
+                _log.warning("PolicyLLMClient: %s", decision.message)
+                break
+            if decision is None:
+                break
+            model = decision.model
+            attempted.add(model)
             try:
                 response = await create_response(
                     input=input,
@@ -556,41 +591,54 @@ class PolicyLLMClient:
                     instructions=instructions,
                     **kwargs,
                 )
-            except Exception as exc:  # noqa: BLE001 — retry next model on any failure
+            except Exception as exc:  # noqa: BLE001 — try the next candidate on any failure
                 last_exc = exc
-                remaining = len(candidates) - index - 1
-                if remaining:
+                if is_budget_exhausted_llm_error(exc):
+                    self._budget_refusal_message = str(exc)
+                    detail = getattr(exc, "detail", None)
+                    self._budget_refusal_detail = (
+                        detail
+                        if isinstance(detail, LLMErrorDetail)
+                        else LLMErrorDetail(status_code=403, response_body=str(exc))
+                    )
+                    self._budget_fallback.mark_exhausted(model)
+                    _log.warning("PolicyLLMClient: model %r is out of budget (%s)", model, exc)
+                else:
                     _log.warning(
-                        "PolicyLLMClient: model %r failed (%s); "
-                        "falling back to next of %d remaining",
+                        "PolicyLLMClient: model %r failed (%s); trying the next candidate",
                         model,
                         exc,
-                        remaining,
                         exc_info=True,
                     )
                 continue
-            # A non-primary candidate succeeded — record which fallback
-            # recovered the call so the fallback path is visible in logs.
-            if index > 0:
+            # A non-primary candidate recovered a failing call — record it in logs.
+            if model != self._model and len(attempted) > 1:
                 _log.warning(
-                    "PolicyLLMClient: recovered on fallback model %r "
-                    "(candidate %d of %d) after primary failure",
+                    "PolicyLLMClient: recovered on fallback model %r after %d failed "
+                    "attempt(s) across %d candidate model(s)",
                     model,
-                    index + 1,
-                    len(candidates),
+                    len(attempted) - 1,
+                    len(self._budget_fallback.chain),
                 )
             return response
-        # Every candidate failed — surface the last error to the caller.
-        # This is the fail-closed (DENY) path and, because candidates are
-        # tried serially, the caller has now waited up to
-        # ``len(candidates) * timeout``; log it so the latency is visible.
+        # No candidate succeeded — surface an error to the caller. This is the
+        # fail-closed (DENY) path. Candidates are tried serially, so the caller has
+        # waited up to ``len(attempted) * timeout``; log it so the latency is visible.
         _log.error(
-            "PolicyLLMClient: all %d candidate model(s) failed after "
-            "serial attempts (up to %ds each); surfacing last error",
-            len(candidates),
+            "PolicyLLMClient: %d of %d candidate model(s) attempted, none succeeded "
+            "(up to %ds each); surfacing last error",
+            len(attempted),
+            len(self._budget_fallback.chain),
             timeout,
         )
-        assert last_exc is not None
+        if last_exc is None:
+            # Every candidate was already spent on an earlier call, so nothing was sent.
+            # Raise a fresh exception each time so tracebacks never accumulate across calls.
+            raise PermanentLLMError(
+                self._budget_refusal_message or "Model budget exhausted",
+                code="403",
+                detail=self._budget_refusal_detail,
+            )
         raise last_exc
 
 

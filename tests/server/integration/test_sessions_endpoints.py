@@ -7120,8 +7120,8 @@ _CODEX_COMPACTION_BUDGET_CARD = {
     ),
     "remediation": (
         "Fork this session to continue on gpt-6-1-sol. The fork rebuilds the conversation "
-        "from its history, so it doesn't need gpt-6-astra. Or ask an admin to raise that "
-        "budget."
+        "from its history, so it doesn't need gpt-6-astra. Or ask whoever manages the "
+        "budget to raise it."
     ),
 }
 _CODEX_COMPACTION_RETRY_CARD = {
