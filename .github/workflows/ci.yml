@@ -359,7 +359,7 @@ jobs:
   seatbelt-containment:
     name: macOS Seatbelt containment
     needs: scope
-    if: ${{ !github.event.pull_request.draft && needs.scope.outputs.backend == 'true' }}
+    if: ${{ !github.event.pull_request.draft && needs.scope.outputs.backend == 'true' && github.repository != 'dbczumar/omnigent' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -803,6 +803,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          REPOSITORY: ${{ github.repository }}
         run: python3 .github/scripts/ci/require_results.py ci
 
   coverage-report:
