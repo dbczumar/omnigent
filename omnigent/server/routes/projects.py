@@ -418,11 +418,6 @@ def create_projects_router(
         """
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
-        existing_project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-        if existing_project is not None and isinstance(
-            existing_project.config.get("omni_agent"), dict
-        ):
-            raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         expected_runtime_config: dict[str, Any] | None = None
         _check_auto_compact_window(body.config)
         _check_system_prompt(body.config)
@@ -453,6 +448,7 @@ def create_projects_router(
             "user_id": user_id,
             "name": body.name,
             "config": body.config,
+            "allow_omni_agent": False,
         }
         if expected_runtime_config is not None:
             update_kwargs["expected_runtime_config"] = expected_runtime_config

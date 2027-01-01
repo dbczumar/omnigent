@@ -181,6 +181,7 @@ class ProjectStore(ABC):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        allow_omni_agent: bool = True,
     ) -> Project | None:
         """
         Update mutable fields of an owned project.
