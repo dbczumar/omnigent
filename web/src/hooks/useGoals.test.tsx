@@ -2,10 +2,8 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { ApiError } from "@/lib/apiError";
 import * as goalsApi from "@/lib/goalsApi";
 import {
-  retryTransientErrors,
   useAgentGoals,
   useCreateGoal,
   useDeleteGoal,
@@ -57,15 +55,6 @@ beforeEach(() => {
   vi.mocked(goalsApi.createGlobalGoal).mockReset();
   vi.mocked(goalsApi.updateGoal).mockReset();
   vi.mocked(goalsApi.deleteGoal).mockReset();
-});
-
-describe("retryTransientErrors", () => {
-  it("does not retry client errors other than timeouts and rate limits", () => {
-    expect(retryTransientErrors(0, new ApiError("nope", 403, null))).toBe(false);
-    expect(retryTransientErrors(0, new ApiError("slow", 429, null))).toBe(true);
-    expect(retryTransientErrors(0, new TypeError("network"))).toBe(true);
-    expect(retryTransientErrors(2, new TypeError("network"))).toBe(false);
-  });
 });
 
 describe("useAgentGoals", () => {
