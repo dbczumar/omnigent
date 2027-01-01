@@ -46,6 +46,7 @@ from omnigent.factory.agent_rules import (
     usable_by_identities,
 )
 from omnigent.factory.background import OwnedProjects, ProjectFilter, ProjectOwnership
+from omnigent.factory.extensions import FactoryExtension, FactoryExtensionRegistry
 from omnigent.factory.identity_store import (
     LEAD_IDENTITY_UUID,
     ROUTER_SETTING,
@@ -348,6 +349,7 @@ class SessionTurnEnd:
     conversation: Conversation
     owner_id: str | None
     status: str
+    failure_code: str | None = None
 
 
 class FactoryToolProvider(Protocol):
@@ -615,6 +617,7 @@ class FactoryRuntime:
         self._lock = threading.Lock()
         self._stores: dict[str, Any] = {}
         self._tool_providers: list[FactoryToolProvider] = []
+        self._extensions = FactoryExtensionRegistry()
         self._working_state_provider: (
             Callable[[Project, ProjectIdentity], RoleMemoryGuidance] | None
         ) = None
@@ -1341,10 +1344,7 @@ class FactoryRuntime:
         capture_current: bool = False,
     ) -> Conversation | None:
         """Retain an observed boundary, or capture it while handling the terminal event."""
-        if (
-            self._session_event_sender is None
-            and not self._has_eligible_hooks(self._turn_callbacks)
-        ) or not self.may_be_enabled():
+        if not self._observes_turn_ends() or not self.may_be_enabled():
             return None
         with account_authority_scope(owner_id, account_generation(owner_id) if owner_id else None):
             if last_item_id is not None:
@@ -1365,10 +1365,7 @@ class FactoryRuntime:
     ) -> None:
         """Resolve the current owner while retaining the captured transcript boundary."""
         if (
-            (
-                self._session_event_sender is None
-                and not self._has_eligible_hooks(self._turn_callbacks)
-            )
+            not self._observes_turn_ends()
             or not self.may_be_enabled()
             or conversation.project_id is None
         ):
@@ -1382,6 +1379,14 @@ class FactoryRuntime:
             owner.user_id if owner else None, owner.generation if owner else None
         ):
             self.turn_end(conversation, owner.user_id if owner else None, status)
+
+    def _observes_turn_ends(self) -> bool:
+        """Whether anything (remote sender, callback, or extension) listens for turn ends."""
+        return (
+            self._session_event_sender is not None
+            or self._has_eligible_hooks(self._turn_callbacks)
+            or bool(self._extensions.list_extensions())
+        )
 
     def turn_end(self, conversation: Conversation, owner_id: str | None, status: str) -> None:
         """Check the project gate under the event owner's authority on the hook worker."""
@@ -1413,6 +1418,58 @@ class FactoryRuntime:
                     self._run_hooks(
                         self._turn_callbacks, SessionTurnEnd(conversation, owner_id, status)
                     )
+            if (
+                self._extensions
+                and self.may_be_enabled()
+                and self.session_active(conversation, owner_id)
+            ):
+                self._extensions.emit_turn_ended(SessionTurnEnd(conversation, owner_id, status))
+
+    @property
+    def extensions(self) -> FactoryExtensionRegistry:
+        """The extensions told about this runtime's events."""
+        return self._extensions
+
+    def register_extension(
+        self,
+        extension: FactoryExtension,
+        *,
+        join_session_hooks: bool = True,
+    ) -> None:
+        """Tell *extension* about this runtime's events from now on.
+
+        Pass ``join_session_hooks=False`` during app construction so the server's
+        session hooks stay idle until :meth:`start_beta_hooks` runs at startup.
+        """
+        self._extensions.register(extension)
+        if join_session_hooks:
+            with self._lock:
+                if self._unregister_hooks is None:
+                    self._unregister_hooks = register_session_hooks(self)
+
+    def runner_disconnected(self, session_id: str, host_id: str | None = None) -> None:
+        """Tell extensions the runner serving *session_id* went away. Runs no query."""
+        self._extensions.emit_runner_disconnected(session_id, host_id)
+
+    def host_reconnected(self, host_id: str) -> None:
+        """Tell extensions *host_id* reconnected. Runs no query."""
+        self._extensions.emit_host_reconnected(host_id)
+
+    def permission_prompt_changed(
+        self,
+        session_id: str,
+        prompt_id: str | None,
+        pending: bool,
+        payload: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Tell extensions a permission prompt opened or was answered. Runs no query."""
+        self._extensions.emit_permission_prompt_changed(session_id, prompt_id, pending, payload)
+
+    def should_suppress_coordinator_wake(
+        self, project_id: str, ticket_id: str, event_kind: str
+    ) -> bool:
+        """Whether an extension keeps this ticket event from waking the coordinator."""
+        return self._extensions.should_suppress_coordinator_wake(project_id, ticket_id, event_kind)
 
     def on_ticket_events(
         self, listener: Callable[[TicketActivityChange], None]
@@ -1545,6 +1602,7 @@ class FactoryRuntime:
                 listener(change)
             except Exception:
                 _logger.exception("A Factory ticket listener failed")
+        self._extensions.emit_ticket_events(change.project_id, change.events)
         _tell_activity(
             self,
             TicketActivityHint(
@@ -2581,6 +2639,10 @@ class FactoryRuntime:
             with self._lock:
                 self._cost_buffer_closed = False
             self._stop_beta_hooks = hooks.register(self)
+        if self._extensions.list_extensions():
+            with self._lock:
+                if self._unregister_hooks is None:
+                    self._unregister_hooks = register_session_hooks(self)
 
     def prepare_project_deletion(self, project: Project) -> bool:
         """Drain files, folders and file comments while the project still
