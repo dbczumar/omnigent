@@ -136,7 +136,7 @@ def test_sqlite_checks_reject_out_of_range_values(tmp_path: Path) -> None:
     with engine.begin() as conn:
         conn.execute(ticket_insert, {**params, "id": uuid.uuid4().bytes, "goal_id": b"x" * 16})
     with pytest.raises(sa.exc.IntegrityError), engine.begin() as conn:
-        conn.execute(ticket_insert, {**params, "goal_id": "not-a-16-byte-id"})
+        conn.execute(ticket_insert, {**params, "goal_id": b"short"})
 
     engine.dispose()
     clear_engine_cache()

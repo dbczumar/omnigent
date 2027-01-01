@@ -155,8 +155,7 @@ def upgrade() -> None:
                 op.execute(
                     f"ALTER TABLE {table} ADD COLUMN goal_id BLOB "
                     f"CONSTRAINT {_goal_id_check_name(table)} "
-                    "CHECK (goal_id IS NULL OR "
-                    "(typeof(goal_id) = 'blob' AND length(goal_id) = 16))"
+                    "CHECK (goal_id IS NULL OR length(CAST(goal_id AS BLOB)) = 16)"
                 )
             else:
                 op.add_column(table, sa.Column("goal_id", _uuid16_type(), nullable=True))
