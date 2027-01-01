@@ -72,7 +72,11 @@ from omnigent.server.auth import (
     AuthProvider,
     level_satisfies,
 )
+from omnigent.server.mcp_identity import session_turn_user
 from omnigent.server.permissions import check_session_access
+from omnigent.server.routes._auth_helpers import (
+    attribution_user as _attribution_user,
+)
 from omnigent.server.routes._auth_helpers import (
     get_user_id as _get_user_id,
 )
@@ -611,6 +615,21 @@ def register_hooks_routes(
 ) -> None:
     """Register the hooks routes on router."""
 
+    async def _hook_prompt_owner(
+        session_id: str,
+        user_id: str | None,
+        *,
+        conv: Conversation | None = None,
+    ) -> str | None:
+        """Resolve whose turn raised a hook prompt, falling back to the HTTP caller."""
+        if conv is None:
+            conv = await asyncio.to_thread(
+                conversation_store.get_conversation,
+                session_id,
+                label_keys=(_TURN_ACTOR_LABEL,),
+            )
+        return _attribution_user(session_turn_user(conv, user_id) if conv is not None else user_id)
+
     @router.post(
         "/sessions/{session_id}/hooks/permission-request",
         # Internal harness callback webhook — hidden from the public API reference.
@@ -868,6 +887,7 @@ def register_hooks_routes(
                 return _unanswered_config_edit_denial()
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=_attribution_user(session_turn_user(conv, user_id)),
             session_id=session_id,
             params=params,
             timeout_s=timeout_s,
@@ -1124,6 +1144,7 @@ def register_hooks_routes(
         )
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=params,
             timeout_s=_sf._CLAUDE_NATIVE_PERMISSION_HOOK_TIMEOUT_S,
@@ -1717,6 +1738,9 @@ def register_hooks_routes(
                                     elicitation_id=hook_elicitation_id,
                                     content_preview=content_preview,
                                     effects=effects,
+                                    prompt_owner_user_id=_attribution_user(
+                                        engine.labels.get(_TURN_ACTOR_LABEL) or user_id
+                                    ),
                                 )
                             except ElicitationDeclinedError as exc:
                                 approved, decline_reason = False, exc.args[0]
@@ -1897,6 +1921,7 @@ def register_hooks_routes(
 
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=elicitation_params,
             question_source="codex-native"
@@ -2021,6 +2046,7 @@ def register_hooks_routes(
 
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=params,
             timeout_s=_sf._ANTIGRAVITY_NATIVE_ELICITATION_HOOK_TIMEOUT_S,
@@ -2129,6 +2155,7 @@ def register_hooks_routes(
 
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=params,
             timeout_s=_sf._CURSOR_NATIVE_PERMISSION_HOOK_TIMEOUT_S,
@@ -2263,6 +2290,7 @@ def register_hooks_routes(
 
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=params,
             timeout_s=_sf._NATIVE_PERMISSION_HOOK_TIMEOUT_S,
@@ -2347,6 +2375,7 @@ def register_hooks_routes(
 
         result = await _publish_and_wait_for_harness_elicitation(
             request,
+            prompt_owner_user_id=await _hook_prompt_owner(session_id, user_id),
             session_id=session_id,
             params=params,
             timeout_s=min(

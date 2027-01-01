@@ -159,6 +159,7 @@ from omnigent.server._elicitation_registry import (
     _harness_parked_elicitations,
     _harness_pre_resolved_elicitations,
     _PreResolvedHarnessElicitation,
+    pop_runner_prompt_owner,
 )
 from omnigent.server.agent_session_scope import require_session_scope
 from omnigent.server.auth import (
@@ -11448,12 +11449,14 @@ async def _apply_pending_policy_ask_writes(
             # Declined — remove the stashed writes (POLICIES.md §7.2:
             # a denied ASK leaves no trace).
             _pending_policy_ask_writes.pop(elicitation_id, None)
+            pop_runner_prompt_owner(elicitation_id)
         return
     # Non-MCP relay path: claim the entry atomically (no await between
     # the get above and this pop, so duplicate verdicts — a client
     # transport retry racing its original POST, or a second client —
     # can never both apply the same non-idempotent writes).
     pending = _pending_policy_ask_writes.pop(elicitation_id, None)
+    pop_runner_prompt_owner(elicitation_id)
     if pending is None:
         # A concurrent duplicate verdict already claimed the writes.
         return

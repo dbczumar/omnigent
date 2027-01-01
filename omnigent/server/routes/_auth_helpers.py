@@ -27,7 +27,10 @@ from omnigent.db.utils import shared_read_scope
 from omnigent.entities import Conversation
 from omnigent.entities.agent import Agent
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.server._elicitation_registry import parked_prompt_owner
 from omnigent.server.auth import (
+    LEVEL_EDIT,
+    LEVEL_MANAGE,
     LEVEL_OWNER,
     RESERVED_USER_LOCAL,
     AuthProvider,
@@ -43,6 +46,7 @@ from omnigent.server.permissions import (
     resolved_allows,
     resolved_level,
 )
+from omnigent.server.prompt_answer_policy import AgentRole, can_answer_prompt, role_for_level
 from omnigent.server.session_sharing import (
     factory_session_policy_enabled,
     project_policy_read_scope,
@@ -590,6 +594,113 @@ def get_session_owner_id(
     for g in grants:
         if g.level == LEVEL_OWNER:
             return g.user_id
+    return None
+
+
+def can_answer_elicitation(
+    user_id: str | None,
+    session_id: str,
+    elicitation_id: str,
+    level: int | None,
+    permission_store: PermissionStore | None,
+    conversation_store: ConversationStore,
+    *,
+    conversation: Conversation | None = None,
+) -> bool:
+    """Whether *user_id* may answer one prompt on *session_id*.
+
+    The prompt belongs to the user whose turn raised it, or to the session owner when
+    that is unknown. Owners and managers answer any prompt, an editor only their own,
+    and viewers none. With auth or permissions off every caller may answer.
+
+    :param user_id: The authenticated caller, e.g. ``"bob@example.com"``, or ``None``.
+    :param session_id: Session the prompt belongs to, e.g. ``"conv_abc123"``.
+    :param elicitation_id: Correlation id of the prompt, e.g. ``"elicit_abc123"``.
+    :param level: The caller's displayed permission level, or ``None``. Inherited grants
+        display as ``None``, and sub-agent direct grants are ignored in favor of the
+        parent/root access walk.
+    :param permission_store: Permission store, or ``None`` when auth is off.
+    :param conversation_store: Conversation store for the access walk.
+    :param conversation: Optional already-loaded authoritative row for *session_id*.
+    :returns: ``True`` when the caller may answer.
+    """
+    if permission_store is None or user_id is None:
+        return True
+    conv = (
+        conversation
+        if conversation is not None
+        else conversation_store.get_conversation(session_id, label_keys=())
+    )
+    role = _answer_role(
+        user_id,
+        session_id,
+        level,
+        permission_store,
+        conversation_store,
+        conversation=conv,
+    )
+    if role is None:
+        return False
+    # Only an editor's answer depends on whose prompt it is; owners and managers answer any.
+    prompt_owner = ""
+    if role is AgentRole.EDITOR:
+        owner_session_id = conv.root_conversation_id if conv is not None else session_id
+        prompt_owner = (
+            parked_prompt_owner(session_id, elicitation_id)
+            or get_session_owner_id(owner_session_id, permission_store)
+            or ""
+        )
+    return can_answer_prompt(role, prompt_owner, user_id)
+
+
+def _answer_role(
+    user_id: str,
+    session_id: str,
+    level: int | None,
+    permission_store: PermissionStore,
+    conversation_store: ConversationStore,
+    *,
+    conversation: Conversation | None = None,
+) -> AgentRole | None:
+    """The caller's answering role on *session_id*, or ``None`` when they have none.
+
+    For a top-level session, a displayed level gives the role directly. For a sub-agent
+    (or when no direct level is shown), the role is always derived through the parent/root
+    access walk so a child's direct grant cannot escalate an editor to owner or downgrade
+    a parent manager.
+    """
+    conv = (
+        conversation
+        if conversation is not None
+        else conversation_store.get_conversation(session_id, label_keys=())
+    )
+    is_sub_agent = conv is not None and conv.parent_conversation_id is not None
+    if not is_sub_agent and level is not None:
+        return role_for_level(level)
+    ancestry: dict[str, Conversation | None] = {}
+    if conv is not None:
+        ancestry[conv.id] = conv
+    for required, found in ((LEVEL_OWNER, AgentRole.OWNER), (LEVEL_MANAGE, AgentRole.MANAGER)):
+        if check_session_access(
+            user_id,
+            session_id,
+            required,
+            permission_store,
+            conversation_store,
+            conv,
+            ancestry=ancestry,
+        ):
+            return found
+    if check_session_access(
+        user_id,
+        session_id,
+        LEVEL_EDIT,
+        permission_store,
+        conversation_store,
+        conv,
+        ancestry=ancestry,
+    ):
+        return AgentRole.EDITOR
     return None
 
 

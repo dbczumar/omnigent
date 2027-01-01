@@ -1936,6 +1936,7 @@ async def test_concurrent_cost_asks_serialize_and_collapse_sibling(
         elicitation_id: str | None = None,
         content_preview: str | None = None,
         effects: Any = None,
+        prompt_owner_user_id: str | None = None,
     ) -> bool:
         """
         Stand-in for ``_hold_native_ask_gate`` that simulates accept.
