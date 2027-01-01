@@ -14,6 +14,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from omnigent.db.utils import get_or_create_engine
+from omnigent.omni_agents.agent_routes import create_omni_agent_crud_router
+from omnigent.omni_agents.agent_service import OmniAgentService
+from omnigent.omni_agents.agent_threads import OmniAgentThreads
 from omnigent.omni_agents.plain_execution import (
     PlainTaskDispatcher,
     ProgressCardSink,
@@ -29,6 +32,9 @@ if TYPE_CHECKING:
     from sqlalchemy import Engine
 
     from omnigent.server.auth import AuthProvider
+    from omnigent.stores.conversation_store import ConversationStore
+    from omnigent.stores.permission_store import PermissionStore
+    from omnigent.stores.project_store import ProjectStore
 
 __all__ = ["OmniAgentsRuntime", "register"]
 
@@ -78,11 +84,16 @@ def register(
     enabled_for: Callable[[str], bool] | None = None,
     session_owner: Callable[[str], str | None] | None = None,
     prompt_answer_sink: PromptAnswerSink | None = None,
+    project_store: ProjectStore | None = None,
+    conversation_store: ConversationStore | None = None,
+    permission_store: PermissionStore | None = None,
 ) -> OmniAgentsRuntime:
-    """Mount Omni Agents v2 orchestration routes and register the reconciler.
+    """Mount Omni Agents v2 orchestration and CRUD routes and register the reconciler.
 
     *enabled_for*, *session_owner* and *prompt_answer_sink* are passed to
-    :func:`~omnigent.omni_agents.routes.create_omni_agents_router`.
+    :func:`~omnigent.omni_agents.routes.create_omni_agents_router`. When
+    *project_store* is supplied, the ``/v1/omni-agents`` lifecycle and thread
+    routes are mounted as well.
     """
     resolved_engine = engine
     if resolved_engine is None:
@@ -122,6 +133,25 @@ def register(
         prefix="/v1",
         tags=["omni-agents"],
     )
+
+    if project_store is not None:
+        agent_service = OmniAgentService(project_store, factory=factory_runtime)
+        agent_threads = (
+            OmniAgentThreads(conversation_store, permission_store=permission_store)
+            if conversation_store is not None
+            else None
+        )
+        app.include_router(
+            create_omni_agent_crud_router(
+                service=agent_service,
+                threads=agent_threads,
+                auth_provider=auth_provider,
+                orchestration_store=store,
+                state_machine=state_machine,
+            ),
+            prefix="/v1",
+            tags=["omni-agents"],
+        )
 
     runtime = OmniAgentsRuntime(
         store=store,
