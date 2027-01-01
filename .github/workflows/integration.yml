@@ -11,6 +11,21 @@ name: Integration Tests
 on:
   schedule:
     - cron: "30 9 * * *"
+  push:
+    branches:
+      - omni-agents-v2
+    paths-ignore:
+      - 'docs/**'
+      - 'designs/**'
+      - 'CHANGELOG.md'
+      - 'tests/browser_ui/**'
+      - 'tests/e2e_ui/**'
+      - 'web/**'
+      - 'tests/scripts/**'
+      - 'tests/github/**'
+      - '.github/scripts/polly-review-*.py'
+      - '.github/workflows/polly-review*.yml'
+      - '.github/workflows/*.js'
   pull_request:
     # No labeled/unlabeled: a skip-security-scan waiver re-runs this workflow's
     # Security Gate via rerun-security-gate.yml, so label churn need not re-run

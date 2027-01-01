@@ -26,8 +26,8 @@ describe("AgentGreeting", () => {
     expect(onSend).toHaveBeenCalledWith(OMNI_STARTERS[1]);
   });
 
-  it("keeps starter cards at the 44px phone touch floor", () => {
-    render(
+  it("keeps starter cards at the 44px phone touch floor with zero onboarding form", () => {
+    const { container } = render(
       <AgentGreeting
         icon={null}
         agentName="Omni"
@@ -40,7 +40,9 @@ describe("AgentGreeting", () => {
     );
     for (const card of screen.getAllByTestId("agent-starter")) {
       expect(card.className).toContain("min-h-[44px]");
+      expect(card.className).toContain("mobile-touch-target");
     }
+    expect(container.querySelector("form, input, select, textarea")).toBeNull();
   });
 
   it("disables the starters while a message can't be sent", () => {

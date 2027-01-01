@@ -42,6 +42,9 @@ name: UI Snapshot
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - omni-agents-v2
   workflow_dispatch:
     inputs:
       ref:

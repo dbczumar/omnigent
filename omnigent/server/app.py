@@ -6523,6 +6523,9 @@ def create_app(
             worker_launcher=build_ephemeral_worker_launcher(conversation_store, permission_store),
             card_sink=build_progress_card_sink(conversation_store),
             prompt_answer_sink=build_prompt_answer_sink(),
+            project_store=project_store,
+            conversation_store=conversation_store,
+            permission_store=permission_store,
         )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
