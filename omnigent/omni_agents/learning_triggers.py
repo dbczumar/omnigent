@@ -7,15 +7,20 @@ stays in the task's scratch when it was a one-off.
 
 Audience isolation is decided here, in code: text from a private source, and
 anything an Editor teaches, never goes straight into the agent's shared mandate or
-shared memory.
+shared memory. Whether the teacher is a Manager and whether the source is private come
+from the server (:class:`FeedbackContext`), never from the agent's tool call.
 """
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from omnigent.errors import OmnigentError
+from omnigent.omni_agents.skills import SKILL_NAME_MAX_CHARS, skill_name
 
 #: The fewest concrete steps that make a finished procedure worth offering as a skill.
 SKILL_OFFER_MIN_STEPS = 2
@@ -73,19 +78,21 @@ LearningAction = Literal[
 
 
 class FeedbackSignal(BaseModel):
-    """One piece of teaching, however it was phrased.
+    """One piece of teaching, however it was phrased, as the agent recorded it.
+
+    Everything here is the agent's own account, so nothing here decides who may change
+    a shared layer; that is :class:`FeedbackContext`. Unknown fields are refused, so a
+    tool call can't claim a Manager's authority.
 
     :param generalizable_rule: The rule the agent drew from the feedback, stated so it
         covers similar cases and not only this one; empty when nothing generalizes.
     :param rule_scope: Who the rule is about; ``None`` lets the router infer it.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: FeedbackKind
     actor_user_id: str
-    actor_is_manager: bool
-    source_is_private: bool = False
     is_transient: bool = False
     summary: str = ""
     generalizable_rule: str = ""
@@ -93,6 +100,28 @@ class FeedbackSignal(BaseModel):
     task_id: str | None = None
     goal_id: str | None = None
     rule_scope: RuleScope | None = None
+
+
+class FeedbackContext(BaseModel):
+    """What the server knows about a signal's origin, which the agent can't set.
+
+    :param actor_is_manager: The teacher's role on the agent, from its permissions.
+    :param source_is_private: The feedback came from a private place, such as a DM.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    actor_is_manager: bool
+    source_is_private: bool = False
+
+
+class TrustedFeedback(BaseModel):
+    """A recorded signal with the server's context for it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    signal: FeedbackSignal
+    context: FeedbackContext
 
 
 class LearningDecision(BaseModel):
@@ -154,8 +183,8 @@ def _ask_share_or_personal(rule: str, what: str) -> LearningDecision:
     )
 
 
-def route_feedback_signal(signal: FeedbackSignal) -> LearningDecision:
-    """The narrowest layer for *signal*'s lesson.
+def route_feedback_signal(signal: FeedbackSignal, *, context: FeedbackContext) -> LearningDecision:
+    """The narrowest layer for *signal*'s lesson, given the server's *context* for it.
 
     Every kind of feedback is a first-class teaching signal: a comment on a closed task
     routes exactly like a draft edit or a correction in chat. Generalization has no
@@ -171,8 +200,8 @@ def route_feedback_signal(signal: FeedbackSignal) -> LearningDecision:
             LearningLayer.SCRATCH, "keep_in_scratch", "", "Nothing in it generalizes."
         )
     scope = _scope(signal)
-    manager = signal.actor_is_manager
-    private = signal.source_is_private
+    manager = context.actor_is_manager
+    private = context.source_is_private
 
     if scope is RuleScope.GOAL:
         # Without a goal id, ``update_goal`` adds the outcome as a new goal.
@@ -244,14 +273,11 @@ def route_feedback_signal(signal: FeedbackSignal) -> LearningDecision:
 class TaskCloseContext(BaseModel):
     """What a finished task leaves for its close-time lessons step."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     task_id: str
-    agent_id: str
-    requester_user_id: str
     requester_is_manager: bool
-    had_human_feedback: bool = False
-    feedback_signals: tuple[FeedbackSignal, ...] = ()
+    feedback: tuple[TrustedFeedback, ...] = ()
     reusable_steps: tuple[str, ...] = ()
     matched_skill_name: str | None = None
     matched_skill_failed: bool = False
@@ -266,7 +292,12 @@ class ProactiveSkillOffer(BaseModel):
     """A skill save card the agent shows without being asked.
 
     A saved skill is the agent's, so it reaches every worker and every project the
-    agent scales up into.
+    agent scales up into. :attr:`skill_name` is always a valid skill name.
+
+    :param requires_confirmation: A person confirms before it is saved: always for a new
+        skill, and for any skill drawn from a private source or a non-Manager's task.
+    :param source_is_private: The task it came from was private, so it is never
+        published for everyone without that confirmation.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -277,6 +308,7 @@ class ProactiveSkillOffer(BaseModel):
     steps: tuple[str, ...]
     source_task_id: str
     requires_confirmation: bool
+    source_is_private: bool = False
     reaches_scaled_projects: bool = True
 
 
@@ -292,6 +324,30 @@ class CloseTimeReviewResult(BaseModel):
 
 def _steps(ctx: TaskCloseContext) -> tuple[str, ...]:
     return tuple(step for step in (_clean(raw) for raw in ctx.reusable_steps) if step)
+
+
+_NOT_SLUG = re.compile(r"[^a-z0-9]+")
+_FALLBACK_SKILL_PREFIX = "procedure-from-"
+
+
+def _slug(raw: str, max_chars: int = SKILL_NAME_MAX_CHARS) -> str:
+    return _NOT_SLUG.sub("-", raw.lower())[:max_chars].strip("-")
+
+
+def _valid_skill_name(raw: str) -> str | None:
+    try:
+        return skill_name(raw)
+    except OmnigentError:
+        return None
+
+
+def offer_skill_name(proposed: str | None, task_id: str) -> str:
+    """A valid skill name for a new skill offer: *proposed*, slugified, else one from the task."""
+    name = _valid_skill_name(_slug(proposed or ""))
+    if name:
+        return name
+    budget = SKILL_NAME_MAX_CHARS - len(_FALLBACK_SKILL_PREFIX)
+    return skill_name(f"{_FALLBACK_SKILL_PREFIX}{_slug(task_id, budget) or 'task'}")
 
 
 def _skill_offer(
@@ -315,17 +371,18 @@ def _skill_offer(
             steps=steps,
             source_task_id=ctx.task_id,
             requires_confirmation=not ctx.requester_is_manager or ctx.source_is_private,
+            source_is_private=ctx.source_is_private,
         )
     if len(steps) < SKILL_OFFER_MIN_STEPS:
         return None
-    name = _clean(ctx.proposed_skill_name or "") or f"procedure-from-{ctx.task_id}"
     return ProactiveSkillOffer(
         mode="offer_new_skill",
-        skill_name=name,
+        skill_name=offer_skill_name(ctx.proposed_skill_name, ctx.task_id),
         description=_clean(ctx.proposed_skill_description) or "A procedure that worked.",
         steps=steps,
         source_task_id=ctx.task_id,
         requires_confirmation=True,
+        source_is_private=ctx.source_is_private,
     )
 
 
@@ -338,7 +395,9 @@ def run_close_time_lessons(ctx: TaskCloseContext) -> CloseTimeReviewResult:
     """
     lessons = [
         decision
-        for decision in (route_feedback_signal(signal) for signal in ctx.feedback_signals)
+        for decision in (
+            route_feedback_signal(item.signal, context=item.context) for item in ctx.feedback
+        )
         if decision.layer is not LearningLayer.SCRATCH
     ]
     note = _clean(ctx.goal_progress_note or "")
@@ -351,6 +410,7 @@ def run_close_time_lessons(ctx: TaskCloseContext) -> CloseTimeReviewResult:
 __all__ = [
     "SKILL_OFFER_MIN_STEPS",
     "CloseTimeReviewResult",
+    "FeedbackContext",
     "FeedbackKind",
     "FeedbackSignal",
     "LearningAction",
@@ -359,6 +419,8 @@ __all__ = [
     "ProactiveSkillOffer",
     "RuleScope",
     "TaskCloseContext",
+    "TrustedFeedback",
+    "offer_skill_name",
     "route_feedback_signal",
     "run_close_time_lessons",
 ]

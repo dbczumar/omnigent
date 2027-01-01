@@ -109,18 +109,20 @@ class FactoryBetaDocStore(DocStore):
         project_id: str,
         kind: str,
         key: str,
-        change: Callable[[dict[str, Any] | None], dict[str, Any]],
+        change: Callable[[dict[str, Any]], dict[str, Any] | None],
         *,
-        matches: Callable[[dict[str, Any] | None], bool] | None = None,
-        take_quota: bool = False,
-    ) -> StoredDoc:
-        return self._beta.update_doc(
-            project_id,
-            kind,
-            key,
-            change,
-            matches=matches,
-            take_quota=take_quota,
+        matches: Callable[[dict[str, Any]], bool] | None = None,
+        take_quota: bool = True,
+    ) -> bool:
+        return bool(
+            self._beta.update_doc(
+                project_id,
+                kind,
+                key,
+                change,
+                matches=matches,
+                take_quota=take_quota,
+            )
         )
 
     def delete_doc(self, project_id: str, kind: str, key: str) -> bool:

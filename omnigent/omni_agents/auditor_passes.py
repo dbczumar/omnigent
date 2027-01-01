@@ -6,9 +6,14 @@ pass, due once they have been quiet for a tick and never later than
 :data:`TROUBLE_WAKE_MAX_S` after the first. A scheduled pass with nothing new to
 review spends no turn.
 
-Each pass's turn has a stable idempotency key, derived from the last recorded pass,
-so a retry after a restart or a deferral is the same turn. A pass is recorded only
-once its turn is accepted.
+Each pass's turn has a stable idempotency key, derived from the last recorded pass and
+the trouble signs it names, so a retry after a restart or a deferral is the same turn,
+and a pass naming new trouble is a new one. A pass is recorded only once its turn is
+accepted.
+
+Projects deliver concurrently, at most :data:`PASS_CONCURRENCY` at once, so one slow
+project never holds up another's trouble pass. A project whose passes keep failing
+backs off (:data:`FAILURE_BACKOFF_S`) until one succeeds.
 """
 
 from __future__ import annotations
@@ -43,6 +48,11 @@ _LINKS_MAX = 10
 _LINK_MAX_CHARS = 500
 #: The origin a pass turn is saved under.
 PASS_ORIGIN = "auditor-pass"
+#: The most projects delivering a pass at once.
+PASS_CONCURRENCY = 4
+#: Seconds a project waits after its 2nd, 3rd, 4th and later failures in a row; the
+#: first failure retries on the next tick.
+FAILURE_BACKOFF_S = (30.0, 60.0, 120.0, 300.0)
 
 
 @dataclass(frozen=True)
@@ -88,10 +98,26 @@ class AuditorPassHost(Protocol):
         ...
 
 
-def pass_idempotency_key(project_id: str, last_pass_at: float | None) -> str:
-    """The stable key of the pass that follows *last_pass_at* on *project_id*."""
+def _event_id(event: TroubleEvent) -> str:
+    raw = json.dumps(
+        [event.signal.value, event.detail, list(event.links), event.recorded_at],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def pass_idempotency_key(
+    project_id: str, last_pass_at: float | None, events: Sequence[TroubleEvent] = ()
+) -> str:
+    """The stable key of the pass that follows *last_pass_at* on *project_id*.
+
+    It also covers the trouble signs the pass names, so when a delivered pass couldn't
+    be recorded and new trouble arrives, the next pass isn't taken for the old one.
+    """
     since = int(last_pass_at) if last_pass_at is not None else 0
-    return hashlib.sha256(f"auditor-pass-v2:{project_id}:{since}".encode()).hexdigest()[:32]
+    trouble = ",".join(sorted(_event_id(event) for event in events))
+    raw = f"auditor-pass-v3:{project_id}:{since}:{len(events)}:{trouble}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 def pass_text(last_pass_at: float | None, events: Sequence[TroubleEvent]) -> str:
@@ -133,39 +159,59 @@ class AuditorPasses:
         interval_s: float = PASS_INTERVAL_S,
         tick_s: float = PASS_TICK_S,
         trouble_wake_max_s: float = TROUBLE_WAKE_MAX_S,
+        concurrency: int = PASS_CONCURRENCY,
+        backoff_s: Sequence[float] = FAILURE_BACKOFF_S,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._host = host
         self._interval = interval_s
         self._tick = min(tick_s, interval_s)
         self._wake_max = max(trouble_wake_max_s, self._tick)
+        self._backoff = tuple(backoff_s)
         self._clock = clock
         self._lock = threading.Lock()
         self._pending: dict[str, _PendingWake] = {}
+        # Held only while choosing what's due, never across a delivery.
         self._check_lock = asyncio.Lock()
+        self._delivery_slots = asyncio.Semaphore(max(1, concurrency))
+        self._in_flight: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._retry_at: dict[str, float] = {}
         self._task: asyncio.Task[None] | None = None
+        self._checks: set[asyncio.Task[None]] = set()
 
     def start(self) -> None:
-        """Start the loop on the running event loop."""
+        """Start the loop on the running event loop.
+
+        Each tick's check runs on its own, so a slow delivery doesn't delay the next tick.
+        """
         if self._task is not None and not self._task.done():
             return
+
+        async def check() -> None:
+            try:
+                await self.check_once()
+            except Exception:
+                _logger.exception("Auditor pass check failed")
 
         async def run() -> None:
             while True:
                 await asyncio.sleep(self._tick)
-                try:
-                    await self.check_once()
-                except Exception:
-                    _logger.exception("Auditor pass check failed")
+                task = asyncio.create_task(check(), name="auditor-pass-check")
+                self._checks.add(task)
+                task.add_done_callback(self._checks.discard)
 
         self._task = asyncio.create_task(run(), name="auditor-passes")
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
+        tasks = [t for t in (self._task, *self._checks) if t is not None]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
+                await task
+        self._task = None
+        self._checks.clear()
 
     def record_trouble_signal(
         self,
@@ -212,40 +258,67 @@ class AuditorPasses:
             }
 
     async def check_once(self) -> None:
-        """Run what's due now: trouble wakes first, then scheduled passes."""
+        """Run what's due now: trouble wakes first, then scheduled passes.
+
+        A project already delivering, or backing off after failures, is skipped.
+        """
         async with self._check_lock:
             now = self._clock()
             projects = list(await self._host.auditor_projects())
             active = set(projects)
-            handled: set[str] = set()
+            jobs: list[tuple[str, _PendingWake | None]] = []
             for project_id, pending in self._due_wakes(now).items():
                 if project_id not in active:
                     # No active auditor (retired, or the agent is off): nothing to wake.
                     with self._lock:
                         self._pending.pop(project_id, None)
                     continue
-                handled.add(project_id)
-                try:
-                    await self._trouble_pass(project_id, pending, now)
-                except Exception:
-                    _logger.warning(
-                        "Auditor trouble pass failed for %s", project_id, exc_info=True
-                    )
-            for project_id in projects:
-                if project_id in handled:
-                    continue
-                try:
-                    await self._scheduled_pass(project_id, now)
-                except Exception:
-                    _logger.warning(
-                        "Auditor scheduled pass failed for %s", project_id, exc_info=True
-                    )
+                jobs.append((project_id, pending))
+            woken = {project_id for project_id, _ in jobs}
+            jobs.extend((project_id, None) for project_id in projects if project_id not in woken)
+            jobs = [
+                (project_id, pending)
+                for project_id, pending in jobs
+                if project_id not in self._in_flight and self._retry_at.get(project_id, 0) <= now
+            ]
+            self._in_flight.update(project_id for project_id, _ in jobs)
+        await asyncio.gather(
+            *(self._run_job(project_id, pending, now) for project_id, pending in jobs),
+            return_exceptions=True,
+        )
 
-    async def _trouble_pass(self, project_id: str, pending: _PendingWake, now: float) -> None:
-        last = await self._host.last_pass_at(project_id)
-        events = tuple(pending.events)
-        if not await self._deliver(project_id, last, events):
+    async def _run_job(self, project_id: str, pending: _PendingWake | None, now: float) -> None:
+        kind = "trouble" if pending is not None else "scheduled"
+        try:
+            async with self._delivery_slots:
+                if pending is not None:
+                    ok = await self._trouble_pass(project_id, pending, now)
+                else:
+                    ok = await self._scheduled_pass(project_id, now)
+        except Exception:
+            _logger.warning("Auditor %s pass failed for %s", kind, project_id, exc_info=True)
+            ok = False
+        finally:
+            self._in_flight.discard(project_id)
+        self._note_outcome(project_id, ok)
+
+    def _note_outcome(self, project_id: str, ok: bool) -> None:
+        if ok:
+            self._failures.pop(project_id, None)
+            self._retry_at.pop(project_id, None)
             return
+        failures = self._failures.get(project_id, 0) + 1
+        self._failures[project_id] = failures
+        if failures >= 2 and self._backoff:
+            delay = self._backoff[min(failures - 2, len(self._backoff) - 1)]
+            self._retry_at[project_id] = self._clock() + delay
+
+    async def _trouble_pass(self, project_id: str, pending: _PendingWake, now: float) -> bool:
+        last = await self._host.last_pass_at(project_id)
+        with self._lock:
+            events = tuple(pending.events)
+        if not await self._deliver(project_id, last, events):
+            return False
         await self._host.record_pass(project_id, now)
         with self._lock:
             # Signs that arrived during delivery stay queued for the next pass.
@@ -254,25 +327,28 @@ class AuditorPasses:
             elif self._pending.get(project_id) is pending:
                 del pending.events[: len(events)]
                 pending.first_at = pending.last_at
+        return True
 
-    async def _scheduled_pass(self, project_id: str, now: float) -> None:
+    async def _scheduled_pass(self, project_id: str, now: float) -> bool:
         last = await self._host.last_pass_at(project_id)
         if last is None:
             # The first look starts the interval, so an existing agent doesn't pass at once.
             await self._host.record_pass(project_id, now)
-            return
+            return True
         if now - last < self._interval:
-            return
+            return True
         if not await self._host.changed_since(project_id, last):
             await self._host.record_pass(project_id, now)
-            return
-        if await self._deliver(project_id, last, ()):
-            await self._host.record_pass(project_id, now)
+            return True
+        if not await self._deliver(project_id, last, ()):
+            return False
+        await self._host.record_pass(project_id, now)
+        return True
 
     async def _deliver(
         self, project_id: str, last: float | None, events: Sequence[TroubleEvent]
     ) -> bool:
-        key = pass_idempotency_key(project_id, last)
+        key = pass_idempotency_key(project_id, last, events)
         return await self._host.deliver_pass(project_id, key, pass_text(last, events))
 
 
@@ -295,6 +371,8 @@ def record_trouble_signal(
 
 
 __all__ = [
+    "FAILURE_BACKOFF_S",
+    "PASS_CONCURRENCY",
     "PASS_INTERVAL_S",
     "PASS_ORIGIN",
     "PASS_TICK_S",
