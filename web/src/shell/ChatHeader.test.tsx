@@ -16,6 +16,7 @@ import { resetUiFeatureOverridesForTests, writeUiFeatureOverride } from "@/lib/u
 import { writeNestedAgentsPlacement } from "@/lib/nestedAgentsPlacementPreferences";
 import { useFeatureFlagsPickerStore } from "@/store/featureFlagsPicker";
 import { wireListRow } from "@/test/sessionListWire";
+import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { ChatHeader } from "./ChatHeader";
 import { MobileHeaderButtonGroup, MobileHeaderLink } from "./MobileHeaderButton";
 import { claimChatPaneViewToggleHost, releaseChatPaneViewToggleHost } from "./chatPaneToolbarHost";
@@ -1439,6 +1440,42 @@ describe("ChatHeader — title-adjacent conversation actions", () => {
     expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
     expect(screen.getByRole("link", { name: "Back to parent session" })).toBeInTheDocument();
     expect(screen.getByText("reviewer")).toBeInTheDocument();
+  });
+
+  it("renders the Omni Agent avatar instead of the Add-to-project folder tag on desktop", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+      {
+        object: "omni_agent",
+        id: "agent-omni",
+        name: "Omni",
+        builtin: "omni",
+        icon: "starfish",
+        description: "Personal assistant",
+        instructions: "",
+        owner: null,
+        worker_harness: null,
+        project_id: "agent-omni",
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+      },
+    ]);
+    renderHeader({
+      sidebarOpen: true,
+      queryClient: qc,
+      serverInfo: { ...SERVER_INFO_OFFLINE_FALLBACK, factory_available: true },
+      conversationId: "conv-agent",
+      conversationTitle: "Omni",
+      actionConversation: {
+        ...conversation,
+        id: "conv-agent",
+        title: "Omni",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-omni" },
+      },
+    });
+
+    expect(screen.getByTestId("chat-header-agent-identity")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add to project" })).toBeNull();
   });
 });
 
