@@ -406,6 +406,8 @@ import {
   useExtensionPrimaryNavEntries,
 } from "@/extensions/ExtensionPrimaryNavigation";
 import { useHiddenSidebarNavItems } from "@/lib/sidebarHiddenNavItems";
+import { SidebarAgentsSection } from "@/components/omniAgents/SidebarAgentsSection";
+import { SidebarTasksLink } from "@/components/omniAgents/SidebarTasksLink";
 import { PrimaryNavLink } from "@/shell/PrimaryNavLink";
 import {
   SPACES_ICON,
@@ -2149,30 +2151,36 @@ function SidebarImpl({
                 )}
                 {isNavItemShown("inbox") && (
                   <PromotedNavItemMenu id="inbox" to="/inbox">
-                    <Button
-                      asChild
-                      variant="ghost"
-                      className={cn(
-                        SIDEBAR_ROW,
-                        "w-full justify-start border-0 font-normal mobile-touch-target",
-                        SIDEBAR_HOVER_HIGHLIGHT,
-                        isInboxPage && SIDEBAR_ACTIVE_HIGHLIGHT,
-                      )}
-                      data-testid="inbox-button"
-                    >
-                      <Link to="/inbox" onClick={onNavClick} componentId="sidebar.inbox">
-                        <InboxIcon
+                    <SidebarTasksLink
+                      active={isInboxPage}
+                      onNavigate={onNavClick}
+                      fallback={
+                        <Button
+                          asChild
+                          variant="ghost"
                           className={cn(
-                            "ui-icon",
-                            isInboxPage
-                              ? "text-[var(--sidebar-active-foreground)]"
-                              : "text-muted-foreground",
+                            SIDEBAR_ROW,
+                            "w-full justify-start border-0 font-normal mobile-touch-target",
+                            SIDEBAR_HOVER_HIGHLIGHT,
+                            isInboxPage && SIDEBAR_ACTIVE_HIGHLIGHT,
                           )}
-                        />
-                        Inbox
-                        {inboxBadge(isInboxPage)}
-                      </Link>
-                    </Button>
+                          data-testid="inbox-button"
+                        >
+                          <Link to="/inbox" onClick={onNavClick} componentId="sidebar.inbox">
+                            <InboxIcon
+                              className={cn(
+                                "ui-icon",
+                                isInboxPage
+                                  ? "text-[var(--sidebar-active-foreground)]"
+                                  : "text-muted-foreground",
+                              )}
+                            />
+                            Inbox
+                            {inboxBadge(isInboxPage)}
+                          </Link>
+                        </Button>
+                      }
+                    />
                   </PromotedNavItemMenu>
                 )}
                 <SpaceSidebarNav
@@ -2257,6 +2265,7 @@ function SidebarImpl({
                     : "[scrollbar-color:transparent_transparent] [&::-webkit-scrollbar-thumb]:bg-transparent",
                 )}
               >
+                <SidebarAgentsSection onNavigate={onSearchNavigate} />
                 <GridSidebar onNavigate={onNavClick} onOpenSidebar={open ? undefined : onOpen} />
                 {sidebarData.identityReady ? (
                   <NarrowSessionActionsContext.Provider value={narrowSessionActions}>

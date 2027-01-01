@@ -1,0 +1,229 @@
+import { useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AgentWorkspaceHost } from "./AgentWorkspaceHost";
+import {
+  OMNI_AGENT_TASK_CHAT_LABEL,
+  OMNI_AGENT_THREAD_LABEL,
+  type OmniAgent,
+} from "@/lib/omniAgentsApi";
+import type { Session } from "@/lib/types";
+import { resetTaskFocusForTesting } from "@/store/taskFocus";
+
+const serverInfoState = vi.hoisted(() => ({
+  value: { factory_available: true } as { factory_available?: boolean } | "loading",
+}));
+vi.mock("@/lib/CapabilitiesContext", () => ({
+  useServerInfo: () => serverInfoState.value,
+}));
+
+const sessionState = vi.hoisted(() => ({
+  session: null as Session | null,
+}));
+vi.mock("@/hooks/useSession", () => ({
+  useSession: () => ({ session: sessionState.session, isLoading: false, error: null }),
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  listOmniAgents: vi.fn(),
+  getOmniAgentThread: vi.fn(),
+}));
+vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...apiMocks,
+}));
+
+vi.mock("@/shell/agentTasks/AgentTasksPanel", () => ({
+  AgentTasksPanel: ({ agentId, projectId }: { agentId: string; projectId: string }) => (
+    <div data-testid="mock-agent-tasks-panel" data-agent={agentId} data-project={projectId}>
+      Goals and Tasks
+    </div>
+  ),
+}));
+
+function makeAgent(overrides: Partial<OmniAgent> = {}): OmniAgent {
+  return {
+    object: "omni_agent",
+    id: "agent-1",
+    project_id: "agent-1",
+    name: "Omni",
+    description: "",
+    instructions: "",
+    builtin: "omni",
+    owner: "user-1",
+    icon: "starfish",
+    worker_harness: null,
+    created_at: 1000,
+    updated_at: 1000,
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "conv-1",
+    agentId: "agent-1",
+    agentName: "Omni",
+    projectId: "agent-1",
+    title: "Agent thread",
+    status: "idle",
+    createdAt: 1000,
+    labels: {},
+    ...overrides,
+  } as unknown as Session;
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
+}
+
+function renderHost(conversationId: string | undefined) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[conversationId ? `/c/${conversationId}` : "/"]}>
+        <Routes>
+          <Route
+            path="*"
+            element={
+              <>
+                <AgentWorkspaceHost conversationId={conversationId}>
+                  <div data-testid="chat-outlet">Chat content</div>
+                </AgentWorkspaceHost>
+                <LocationProbe />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("AgentWorkspaceHost", () => {
+  beforeEach(() => {
+    resetTaskFocusForTesting();
+    serverInfoState.value = { factory_available: true };
+    sessionState.session = null;
+    apiMocks.listOmniAgents.mockReset();
+    apiMocks.getOmniAgentThread.mockReset();
+    apiMocks.listOmniAgents.mockResolvedValue([makeAgent()]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders children unchanged for non-agent conversations", () => {
+    sessionState.session = makeSession({ labels: {} });
+    renderHost("conv-plain");
+    expect(screen.getByTestId("chat-outlet")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-workspace-host")).toBeNull();
+  });
+
+  it("mounts AgentTasksPanel and collapse/expand controls for an agent main thread", async () => {
+    sessionState.session = makeSession({
+      id: "conv-thread",
+      projectId: "agent-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    renderHost("conv-thread");
+
+    expect(screen.getByTestId("agent-workspace-host")).toBeInTheDocument();
+    expect(screen.getByTestId("mock-agent-tasks-panel")).toHaveAttribute("data-agent", "agent-1");
+    expect(screen.queryByTestId("task-focus-tray")).toBeNull();
+
+    const mobileTrigger = screen.getByTestId("agent-tasks-mobile-trigger");
+    expect(mobileTrigger.className).toContain("mobile-touch-target");
+    expect(mobileTrigger.className).toContain("min-h-[44px]");
+
+    fireEvent.click(screen.getByTestId("agent-tasks-collapse"));
+    expect(screen.queryByTestId("agent-workspace-panel")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("agent-tasks-expand"));
+    expect(screen.getByTestId("agent-workspace-panel")).toBeInTheDocument();
+  });
+
+  it("mounts TaskFocusTray for a task chat and returns to the agent thread on Back", async () => {
+    sessionState.session = makeSession({
+      id: "conv-task",
+      projectId: "agent-1",
+      title: "Fix flaky deployment check",
+      labels: { [OMNI_AGENT_TASK_CHAT_LABEL]: "ticket-42" },
+    });
+    apiMocks.getOmniAgentThread.mockResolvedValue({
+      agent_id: "agent-1",
+      conversation_id: "conv-main-thread",
+    });
+
+    renderHost("conv-task");
+
+    const backButton = await screen.findByTestId("task-focus-back");
+    await waitFor(() => {
+      expect(backButton.textContent).toContain("Back to Omni");
+    });
+
+    fireEvent.click(backButton);
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe").textContent).toBe("/c/conv-main-thread");
+    });
+    expect(apiMocks.getOmniAgentThread).toHaveBeenCalledWith("agent-1");
+  });
+
+  it("does not remount children when session labels arrive asynchronously", () => {
+    let mounts = 0;
+    function MountCounter() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return <div data-testid="mount-counter">child</div>;
+    }
+
+    sessionState.session = makeSession({ id: "conv-async", labels: {} });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeTree = () => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/c/conv-async"]}>
+          <AgentWorkspaceHost conversationId="conv-async">
+            <MountCounter />
+          </AgentWorkspaceHost>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(makeTree());
+    expect(mounts).toBe(1);
+    expect(screen.queryByTestId("agent-workspace-host")).toBeNull();
+
+    // Labels arrive after navigation: panel mounts, but child MUST NOT remount.
+    sessionState.session = makeSession({
+      id: "conv-async",
+      projectId: "agent-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+    rerender(makeTree());
+    expect(screen.getByTestId("agent-workspace-host")).toBeInTheDocument();
+    expect(mounts).toBe(1);
+  });
+
+  it("only renders NewAgentLandingView on the home route, never on /tasks or /c/:id", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/tasks?new-agent=1"]}>
+          <AgentWorkspaceHost conversationId={undefined}>
+            <div data-testid="tasks-outlet">Automations</div>
+          </AgentWorkspaceHost>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("tasks-outlet")).toBeInTheDocument();
+    expect(screen.queryByTestId("new-agent-landing")).toBeNull();
+  });
+});

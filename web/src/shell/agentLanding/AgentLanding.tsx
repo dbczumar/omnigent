@@ -89,7 +89,10 @@ function StarterCard({
     <button
       type="button"
       // Phone cards meet the 44px touch floor; the desktop card keeps its own size.
-      className={cn("home-idea-card agent-starter min-h-[44px] sm:min-h-0", className)}
+      className={cn(
+        "home-idea-card agent-starter mobile-touch-target min-h-[44px] md:min-h-0",
+        className,
+      )}
       disabled={disabled}
       onClick={() => onSend(starter)}
       data-testid="agent-starter"
