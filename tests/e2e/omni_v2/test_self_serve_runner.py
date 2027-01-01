@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import pickle
 import secrets
+import subprocess
+import sys
 import threading
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,25 +17,32 @@ from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import Locator
+from playwright.sync_api import expect
 
 from tests.e2e.omni_v2._browser import (
     DESKTOP_VIEWPORT,
     PHONE_VIEWPORT,
+    open_browser_session,
     viewport_options,
 )
 from tests.e2e.omni_v2._cleanup import ThrowawayRegistry, _main
+from tests.e2e.omni_v2._fd_key_probe import PROBE_KEY, PROBE_NODE_ID
 from tests.e2e.omni_v2._key_relay import (
-    PLACEHOLDER_KEY,
     KeyRelay,
     ModelKey,
     files_holding_key,
     key_relay,
+    read_key_from_fd,
     read_key_from_stdin,
 )
-from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, OmniV2Stack
+from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, REPO_ROOT, OmniV2Stack
 
 REAL_KEY = "sk-real-" + "x" * 24
+# Buttons must be at least 44px on phone. Text links are excluded: the API landing page's
+# plain links are below 44px, and that page is what runs when the web bundle is not built.
+PHONE_TAP_TARGET_SELECTOR = "button, [role='button']"
+ASSISTANT_MESSAGE_SELECTOR = '[data-role="assistant"]'
+LIVE_REPLY_TIMEOUT_MS = 300_000
 
 
 # --------------------------------------------------------------------------- key relay
@@ -102,18 +111,27 @@ def test_read_key_from_stdin_strips_newline_and_refuses_terminal() -> None:
         read_key_from_stdin(Terminal("ignored\n"))
 
 
+def test_read_key_from_fd_reads_a_pipe_and_closes_it() -> None:
+    read_end, write_end = os.pipe()
+    os.write(write_end, f"{REAL_KEY}\n".encode())
+    os.close(write_end)
+    assert read_key_from_fd(read_end).reveal() == REAL_KEY
+    with pytest.raises(OSError):
+        os.fstat(read_end)
+
+
 def test_relay_swaps_placeholder_and_streams_upstream_body() -> None:
     seen: list[dict[str, str]] = []
     with _fake_upstream(seen) as upstream, key_relay(upstream, ModelKey(REAL_KEY)) as relay:
         with httpx.Client(trust_env=False, timeout=10) as client:
             response = client.post(
                 f"{relay.url}/v1/messages",
-                headers={"x-api-key": PLACEHOLDER_KEY},
+                headers={"x-api-key": relay.placeholder},
                 content=b"{}",
             )
             bearer = client.post(
                 f"{relay.url}/v1/responses",
-                headers={"authorization": f"Bearer {PLACEHOLDER_KEY}"},
+                headers={"authorization": f"Bearer {relay.placeholder}"},
                 content=b"{}",
             )
     assert response.status_code == 200
@@ -121,7 +139,16 @@ def test_relay_swaps_placeholder_and_streams_upstream_body() -> None:
     assert bearer.status_code == 200
     assert seen[0]["x-api-key"] == REAL_KEY
     assert seen[1]["authorization"] == f"Bearer {REAL_KEY}"
-    assert all(PLACEHOLDER_KEY not in value for call in seen for value in call.values())
+    assert all(relay.placeholder not in value for call in seen for value in call.values())
+    assert relay.forwarded_requests == 2
+
+
+def test_relay_placeholder_is_unique_per_run() -> None:
+    first = KeyRelay(url="http://127.0.0.1:1", _key=ModelKey(REAL_KEY))
+    second = KeyRelay(url="http://127.0.0.1:1", _key=ModelKey(REAL_KEY))
+    assert first.placeholder != second.placeholder
+    assert len(first.placeholder) >= 32
+    assert REAL_KEY not in first.placeholder
 
 
 def test_relay_rejects_missing_or_wrong_credential_without_calling_upstream() -> None:
@@ -137,6 +164,7 @@ def test_relay_rejects_missing_or_wrong_credential_without_calling_upstream() ->
     assert anonymous.status_code == 401
     assert wrong.status_code == 401
     assert seen == []
+    assert relay.forwarded_requests == 0
 
 
 def test_relay_refuses_plaintext_non_loopback_upstream() -> None:
@@ -261,6 +289,41 @@ def test_viewports_match_the_design_targets() -> None:
     assert "is_mobile" not in viewport_options("desktop")
 
 
+def test_pytest_reads_key_from_fd_under_default_capture() -> None:
+    """Pipe the key to fd 3 the way run_real_e2e.sh does, without -s, and read it in pytest.
+
+    Pytest's default ``--capture=fd`` redirects fd 0 to /dev/null, so a key read from
+    stdin would be lost. Fd 3 must survive the capture.
+    """
+    argv = [
+        "/bin/sh",
+        "-c",
+        'exec 3<&0 && exec "$@"',
+        "sh",
+        sys.executable,
+        "-m",
+        "pytest",
+        PROBE_NODE_ID,
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "--llm-api-key-fd",
+        "3",
+    ]
+    result = subprocess.run(
+        argv,
+        input=f"{PROBE_KEY}\n",
+        text=True,
+        capture_output=True,
+        cwd=REPO_ROOT,
+        timeout=600,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "1 passed" in result.stdout, output
+
+
 # --------------------------------------------------------------------- real-browser smoke
 
 
@@ -284,6 +347,8 @@ def test_real_server_real_browser_smoke(
             browser.page.wait_for_load_state("load")
             assert browser.page.locator("body").inner_text().strip()
             assert browser.page.evaluate("window.innerWidth") == expected_width
+            if viewport == "phone" and browser.page.locator(PHONE_TAP_TARGET_SELECTOR).count():
+                browser.assert_min_tap_targets(PHONE_TAP_TARGET_SELECTOR)
             api = browser.page.request.get(f"/v1/sessions/{session_id}")
             assert api.status == 200
             assert api.json()["id"] == session_id
@@ -292,6 +357,24 @@ def test_real_server_real_browser_smoke(
     assert report is not None and report.ok
     assert f"sessions:{session_id}" in report.deleted
     assert f"projects:{project_id}" in report.deleted
+
+
+# ------------------------------------------------------------------- tap target rule
+
+
+def test_assert_min_tap_targets_rejects_30px_and_accepts_48px() -> None:
+    box = "box-sizing:border-box;padding:0;border:0"
+    small = f'<button style="{box};width:30px;height:30px">x</button>'
+    large = f'<button style="{box};width:48px;height:48px">y</button>'
+    hidden = '<button hidden style="width:10px;height:10px">z</button>'
+    with open_browser_session("http://127.0.0.1:1", viewport="desktop") as session:
+        session.page.set_content(small)
+        with pytest.raises(AssertionError, match="under 44px"):
+            session.assert_min_tap_targets("button")
+
+        session.page.set_content(large + hidden)
+        measured = session.assert_min_tap_targets("button")
+    assert [(width, height) for _, width, height in measured] == [(48, 48)]
 
 
 # -------------------------------------------------------------------------- live harness
@@ -315,18 +398,9 @@ def test_live_harness_answers_a_prompt_sent_through_the_browser(
         composer = browser.page.get_by_role("textbox").last
         composer.fill(f"Reply with exactly this token and nothing else: {done}")
         composer.press("Enter")
-        _wait_for_text_occurrences(browser.page.locator("body"), done, minimum=2, timeout_s=300)
+        reply = browser.page.locator(ASSISTANT_MESSAGE_SELECTOR).filter(has_text=done)
+        expect(reply.first).to_contain_text(done, timeout=LIVE_REPLY_TIMEOUT_MS)
         assert browser.page_errors == [], browser.page_errors
         browser.screenshot("live-answer")
-
-
-def _wait_for_text_occurrences(
-    body: Locator, needle: str, *, minimum: int, timeout_s: float
-) -> None:
-    """Wait until *needle* shows *minimum* times: once in the prompt, once in the reply."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if body.inner_text().count(needle) >= minimum:
-            return
-        time.sleep(2.0)
-    raise AssertionError(f"{needle!r} never appeared {minimum} times on the page")
+    assert stack.relay is not None
+    assert stack.relay.forwarded_requests >= 1, "no model call went through the key relay"

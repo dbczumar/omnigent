@@ -80,18 +80,23 @@ class BrowserSession:
     ) -> list[tuple[str, float, float]]:
         """Assert every visible element matching *selector* is at least *min_px* square.
 
-        :returns: ``(text, width, height)`` for each measured element.
+        Hidden elements are skipped by Playwright's own visibility check, so a
+        collapsed menu or an off-screen duplicate cannot fail the tap-target rule.
+
+        :returns: ``(text, width, height)`` for each visible element measured.
         :raises AssertionError: If nothing visible matches, or any target is too small.
         """
-        measured = self.page.eval_on_selector_all(
-            selector,
-            """els => els.map(e => {
-                const r = e.getBoundingClientRect();
-                return [(e.textContent || e.getAttribute('aria-label') || '').trim().slice(0, 40),
-                        r.width, r.height];
-            })""",
-        )
-        visible = [(text, w, h) for text, w, h in measured if w > 0 and h > 0]
+        locator = self.page.locator(selector)
+        visible: list[tuple[str, float, float]] = []
+        for index in range(locator.count()):
+            element = locator.nth(index)
+            if not element.is_visible():
+                continue
+            box = element.bounding_box()
+            if box is None:
+                continue
+            text = (element.text_content() or element.get_attribute("aria-label") or "").strip()
+            visible.append((text[:40], box["width"], box["height"]))
         if not visible:
             raise AssertionError(f"no visible element matched {selector!r}")
         small = [(t, w, h) for t, w, h in visible if w < min_px or h < min_px]

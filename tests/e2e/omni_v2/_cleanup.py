@@ -24,6 +24,8 @@ import httpx
 
 RUN_PREFIX_ROOT = "e2e-v2"
 _DELETE_OK = frozenset({200, 202, 204, 404})
+# Sessions, projects, and agents a sweep may page through before giving up and reporting.
+_MAX_SWEEP_PAGES = 100
 _DELETE_PATHS = {
     "sessions": "/v1/sessions/{}",
     "projects": "/v1/projects/{}",
@@ -102,7 +104,11 @@ class ThrowawayRegistry:
 
     def _sweep(self, client: httpx.Client, report: CleanupReport) -> None:
         for kind, path, params in (
-            ("sessions", "/v1/sessions", {"limit": 1000}),
+            (
+                "sessions",
+                "/v1/sessions",
+                {"limit": 1000, "include_archived": "true", "kind": "any"},
+            ),
             ("projects", "/v1/projects", {"limit": 200}),
             ("agents", "/v1/agents", {"scope": "user", "limit": 50}),
         ):
@@ -141,15 +147,28 @@ def _delete(client: httpx.Client, path: str) -> bool:
 def _list_items(
     client: httpx.Client, path: str, params: dict[str, Any], report: CleanupReport
 ) -> list[dict[str, Any]]:
-    try:
-        response = client.get(path, params=params)
-        response.raise_for_status()
-        payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        report.failed.append(f"list:{path}")
-        return []
-    data = payload.get("data") if isinstance(payload, dict) else None
-    return [item for item in data or [] if isinstance(item, dict) and "id" in item]
+    """Collect every page before the caller deletes anything, so deletes cannot shift a cursor."""
+    items: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(_MAX_SWEEP_PAGES):
+        query = dict(params, after=cursor) if cursor else params
+        try:
+            response = client.get(path, params=query)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            report.failed.append(f"list:{path}")
+            return items
+        if not isinstance(payload, dict):
+            report.failed.append(f"list:{path}")
+            return items
+        data = payload.get("data") or []
+        items.extend(item for item in data if isinstance(item, dict) and "id" in item)
+        cursor = payload.get("last_id")
+        if not payload.get("has_more") or not cursor:
+            return items
+    report.failed.append(f"list:{path}")
+    return items
 
 
 def _matches_prefix(item: dict[str, Any], prefix: str) -> bool:

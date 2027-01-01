@@ -1,12 +1,15 @@
 """Memory-only loopback relay that holds the real model key for live E2E runs.
 
-The server, host, and harness only ever see ``PLACEHOLDER_KEY`` and a loopback
-base URL. The relay swaps the placeholder for the real key on the way upstream,
-so the key never reaches argv, the environment, or a file the run writes.
+The server, host, and harness only ever see a per-run random placeholder and a
+loopback base URL. The relay swaps the placeholder for the real key on the way
+upstream, so the key never reaches argv, the environment, or a file the run writes.
 """
 
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import sys
 import threading
 from collections.abc import Iterator, Mapping
@@ -20,8 +23,7 @@ import httpx
 
 from omnigent.databricks_ai_gateway import with_ci_request_tags
 
-PLACEHOLDER_KEY = "relay-held-key"
-_AUTH_HEADERS = frozenset({"authorization", "x-api-key"})
+_PLACEHOLDER_BYTES = 24
 _HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -36,6 +38,7 @@ _HOP_BY_HOP = frozenset(
         "host",
     }
 )
+_BODYLESS_STATUSES = frozenset({204, 304})
 _CHUNK_BYTES = 16384
 _LOOPBACK_PREFIXES = ("http://127.0.0.1", "http://localhost")
 
@@ -78,32 +81,73 @@ def read_key_from_stdin(stream: IO[str] | None = None) -> ModelKey:
     return ModelKey(source.readline())
 
 
-@dataclass(frozen=True)
+def read_key_from_fd(fd: int) -> ModelKey:
+    """Read one key line from an inherited file descriptor, refusing a terminal.
+
+    A descriptor other than 0 survives pytest's ``--capture=fd``, which redirects
+    fd 0, so the key is still readable under default capture.
+
+    :param fd: An open, readable descriptor, e.g. 3 from ``exec 3<&0``.
+    :returns: The key, never echoed.
+    :raises ValueError: If the descriptor is a terminal or carries no key.
+    """
+    if os.isatty(fd):
+        raise ValueError("expected the model key on a pipe, not a terminal")
+    with os.fdopen(fd, "r", encoding="utf-8", closefd=True) as stream:
+        return ModelKey(stream.readline())
+
+
+def _new_placeholder() -> str:
+    return secrets.token_urlsafe(_PLACEHOLDER_BYTES)
+
+
+@dataclass
 class KeyRelay:
-    """A running relay: the loopback base URL plus the key it swaps in."""
+    """A running relay: its loopback URL, the per-run placeholder, and a forward counter."""
 
     url: str
     _key: ModelKey = field(repr=False)
+    placeholder: str = field(default_factory=_new_placeholder, repr=False)
+    forwarded_requests: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def _record_forward(self) -> None:
+        with self._lock:
+            self.forwarded_requests += 1
 
 
-def _presents_placeholder(headers: Mapping[str, str]) -> bool:
+def _same_secret(candidate: str, expected: str) -> bool:
+    return hmac.compare_digest(candidate.encode(), expected.encode())
+
+
+def _bearer_token(value: str) -> str | None:
+    scheme, _, token = value.strip().partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return token.strip()
+
+
+def _presents_placeholder(headers: Mapping[str, str], placeholder: str) -> bool:
     for name, value in headers.items():
         lowered = name.lower()
-        if lowered == "authorization" and PLACEHOLDER_KEY in value:
-            return True
-        if lowered == "x-api-key" and value.strip() == PLACEHOLDER_KEY:
+        if lowered == "authorization":
+            token = _bearer_token(value)
+            if token is not None and _same_secret(token, placeholder):
+                return True
+        elif lowered == "x-api-key" and _same_secret(value.strip(), placeholder):
             return True
     return False
 
 
-def _real_auth_headers(headers: Mapping[str, str], key: str) -> dict[str, str]:
+def _real_auth_headers(headers: Mapping[str, str], placeholder: str, key: str) -> dict[str, str]:
     """Rebuild credential headers with the real key, keeping each one's scheme."""
     rewritten: dict[str, str] = {}
     for name, value in headers.items():
         lowered = name.lower()
-        if lowered == "authorization" and PLACEHOLDER_KEY in value:
+        token = _bearer_token(value) if lowered == "authorization" else None
+        if token is not None and _same_secret(token, placeholder):
             rewritten[name] = f"Bearer {key}"
-        elif lowered == "x-api-key" and value.strip() == PLACEHOLDER_KEY:
+        elif lowered == "x-api-key" and _same_secret(value.strip(), placeholder):
             rewritten[name] = key
         elif lowered not in _HOP_BY_HOP:
             rewritten[name] = value
@@ -111,7 +155,7 @@ def _real_auth_headers(headers: Mapping[str, str], key: str) -> dict[str, str]:
 
 
 def _make_handler(
-    upstream: str, key: ModelKey, client: httpx.Client
+    upstream: str, relay: KeyRelay, client: httpx.Client
 ) -> type[BaseHTTPRequestHandler]:
     class RelayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -120,18 +164,6 @@ def _make_handler(
             # Request lines and headers can carry credentials; never log them.
             return
 
-        def do_GET(self) -> None:
-            self._relay()
-
-        def do_POST(self) -> None:
-            self._relay()
-
-        def do_PUT(self) -> None:
-            self._relay()
-
-        def do_DELETE(self) -> None:
-            self._relay()
-
         def _reply(self, status: int, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -139,28 +171,36 @@ def _make_handler(
             self.end_headers()
             self.wfile.write(body)
 
-        def _relay(self) -> None:
+        def _forward(self) -> None:
             # Drain the body before any reply so a keep-alive connection stays in sync.
             length = int(self.headers.get("content-length") or 0)
             body = self.rfile.read(length) if length else None
-            if not _presents_placeholder(self.headers):
+            if not _presents_placeholder(self.headers, relay.placeholder):
                 self._reply(401, b'{"error":"relay requires the placeholder credential"}')
                 return
-            outgoing = _real_auth_headers(dict(self.headers.items()), key.reveal())
+            outgoing = _real_auth_headers(
+                dict(self.headers.items()), relay.placeholder, relay._key.reveal()
+            )
             outgoing = with_ci_request_tags(outgoing)
             url = upstream.rstrip("/") + self.path
             started = False
             try:
+                relay._record_forward()
                 with client.stream(
                     self.command, url, headers=outgoing, content=body
                 ) as upstream_response:
-                    self.send_response(upstream_response.status_code)
+                    status = upstream_response.status_code
+                    bodyless = status in _BODYLESS_STATUSES
+                    self.send_response(status)
                     for name, value in upstream_response.headers.items():
                         if name.lower() not in _HOP_BY_HOP:
                             self.send_header(name, value)
-                    self.send_header("Transfer-Encoding", "chunked")
+                    if not bodyless:
+                        self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
                     started = True
+                    if bodyless:
+                        return
                     for chunk in upstream_response.iter_raw(_CHUNK_BYTES):
                         if chunk:
                             self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
@@ -169,6 +209,16 @@ def _make_handler(
             except (httpx.HTTPError, OSError):
                 if not started:
                     self._reply(502, b'{"error":"upstream model endpoint unreachable"}')
+                else:
+                    # Headers are already out, so no closing chunk can follow. Drop the
+                    # connection so the client sees end-of-stream instead of waiting.
+                    self.close_connection = True
+
+        do_GET = _forward
+        do_POST = _forward
+        do_PUT = _forward
+        do_PATCH = _forward
+        do_DELETE = _forward
 
     return RelayHandler
 
@@ -179,18 +229,21 @@ def key_relay(upstream_url: str, key: ModelKey) -> Iterator[KeyRelay]:
 
     :param upstream_url: Model gateway root, e.g. ``"https://gateway.example.com"``.
     :param key: The real key; held in memory only.
-    :returns: A context manager yielding the relay URL for the harness to use.
+    :returns: A context manager yielding the relay, whose ``url`` and
+        ``placeholder`` the harness uses in place of the real endpoint and key.
     :raises ValueError: If upstream is neither https nor a loopback http URL.
     """
     if not (upstream_url.startswith("https://") or upstream_url.startswith(_LOOPBACK_PREFIXES)):
         raise ValueError("upstream must be https or a loopback http URL")
     client = httpx.Client(timeout=httpx.Timeout(600.0, connect=30.0))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(upstream_url, key, client))
+    relay = KeyRelay(url="", _key=key)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(upstream_url, relay, client))
     server.daemon_threads = True
+    relay.url = f"http://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, name="omni-v2-key-relay", daemon=True)
     thread.start()
     try:
-        yield KeyRelay(url=f"http://127.0.0.1:{server.server_address[1]}", _key=key)
+        yield relay
     finally:
         server.shutdown()
         server.server_close()

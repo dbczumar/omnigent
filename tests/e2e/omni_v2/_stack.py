@@ -7,10 +7,11 @@ is never written to the environment, argv, or the run's files.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +25,6 @@ from tests._helpers.server_runner import ServerRunner, server_runner
 from tests.e2e.omni_v2._browser import BrowserSession, Viewport, open_browser_session
 from tests.e2e.omni_v2._cleanup import CleanupReport, ThrowawayRegistry, new_run_prefix
 from tests.e2e.omni_v2._key_relay import (
-    PLACEHOLDER_KEY,
     KeyRelay,
     ModelKey,
     files_holding_key,
@@ -41,6 +41,8 @@ HARNESS_AGENT_NAMES: Mapping[str, str] = {
 }
 _MOCK_START_TIMEOUT_S = 60.0
 _FEATURES = "factory"
+# Set by CI or a developer to make the host's harness scan a second temp tree for the key.
+HARNESS_TMP_PARENT_ENV = "OMNIGENT_HARNESS_TMP_PARENT"
 
 
 @dataclass(frozen=True)
@@ -63,10 +65,12 @@ class OmniV2Stack:
         *,
         gateway: LiveGateway | None = None,
         person_email: str = DEFAULT_PERSON_EMAIL,
+        scan_roots: Iterable[Path] = (),
     ) -> None:
         self.root = root
         self.gateway = gateway
         self.person_email = person_email
+        self.scan_roots = self._leak_scan_roots(root, scan_roots)
         self.relay: KeyRelay | None = None
         self.runner: ServerRunner | None = None
         self.registry: ThrowawayRegistry | None = None
@@ -125,11 +129,28 @@ class OmniV2Stack:
                 self.last_cleanup_report = report
         finally:
             self._resources.close()
-        leaks = files_holding_key(self.relay, self.root) if self.relay is not None else []
+        leaks = self._scan_for_key()
         if leaks:
             raise AssertionError(f"real model key found in run files: {leaks}")
         if report is not None and not report.ok and exc_info[0] is None:
             raise AssertionError(f"throwaway cleanup left resources behind: {report.failed}")
+
+    @staticmethod
+    def _leak_scan_roots(root: Path, extra: Iterable[Path]) -> tuple[Path, ...]:
+        roots = [root, *extra]
+        harness_tmp = os.environ.get(HARNESS_TMP_PARENT_ENV)
+        if harness_tmp:
+            roots.append(Path(harness_tmp))
+        return tuple(dict.fromkeys(roots))
+
+    def _scan_for_key(self) -> list[Path]:
+        if self.relay is None:
+            return []
+        leaks: list[Path] = []
+        for scan_root in self.scan_roots:
+            if scan_root.is_dir():
+                leaks.extend(files_holding_key(self.relay, scan_root))
+        return sorted(dict.fromkeys(leaks))
 
     def identity_headers(self, email: str) -> dict[str, str]:
         """Headers that sign a request in as *email* through the header-auth proxy."""
@@ -213,12 +234,16 @@ class OmniV2Stack:
     def _host_env(self, relay: KeyRelay) -> dict[str, str | None]:
         env: dict[str, str | None] = {
             "ANTHROPIC_BASE_URL": relay.url,
-            "ANTHROPIC_API_KEY": PLACEHOLDER_KEY,
-            "OPENAI_BASE_URL": relay.url,
-            "OPENAI_API_KEY": PLACEHOLDER_KEY,
+            "ANTHROPIC_API_KEY": relay.placeholder,
+            "OPENAI_BASE_URL": f"{relay.url}/v1",
+            "OPENAI_API_KEY": relay.placeholder,
         }
-        if self.gateway is not None and self.gateway.profile:
-            env["DATABRICKS_CONFIG_PROFILE"] = self.gateway.profile
+        if self.gateway is not None:
+            # Session creation has no model field; the host's harness reads OMNIGENT_MODEL.
+            if self.gateway.profile:
+                env["DATABRICKS_CONFIG_PROFILE"] = self.gateway.profile
+            if self.gateway.model:
+                env["OMNIGENT_MODEL"] = self.gateway.model
         return env
 
     def _start_mock_llm(self) -> str:

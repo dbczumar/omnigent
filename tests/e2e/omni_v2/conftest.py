@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.omni_v2._key_relay import ModelKey, read_key_from_stdin
+from tests.e2e.omni_v2._key_relay import ModelKey, read_key_from_fd, read_key_from_stdin
 from tests.e2e.omni_v2._stack import REPO_ROOT, LiveGateway, OmniV2Stack
 
 LIVE_PIPELINE_ENV = "OMNIGENT_CI_PIPELINE"
@@ -31,6 +31,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="Read the model key from piped stdin (preferred: keeps it out of argv).",
+    )
+    group.addoption(
+        "--llm-api-key-fd",
+        action="store",
+        type=int,
+        default=None,
+        help=(
+            "Read the model key from this inherited file descriptor. The run script passes 3, "
+            "so pytest's fd capture (which redirects fd 0) never consumes the key."
+        ),
     )
     group.addoption(
         "--omni-v2-skip-build",
@@ -55,7 +65,10 @@ def _web_ui_ready(request: pytest.FixtureRequest) -> None:
 
 @pytest.fixture(scope="session")
 def _live_key(request: pytest.FixtureRequest) -> ModelKey | None:
-    """Read the key once per session; stdin is preferred over argv."""
+    """Read the key once per session; a descriptor or stdin is preferred over argv."""
+    fd = request.config.getoption("--llm-api-key-fd")
+    if fd is not None:
+        return read_key_from_fd(fd)
     if request.config.getoption("--llm-api-key-stdin"):
         return read_key_from_stdin()
     value = request.config.getoption("--llm-api-key")
@@ -74,7 +87,7 @@ def _harness(config: pytest.Config) -> str:
 @pytest.fixture
 def omni_v2_stack(tmp_path: Path, _web_ui_ready: None) -> Iterator[OmniV2Stack]:
     """A deterministic stack: real server and browser, mock LLM, no credentials."""
-    with OmniV2Stack(tmp_path / "stack") as stack:
+    with OmniV2Stack(tmp_path / "stack", scan_roots=(tmp_path,)) as stack:
         yield stack
 
 
@@ -87,7 +100,7 @@ def omni_v2_live_stack(
 ) -> Iterator[OmniV2Stack]:
     """A real-harness stack: the key goes only to the relay, never to env or disk."""
     if _live_key is None:
-        message = "live E2E needs --llm-api-key-stdin or --llm-api-key"
+        message = "live E2E needs --llm-api-key-fd, --llm-api-key-stdin, or --llm-api-key"
         if os.environ.get(LIVE_PIPELINE_ENV) == LIVE_PIPELINE_NAME:
             pytest.fail(message)
         pytest.skip(message)
@@ -101,5 +114,5 @@ def omni_v2_live_stack(
         profile=request.config.getoption("--profile") or None,
         model=request.config.getoption("--model") or None,
     )
-    with OmniV2Stack(tmp_path / "stack", gateway=gateway) as stack:
+    with OmniV2Stack(tmp_path / "stack", gateway=gateway, scan_roots=(tmp_path,)) as stack:
         yield stack
