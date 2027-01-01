@@ -101,6 +101,8 @@
     "omnigent.factory.share_provider:SqlProjectShareProvider": "omnigent.factory.share_provider:SqlProjectShareProvider",
     "omnigent.factory.seen:FactorySeenStore": "omnigent.factory.seen:SqlAlchemyFactorySeenStore",
     "omnigent.factory.beta.store:BetaFactoryStore": "omnigent.factory.beta.store:SqlAlchemyBetaFactoryStore",
+    "omnigent.omni_agents.memory:DocStore": "omnigent.factory.beta.store:SqlAlchemyBetaFactoryStore",
+    "omnigent.omni_agents.auditor:AuditActionStore": "omnigent.omni_agents.auditor:DocAuditActionStore",
     "omnigent.stores.artifact_store:ArtifactStore": "omnigent.stores.artifact_store.local:LocalArtifactStore",
     "omnigent.stores.scheduled_task_store.dispatch:ScheduledTaskDispatchStore": "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore",
     "omnigent.stores.space_store:SpaceStore": "omnigent.stores.space_store.local:LocalSpaceStore",
