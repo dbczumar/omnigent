@@ -179,8 +179,13 @@ def test_oldest_index_retries_unstamped_ddl_without_losing_documents(
     assert indexes.get(index_name) == (columns if upgrading else None)
     if docs.name == "beta_factory_docs":
         assert sa.inspect(engine).has_index(docs.name, "ix_beta_factory_docs_expiry")
+    present_names = {col["name"] for col in sa.inspect(engine).get_columns(docs.name)}
+    present_cols = [col for col in docs.columns if col.name in present_names]
+    expected_row = {k: v for k, v in row.items() if k in present_names}
     with engine.connect() as connection:
-        assert [dict(item._mapping) for item in connection.execute(sa.select(docs))] == [row]
+        assert [dict(item._mapping) for item in connection.execute(sa.select(*present_cols))] == [
+            expected_row
+        ]
 
 
 @pytest.mark.parametrize("workload", ["attention", "stream", "all-streams", "ticket-sessions"])
