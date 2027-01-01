@@ -22,6 +22,26 @@ name: E2E Tests
 on:
   schedule:
     - cron: "0 9 * * *"
+  push:
+    # Omni Agents 2 integration branch: runs the same suite as PRs into it so a
+    # sync or direct push is verified, not just reviewed.
+    branches:
+      - omni-agents-v2
+    paths:
+      - '**'
+      - '!web/**'
+      - 'web/package.json'
+      - 'web/electron/package.json'
+      - '!docs/**'
+      - '!designs/**'
+      - '!CHANGELOG.md'
+      - '!tests/browser_ui/**'
+      - '!tests/e2e_ui/**'
+      - '!tests/scripts/**'
+      - '!tests/github/**'
+      - '!.github/scripts/polly-review-*.py'
+      - '!.github/workflows/polly-review*.yml'
+      - '!.github/workflows/*.js'
   pull_request:
     # labeled/unlabeled: kept for the skip-security-scan recovery path
     # (rerun-security-gate-run.yml falls back to this trigger). The concurrency
