@@ -406,6 +406,43 @@ DOC_KINDS: dict[str, DocKind] = {
         burst=200,
         project_total_cap=40_000,
     ),
+    # Agent skills, pending skill save approvals, per-person standing approvals,
+    # and self-auditor action/undo records.
+    "agent_skill": DocKind(
+        code=150,
+        cap=100,
+        key=key_format(
+            external_id("skill_name", r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", "my-skill")
+        ),
+        max_decoded_bytes=65_536,
+    ),
+    "agent_skill_save": DocKind(
+        code=151,
+        cap=500,
+        key=key_format(ID),
+        ttl_days=7,
+        max_decoded_bytes=65_536,
+    ),
+    "standing_approval": DocKind(
+        code=160,
+        cap=5_000,
+        key=key_format(
+            external_id("owner_hash", r"[0-9a-f]{32}", "0" * 32),
+            external_id("rule_hash", r"[0-9a-f]{32}", "0" * 32),
+        ),
+    ),
+    "audit_action": DocKind(
+        code=161,
+        cap=2_000,
+        key=one_of(
+            key_format(literal("action"), external_id("action_id", r"[0-9a-f]{32}", "0" * 32)),
+            key_format(
+                literal("blocked"),
+                external_id("fingerprint", r"[0-9a-f]{32,64}", "0" * 32),
+            ),
+        ),
+        ttl_days=90,
+    ),
 }
 
 
