@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from omnigent.entities.project import is_project_owner
 from omnigent.omni_agents import auditor_passes as auditor_passes_module
 from omnigent.omni_agents.auditor import AuditActionRecord, AuditActionStore, RevertFn
+from omnigent.omni_agents.auditor_delivery import AuditorPassDelivery
 from omnigent.omni_agents.auditor_passes import AuditorPasses
 from omnigent.omni_agents.beta_audit_backend import build_beta_audit_store, build_beta_doc_store
 from omnigent.omni_agents.guidance import (
@@ -503,7 +504,10 @@ def mount_omni_learning_app(
         guidance_target_for=sessions.guidance_target,
         preference_contexts=sessions,
         preference_reader=memory_preference_reader(memory_for),
-        pass_host=_PassHost(lambda: tuple(app.state.omni_auditor_projects())),
+        pass_host=_PassHost(
+            lambda: tuple(app.state.omni_auditor_projects()),
+            deliver=AuditorPassDelivery(app, factory),
+        ),
         enabled=factory.may_be_enabled,
         passes_options=passes_options,
     )
@@ -521,7 +525,7 @@ def mount_omni_learning_app(
 
 
 def start_omni_learning(app: FastAPI) -> None:
-    """Register the learning layers and start auditor passes, on the running loop.
+    """Register the learning layers, skill tools, and auditor passes, on the running loop.
 
     Does nothing on a server without :func:`mount_omni_learning_app`.
     """
@@ -532,10 +536,14 @@ def start_omni_learning(app: FastAPI) -> None:
     # Kept before each step, so stop_omni_learning undoes a start that failed partway.
     unregister: list[Callable[[], None]] = []
     app.state.omni_learning_unregister = unregister
-    # Identity and goals first; preferences close the startup text.
+    # Identity and goals first, then the compact skills index, then preferences.
     guidance = _GatedGuidanceProvider(runtime.guidance_provider, app.state.omni_learning_sessions)
     unregister.append(register_session_instructions_provider(guidance))
+    unregister.append(register_session_instructions_provider(runtime.skills_index_provider))
     unregister.append(register_session_instructions_provider(runtime.preferences_provider))
+    factory = getattr(app.state, "factory", None)
+    if factory is not None:
+        unregister.append(factory.register_tool_provider(runtime.skill_tools))
     runtime.auditor_passes.start()
     auditor_passes_module.install(runtime.auditor_passes)
 
