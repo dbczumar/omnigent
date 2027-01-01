@@ -1948,6 +1948,210 @@ def test_v2_push_workflows_cancel_superseded_runs_by_ref():
         assert "github.sha" in group, name
 
 
+def test_v2_fork_affected_scope_groups_all_exist_in_python_matrix(scope_module):
+    known = {row["group"] for row in _pytest_matrix()}
+    for bucket, groups in scope_module.V2_FORK_BUCKET_GROUPS.items():
+        assert groups <= known, f"Unknown groups in bucket {bucket}: {groups - known}"
+
+
+def test_v2_fork_affected_scope_runs_affected_server_and_web_lanes_only(scope_module):
+    selection = scope_module.select_scope(
+        [
+            {"filename": "omnigent/server/routes/sessions.py", "status": "modified"},
+            {"filename": "omnigent/factory/tools.py", "status": "modified"},
+            {"filename": "web/src/components/ChatPanel.tsx", "status": "A"},
+        ],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert selection["backend"] == "true"
+    assert _matrix_groups(selection) == (
+        scope_module.V2_FORK_BUCKET_GROUPS["server"]
+        | scope_module.V2_FORK_BUCKET_GROUPS["factory"]
+    )
+    assert selection["web"] == "true"
+    assert selection["ui"] == "full"
+    assert selection["database"] == "false"
+    assert selection["beta_database"] == "false"
+    assert selection["e2e"] == "false"
+    assert selection["integration"] == "false"
+    assert selection["windows"] == "false"
+    assert selection["ios"] == "false"
+    assert selection["docker"] == "false"
+    assert selection["omnidev"] == "false"
+    assert selection["sidecar"] == "false"
+
+
+def test_v2_fork_affected_scope_onboarding_docs_and_e2e_ui_helpers(scope_module):
+    onboarding = scope_module.select_scope(
+        [{"filename": "omnigent/onboarding/setup.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert onboarding["backend"] == "true"
+    assert "server-rest" in _matrix_groups(onboarding)
+    assert onboarding["windows"] == "false"
+    assert onboarding["docker"] == "false"
+
+    docs = scope_module.select_scope(
+        [{"filename": "docs/guide.md", "status": "modified"}],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert docs["backend"] == "false"
+    assert docs["python_matrix"] == '{"include":[]}'
+    assert docs["web"] == "false"
+    assert docs["ui"] == "none"
+    assert docs["docker"] == "false"
+
+    e2e_ui_conftest = scope_module.select_scope(
+        [{"filename": "tests/e2e_ui/conftest.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert e2e_ui_conftest["backend"] == "true"
+    assert _matrix_groups(e2e_ui_conftest) == {"misc"}
+    assert e2e_ui_conftest["web"] == "true"
+    assert e2e_ui_conftest["ui"] == "full"
+    assert e2e_ui_conftest["docker"] == "false"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        [{"filename": "omnigent/server/routes/sessions.py", "status": "D"}],
+        [{"filename": "omnigent/server/routes/sessions.py", "status": "T"}],
+        [
+            {"filename": "omnigent/server/old.py", "status": "D"},
+            {"filename": "omnigent/server/new.py", "status": "A"},
+        ],
+        [
+            {"filename": "omnigent/server/routes/sessions.py", "status": "modified"},
+            {"filename": "tests/conftest.py", "status": "modified"},
+        ],
+    ],
+)
+def test_v2_fork_affected_scope_falls_back_to_full_on_delete_rename_type_or_mixed(
+    scope_module, files
+):
+    selection = scope_module.select_scope(
+        files, base_ref="omni-agents-v2", repository="dbczumar/omnigent"
+    )
+    assert selection == scope_module.select_scope(files)
+    assert selection["windows"] == "true"
+    assert selection["e2e"] == "true"
+    assert selection["integration"] == "true"
+
+
+def test_v2_fork_affected_scope_keeps_db_lanes_when_stores_or_beta_touched(scope_module):
+    stores = scope_module.select_scope(
+        [{"filename": "omnigent/stores/host_store.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert stores["backend"] == "true"
+    assert stores["database"] == "true"
+    assert stores["beta_database"] == "false"
+    assert {"stores", "stores-core", "db"} <= _matrix_groups(stores)
+    assert stores["web"] == "false"
+    assert stores["ui"] == "none"
+    assert stores["windows"] == "false"
+    assert stores["docker"] == "false"
+
+    beta = scope_module.select_scope(
+        [{"filename": "omnigent/factory/beta/store.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+        repository="dbczumar/omnigent",
+    )
+    assert beta["database"] == "false"
+    assert beta["beta_database"] == "true"
+    assert beta["backend"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("repository", "base_ref"),
+    [
+        ("omnigent-ai/omnigent", "omni-agents-v2"),
+        ("dbczumar/omnigent", "main"),
+        ("dbczumar/omnigent", "release/1.0"),
+        ("", "omni-agents-v2"),
+    ],
+)
+def test_v2_fork_affected_scope_does_not_apply_to_upstream_or_other_branches(
+    scope_module, repository, base_ref
+):
+    files = [{"filename": "omnigent/server/routes/sessions.py", "status": "modified"}]
+    selection = scope_module.select_scope(files, base_ref=base_ref, repository=repository)
+    assert selection == scope_module.select_scope(files)
+    assert selection["windows"] == "true"
+    assert selection["ios"] == "true"
+    assert selection["docker"] == "true"
+    assert selection["e2e"] == "true"
+    assert selection["integration"] == "true"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/ci.yml",
+        ".github/scripts/ci/dependency_scope.py",
+        "pyproject.toml",
+        "uv.lock",
+        "web/package.json",
+        "pnpm-lock.yaml",
+        "deploy/docker/Dockerfile",
+        "dev/omnidev/src/main.rs",
+        "tests/codex_parity/sidecar/src/lib.rs",
+        "web/ios/App/AppDelegate.swift",
+        "web/android/app/build.gradle.kts",
+        "web/electron/main.ts",
+        "tests/conftest.py",
+        "tests/_helpers/factory_files.py",
+        "tests/e2e/conftest.py",
+        "scripts/dump_openapi.py",
+    ],
+)
+def test_v2_fork_affected_scope_falls_back_to_full_for_infra_manifests_and_native_apps(
+    scope_module, path
+):
+    files = [{"filename": path, "status": "modified"}]
+    selection = scope_module.select_scope(
+        files, base_ref="omni-agents-v2", repository="dbczumar/omnigent"
+    )
+    assert selection == scope_module.select_scope(files)
+
+
+def test_v2_fork_main_reads_github_repository_from_env(scope_module, tmp_path, monkeypatch):
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps({"pull_request": {"head": {"sha": "headsha"}}}))
+    monkeypatch.setattr(
+        scope_module,
+        "pr_files",
+        lambda event, rev: [
+            {"filename": "omnigent/server/routes/sessions.py", "status": "modified"}
+        ],
+    )
+
+    cases = [
+        ("dbczumar/omnigent", "omni-agents-v2", "false"),
+        ("omnigent-ai/omnigent", "omni-agents-v2", "true"),
+        ("dbczumar/omnigent", "main", "true"),
+    ]
+    for repo, base_ref, expected_windows in cases:
+        out_path = tmp_path / f"out-{repo.replace('/', '_')}-{base_ref}"
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+        monkeypatch.setenv("GITHUB_SHA", "mergesha")
+        monkeypatch.setenv("GITHUB_BASE_REF", base_ref)
+        monkeypatch.setenv("GITHUB_REPOSITORY", repo)
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out_path))
+        scope_module.main()
+        outputs = dict(
+            line.split("=", 1) for line in out_path.read_text().splitlines() if "=" in line
+        )
+        assert outputs["windows"] == expected_windows
+
+
 @pytest.mark.parametrize("conclusion", ["success", "skipped", "no-run"])
 def test_merge_gate_stale_workflow_cannot_vouch_for_absent_checks(tmp_path, conclusion):
     snapshot = _gate_snapshot("completed")
