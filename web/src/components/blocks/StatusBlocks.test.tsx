@@ -1489,6 +1489,23 @@ describe("ErrorBanner — budget tone", () => {
   });
 });
 
+describe("ErrorBanner — budget copy", () => {
+  it("says a spending budget is used up and names the next step", () => {
+    render(
+      <ErrorBanner
+        message="Budget has reached its limit."
+        source="execution"
+        code="budget_exhausted"
+      />,
+    );
+    const headline = screen.getByTestId("error-headline").textContent ?? "";
+    expect(headline).toBe(
+      "A spending budget or usage limit for this model is used up, so this turn didn't run. Switch models, or ask whoever manages the budget to raise it.",
+    );
+    expect(headline).not.toMatch(/admin/i);
+  });
+});
+
 describe("ErrorBanner — info level", () => {
   it("renders a neutral notice pill with the code's headline and an info icon", () => {
     render(

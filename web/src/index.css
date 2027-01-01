@@ -72,6 +72,16 @@
   }
 }
 
+/* Inline controls that stay compact on desktop but meet the 44px mobile tap floor. */
+@utility mobile-hit-area {
+  @variant max-md {
+    &:is(:root, :root *) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   /* Native system UI font stack — defers to whatever the OS ships
@@ -2066,11 +2076,11 @@ body {
   }
 }
 
-/* Rows take a 40px floor at every mobile width, under the 44px touch target. */
+/* Rows meet the 44px touch floor at every mobile width. */
 .conversations-sidebar .sidebar-row {
   @variant max-md {
     --radius-otto-button: 12px;
-    min-height: 40px;
+    min-height: 44px;
   }
 }
 

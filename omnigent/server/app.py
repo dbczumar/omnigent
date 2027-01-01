@@ -93,6 +93,7 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import module as omni_agents_module
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -3330,6 +3331,11 @@ def create_app(
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        reconciler_task = getattr(app.state, "omni_reconciler_task", None)
+        if reconciler_task is not None:
+            reconciler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reconciler_task
 
     async def start_project_factory_loops_after_write() -> None:
         """A project-plane push starts the loops only while the project gate is open."""
@@ -3656,6 +3662,12 @@ def create_app(
             if factory_inputs is not None:
                 factory_inputs.start_factory_idle_drain(app_inst)
         app.state.factory_retention_task = start_factory_retention()
+        omni_agents_runtime = getattr(app.state, "omni_agents", None)
+        app.state.omni_reconciler_task = (
+            omni_agents_runtime.start_reconciler_loop(gate=app.state.factory_background_gate)
+            if omni_agents_runtime is not None
+            else None
+        )
         # Runner ``runner_last_seen`` is refreshed per-tunnel from each
         # runner tunnel's ping loop (``runner_tunnel._ping_loop``), inside
         # that handler's ``workspace_scope`` — not from a lifespan sweep,
@@ -4818,7 +4830,20 @@ def create_app(
     # Extend a managed sandbox while its runner tunnel is live (the managed-path
     # caller for SandboxHostLauncher.keep_alive); no-op without a sandbox config.
     managed_host_keepalive.configure(conversation_store, host_store, sandbox_config)
-    pending_elicitations.set_count_persist_hook(session_live_state.persist_pending_count)
+
+    def _on_pending_elicitation_count(conversation_id: str, count: int) -> None:
+        session_live_state.persist_pending_count(conversation_id, count)
+        if app.state.factory is not None:
+            session_live_state.submit(
+                "omni_prompt_changed",
+                app.state.factory.permission_prompt_changed,
+                conversation_id,
+                None,
+                count > 0,
+                None,
+            )
+
+    pending_elicitations.set_count_persist_hook(_on_pending_elicitation_count)
 
     # Pure ASGI, so a streamed response's chunks go straight to the client
     # (see ``_HttpMetricsMiddleware``). ``add_middleware`` at this same position
@@ -6475,6 +6500,25 @@ def create_app(
             announce_projects_changed=announce_projects_changed,
         ),
     )
+    if project_store is not None and getattr(project_store, "storage_location", None):
+
+        def omni_session_owner(session_id: str) -> str | None:
+            conversation = conversation_store.get_conversation(session_id)
+            if conversation is None:
+                return None
+            return session_owner_id(conversation_store, permission_store, conversation)
+
+        omni_agents_module.register(
+            app,
+            db_uri=project_store.storage_location,
+            auth_provider=auth_provider,
+            enabled_for=factory_enabled_for,
+            # A server without permissions has one user, so there is no other owner.
+            session_owner=omni_session_owner if permission_store is not None else None,
+            project_store=project_store,
+            conversation_store=conversation_store,
+            permission_store=permission_store,
+        )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
@@ -6768,6 +6812,11 @@ def create_app(
                 runner_id,
                 len(affected),
             )
+            if app.state.factory is not None:
+                for conv in affected:
+                    await asyncio.to_thread(
+                        app.state.factory.runner_disconnected, conv.id, conv.host_id
+                    )
         await _mark_runner_sessions_offline(
             affected,
             error,
@@ -7729,6 +7778,8 @@ def create_app(
             connection = host_registry.get(host_id)
             if connection is not None and host_session_recoverer is not None:
                 host_session_recoverer.schedule_retirement(connection)
+            if app.state.factory is not None:
+                await asyncio.to_thread(app.state.factory.host_reconnected, host_id)
 
         app.include_router(
             create_host_tunnel_router(

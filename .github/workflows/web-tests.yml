@@ -24,6 +24,7 @@ on:
   push:
     branches:
       - main
+      - omni-agents-v2
     paths:
       - "web/**"
       - "tests/spaces/bug_burndown_guard_rules.json"

@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
+from omnigent.factory.extensions import FactoryExtensionRegistry
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
 from omnigent.factory.ticket_store import (
@@ -1079,6 +1080,7 @@ async def test_a_cancelled_write_waits_for_its_commit_and_records_its_changes(
         _ticket_listeners=[],
         _activity_listeners=[],
         _activity_by_project={},
+        _extensions=FactoryExtensionRegistry(),
     )
     factory = SimpleNamespace(
         ticket_events_written=lambda ticket, events=(): FactoryRuntime.ticket_events_written(
