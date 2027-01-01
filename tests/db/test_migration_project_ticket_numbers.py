@@ -80,8 +80,12 @@ def previous_revision_engine(tmp_path: Path) -> Iterator[sa.Engine]:
                     if index.name == "ix_project_tickets_stage_priority"
                 )
             )
+            tickets.indexes.remove(
+                next(index for index in tickets.indexes if index.name == "ix_project_tickets_goal")
+            )
             tickets._columns.remove(tickets.c.number)
             tickets._columns.remove(tickets.c.priority)
+            tickets._columns.remove(tickets.c.goal_id)
             with engine.connect() as connection:
                 connection.execute(sa.text("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"))
                 metadata.create_all(connection)
