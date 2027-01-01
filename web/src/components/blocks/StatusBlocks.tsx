@@ -126,7 +126,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   transient_upstream_error:
     "The model service hit a temporary error mid-response; retrying usually continues the turn.",
   budget_exhausted:
-    "The AI gateway refused this turn because a spending budget or usage limit is exhausted. Contact an admin to raise it, or use a different budget.",
+    "A spending budget or usage limit for this model is used up, so this turn didn't run. Switch models, or ask whoever manages the budget to raise it.",
   codex_compaction_model_failed:
     "Codex couldn't compact the conversation on the previous model, so this turn didn't run.",
   codex_provider_auth_failed:

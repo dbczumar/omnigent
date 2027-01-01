@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from omnigent.cli_invocation import cli_invocation
 from omnigent.errors import SESSION_AGENT_MISSING_MESSAGE, ErrorCategory
+from omnigent.llms.budget_fallback import is_budget_exhausted_error
 from omnigent.llms.errors import (
     REQUEST_SIZE_OVERFLOW_GUIDANCE,
     detect_request_size_overflow,
@@ -488,14 +489,6 @@ _NATIVE_ERROR_HTTP_STATUS = re.compile(
 )
 # AI-gateway budget / usage-limit markers. The gateway returns HTTP 403 +
 # PERMISSION_DENIED for these; they are not auth failures.
-_BUDGET_EXHAUSTED_FRAGMENTS = (
-    "has reached its limit",
-    "rate limit is set to 0",
-)
-# Claude Code's retry row can cut that message to the pane width, e.g.
-# '403 Budget "example" (00000000-…', before any fragment above. A narrow pane
-# cuts it to its 10-column minimum, leaving only '403 Budge…' or '403 Budget …'.
-_CLAUDE_BUDGET_REJECTION = re.compile(r'\b403 (?:Budget "|Budge(?:t ?)?…)')
 # An endpoint configured with a zero request rate is disabled, not an account
 # authentication failure. Require Claude's API-error prefix and an HTTP 403.
 _MODEL_ENDPOINT_DISABLED = re.compile(
@@ -611,11 +604,9 @@ def classify_native_turn_error(code: str, message: str) -> str:
         message
     ):
         return CODEX_PROVIDER_AUTH_FAILED
-    lowered = message.lower()
-    if any(
-        fragment in lowered for fragment in _BUDGET_EXHAUSTED_FRAGMENTS
-    ) or _CLAUDE_BUDGET_REJECTION.search(message):
+    if is_budget_exhausted_error(message):
         return "budget_exhausted"
+    lowered = message.lower()
     if code not in {"native_turn_error", "codex_turn_error"}:
         return code
     if is_model_endpoint_disabled_error(message):
@@ -918,7 +909,7 @@ def diagnose_codex_compaction_model_failure(
                 f"The AI gateway refused a compaction request on {previous}: its budget is "
                 f"exhausted. {repeated}"
             ),
-            remediation=f"{fork} Or ask an admin to raise that budget.",
+            remediation=f"{fork} Or ask whoever manages the budget to raise it.",
             category=ErrorCategory.USER,
         )
     return FailureDiagnosis(
@@ -1011,8 +1002,8 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
         "continues the turn."
     ),
     "budget_exhausted": (
-        "The AI gateway refused this turn because a spending budget or usage limit is "
-        "exhausted. Contact an admin to raise it, or use a different budget."
+        "A spending budget or usage limit for this model is used up, so this turn didn't "
+        "run. Switch models, or ask whoever manages the budget to raise it."
     ),
     "client_update_required": (
         "The agent CLI on the host is too old for the selected model. Update it on the "
