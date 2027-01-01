@@ -25,7 +25,11 @@ export function FilterTabs<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="group" aria-label={ariaLabel} className={cn("flex items-center gap-1", className)}>
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className={cn("flex max-w-full flex-wrap items-center gap-1", className)}
+    >
       {options.map((option) => (
         <button
           key={option.value}

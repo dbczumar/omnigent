@@ -2076,11 +2076,11 @@ body {
   }
 }
 
-/* Rows take a 40px floor at every mobile width, under the 44px touch target. */
+/* Rows meet the 44px touch floor at every mobile width. */
 .conversations-sidebar .sidebar-row {
   @variant max-md {
     --radius-otto-button: 12px;
-    min-height: 40px;
+    min-height: 44px;
   }
 }
 

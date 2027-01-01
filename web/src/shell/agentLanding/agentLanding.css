@@ -50,12 +50,12 @@
 }
 
 .agent-starter {
-  min-height: 0;
+  min-height: 44px;
 }
 
 /* The featured starter spans the row, outlined, with a soft wash of the brand pink. */
 .agent-starter-featured {
-  min-height: 0;
+  min-height: 44px;
   border-color: var(--home-card-border);
   background:
     radial-gradient(
@@ -65,6 +65,18 @@
       transparent 80%
     ),
     var(--background);
+}
+
+@media (width >= 1181px) {
+  .agent-starter,
+  .agent-starter-featured {
+    min-height: 0;
+  }
+}
+
+[data-desktop-app] .agent-starter,
+[data-desktop-app] .agent-starter-featured {
+  min-height: 0;
 }
 
 .agent-starter-featured:hover:not(:disabled) {
