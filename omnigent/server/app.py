@@ -6515,6 +6515,9 @@ def create_app(
             enabled_for=factory_enabled_for,
             # A server without permissions has one user, so there is no other owner.
             session_owner=omni_session_owner if permission_store is not None else None,
+            project_store=project_store,
+            conversation_store=conversation_store,
+            permission_store=permission_store,
         )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
