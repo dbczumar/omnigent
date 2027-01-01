@@ -6518,6 +6518,7 @@ def create_app(
             project_store=project_store,
             conversation_store=conversation_store,
             permission_store=permission_store,
+            agent_store=agent_store,
         )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
