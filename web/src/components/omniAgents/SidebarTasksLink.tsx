@@ -8,7 +8,7 @@ import {
   isValidElement,
   type ComponentPropsWithoutRef,
   type MouseEvent,
-  type ReactElement,
+  type ReactNode,
 } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ export interface SidebarTasksLinkProps extends Omit<
   /** Click handler wired to close the mobile drawer on plain primary clicks. */
   onNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void;
   /** Rendered instead when `factory_available` is false (e.g. legacy Inbox link). */
-  fallback?: ReactElement | null;
+  fallback?: ReactNode;
   className?: string;
 }
 
