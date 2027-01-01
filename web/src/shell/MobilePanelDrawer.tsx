@@ -111,7 +111,14 @@ export function MobilePanelDrawer({
         </div>
         <div className="ml-auto flex items-center gap-1">
           <div ref={setHeaderTarget} className="flex items-center gap-1" />
-          <Button type="button" variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close"
+            onClick={onClose}
+            className="mobile-touch-target min-h-[44px] min-w-[44px]"
+          >
             <XIcon className="size-4" />
           </Button>
         </div>
