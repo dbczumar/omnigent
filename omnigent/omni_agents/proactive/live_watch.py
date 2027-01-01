@@ -114,6 +114,11 @@ class LiveWatchManager:
             rearmed += 1
         return rearmed
 
+    @property
+    def armed_watch_ids(self) -> frozenset[str]:
+        """Ids of the watches whose next check is currently armed."""
+        return frozenset(self._handles)
+
     def stop(self) -> None:
         """Cancel every armed timer. Watches stay active in the store."""
         for handle in self._handles.values():

@@ -82,6 +82,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AgentAuthorizer": "omnigent.omni_agents.proactive.routes",
     "create_proactive_router": "omnigent.omni_agents.proactive.routes",
     "mount_proactive": "omnigent.omni_agents.proactive.server_wiring",
+    "rehydrate_proactive_watches": "omnigent.omni_agents.proactive.server_wiring",
+    "stop_proactive_watches": "omnigent.omni_agents.proactive.server_wiring",
 }
 
 if TYPE_CHECKING:
@@ -90,7 +92,11 @@ if TYPE_CHECKING:
         DomainScopeBody,
         create_proactive_router,
     )
-    from omnigent.omni_agents.proactive.server_wiring import mount_proactive
+    from omnigent.omni_agents.proactive.server_wiring import (
+        mount_proactive,
+        rehydrate_proactive_watches,
+        stop_proactive_watches,
+    )
 
 
 def __getattr__(name: str) -> Any:
@@ -153,10 +159,12 @@ __all__ = [
     "normalize_source_id",
     "pause_sweeps_for_goal",
     "record_sweep_outcome",
+    "rehydrate_proactive_watches",
     "resolve_live_watch",
     "resume_sweeps_for_goal",
     "source_refusal",
     "start_live_watch",
+    "stop_proactive_watches",
     "validate_sweep_cadence",
     "validate_sweep_sources",
 ]

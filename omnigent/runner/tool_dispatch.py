@@ -92,6 +92,7 @@ from omnigent.runner.journal_tools import (
     server_session_triggers_enabled,
     server_workflows_enabled,
 )
+from omnigent.runner.proactive_tools import PROACTIVE_TOOL_NAMES, execute_proactive_tool
 from omnigent.runner.session_instructions import latest_session_skills
 from omnigent.runner.session_requests import remember_session_host
 from omnigent.runner.space_tools import SPACE_TOOL_NAMES, execute_space_tool
@@ -561,6 +562,9 @@ _SPACE_TOOLS = SPACE_TOOL_NAMES
 _USER_INBOX_TOOLS = frozenset(
     {"sys_user_inbox_post", "sys_user_inbox_list", "sys_user_inbox_withdraw"}
 )
+# Proactive tools: the runner proxies the server's /v1/omni-agents/{agent_id}/proactive
+# routes for the calling agent (see omnigent/runner/proactive_tools.py).
+_PROACTIVE_TOOLS = PROACTIVE_TOOL_NAMES
 
 # Priority 5l.3: Long-term memory — proxied to the server's /v1/memory routes, which
 # decide whose memory it is. Proxy them only for memory-enabled specs; otherwise
@@ -633,6 +637,7 @@ _NATIVE_RELAY_BUILTIN_TOOLS = (
     | _JOURNAL_TOOLS
     | _SPACE_TOOLS
     | _USER_INBOX_TOOLS
+    | _PROACTIVE_TOOLS
     | _MEMORY_TOOLS
     | _TERMINAL_TOOLS
     # A timer's wake reaches a native session as a message does, and a saved one
@@ -1247,6 +1252,7 @@ _ALL_LOCAL_TOOLS = (
     | _JOURNAL_TOOLS
     | _SPACE_TOOLS
     | _USER_INBOX_TOOLS
+    | _PROACTIVE_TOOLS
     | _MEMORY_TOOLS
 )
 _PLACEHOLDER_CWDS = (None, "", ".", "./")
@@ -10148,6 +10154,13 @@ async def execute_tool(
                 arguments,
                 server_client=server_client,
                 conversation_id=conversation_id,
+            )
+        elif tool_name in _PROACTIVE_TOOLS:
+            output = await execute_proactive_tool(
+                tool_name,
+                arguments,
+                server_client=server_client,
+                agent_id=agent_id,
             )
         elif tool_name in _MEMORY_TOOLS and _memory_tool_on(agent_spec, tool_name):
             output = await _execute_memory_tool(

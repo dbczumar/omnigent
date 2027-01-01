@@ -307,6 +307,7 @@ _FRAMEWORK_SKILL_GROUPS: dict[str, str | None] = {
     "import-memory": "memory",
     "space": "spaces",
     "orchestrator": "scheduled_tasks",
+    "omni-proactive-work": "proactive",
     "setup-project": None,
 }
 # These also need their server feature enabled; the others follow their tool group alone

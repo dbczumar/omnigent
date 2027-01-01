@@ -211,6 +211,7 @@ class ToolManager:
         self._register_user_inbox_tools()
         self._register_memory_tools()
         self._register_space_tools()
+        self._register_proactive_tools()
         self._register_browser_tools()
 
     def _register_policy_tools(self) -> None:
@@ -282,6 +283,15 @@ class ToolManager:
             return
         for tool in (SysUserInboxPostTool(), SysUserInboxListTool(), SysUserInboxWithdrawTool()):
             self._tools[tool.name()] = tool
+
+    def _register_proactive_tools(self) -> None:
+        """Register the proactive tools; ``tool_groups.proactive: false`` drops all seven."""
+        if not self._spec.tool_groups.proactive:
+            return
+        from omnigent.tools.builtins.proactive import PROACTIVE_TOOLS
+
+        for tool_class in PROACTIVE_TOOLS:
+            self._tools[tool_class.name()] = tool_class()
 
     def _register_memory_tools(self) -> None:
         """

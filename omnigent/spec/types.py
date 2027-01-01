@@ -929,6 +929,11 @@ class ToolGroupsConfig:
         default.
     :param spaces: The ``sys_space_*`` tools (13), which build and run spaces.
         The runner also drops them unless the server enables the ``spaces`` feature.
+    :param proactive: The ``omni_*`` proactive tools (7) that report sweep outcomes,
+        run live watches, and ask once about recurring categories. The runner
+        forwards them to the server's proactive routes for the calling agent.
+        Off by default: only agents that opt in get the tools and the
+        ``omni-proactive-work`` skill.
     """
 
     browser: bool = True
@@ -942,6 +947,7 @@ class ToolGroupsConfig:
     memory: bool = True
     files: bool = False
     spaces: bool = True
+    proactive: bool = False
 
 
 @dataclass

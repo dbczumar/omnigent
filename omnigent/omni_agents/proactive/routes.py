@@ -11,7 +11,7 @@ This module does not know how callers are authenticated. The caller supplies
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Annotated, Any
 
@@ -31,10 +31,12 @@ from omnigent.omni_agents.proactive.models import (
 from omnigent.omni_agents.proactive.notices import SystemNoticeSink
 from omnigent.omni_agents.proactive.store import ProactiveStore
 from omnigent.omni_agents.proactive.tools import (
+    CategoryDiscoverFields,
     CategoryResolveFields,
     LiveWatchResolveFields,
     LiveWatchStartFields,
     SweepOutcomeFields,
+    discovery_payload,
     dump_record,
     record_sweep_outcome,
     resolve_live_watch,
@@ -82,21 +84,26 @@ def create_proactive_router(
     discovery_engine: CategoryDiscoveryEngine | None = None,
     notice_sink: SystemNoticeSink | None = None,
     authorize_agent: AgentAuthorizer | None = None,
+    active_goal_titles: Callable[[str], Sequence[str]] | None = None,
 ) -> APIRouter:
     """Build the proactive router over *store*.
 
     :param watch_manager: The single writer for live watches, shared with the agent
         tools. Watch start and resolve go through it, never straight to the store.
     :param discovery_engine: Used to resolve category asks. Defaults to an
-        engine with no investigation launcher or goal adopter, so ``adopt``
-        is refused until a real adopter is wired in.
+        engine with no investigation launcher or goal adopter. Without a launcher
+        ``POST /discoveries`` answers 503, and ``adopt`` is refused until a real
+        adopter is wired in.
     :param notice_sink: Where sweep failures are surfaced. Without one, outcomes
         are still recorded but no notice is emitted.
     :param authorize_agent: Called with the request and the path's agent id before
         every route. Raise to refuse. ``None`` leaves authorization to the caller
         that mounts the router.
+    :param active_goal_titles: Returns the titles of the agent's active Goals, so a
+        category a Goal already covers is not asked about again.
     """
     engine = discovery_engine or CategoryDiscoveryEngine(store)
+    goal_titles = active_goal_titles or (lambda _agent_id: ())
     dependencies = [Depends(_authorization_dependency(authorize_agent))] if authorize_agent else []
     router = APIRouter(
         prefix="/v1/omni-agents/{agent_id}/proactive",
@@ -186,6 +193,26 @@ def create_proactive_router(
     ) -> dict[str, Any]:
         records = store.list_category_discoveries(agent_id=agent_id, state=state, limit=limit)
         return {"discoveries": [dump_record(r) for r in records], "count": len(records)}
+
+    @router.post("/discoveries")
+    def create_discovery(agent_id: str, body: CategoryDiscoverFields) -> dict[str, Any]:
+        # Fail closed: with no read-only launcher nothing can be read, so the ask is never made.
+        if not engine.has_investigation_launcher:
+            raise HTTPException(
+                status_code=503,
+                detail="no read-only investigation launcher is configured",
+            )
+        with _http_errors():
+            result = engine.discover(
+                agent_id=agent_id,
+                category_name=body.category_name,
+                source=body.source,
+                evidence_refs=body.evidence_refs,
+                recurrence_count=body.recurrence_count,
+                active_goal_titles=tuple(goal_titles(agent_id)),
+                now=now_epoch(),
+            )
+        return discovery_payload(result)
 
     @router.post("/discoveries/{discovery_id}/resolve")
     def resolve_discovery(

@@ -144,6 +144,14 @@ class CategoryDiscoveryEngine:
         self._launcher = investigation_launcher
         self._adopter = goal_adopter
 
+    @property
+    def has_investigation_launcher(self) -> bool:
+        """Whether a read-only launcher is wired.
+
+        Without one, no category is read or asked about.
+        """
+        return self._launcher is not None
+
     def discover(
         self,
         *,
