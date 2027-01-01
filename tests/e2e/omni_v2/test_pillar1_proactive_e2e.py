@@ -192,6 +192,20 @@ def test_pillar1_scenario_1b_category_discovery_surfaces(omni_v2_stack: OmniV2St
         assert invalid.status_code == 422, invalid.text
 
 
+def test_pillar1_teardown_purges_the_omni_agent(tmp_path: Path) -> None:
+    """Teardown must purge the Omni Agent the run created.
+
+    The ``omni_v2_stack`` fixture cleans up after the test body, where the report is not
+    visible yet. Entering the stack here exposes the report once the stack has exited.
+    """
+    with OmniV2Stack(tmp_path / "stack") as stack:
+        agent_id = stack.create_omni_agent("teardown-proof")
+    report = stack.last_cleanup_report
+    assert report is not None
+    assert report.ok, report.failed
+    assert f"omni_agents:{agent_id}" in report.deleted
+
+
 @pytest.mark.live
 def test_pillar1_live_harness_operational_triage(
     omni_v2_live_stack: OmniV2Stack, tmp_path: Path

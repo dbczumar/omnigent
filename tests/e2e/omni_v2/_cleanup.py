@@ -1,8 +1,9 @@
-"""Delete the throwaway sessions, projects, and agents a run created.
+"""Delete the throwaway sessions, projects, agents, and Omni Agents a run created.
 
 Every run names its resources with a unique ``run_prefix``. Teardown deletes what
 the run tracked and sweeps anything else that carries the prefix, so a crashed
-run leaves nothing behind on a shared server.
+run leaves nothing behind on a shared server. Omni Agents are purged directly,
+which also removes the soft-deleted ones the active listing no longer shows.
 
 Sweep leftovers from any server with::
 
@@ -31,8 +32,10 @@ _DELETE_PATHS = {
     "projects": "/v1/projects/{}",
     "agents": "/v1/agents/{}",
 }
-# Omni Agents are removed by soft delete and then purge, not by the projects route.
+# Omni Agents are removed by purge, not by the projects route. Purge accepts active and
+# soft-deleted agents alike, and a 404 means the agent is already gone.
 _OMNI_AGENT_KIND = "omni_agents"
+_OMNI_AGENT_PURGE_OK = frozenset({204, 404})
 
 
 @dataclass
@@ -119,6 +122,8 @@ class ThrowawayRegistry:
             ("projects", "/v1/projects", {"limit": 200}),
             ("agents", "/v1/agents", {"scope": "user", "limit": 50}),
             (_OMNI_AGENT_KIND, "/v1/omni-agents", {}),
+            # Soft-deleted Omni Agents are missing from the active listing, so sweep them too.
+            (_OMNI_AGENT_KIND, "/v1/omni-agents/deleted", {}),
         ):
             for item in _list_items(client, path, params, report):
                 if not _matches_prefix(item, self.run_prefix):
@@ -159,16 +164,12 @@ def _delete(client: httpx.Client, path: str) -> bool:
 
 
 def _delete_omni_agent(client: httpx.Client, agent_id: str) -> bool:
-    """Soft-delete then purge an Omni Agent. A 404 on the delete means it is already gone."""
+    """Purge an Omni Agent directly; purge also reaches soft-deleted agents, so no DELETE first."""
     try:
-        deleted = client.delete(f"/v1/omni-agents/{agent_id}")
-        if deleted.status_code == 404:
-            return True
-        if deleted.status_code not in (200, 202, 204):
-            return False
-        return client.post(f"/v1/omni-agents/{agent_id}/purge").status_code in (204, 404)
+        status = client.post(f"/v1/omni-agents/{agent_id}/purge").status_code
     except httpx.HTTPError:
         return False
+    return status in _OMNI_AGENT_PURGE_OK
 
 
 def _list_items(
