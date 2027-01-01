@@ -46,7 +46,15 @@ class SessionHooks(Protocol):
         """A priced turn added *delta_usd* to the session's cost; *owner_id* pays for it."""
         ...
 
-    def turn_end(self, conversation: Conversation, owner_id: str | None, status: str) -> None:
+    def turn_end(
+        self,
+        conversation: Conversation,
+        owner_id: str | None,
+        status: str,
+        *,
+        failure_code: str | None = None,
+        result_summary: str | None = None,
+    ) -> None:
         """A turn ended, as ``completed``, ``failed``, ``cancelled`` or ``incomplete``."""
         ...
 
@@ -69,6 +77,9 @@ class SessionHooks(Protocol):
         owner_id: str | None,
         status: str,
         store: ConversationStore,
+        *,
+        failure_code: str | None = None,
+        result_summary: str | None = None,
     ) -> None:
         """Resolve the owner and dispatch a captured turn end on the hook worker."""
         ...
@@ -123,10 +134,25 @@ def notify_cost_delta(conversation: Conversation, owner_id: str | None, delta_us
         _submit(lambda hooks: hooks.cost_delta(conversation, owner_id, delta_usd))
 
 
-def notify_turn_end(conversation: Conversation, owner_id: str | None, status: str) -> None:
+def notify_turn_end(
+    conversation: Conversation,
+    owner_id: str | None,
+    status: str,
+    *,
+    failure_code: str | None = None,
+    result_summary: str | None = None,
+) -> None:
     """Queue a session's turn end for the hooks; a no-op when none are registered."""
     if _hooks:
-        _submit(lambda hooks: hooks.turn_end(conversation, owner_id, status))
+        _submit(
+            lambda hooks: hooks.turn_end(
+                conversation,
+                owner_id,
+                status,
+                failure_code=failure_code,
+                result_summary=result_summary,
+            )
+        )
 
 
 async def notify_stored_turn_end(
@@ -137,6 +163,8 @@ async def notify_stored_turn_end(
     owner_id: str | None = None,
     before_position: int | None = None,
     last_item_id: str | None = None,
+    failure_code: str | None = None,
+    result_summary: str | None = None,
 ) -> None:
     """Queue a turn end with its transcript boundary fixed before later input arrives."""
     if not _hooks:
@@ -174,7 +202,14 @@ async def notify_stored_turn_end(
             )
         )
         if conversation is not None:
-            hooks.stored_turn_end(conversation, owner_id, status, store)
+            hooks.stored_turn_end(
+                conversation,
+                owner_id,
+                status,
+                store,
+                failure_code=failure_code,
+                result_summary=result_summary,
+            )
 
     _submit(dispatch)
 
