@@ -242,7 +242,7 @@ def test_upgrade_makes_owner_ids_exact_on_mysql_and_changes_nothing_elsewhere(
 def test_the_migrated_column_matches_the_model_on_mysql(engine: Engine) -> None:
     if engine.dialect.name != "mysql":
         pytest.skip("the collation variant applies only to MySQL")
-    _migrate_on_one_connection(engine, _REVISION)
+    _migrate_on_one_connection(engine, "head")
     copy = SqlProjectTicket.__table__.to_metadata(sa.MetaData(), name="project_tickets_from_model")
     # Copies lose the SQLite-only guard on these checks, and MySQL check names are
     # unique per database, so build the copy without them.

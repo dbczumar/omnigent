@@ -1,14 +1,30 @@
 // Sidebar "Agents" section: lists persistent Omni Agents with avatar, name,
 // and live working indicator, plus "+ New agent" to start a zero-form agent.
 
-import { useQuery } from "@tanstack/react-query";
-import { PlusIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { MoreHorizontalIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { type FormEvent, useMemo, useState } from "react";
 
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { useLoadedConversationsSelector } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
+import { deleteOmniAgent } from "@/lib/omniAgentExtrasApi";
 import {
   agentOfChat,
   getOmniAgentThread,
@@ -17,6 +33,7 @@ import {
   NEW_AGENT_PARAM,
   OMNI_AGENTS_QUERY_KEY,
   type OmniAgent,
+  updateOmniAgent,
 } from "@/lib/omniAgentsApi";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -44,9 +61,17 @@ export function SidebarAgentsSection({
   const serverInfo = useServerInfo();
   const factoryAvailable = serverInfo !== "loading" && serverInfo.factory_available === true;
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { conversationId } = useParams<{ conversationId?: string }>();
   const [searchParams] = useSearchParams();
   const [openingAgentId, setOpeningAgentId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<OmniAgent | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renamePending, setRenamePending] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<OmniAgent | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const agentsQuery = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
@@ -104,6 +129,56 @@ export function SidebarAgentsSection({
     }
   };
 
+  const handleOpenRename = (agent: OmniAgent) => {
+    setRenameTarget(agent);
+    setRenameValue(agent.name);
+    setRenameError(null);
+  };
+
+  const handleRenameSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!renameTarget || renamePending) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      setRenameError("Enter a name for this agent.");
+      return;
+    }
+    if (trimmed === renameTarget.name) {
+      setRenameTarget(null);
+      return;
+    }
+    setRenamePending(true);
+    setRenameError(null);
+    try {
+      await updateOmniAgent(renameTarget.id, { name: trimmed });
+      await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+      setRenameTarget(null);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "Could not rename agent.");
+    } finally {
+      setRenamePending(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletePending) return;
+    const targetId = deleteTarget.id;
+    setDeletePending(true);
+    setDeleteError(null);
+    try {
+      await deleteOmniAgent(targetId);
+      await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+      setDeleteTarget(null);
+      if (activeAgentId === targetId) {
+        navigate("/");
+      }
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Could not delete agent.");
+    } finally {
+      setDeletePending(false);
+    }
+  };
+
   return (
     <section
       aria-labelledby="sidebar-agents-heading"
@@ -123,41 +198,81 @@ export function SidebarAgentsSection({
         const isActive = activeAgentId === agent.id;
         const isWorking = workingIds.has(agent.id);
         const isOpening = openingAgentId === agent.id;
+        const canManage = agent.builtin !== "omni";
         return (
-          <Button
-            key={agent.id}
-            type="button"
-            variant="ghost"
-            disabled={isOpening}
-            aria-current={isActive ? "page" : undefined}
-            data-testid={`sidebar-agent-${agent.id}`}
-            data-agent-active={isActive ? "true" : undefined}
-            onClick={() => void handleSelectAgent(agent)}
-            className={cn(
-              SIDEBAR_ROW,
-              "w-full justify-start border-0 font-normal mobile-touch-target min-h-[44px] md:min-h-0",
-              SIDEBAR_HOVER_HIGHLIGHT,
-              isActive && SIDEBAR_ACTIVE_HIGHLIGHT,
-            )}
-          >
-            <AgentAvatar
-              icon={agent.icon}
-              builtin={agent.builtin}
-              size={16}
-              className="size-4"
-              animated={isWorking}
-            />
-            <span className="min-w-0 flex-1 truncate text-left" title={agent.name}>
-              {agent.name}
-            </span>
-            {isWorking ? (
-              <span
-                data-testid={`sidebar-agent-working-${agent.id}`}
-                aria-label={`${agent.name} is working`}
-                className="ml-auto size-2 shrink-0 rounded-full bg-primary animate-pulse"
+          <div key={agent.id} className="group/agent-row relative flex items-center">
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={isOpening}
+              aria-current={isActive ? "page" : undefined}
+              data-testid={`sidebar-agent-${agent.id}`}
+              data-agent-active={isActive ? "true" : undefined}
+              onClick={() => void handleSelectAgent(agent)}
+              className={cn(
+                SIDEBAR_ROW,
+                "min-w-0 flex-1 justify-start border-0 font-normal mobile-touch-target min-h-[44px] md:min-h-0",
+                canManage && "pr-8",
+                SIDEBAR_HOVER_HIGHLIGHT,
+                isActive && SIDEBAR_ACTIVE_HIGHLIGHT,
+              )}
+            >
+              <AgentAvatar
+                icon={agent.icon}
+                builtin={agent.builtin}
+                size={16}
+                className="size-4"
+                animated={isWorking}
               />
+              <span className="min-w-0 flex-1 truncate text-left" title={agent.name}>
+                {agent.name}
+              </span>
+              {isWorking ? (
+                <span
+                  data-testid={`sidebar-agent-working-${agent.id}`}
+                  aria-label={`${agent.name} is working`}
+                  className="ml-auto size-2 shrink-0 rounded-full bg-primary animate-pulse"
+                />
+              ) : null}
+            </Button>
+
+            {canManage ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Actions for ${agent.name}`}
+                    data-testid={`sidebar-agent-actions-${agent.id}`}
+                    className="absolute right-1 size-7 shrink-0 opacity-100 md:opacity-0 md:group-hover/agent-row:opacity-100 md:group-focus-within/agent-row:opacity-100 data-[state=open]:opacity-100"
+                  >
+                    <MoreHorizontalIcon aria-hidden="true" className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    data-testid={`sidebar-agent-rename-${agent.id}`}
+                    onSelect={() => handleOpenRename(agent)}
+                  >
+                    <PencilIcon aria-hidden="true" className="size-4" />
+                    <span>Rename agent</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    data-testid={`sidebar-agent-delete-${agent.id}`}
+                    onSelect={() => {
+                      setDeleteTarget(agent);
+                      setDeleteError(null);
+                    }}
+                  >
+                    <Trash2Icon aria-hidden="true" className="size-4" />
+                    <span>Delete agent</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
-          </Button>
+          </div>
         );
       })}
 
@@ -185,6 +300,94 @@ export function SidebarAgentsSection({
           <span className="min-w-0 flex-1 truncate">New agent</span>
         </Link>
       </Button>
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !renamePending) setRenameTarget(null);
+        }}
+      >
+        <DialogContent data-testid="rename-agent-dialog">
+          <form onSubmit={(e) => void handleRenameSubmit(e)}>
+            <DialogHeader>
+              <DialogTitle>Rename agent</DialogTitle>
+              <DialogDescription>
+                Choose a new name for {renameTarget?.name ?? "this agent"}.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="my-4">
+              <Input
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                aria-label="Agent name"
+                data-testid="rename-agent-input"
+                disabled={renamePending}
+                autoFocus
+              />
+              {renameError ? (
+                <p role="alert" className="mt-2 text-sm text-destructive">
+                  {renameError}
+                </p>
+              ) : null}
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renamePending}
+                onClick={() => setRenameTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={renamePending} data-testid="rename-agent-submit">
+                Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletePending) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent data-testid="delete-agent-dialog">
+          <DialogHeader>
+            <DialogTitle>Delete agent?</DialogTitle>
+            <DialogDescription>
+              {deleteTarget
+                ? `Remove ${deleteTarget.name} from your agents list? You can restore it later from deleted agents.`
+                : "Remove this agent from your agents list?"}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {deleteError}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deletePending}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deletePending}
+              data-testid="delete-agent-confirm"
+              onClick={() => void handleConfirmDelete()}
+            >
+              Delete agent
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

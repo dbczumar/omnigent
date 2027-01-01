@@ -67,6 +67,7 @@ _COLUMNS: dict[str, list[tuple[str, str, bool]]] = {
         ("kind", "VARCHAR(64)", True),
         ("number", "BIGINT", True),
         ("priority", "SMALLINT", False),
+        ("goal_id", "BINARY(16)", True),
     ],
     "project_ticket_events": [
         ("workspace_id", "BIGINT", False),
@@ -153,6 +154,13 @@ _INDEXES = {
             "project_id",
             "kind",
             "stage_id",
+            "created_at",
+            "id",
+        ],
+        "ix_project_tickets_goal": [
+            "workspace_id",
+            "goal_id",
+            "project_id",
             "created_at",
             "id",
         ],

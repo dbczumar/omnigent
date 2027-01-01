@@ -175,6 +175,7 @@ def test_scheduled_tasks_columns(db_engine: Engine) -> None:
         "max_retries",
         "overlap_mode",
         "owner_team",
+        "goal_id",
     }
 
 

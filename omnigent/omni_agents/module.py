@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Engine
 
     from omnigent.server.auth import AuthProvider
+    from omnigent.stores.agent_store import AgentStore
     from omnigent.stores.conversation_store import ConversationStore
     from omnigent.stores.permission_store import PermissionStore
     from omnigent.stores.project_store import ProjectStore
@@ -87,6 +88,7 @@ def register(
     project_store: ProjectStore | None = None,
     conversation_store: ConversationStore | None = None,
     permission_store: PermissionStore | None = None,
+    agent_store: AgentStore | None = None,
 ) -> OmniAgentsRuntime:
     """Mount Omni Agents v2 orchestration and CRUD routes and register the reconciler.
 
@@ -137,7 +139,11 @@ def register(
     if project_store is not None:
         agent_service = OmniAgentService(project_store, factory=factory_runtime)
         agent_threads = (
-            OmniAgentThreads(conversation_store, permission_store=permission_store)
+            OmniAgentThreads(
+                conversation_store,
+                permission_store=permission_store,
+                agent_store=agent_store,
+            )
             if conversation_store is not None
             else None
         )

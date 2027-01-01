@@ -136,7 +136,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           RUN_TESTS: ${{ steps.scope.outputs.e2e }}
-          NUM_SHARDS: "16"
+          NUM_SHARDS: ${{ github.event_name == 'pull_request' && github.base_ref == 'omni-agents-v2' && '8' || '16' }}
         run: bash .github/scripts/ci/e2e-shard-matrix.sh
 
   e2e:
