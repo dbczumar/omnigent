@@ -3888,7 +3888,7 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
-        from omnigent.omni_agents.learning_server_wiring import (
+        from omnigent.omni_agents.learning_app_mount import (
             start_omni_learning,
             stop_omni_learning,
         )
@@ -6487,7 +6487,7 @@ def create_app(
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
         # Omni Agents' skills and self-edit log, gated like beta; the store opens on first use.
-        from omnigent.omni_agents.learning_server_wiring import mount_omni_learning_app
+        from omnigent.omni_agents.learning_app_mount import mount_omni_learning_app
 
         mount_omni_learning_app(
             app,
