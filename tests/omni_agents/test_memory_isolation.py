@@ -317,11 +317,39 @@ def test_the_persons_answer_routes_the_pending_save() -> None:
     pending = route_memory_write(request, actor_is_manager=True).pending
     assert pending is not None
     everyone = decide_memory_save(
-        pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=False
+        pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=True
     )
     assert everyone.scope is AudienceScope.SHARED
     assert everyone.path == f"{SHARED_ROOT}/build/notes"
     mine = decide_memory_save(pending, SaveChoice.MINE, person="alice", actor_is_manager=False)
+    assert mine.scope is AudienceScope.PERSONAL and mine.owner == "alice"
+
+
+@pytest.mark.parametrize("source_kind", [None, SourceKind.DM, SourceKind.PERSONAL_DOC])
+def test_a_non_manager_cannot_bypass_manager_gate_via_private_source(
+    source_kind: SourceKind | None,
+) -> None:
+    request = _request(requested_scope=AudienceScope.SHARED, source_kind=source_kind)
+    decision = route_memory_write(request, actor_is_manager=False)
+    assert decision.action is RoutingAction.ASK
+    assert decision.reason is RoutingReason.PRIVATE_SOURCE
+    assert decision.pending is not None
+    assert decision.pending.needs_manager is True
+    with pytest.raises(OmnigentError) as caught:
+        decide_memory_save(
+            decision.pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=False
+        )
+    assert caught.value.code is ErrorCode.FORBIDDEN
+    # Another person — even a Manager — still cannot read or answer a private-source save.
+    with pytest.raises(OmnigentError) as other:
+        decide_memory_save(
+            decision.pending, SaveChoice.EVERYONE, person="manager", actor_is_manager=True
+        )
+    assert other.value.code is ErrorCode.NOT_FOUND
+    # The person may still keep it personal or discard it.
+    mine = decide_memory_save(
+        decision.pending, SaveChoice.MINE, person="alice", actor_is_manager=False
+    )
     assert mine.scope is AudienceScope.PERSONAL and mine.owner == "alice"
 
 

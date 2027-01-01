@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from omnigent.errors import OmnigentError
-from omnigent.omni_agents import server_wiring
+from omnigent.omni_agents import learning_server_wiring
 from omnigent.omni_agents.auditor import (
     AuditActionRecord,
     AuditActionStatus,
@@ -24,15 +24,15 @@ from omnigent.omni_agents.auditor import (
 )
 from omnigent.omni_agents.auditor_passes import AuditorPasses
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
-from omnigent.omni_agents.learning_triggers import LearningLayer
-from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
-from omnigent.omni_agents.server_wiring import (
+from omnigent.omni_agents.learning_server_wiring import (
     OmniLearningRuntime,
     build_layer_revert_dispatcher,
     build_omni_learning_runtime,
     build_shared_source_verifier,
     mount_omni_learning_routes,
 )
+from omnigent.omni_agents.learning_triggers import LearningLayer
+from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.skill_delivery import AgentSkillsProvider
 from omnigent.omni_agents.skill_tools import (
     WRITE_TOOL,
@@ -224,7 +224,7 @@ def test_runtime_holds_every_learning_part(server: _Server) -> None:
 
 
 def test_omni_agents_never_imports_the_factory_beta_store() -> None:
-    package = Path(server_wiring.__file__).parent
+    package = Path(learning_server_wiring.__file__).parent
     offenders = []
     for path in sorted(package.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):

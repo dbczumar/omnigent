@@ -264,6 +264,7 @@ class PendingMemorySave:
     source_kind: SourceKind | None
     reason: RoutingReason
     choices: tuple[SaveChoice, ...] = (SaveChoice.EVERYONE, SaveChoice.MINE, SaveChoice.DISCARD)
+    needs_manager: bool = False
 
 
 @dataclass(frozen=True)
@@ -312,7 +313,13 @@ def _shared(reason: RoutingReason, leaf: str) -> MemoryRoutingDecision:
     )
 
 
-def _ask(request: MemoryWriteRequest, reason: RoutingReason, leaf: str) -> MemoryRoutingDecision:
+def _ask(
+    request: MemoryWriteRequest,
+    reason: RoutingReason,
+    leaf: str,
+    *,
+    needs_manager: bool = False,
+) -> MemoryRoutingDecision:
     pending = PendingMemorySave(
         id=uuid.uuid4().hex,
         agent_id=request.agent_id,
@@ -321,6 +328,7 @@ def _ask(request: MemoryWriteRequest, reason: RoutingReason, leaf: str) -> Memor
         content=request.content,
         source_kind=request.source_kind,
         reason=reason,
+        needs_manager=needs_manager,
     )
     return MemoryRoutingDecision(RoutingAction.ASK, None, reason, pending=pending)
 
@@ -382,9 +390,11 @@ def route_memory_write(
     if request.requested_scope is not AudienceScope.SHARED:
         return _personal(request, RoutingReason.PERSONAL_REQUESTED, leaf)
     if _visibility(request, verified_source_visibility) is not SourceVisibility.SHARED:
-        return _ask(request, RoutingReason.PRIVATE_SOURCE, leaf)
+        return _ask(
+            request, RoutingReason.PRIVATE_SOURCE, leaf, needs_manager=not actor_is_manager
+        )
     if not actor_is_manager:
-        return _ask(request, RoutingReason.NEEDS_MANAGER, leaf)
+        return _ask(request, RoutingReason.NEEDS_MANAGER, leaf, needs_manager=True)
     return _shared(RoutingReason.SHARED_ALLOWED, leaf)
 
 
@@ -401,10 +411,11 @@ def decide_memory_save(
 ) -> MemoryRoutingDecision:
     """Route *pending* by an authorized answer.
 
-    Its person may keep it theirs or discard it. "Save for everyone" on a save that
-    waits for a Manager (:attr:`RoutingReason.NEEDS_MANAGER`) needs a Manager, who may
-    answer it though it isn't theirs; a private-source save is answered only by its
-    person.
+    Its person may keep it theirs or discard it. "Save for everyone" needs a Manager
+    whenever the save requires Manager approval (:attr:`PendingMemorySave.needs_manager`
+    or :attr:`RoutingReason.NEEDS_MANAGER`). A Manager may answer another person's
+    :attr:`RoutingReason.NEEDS_MANAGER` save; a private-source save is answered only by
+    its person (and requires that person to be a Manager to choose ``EVERYONE``).
 
     :param actor_is_manager: Whether *person* manages the agent, from the server.
     """
@@ -414,16 +425,17 @@ def decide_memory_save(
         raise OmnigentError(
             f"{choice!r} isn't one of this save's choices", code=ErrorCode.INVALID_INPUT
         )
-    needs_manager = pending.reason is RoutingReason.NEEDS_MANAGER
+    manager_only_queue = pending.reason is RoutingReason.NEEDS_MANAGER
+    requires_manager = pending.needs_manager or manager_only_queue
     if person != pending.person:
-        # A Manager approves or declines another person's save that waits for one.
-        if not (needs_manager and actor_is_manager):
+        # A Manager approves or declines another person's non-private save waiting for one.
+        if not (manager_only_queue and actor_is_manager):
             raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
         if choice is SaveChoice.MINE:
             raise OmnigentError(
                 "Only its person can keep this save as theirs", code=ErrorCode.FORBIDDEN
             )
-    if needs_manager and choice is SaveChoice.EVERYONE and not actor_is_manager:
+    if choice is SaveChoice.EVERYONE and not actor_is_manager:
         raise OmnigentError(NEEDS_MANAGER_MEMORY, code=ErrorCode.FORBIDDEN)
     request = MemoryWriteRequest(
         agent_id=pending.agent_id,
@@ -433,7 +445,7 @@ def decide_memory_save(
         source_kind=pending.source_kind,
     )
     decision = route_memory_write(request, actor_is_manager=actor_is_manager, choice=choice)
-    if needs_manager and choice is SaveChoice.EVERYONE:
+    if requires_manager and choice is SaveChoice.EVERYONE:
         return MemoryRoutingDecision(
             decision.action, decision.scope, RoutingReason.MANAGER_APPROVED, path=decision.path
         )
