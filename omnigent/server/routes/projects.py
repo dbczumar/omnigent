@@ -517,11 +517,6 @@ def create_projects_router(
         """
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
-        existing_project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-        if existing_project is not None and isinstance(
-            existing_project.config.get("omni_agent"), dict
-        ):
-            raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         with project_store.project_deletion_scope():
             factory = getattr(request.app.state, "factory", None)
             project = None
@@ -531,6 +526,8 @@ def create_projects_router(
                 project = await asyncio.to_thread(
                     _project_to_delete, request, factory, project_id, user_id
                 )
+                if project is not None and isinstance(project.config.get("omni_agent"), dict):
+                    raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
                 if project is not None:
                     owner_id = project.user_id
                 if factory.tables_ready() and project is not None and "factory" in project.config:
@@ -548,6 +545,14 @@ def create_projects_router(
                             "Project cleanup is incomplete; retry deletion",
                             code=ErrorCode.CONFLICT,
                         )
+            else:
+                existing_project = await asyncio.to_thread(
+                    project_store.get, project_id, user_id=user_id
+                )
+                if existing_project is not None and isinstance(
+                    existing_project.config.get("omni_agent"), dict
+                ):
+                    raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
             if owner_id != user_id:
                 deleted = await asyncio.to_thread(
                     project_store.delete, project_id, user_id=owner_id, actor_user_id=user_id
