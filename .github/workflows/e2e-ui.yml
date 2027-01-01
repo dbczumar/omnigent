@@ -31,6 +31,22 @@ on:
       - '.github/scripts/polly-review-*.py'
       - '.github/workflows/polly-review*.yml'
       - '.github/workflows/*.js'
+  push:
+    branches:
+      - omni-agents-v2
+    paths-ignore:
+      - 'docs/**'
+      - 'designs/**'
+      - 'CHANGELOG.md'
+      - 'tests/scripts/**'
+      - 'tests/github/**'
+      - 'tests/onboarding/**'
+      - 'tests/llms/**'
+      - 'tests/deploy/**'
+      - 'tests/entities/**'
+      - '.github/scripts/polly-review-*.py'
+      - '.github/workflows/polly-review*.yml'
+      - '.github/workflows/*.js'
   schedule:
     - cron: "0 9 * * *"
   workflow_dispatch:

@@ -10,6 +10,7 @@ import {
   useLoadedConversationsSelector,
 } from "@/hooks/useSidebarData";
 import { requestSandboxWake } from "@/hooks/useSandboxAutoWake";
+import { AgentWorkspaceHost } from "@/components/omniAgents/AgentWorkspaceHost";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
 import { PaneLoading } from "@/components/PageLoading";
 import { GridSessionsProvider, useGridSessions } from "@/grid/GridSessionsContext";
@@ -3983,9 +3984,11 @@ function AppShellImpl() {
                     <RenderErrorBoundary name="this page" resetKey={location.pathname}>
                       <ShellCommandContext.Provider value={shellCommandAction}>
                         {/* A lazy page loading its chunk must not suspend the whole shell. */}
-                        <Suspense fallback={<PaneLoading />}>
-                          <Outlet />
-                        </Suspense>
+                        <AgentWorkspaceHost conversationId={serverConversationId}>
+                          <Suspense fallback={<PaneLoading />}>
+                            <Outlet />
+                          </Suspense>
+                        </AgentWorkspaceHost>
                       </ShellCommandContext.Provider>
                     </RenderErrorBoundary>
                   </SubagentPanelOpenerContext.Provider>

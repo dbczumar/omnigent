@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 from dev.lint import (
     lint_floating_runner_image,
+    lint_omni_agents_architecture,
     lint_plane_imports,
     lint_server_call_retry,
     lint_session_list_visibility,
@@ -87,6 +88,11 @@ RULES: list[Rule] = [
         name=lint_server_call_retry.RULE_NAME,
         check=lint_server_call_retry.check,
         hint=lint_server_call_retry.HINT,
+    ),
+    Rule(
+        name=lint_omni_agents_architecture.RULE_NAME,
+        check=lint_omni_agents_architecture.check,
+        hint=lint_omni_agents_architecture.HINT,
     ),
 ]
 

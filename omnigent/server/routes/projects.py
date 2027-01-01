@@ -317,19 +317,24 @@ def create_projects_router(
                 )
             except ValueError as exc:
                 raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
+            visible = [p for p in page if not isinstance(p.config.get("omni_agent"), dict)]
             return {
                 "object": "list",
                 "data": await asyncio.to_thread(
-                    _to_responses, page, _opens_settings(request, user_id)
+                    _to_responses, visible, _opens_settings(request, user_id)
                 ),
-                "first_id": page[0].id if page else None,
-                "last_id": page[-1].id if page else None,
+                "first_id": visible[0].id if visible else None,
+                "last_id": visible[-1].id if visible else None,
                 "has_more": has_more,
             }
 
         def read_projects() -> list[Project]:
             return apply_project_order(
-                project_store.list(user_id=user_id),
+                [
+                    p
+                    for p in project_store.list(user_id=user_id)
+                    if not isinstance(p.config.get("omni_agent"), dict)
+                ],
                 project_store.get_order(user_id=user_id),
                 project_id=lambda p: p.id,
                 project_name=lambda p: p.name,
@@ -443,6 +448,7 @@ def create_projects_router(
             "user_id": user_id,
             "name": body.name,
             "config": body.config,
+            "allow_omni_agent": False,
         }
         if expected_runtime_config is not None:
             update_kwargs["expected_runtime_config"] = expected_runtime_config
@@ -516,6 +522,8 @@ def create_projects_router(
                 project = await asyncio.to_thread(
                     _project_to_delete, request, factory, project_id, user_id
                 )
+                if project is not None and isinstance(project.config.get("omni_agent"), dict):
+                    raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
                 if project is not None:
                     owner_id = project.user_id
                 if factory.tables_ready() and project is not None and "factory" in project.config:
@@ -533,6 +541,14 @@ def create_projects_router(
                             "Project cleanup is incomplete; retry deletion",
                             code=ErrorCode.CONFLICT,
                         )
+            else:
+                existing_project = await asyncio.to_thread(
+                    project_store.get, project_id, user_id=user_id
+                )
+                if existing_project is not None and isinstance(
+                    existing_project.config.get("omni_agent"), dict
+                ):
+                    raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
             if owner_id != user_id:
                 deleted = await asyncio.to_thread(
                     project_store.delete, project_id, user_id=owner_id, actor_user_id=user_id
