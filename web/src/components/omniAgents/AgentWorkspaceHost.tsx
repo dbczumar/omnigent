@@ -135,7 +135,7 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showTaskTray ? (
-          <div className="shrink-0 px-3 pt-12">
+          <div className="shrink-0 px-3 pt-20 md:pt-12">
             <TaskFocusTray
               agentName={agentName}
               taskTitle={trayTitle}
@@ -147,9 +147,10 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
 
         {agentId ? (
           <div
+            data-testid="agent-tasks-mobile-bar"
             className={cn(
               "flex shrink-0 items-center justify-end gap-2 px-3 md:hidden",
-              showTaskTray ? "pt-2" : "pt-2",
+              showTaskTray ? "pt-2" : "pt-20",
             )}
           >
             <Button

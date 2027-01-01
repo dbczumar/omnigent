@@ -1014,9 +1014,13 @@ class SqlProject(OmnigentBase):
     owner_team: Mapped[str | None] = mapped_column(
         String(128), nullable=True, deferred=True, deferred_raiseload=True
     )
+    # Optional logical FK to goals.id (Rule R032: no DB-level FK).
+    goal_id: Mapped[str | None] = mapped_column(
+        Uuid16().evaluates_none(), nullable=True, deferred=True, deferred_raiseload=True
+    )
 
     __table_args__ = (
-        *sqlite_value_checks("projects", text_chars={"owner_team": 128}),
+        *sqlite_value_checks("projects", text_chars={"owner_team": 128}, uuids=("goal_id",)),
         # "list my projects" — prefix scan on (workspace_id, user_id) with
         # created_at in the key so the ORDER BY created_at, id is served by the
         # index (no filesort). Personal display order lives in preferences.
@@ -1039,6 +1043,13 @@ class SqlProject(OmnigentBase):
             "ix_projects_user_id",
             "workspace_id",
             "user_id",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "ix_projects_goal",
+            "workspace_id",
+            "goal_id",
             "created_at",
             "id",
         ),
@@ -1141,6 +1152,10 @@ class SqlProjectTicket(OmnigentBase):
     priority: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default="0", deferred=True, deferred_raiseload=True
     )
+    # Optional logical FK to goals.id (Rule R032: no DB-level FK).
+    goal_id: Mapped[str | None] = mapped_column(
+        Uuid16().evaluates_none(), nullable=True, deferred=True, deferred_raiseload=True
+    )
 
     __table_args__ = (
         *sqlite_value_checks(
@@ -1153,7 +1168,7 @@ class SqlProjectTicket(OmnigentBase):
                 "related_ids": PROJECT_TICKET_RELATED_IDS_MAX_STORED_BYTES,
                 "latest_update": PROJECT_TICKET_LATEST_UPDATE_MAX_STORED_BYTES,
             },
-            uuids=("project_id", "id", "assignee_id"),
+            uuids=("project_id", "id", "assignee_id", "goal_id"),
             integers=(
                 "workspace_id",
                 "comment_count",
@@ -1217,6 +1232,14 @@ class SqlProjectTicket(OmnigentBase):
             "project_id",
             "number",
             unique=True,
+        ),
+        Index(
+            "ix_project_tickets_goal",
+            "workspace_id",
+            "goal_id",
+            "project_id",
+            "created_at",
+            "id",
         ),
     )
 
@@ -2336,6 +2359,10 @@ class SqlScheduledTask(OmnigentBase):
     overlap_mode: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="1")
     created_at: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Optional logical FK to goals.id (Rule R032: no DB-level FK).
+    goal_id: Mapped[str | None] = mapped_column(
+        Uuid16().evaluates_none(), nullable=True, deferred=True, deferred_raiseload=True
+    )
 
     __table_args__ = (
         CheckConstraint("state IN (1, 2, 3, 4)", name="ck_scheduled_tasks_lifecycle_state"),
@@ -2352,6 +2379,7 @@ class SqlScheduledTask(OmnigentBase):
             "scheduled_tasks",
             text_chars={"owner_team": 128},
             binary_bytes={"policies": SCHEDULED_TASK_POLICIES_MAX_STORED_BYTES},
+            uuids=("goal_id",),
         ),
         Index("ix_scheduled_tasks_due", "state", "next_run_at", "workspace_id", "id"),
         # Covers a user's task listing ordered by creation time.
@@ -2376,6 +2404,8 @@ class SqlScheduledTask(OmnigentBase):
         Index("ix_scheduled_tasks_agent", "workspace_id", "agent_id", "id"),
         # Finds the tasks pinned to one host without scanning the workspace's tasks.
         Index("ix_scheduled_tasks_host_id", "workspace_id", "host_id", "id"),
+        # Finds scheduled tasks linked to a goal (e.g. pause-on-goal-pause or unlink-on-delete).
+        Index("ix_scheduled_tasks_goal", "workspace_id", "goal_id", "id"),
     )
 
 
@@ -2957,5 +2987,84 @@ class SqlScheduledTaskShare(OmnigentBase):
             "workspace_id",
             "user_id",
             "scheduled_task_id",
+        ),
+    )
+
+
+class SqlGoal(OmnigentBase):
+    """
+    SQLAlchemy model for the ``goals`` table.
+
+    First-class outcome container for Omni Agents. A goal is either scoped to one
+    owning Omni Agent (``agent_id`` set to the agent's ``project_id``) or a
+    personal cross-agent goal (``agent_id IS NULL``) owned by ``owner_user_id``.
+    Tasks, projects, and scheduled tasks reference goals via nullable indexed
+    ``goal_id`` columns with no DB-level foreign key (Rule R032).
+    """
+
+    __tablename__ = "goals"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+        nullable=False,
+        server_default="0",
+        default=current_workspace_id,
+    )
+    id: Mapped[str] = mapped_column(Uuid16(), primary_key=True)
+    agent_id: Mapped[str | None] = mapped_column(Uuid16(), nullable=True)
+    owner_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    description: Mapped[str | None] = mapped_column(CompressedText, nullable=True)
+    # GOAL_STATUS: active=1, achieved=2, paused=3, archived=4.
+    status: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default="1"
+    )
+    # GOAL_PRIORITY: urgent=1, high=2, normal=3, low=4.
+    priority: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=3, server_default="3"
+    )
+    target_date: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # GOAL_CREATED_BY: user=1, agent=2.
+    created_by: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default="1"
+    )
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("status IN (1, 2, 3, 4)", name="ck_goals_status"),
+        CheckConstraint("priority IN (1, 2, 3, 4)", name="ck_goals_priority"),
+        CheckConstraint("created_by IN (1, 2)", name="ck_goals_created_by"),
+        *sqlite_value_checks(
+            "goals",
+            text_chars={"owner_user_id": 128, "title": 256},
+            uuids=("id", "agent_id"),
+            integers=(
+                "workspace_id",
+                "status",
+                "priority",
+                "target_date",
+                "created_by",
+                "created_at",
+                "updated_at",
+            ),
+        ),
+        Index(
+            "ix_goals_agent",
+            "workspace_id",
+            "agent_id",
+            "status",
+            "updated_at",
+            "id",
+        ),
+        Index(
+            "ix_goals_owner",
+            "workspace_id",
+            "owner_user_id",
+            "agent_id",
+            "status",
+            "updated_at",
+            "id",
         ),
     )

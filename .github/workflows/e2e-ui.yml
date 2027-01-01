@@ -122,7 +122,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           RUN_TESTS: ${{ steps.scope.outputs.ui != 'none' }}
-          NUM_SHARDS: ${{ steps.scope.outputs.ui != 'full' && '2' || '20' }}
+          NUM_SHARDS: ${{ steps.scope.outputs.ui != 'full' && '2' || (github.event_name == 'pull_request' && github.base_ref == 'omni-agents-v2' && '8' || '20') }}
         run: bash .github/scripts/ci/e2e-shard-matrix.sh
 
   # Build the Codex-parity sidecar ONCE and publish the binary. The
