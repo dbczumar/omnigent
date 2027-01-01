@@ -94,6 +94,7 @@ from omnigent.harness_plugins import (
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import module as omni_agents_module
+from omnigent.omni_agents.proactive.server_wiring import mount_proactive
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -4176,6 +4177,14 @@ def create_app(
     )
     if project_store is not None:
         project_store.set_access_provider(app.state.project_access_provider)
+    if project_store is not None:
+        mount_proactive(
+            app,
+            storage_location=project_store.storage_location,
+            auth_provider=auth_provider,
+            permission_store=permission_store,
+            agent_store=agent_store,
+        )
     app.state.harness_install = app_harness_install
     # Read by the import route per request.
     app.state.import_save_concurrency = import_save_concurrency
