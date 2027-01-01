@@ -72,7 +72,7 @@ export function NewAgentLandingView() {
     >
       <div className="flex w-full max-w-2xl flex-col items-center gap-6">
         <AgentGreeting
-          icon={<AgentAvatar agent={{ name: "New agent", builtin: "omni" }} size={40} />}
+          icon={<AgentAvatar icon={null} builtin="omni" size={40} className="size-10" />}
           agentName="your new agent"
           heading="New agent"
           intro="Describe the role or ongoing work you want this agent to own, or start with one of these."
