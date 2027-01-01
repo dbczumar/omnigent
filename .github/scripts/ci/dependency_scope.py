@@ -106,6 +106,12 @@ BETA_DATABASE_FILES = {
     "tests/factory/test_mysql_index_hints.py",
 }
 
+V2_BASE_REF = "omni-agents-v2"
+V2_DOCS_PREFIXES = ("docs/", "designs/")
+V2_DOCS_FILES = {"CHANGELOG.md", "README.md"}
+V2_DOCS_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp")
+V2_WEB_SRC_SUFFIXES = (".ts", ".tsx", ".css", ".svg", ".png")
+
 
 def pin_only(before: str, after: str, pattern: str) -> bool:
     """Require unchanged surrounding instructions and at least one changed pin."""
@@ -210,11 +216,47 @@ def touches_tooling(paths: set[str]) -> bool:
     )
 
 
-def python_matrix(backend: bool, *, tooling: bool = True) -> str:
+def python_matrix(
+    backend: bool,
+    *,
+    tooling: bool = True,
+    selected_groups: set[str] | None = None,
+) -> str:
     groups = json.loads(Path(__file__).with_name("python-matrix.json").read_text())
-    if not tooling:
+    if selected_groups is not None:
+        known_groups = {group["group"] for group in groups}
+        unknown_groups = selected_groups - known_groups
+        if unknown_groups:
+            raise ValueError(f"Unknown python-matrix groups: {sorted(unknown_groups)}")
+        groups = [group for group in groups if group["group"] in selected_groups]
+    elif not tooling:
         groups = [group for group in groups if group["group"] != TOOLING_GROUP]
     return json.dumps({"include": expand_shards(groups) if backend else []}, separators=(",", ":"))
+
+
+def _v2_leaf_bucket(path: str) -> str | None:
+    """Return the leaf bucket for ``path`` on omni-agents-v2 PRs, or ``None`` for full fallback."""
+    if path in DEPENDENCY_SCOPES or Path(path).name.startswith("Dockerfile"):
+        return None
+    if path.startswith(("omnigent/omni_agents/", "tests/omni_agents/")):
+        return "omni_agents"
+    if path.startswith("integrations/slack/"):
+        return "slack"
+    if path.startswith("web/src/") and path.lower().endswith(V2_WEB_SRC_SUFFIXES):
+        return "web"
+    if path.startswith(("tests/e2e_ui/", "tests/browser_ui/")) and Path(path).name.startswith(
+        "test_"
+    ):
+        return "web"
+    if path in V2_DOCS_FILES or (
+        path.startswith(V2_DOCS_PREFIXES) and path.lower().endswith(V2_DOCS_SUFFIXES)
+    ):
+        return "docs"
+    if path.startswith("tests/scripts/"):
+        return "scripts_tests"
+    if path.startswith("dev/lint/"):
+        return "lint"
+    return None
 
 
 def expand_shards(groups: list[dict]) -> list[dict]:
@@ -238,12 +280,62 @@ def expand_shards(groups: list[dict]) -> list[dict]:
     return rows
 
 
-def select_scope(files: list[dict], *, read=None, reason: str = "") -> dict[str, str]:
+def select_scope(
+    files: list[dict], *, read=None, reason: str = "", base_ref: str = ""
+) -> dict[str, str]:
     """Bundles retain the union of consumers; unknown or non-modified files expand it."""
     scopes = {file_scope(file["filename"], read) for file in files}
     paths = {file["filename"] for file in files}
     full = bool(reason) or not files or "full" in scopes
     full |= any(file["status"] != "modified" for file in files)
+    if (
+        base_ref == V2_BASE_REF
+        and files
+        and not reason
+        and all(file["status"] in {"A", "added", "modified"} for file in files)
+    ):
+        leaf_buckets = {_v2_leaf_bucket(path) for path in paths}
+        if None not in leaf_buckets:
+            selected_groups: set[str] = set()
+            if "omni_agents" in leaf_buckets:
+                # server/app.py mounts omni_agents routes and starts its reconciler,
+                # so run route/plane/OpenAPI/approval/integration-core lanes on PRs;
+                # post-merge push runs full CI.
+                selected_groups.update(
+                    {
+                        "misc",
+                        "server-rest",
+                        "server-rest-core",
+                        "server-integration-core",
+                        "server-approvals",
+                    }
+                )
+            if "slack" in leaf_buckets:
+                selected_groups.update({"slack", "misc"})
+            if "scripts_tests" in leaf_buckets:
+                selected_groups.add(TOOLING_GROUP)
+            if "lint" in leaf_buckets:
+                selected_groups.update({TOOLING_GROUP, "misc", "misc-core"})
+            backend = bool(selected_groups)
+            web = "web" in leaf_buckets
+            e2e = "slack" in leaf_buckets or "lint" in leaf_buckets
+            return {
+                "dependency": "false",
+                "backend": str(backend).lower(),
+                "python_matrix": python_matrix(backend, selected_groups=selected_groups),
+                "database": "false",
+                "beta_database": "false",
+                "integration": "false",
+                "e2e": str(e2e).lower(),
+                "windows": "false",
+                "ios": "false",
+                "web": str(web).lower(),
+                "docker": str(web).lower(),
+                "omnidev": "false",
+                "sidecar": "false",
+                "ui": "full" if web else "none",
+                "reason": f"omni-agents-v2 leaf scope: {', '.join(sorted(leaf_buckets))}",
+            }
     backend = full or bool(scopes & {"python", "actions"})
     ui = (
         "full"
@@ -316,6 +408,7 @@ def main() -> None:
             selection = select_scope(
                 files,
                 read=lambda path: (git("show", f"HEAD^1:{path}"), git("show", f"HEAD:{path}")),
+                base_ref=os.environ.get("GITHUB_BASE_REF", ""),
             )
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             print(f"Cannot determine dependency scope ({type(exc).__name__}); running full CI")
