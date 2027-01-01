@@ -406,6 +406,47 @@ DOC_KINDS: dict[str, DocKind] = {
         burst=200,
         project_total_cap=40_000,
     ),
+    # Agent skills, pending skill save approvals, per-person standing approvals,
+    # self-auditor action history, and the do-not-redo blocks a person's Undo leaves.
+    "agent_skill": DocKind(
+        code=150,
+        cap=100,
+        key=key_format(
+            external_id("skill_name", r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?", "my-skill")
+        ),
+        max_decoded_bytes=65_536,
+    ),
+    "agent_skill_save": DocKind(
+        code=151,
+        cap=500,
+        key=key_format(ID),
+        ttl_days=7,
+        max_decoded_bytes=65_536,
+    ),
+    "standing_approval": DocKind(
+        code=160,
+        cap=5_000,
+        key=key_format(
+            external_id("owner_hash", r"[0-9a-f]{32}", "0" * 32),
+            external_id("rule_hash", r"[0-9a-f]{32}", "0" * 32),
+        ),
+    ),
+    "audit_action": DocKind(
+        code=161,
+        cap=2_000,
+        key=key_format(literal("action"), external_id("action_id", r"[0-9a-f]{32}", "0" * 32)),
+        ttl_days=90,
+    ),
+    # A person's Undo must hold forever, so blocks neither expire with the 90-day
+    # history nor compete with its cap.
+    "audit_do_not_redo": DocKind(
+        code=162,
+        cap=10_000,
+        key=key_format(
+            literal("blocked"), external_id("fingerprint", r"[0-9a-f]{32,64}", "0" * 64)
+        ),
+        ttl_days=None,
+    ),
 }
 
 
