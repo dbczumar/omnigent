@@ -14033,8 +14033,8 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
   });
 
   it("carries action and reason into buffered elicitation cards before the frame flushes", async () => {
-    const setState = useChatStore.setState as unknown as Parameters<typeof pumpStreamEvents>[3];
-    const getState = useChatStore.getState as unknown as Parameters<typeof pumpStreamEvents>[4];
+    const pumpSetState = useChatStore.setState as unknown as Parameters<typeof pumpStreamEvents>[3];
+    const pumpGetState = useChatStore.getState as unknown as Parameters<typeof pumpStreamEvents>[4];
     useChatStore.setState({
       conversationId: "conv_buf_edge",
       blocks: [],
@@ -14045,13 +14045,20 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
     const scheduled: (() => void)[] = [];
     const sink = pushableStream();
     const controller = new AbortController();
-    const pump = pumpStreamEvents("conv_buf_edge", sink.stream, controller, setState, getState, {
-      schedule: (flush) => {
-        scheduled.push(flush);
-        return scheduled.length;
+    const pump = pumpStreamEvents(
+      "conv_buf_edge",
+      sink.stream,
+      controller,
+      pumpSetState,
+      pumpGetState,
+      {
+        schedule: (flush) => {
+          scheduled.push(flush);
+          return scheduled.length;
+        },
+        cancel: () => {},
       },
-      cancel: () => {},
-    });
+    );
 
     const askParams = {
       mode: "form",
