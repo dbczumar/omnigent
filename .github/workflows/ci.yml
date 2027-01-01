@@ -54,7 +54,7 @@ env:
   PIP_INDEX_URL: https://pypi.org/simple
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2' && github.ref) || github.sha }}
   cancel-in-progress: true
 
 jobs:

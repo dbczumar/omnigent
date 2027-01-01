@@ -61,8 +61,9 @@ env:
   CLAUDE_CODE: ""
 
 concurrency:
-  # Key by PR number so re-syncs cancel, dispatch by ref, and schedule by SHA.
-  group: integration-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || github.sha }}
+  # Key by PR number so re-syncs cancel, dispatch and omni-agents-v2 pushes by
+  # ref (so superseded runs cancel), and main/release pushes and schedules by SHA.
+  group: integration-${{ github.workflow }}-${{ github.event.pull_request.number || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2')) && github.ref) || github.sha }}
   cancel-in-progress: true
 
 jobs:

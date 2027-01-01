@@ -70,10 +70,10 @@ on:
         default: ""
 
 concurrency:
-  # PRs key by number, dispatch by branch (so re-runs cancel); schedule keys
-  # by SHA so each merge to `main` gets its own run. Label events append the
-  # label name so they get an isolated slot and never cancel a code-push run.
-  group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || github.sha }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name || 'run' }}
+  # PRs key by number, dispatch and omni-agents-v2 pushes by ref (so superseded
+  # runs cancel); main/release pushes and schedules key by SHA. Label events
+  # append the label name so they never cancel a code-push run.
+  group: e2e-${{ github.workflow }}-${{ github.event.pull_request.number || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2')) && github.ref) || github.sha }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name || 'run' }}
   cancel-in-progress: true
 
 permissions:
