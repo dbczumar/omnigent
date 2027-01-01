@@ -3946,6 +3946,8 @@ def register_core_routes(
                         user_id=user_id,
                     )
                 for proj in projects:
+                    if isinstance(proj.config.get("omni_agent"), dict):
+                        continue
                     icon = proj.config.get("icon")
                     summaries.append(
                         SessionProjectSummary(

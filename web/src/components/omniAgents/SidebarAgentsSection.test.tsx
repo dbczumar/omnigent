@@ -16,11 +16,20 @@ vi.mock("@/lib/CapabilitiesContext", () => ({
 const apiMocks = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
+  claimOmniAgentThread: vi.fn(),
   updateOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...apiMocks,
+}));
+
+const sessionStartMock = vi.hoisted(() => ({
+  ready: false,
+  create: vi.fn(),
+}));
+vi.mock("@/components/sessionStart/SessionStartFields", () => ({
+  useSessionStart: () => sessionStartMock,
 }));
 
 const extrasMocks = vi.hoisted(() => ({
@@ -182,6 +191,40 @@ describe("SidebarAgentsSection", () => {
       );
     });
     expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-starts and claims a host-bound session when selecting Omni with no existing thread", async () => {
+    sessionStartMock.ready = true;
+    sessionStartMock.create.mockResolvedValue({ session: { id: "sess-omni-1" }, prompt: null });
+    apiMocks.listOmniAgents.mockResolvedValue([
+      makeAgent({ id: "agent-omni", name: "Omni", builtin: "omni" }),
+    ]);
+    apiMocks.getOmniAgentThread.mockResolvedValue({
+      agent_id: "agent-omni",
+      conversation_id: null,
+    });
+    apiMocks.claimOmniAgentThread.mockResolvedValue({
+      agent_id: "agent-omni",
+      conversation_id: "sess-omni-1",
+      claimed: true,
+    });
+
+    renderSection();
+    fireEvent.click(await screen.findByTestId("sidebar-agent-agent-omni"));
+
+    await waitFor(() => {
+      expect(sessionStartMock.create).toHaveBeenCalledWith({
+        projectId: "agent-omni",
+        title: "Omni",
+        text: "",
+      });
+    });
+    await waitFor(() => {
+      expect(apiMocks.claimOmniAgentThread).toHaveBeenCalledWith("agent-omni", "sess-omni-1");
+      expect(screen.getByTestId("location-probe").textContent).toBe("/c/sess-omni-1");
+    });
+    sessionStartMock.ready = false;
+    sessionStartMock.create.mockReset();
   });
 
   it("navigates to zero-form new-agent landing when clicking New agent", async () => {

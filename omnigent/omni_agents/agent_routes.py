@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import logging
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -222,20 +221,6 @@ def create_omni_agent_crud_router(
                 effort=body.effort,
                 created_by=body.created_by,
             )
-            if not body.warm and threads is not None:
-                try:
-                    threads.ensure_thread(
-                        created.id,
-                        user_id,
-                        title=created.project.name,
-                        chat_agent_id=body.chat_agent_id,
-                    )
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Failed to pre-create thread for agent %s; GET /thread will retry",
-                        created.id,
-                        exc_info=True,
-                    )
             return created.to_dict()
 
         return await asyncio.to_thread(_create)
@@ -360,25 +345,10 @@ def create_omni_agent_crud_router(
         user_id = _caller(request)
 
         def _run() -> dict[str, Any]:
-            record = _require_agent(agent_id, user_id)
-            if threads is None:
-                conversation_id = None
-            elif peek:
-                conversation_id = threads.get_thread(agent_id, user_id, peek=True)
-            else:
-                omni_meta = (record.project.config or {}).get("omni_agent")
-                chat_agent_id = (
-                    omni_meta.get("chat_agent_id")
-                    if isinstance(omni_meta, dict)
-                    and isinstance(omni_meta.get("chat_agent_id"), str)
-                    else None
-                )
-                conversation_id = threads.ensure_thread(
-                    agent_id,
-                    user_id,
-                    title=record.project.name,
-                    chat_agent_id=chat_agent_id,
-                )
+            _require_agent(agent_id, user_id)
+            conversation_id = (
+                threads.get_thread(agent_id, user_id, peek=peek) if threads is not None else None
+            )
             return {"agent_id": agent_id, "conversation_id": conversation_id}
 
         return await asyncio.to_thread(_run)
