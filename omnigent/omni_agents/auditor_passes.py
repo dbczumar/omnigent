@@ -185,8 +185,11 @@ class AuditorPasses:
 
         Each tick's check runs on its own, so a slow delivery doesn't delay the next tick.
         """
-        if self._task is not None and not self._task.done():
+        loop = asyncio.get_running_loop()
+        if self._task is not None and not self._task.done() and self._task.get_loop() is loop:
             return
+        self._task = None
+        self._checks = {t for t in self._checks if not t.done() and t.get_loop() is loop}
 
         async def check() -> None:
             try:
@@ -204,14 +207,16 @@ class AuditorPasses:
         self._task = asyncio.create_task(run(), name="auditor-passes")
 
     async def stop(self) -> None:
+        loop = asyncio.get_running_loop()
         tasks = [t for t in (self._task, *self._checks) if t is not None]
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
         self._task = None
         self._checks.clear()
+        same_loop = [t for t in tasks if t.get_loop() is loop]
+        for task in same_loop:
+            task.cancel()
+        for task in same_loop:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     def record_trouble_signal(
         self,

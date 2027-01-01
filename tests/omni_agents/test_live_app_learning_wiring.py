@@ -597,3 +597,20 @@ def test_a_shared_memory_edit_factory_would_refuse_is_a_400(
         after_snapshot="after",
     )
     _assert_refused_untouched(live, record, "invalid_input")
+
+
+def test_auditor_passes_survive_repeated_lifespans_across_event_loops(live: Live) -> None:
+    """Re-entering lifespan on a new event loop never awaits a task from an old loop."""
+    with TestClient(live.app) as first:
+        assert first.get("/health").status_code == 200
+    with TestClient(live.app) as second:
+        assert second.get("/health").status_code == 200
+    # Simulate an unclosed task left behind on a dead loop before stopping on a fresh loop.
+    passes = live.learning.auditor_passes
+    assert passes is not None
+    asyncio.run(_start_without_stop(passes))
+    asyncio.run(passes.stop())
+
+
+async def _start_without_stop(passes: Any) -> None:
+    passes.start()
