@@ -2676,10 +2676,6 @@ class FactoryRuntime:
             with self._lock:
                 self._cost_buffer_closed = False
             self._stop_beta_hooks = hooks.register(self)
-        if self._extensions.list_extensions():
-            with self._lock:
-                if self._unregister_hooks is None:
-                    self._unregister_hooks = register_session_hooks(self)
 
     def prepare_project_deletion(self, project: Project) -> bool:
         """Drain files, folders and file comments while the project still
