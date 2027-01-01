@@ -17,6 +17,7 @@ to verify:
 
 from __future__ import annotations
 
+import os
 import secrets
 import uuid
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from playwright.sync_api import expect
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -60,12 +62,28 @@ from omnigent.omni_agents.transitions import (
     validate_subtask_not_restating_parent,
 )
 from tests.e2e.omni_v2._browser import DESKTOP_VIEWPORT, PHONE_VIEWPORT
-from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, OmniV2Stack
+from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, REPO_ROOT, OmniV2Stack
 
 PHONE_TAP_TARGET_SELECTOR = "button, [role='button']"
 ASSISTANT_MESSAGE_SELECTOR = '[data-role="assistant"]'
 LIVE_REPLY_TIMEOUT_MS = 300_000
+UI_TIMEOUT_MS = 15_000
 _FORBIDDEN_INTERNAL_ROLES = frozenset({"pm", "reviewer", "researcher", "coder", "manager"})
+
+
+def _require_web_ui_bundle() -> None:
+    """Skip real-SPA DOM tests only when no built web bundle exists on disk."""
+    dist_override = os.environ.get("OMNIGENT_WEB_UI_DIST")
+    dist_dir = (
+        Path(dist_override)
+        if dist_override
+        else REPO_ROOT / "omnigent" / "server" / "static" / "web-ui"
+    )
+    if not (dist_dir / "index.html").is_file():
+        pytest.skip(
+            "Built web SPA not found at omnigent/server/static/web-ui/index.html; "
+            "build web/ or run without OMNIGENT_SKIP_WEB_UI=true."
+        )
 
 
 @dataclass
@@ -197,71 +215,89 @@ def test_goals_crud_trajectory_pause_and_delete_in_real_browser(
     expected_width: int,
     _web_ui_ready: None,
 ) -> None:
-    """Real server + real Chromium: Goals CRUD, trajectory updates, pause, and unlink-on-delete."""
+    """Real server + real Chromium UI: Goals CRUD, edit, pause, and unlink-on-delete in DOM."""
+    _require_web_ui_bundle()
     with OmniV2Stack(tmp_path / "stack") as stack:
         with Pillar3Cleanup(stack) as cleanup:
             prefix = cleanup.run_prefix
-            with stack.open_browser(viewport=viewport) as browser:  # type: ignore[arg-type]
-                landing = browser.page.goto("/")
-                assert landing is not None and landing.status == 200
-                browser.page.wait_for_load_state("load")
-                assert browser.page.evaluate("window.innerWidth") == expected_width
-                if viewport == "phone" and browser.page.locator(PHONE_TAP_TARGET_SELECTOR).count():
-                    browser.assert_min_tap_targets(PHONE_TAP_TARGET_SELECTOR)
+            agent_name = f"{prefix}-release-specialist"
+            agent_goal_title = f"{prefix}-Zero-flaky-releases"
+            personal_goal_title = f"{prefix}-Personal-weekly-digest"
+            updated_criteria = "Flake rate reduced to 0.8%; hold steady for two cycles."
 
-                # Create a throwaway specialist Omni Agent through the real browser context.
-                agent_resp = browser.page.request.post(
+            # Seed one throwaway specialist Omni Agent so the Goal Owner dropdown offers it.
+            with httpx.Client(
+                base_url=stack.base_url,
+                headers=stack.identity_headers(stack.person_email),
+                trust_env=False,
+            ) as client:
+                agent_resp = client.post(
                     "/v1/omni-agents",
-                    data={
-                        "name": f"{prefix}-release-specialist",
+                    json={
+                        "name": agent_name,
                         "description": "Tracks weekly release reliability",
                         "instructions": "Keep release pipelines green and concise.",
                     },
                 )
-                assert agent_resp.status in (200, 201), agent_resp.text()
-                agent = agent_resp.json()
-                agent_id = agent["id"]
+                assert agent_resp.status_code in (200, 201), agent_resp.text
+                agent_id = agent_resp.json()["id"]
                 cleanup.track_omni_agent(agent_id)
 
-                # Create an agent-scoped Goal and a personal Goal.
-                agent_goal_resp = browser.page.request.post(
-                    f"/v1/omni-agents/{agent_id}/goals",
-                    data={
-                        "title": f"{prefix}-Zero-flaky-releases",
-                        "description": "Keep nightly release checks under 1% flake rate.",
-                    },
+            with stack.open_browser(viewport=viewport) as browser:  # type: ignore[arg-type]
+                page = browser.page
+                resp = page.goto("/inbox")
+                assert resp is not None and resp.status == 200
+                page.wait_for_load_state("networkidle")
+                assert page.evaluate("window.innerWidth") == expected_width
+
+                # Switch to the Goals tab via real UI click.
+                goals_tab = page.get_by_test_id("global-subtab-goals")
+                expect(goals_tab).to_be_visible(timeout=UI_TIMEOUT_MS)
+                goals_tab.click()
+
+                # 1. Create an agent-scoped Goal through the real GoalFormDialog UI.
+                new_goal_btn = page.get_by_role("button", name="+ New goal")
+                expect(new_goal_btn).to_be_visible(timeout=UI_TIMEOUT_MS)
+                new_goal_btn.click()
+
+                dialog = page.get_by_role("dialog")
+                expect(dialog).to_be_visible(timeout=UI_TIMEOUT_MS)
+                dialog.get_by_label("Title").fill(agent_goal_title)
+                dialog.get_by_label("Success criteria").fill(
+                    "Keep nightly release checks under 1% flake rate."
                 )
-                assert agent_goal_resp.status in (200, 201), agent_goal_resp.text()
-                agent_goal = agent_goal_resp.json()
-                agent_goal_id = agent_goal["id"]
+                dialog.get_by_label("Priority").select_option("high")
+                dialog.get_by_label("Owner").select_option(label=agent_name)
+                dialog.get_by_role("button", name="Create goal").click()
+                expect(dialog).to_be_hidden(timeout=UI_TIMEOUT_MS)
+
+                # Assert the created agent Goal renders in the DOM.
+                expect(page.get_by_text(agent_goal_title)).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+                # 2. Create a Personal Goal through the real GoalFormDialog UI.
+                new_goal_btn.click()
+                expect(dialog).to_be_visible(timeout=UI_TIMEOUT_MS)
+                dialog.get_by_label("Title").fill(personal_goal_title)
+                dialog.get_by_label("Success criteria").fill(
+                    "Keep weekly engineering notes crisp."
+                )
+                dialog.get_by_label("Owner").select_option(label="Personal")
+                dialog.get_by_role("button", name="Create goal").click()
+                expect(dialog).to_be_hidden(timeout=UI_TIMEOUT_MS)
+                expect(page.get_by_text(personal_goal_title)).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+                # Look up the created agent goal's ID so we can link a real automation & ticket.
+                with httpx.Client(
+                    base_url=stack.base_url,
+                    headers=stack.identity_headers(stack.person_email),
+                    trust_env=False,
+                ) as client:
+                    goals_data = client.get(f"/v1/omni-agents/{agent_id}/goals").json()["data"]
+                matching = [g for g in goals_data if g["title"] == agent_goal_title]
+                assert len(matching) == 1
+                agent_goal_id = matching[0]["id"]
                 cleanup.track_goal(agent_goal_id)
-                assert agent_goal["agent_id"] == agent_id
-                assert agent_goal["status"] == "active"
 
-                personal_goal_resp = browser.page.request.post(
-                    "/v1/goals",
-                    data={
-                        "title": f"{prefix}-Personal-weekly-digest",
-                        "description": "Keep weekly engineering notes crisp.",
-                    },
-                )
-                assert personal_goal_resp.status in (200, 201), personal_goal_resp.text()
-                personal_goal = personal_goal_resp.json()
-                personal_goal_id = personal_goal["id"]
-                cleanup.track_goal(personal_goal_id)
-                assert personal_goal["agent_id"] is None
-
-                # Verify both list endpoints return the created goals.
-                agent_list = browser.page.request.get(f"/v1/omni-agents/{agent_id}/goals")
-                assert agent_list.status == 200
-                assert any(g["id"] == agent_goal_id for g in agent_list.json()["data"])
-
-                global_list = browser.page.request.get("/v1/goals")
-                assert global_list.status == 200
-                global_ids = {g["id"] for g in global_list.json()["data"]}
-                assert {agent_goal_id, personal_goal_id}.issubset(global_ids)
-
-                # Link a real scheduled automation and ticket to the agent goal in the live DB.
                 assert stack.runner is not None
                 db_uri = stack.runner.database_uri
                 sched_id, ticket_id = _insert_linked_automation_and_ticket(
@@ -272,21 +308,22 @@ def test_goals_crud_trajectory_pause_and_delete_in_real_browser(
                     run_prefix=prefix,
                 )
 
-                # Update trajectory/description/priority and pause the goal ->
-                # linked automation must be paused.
-                patch_resp = browser.page.request.patch(
-                    f"/v1/goals/{agent_goal_id}",
-                    data={
-                        "description": "Flake rate reduced to 0.8%; hold steady for two cycles.",
-                        "priority": "high",
-                        "status": "paused",
-                    },
-                )
-                assert patch_resp.status == 200, patch_resp.text()
-                patched = patch_resp.json()
-                assert patched["status"] == "paused"
-                assert patched["priority"] == "high"
-                assert "0.8%" in patched["description"]
+                # 3. Edit the Goal through the row action menu + GoalFormDialog UI.
+                page.get_by_role("button", name=f"Actions for {agent_goal_title}").click()
+                page.get_by_role("menuitem", name="Edit").click()
+                expect(dialog).to_be_visible(timeout=UI_TIMEOUT_MS)
+                dialog.get_by_label("Success criteria").fill(updated_criteria)
+                dialog.get_by_role("button", name="Save changes").click()
+                expect(dialog).to_be_hidden(timeout=UI_TIMEOUT_MS)
+                expect(page.get_by_text(updated_criteria)).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+                # 4. Pause the Goal via row actions -> UI shows Paused & DB pauses automation.
+                page.get_by_role("button", name=f"Actions for {agent_goal_title}").click()
+                page.get_by_role("menuitem", name="Pause").click()
+                expect(page.get_by_text(agent_goal_title)).to_be_hidden(timeout=UI_TIMEOUT_MS)
+
+                page.get_by_role("button", name="Paused", exact=True).click()
+                expect(page.get_by_text(agent_goal_title)).to_be_visible(timeout=UI_TIMEOUT_MS)
 
                 engine = get_or_create_engine(db_uri)
                 ws_id = current_workspace_id()
@@ -295,9 +332,10 @@ def test_goals_crud_trajectory_pause_and_delete_in_real_browser(
                     assert sched_row is not None
                     assert enum_codecs.decode_scheduled_task_state(sched_row.state) == "paused"
 
-                # Delete the goal -> linked ticket and automation survive with goal_id=NULL.
-                del_resp = browser.page.request.delete(f"/v1/goals/{agent_goal_id}")
-                assert del_resp.status == 200, del_resp.text()
+                # 5. Delete the Goal via row actions -> removed from DOM, tasks survive.
+                page.get_by_role("button", name=f"Actions for {agent_goal_title}").click()
+                page.get_by_role("menuitem", name="Delete").click()
+                expect(page.get_by_text(agent_goal_title)).to_be_hidden(timeout=UI_TIMEOUT_MS)
                 cleanup.goal_ids.remove(agent_goal_id)
 
                 with Session(engine) as session:
@@ -316,6 +354,7 @@ def test_goals_crud_trajectory_pause_and_delete_in_real_browser(
                     ).one_or_none()
                     assert tk_row == (ticket_id, None)
                     assert st_row == (sched_id, None)
+
                 assert browser.page_errors == [], browser.page_errors
 
         # Verify throwaway cleanup left zero prefix-matched goals or omni agents.
@@ -345,7 +384,8 @@ def test_two_primitive_specialization_and_zero_hidden_internal_roles(
     tmp_path: Path,
     _web_ui_ready: None,
 ) -> None:
-    """Specialist Omni Agents appear in the sidebar; ephemeral workers and hidden roles do not."""
+    """Specialist Omni Agents render in the sidebar DOM; ephemeral workers/hidden roles do not."""
+    _require_web_ui_bundle()
     # Primitive guard enforces the 2-primitive invariant (zero hidden persistent internal roles).
     with pytest.raises(HiddenInternalRoleError):
         validate_execution_primitive(persistent=True, sidebar_visible=False)
@@ -361,77 +401,92 @@ def test_two_primitive_specialization_and_zero_hidden_internal_roles(
     with OmniV2Stack(tmp_path / "stack") as stack:
         with Pillar3Cleanup(stack) as cleanup:
             prefix = cleanup.run_prefix
-            with stack.open_browser(viewport="desktop") as browser:
-                # Create a specialist Omni Agent via REST from Chromium.
-                spec_resp = browser.page.request.post(
+            specialist_name = f"{prefix}-security-specialist"
+            with httpx.Client(
+                base_url=stack.base_url,
+                headers=stack.identity_headers(stack.person_email),
+                trust_env=False,
+            ) as client:
+                spec_resp = client.post(
                     "/v1/omni-agents",
-                    data={
-                        "name": f"{prefix}-security-specialist",
+                    json={
+                        "name": specialist_name,
                         "description": "Audits auth and dependency security.",
                         "instructions": "Review PRs for credential leaks and injection bugs.",
                     },
                 )
-                assert spec_resp.status in (200, 201), spec_resp.text()
-                specialist = spec_resp.json()
-                specialist_id = specialist["id"]
+                assert spec_resp.status_code in (200, 201), spec_resp.text
+                specialist_id = spec_resp.json()["id"]
                 cleanup.track_omni_agent(specialist_id)
 
-                # Create an ephemeral single-task worker session.
-                ephemeral_session_id = stack.create_session(
-                    HARNESS_AGENT_NAMES["claude"], title_suffix="ephemeral-worker"
-                )
+            # Create an ephemeral single-task worker session.
+            ephemeral_session_id = stack.create_session(
+                HARNESS_AGENT_NAMES["claude"], title_suffix="ephemeral-worker"
+            )
 
-                # Agents sidebar feed shows the specialist immediately, not the ephemeral worker,
-                # and contains zero hidden persistent internal board roles.
-                sidebar_resp = browser.page.request.get("/v1/omni-agents")
-                assert sidebar_resp.status == 200
-                sidebar_agents = sidebar_resp.json()["data"]
-                sidebar_ids = {a["id"] for a in sidebar_agents}
-                sidebar_names = {str(a.get("name") or "").strip().lower() for a in sidebar_agents}
-                assert specialist_id in sidebar_ids
-                assert ephemeral_session_id not in sidebar_ids
-                assert sidebar_names.isdisjoint(_FORBIDDEN_INTERNAL_ROLES)
+            # GoalToolSet + compact startup context against the live server's SQLite DB.
+            assert stack.runner is not None
+            store = GoalStore(stack.runner.database_uri)
+            tools = GoalToolSet(store)
+            tool_goal_title = f"{prefix}-Zero-secret-leaks"
+            created = tools.call(
+                "omni_goal_create",
+                {
+                    "title": tool_goal_title,
+                    "description": "Catch leaked tokens before merge.",
+                    "agent_id": specialist_id,
+                },
+                caller_user_id=stack.person_email,
+                current_agent_id=specialist_id,
+                can_manage_agent=True,
+            )
+            created_id = created["goal"]["id"]
+            cleanup.track_goal(created_id)
+            tools.call(
+                "omni_goal_update",
+                {
+                    "goal_id": created_id,
+                    "description": (
+                        "Catch leaked tokens before merge; add automated allowlist audit."
+                    ),
+                    "priority": "high",
+                },
+                caller_user_id=stack.person_email,
+                current_agent_id=specialist_id,
+                can_manage_agent=True,
+            )
+            startup_block = render_active_goals_context(store.list_agent_goals(specialist_id))
+            assert tool_goal_title in startup_block
+            assert "high" in startup_block.lower()
 
-                # GoalToolSet + compact startup context against the live server's SQLite DB
-                # synchronize directly with GET /v1/omni-agents/{agent_id}/goals.
-                assert stack.runner is not None
-                store = GoalStore(stack.runner.database_uri)
-                tools = GoalToolSet(store)
-                created = tools.call(
-                    "omni_goal_create",
-                    {
-                        "title": f"{prefix}-Zero-secret-leaks",
-                        "description": "Catch leaked tokens before merge.",
-                        "agent_id": specialist_id,
-                    },
-                    caller_user_id=stack.person_email,
-                    current_agent_id=specialist_id,
-                    can_manage_agent=True,
-                )
-                created_id = created["goal"]["id"]
-                cleanup.track_goal(created_id)
-                tools.call(
-                    "omni_goal_update",
-                    {
-                        "goal_id": created_id,
-                        "description": (
-                            "Catch leaked tokens before merge; add automated allowlist audit."
-                        ),
-                        "priority": "high",
-                    },
-                    caller_user_id=stack.person_email,
-                    current_agent_id=specialist_id,
-                    can_manage_agent=True,
-                )
+            with stack.open_browser(viewport="desktop") as browser:
+                page = browser.page
+                resp = page.goto("/")
+                assert resp is not None and resp.status == 200
+                page.wait_for_load_state("networkidle")
 
-                browser_goals = browser.page.request.get(
-                    f"/v1/omni-agents/{specialist_id}/goals"
-                ).json()["data"]
-                assert any(g["id"] == created_id for g in browser_goals)
+                # Assert the specialist Omni Agent renders in the Agents sidebar DOM.
+                sidebar = page.get_by_test_id("sidebar-agents-section")
+                expect(sidebar).to_be_visible(timeout=UI_TIMEOUT_MS)
+                specialist_row = page.get_by_test_id(f"sidebar-agent-{specialist_id}")
+                expect(specialist_row).to_be_visible(timeout=UI_TIMEOUT_MS)
+                expect(specialist_row).to_contain_text(specialist_name)
 
-                startup_block = render_active_goals_context(store.list_agent_goals(specialist_id))
-                assert f"{prefix}-Zero-secret-leaks" in startup_block
-                assert "high" in startup_block.lower()
+                # Ephemeral single-task worker is NOT in the persistent Agents sidebar DOM,
+                # and zero forbidden internal role names appear in the sidebar DOM.
+                sidebar_text = sidebar.inner_text().lower()
+                assert ephemeral_session_id.lower() not in sidebar_text
+                assert "ephemeral-worker" not in sidebar_text
+                rendered_agent_names = {
+                    sidebar.locator("button").nth(i).inner_text().strip().lower()
+                    for i in range(sidebar.locator("button").count())
+                }
+                assert rendered_agent_names.isdisjoint(_FORBIDDEN_INTERNAL_ROLES)
+
+                # Navigate to /inbox -> Goals tab and assert the tool-created Goal renders in DOM.
+                page.goto("/inbox")
+                page.get_by_test_id("global-subtab-goals").click()
+                expect(page.get_by_text(tool_goal_title)).to_be_visible(timeout=UI_TIMEOUT_MS)
                 assert browser.page_errors == [], browser.page_errors
 
 
