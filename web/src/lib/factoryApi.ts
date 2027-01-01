@@ -296,6 +296,8 @@ export interface TicketAsk {
   /** `question`, or the sign-off it waits on. */
   reason: string;
   question: string | null;
+  /** The recovery an ask answers in place, when the server names one. */
+  recovery_id?: string | null;
   options?: string[];
   /** The people the server routed it to. */
   responders?: string[];

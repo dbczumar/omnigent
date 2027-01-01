@@ -1,5 +1,4 @@
-"""Omni Agents orchestration core: typed task and hand-off lifecycles, system notices,
-and the unified "Needs you" feed.
+"""Omni Agents v2 runtime and orchestration core.
 
 The dependency is one-way: this package may import ``omnigent.factory`` (the
 reconciler subclasses Factory's extension base class), and ``omnigent.factory``
