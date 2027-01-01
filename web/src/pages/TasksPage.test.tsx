@@ -1250,3 +1250,19 @@ describe("the list's actions in ⌘K", () => {
     expect(screen.getByTestId("manual-dialog-open")).toBeInTheDocument();
   });
 });
+
+describe("mobile touch targets and tab wrapping", () => {
+  it("gives the New button and view tabs 44px mobile touch targets and wraps the tab bar inside max-w-full", () => {
+    setTasks([task()]);
+    renderPage("/tasks");
+    expect(screen.getByTestId("new-task-button")).toHaveClass("mobile-touch-target");
+    expect(screen.getByTestId("tasks-intro-button")).toHaveClass("mobile-touch-target");
+
+    const tabList = screen.getByRole("tablist", { name: "Automation views" });
+    expect(tabList).toHaveClass("max-w-full", "flex-wrap");
+
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).toHaveClass("mobile-touch-target");
+    }
+  });
+});

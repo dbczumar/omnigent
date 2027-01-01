@@ -1,6 +1,7 @@
 // Live "Needs you" feed and atomic bulk-unblock mutation for systemic failures.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTaskFiledUpdates } from "@/hooks/useTaskFiledUpdates";
 import { GOALS_QUERY_KEY } from "@/lib/goalsApi";
 import {
   bulkUnblockSystemicBlocker,
@@ -13,6 +14,12 @@ const NEEDS_YOU_REFETCH_MS = 10_000;
 const GLOBAL_TASKS_QUERY_KEY = ["global-tasks"] as const;
 
 export function useNeedsYouFeed(enabled = true) {
+  const queryClient = useQueryClient();
+  useTaskFiledUpdates(() => {
+    if (!enabled) return;
+    void queryClient.invalidateQueries({ queryKey: NEEDS_YOU_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: GOALS_QUERY_KEY });
+  });
   return useQuery({
     queryKey: NEEDS_YOU_QUERY_KEY,
     queryFn: ({ signal }) => getNeedsYouFeed(signal),

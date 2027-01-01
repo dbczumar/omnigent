@@ -34,7 +34,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { AutomationsViewTabs } from "@/pages/AutomationsViewTabs";
 import { showToast } from "@/components/ui/toast";
 import { useOmnigentAnalytics, useOmnigentPageView } from "@/lib/analytics";
 import { CreateScheduledTaskDialog } from "@/components/scheduled/CreateScheduledTaskDialog";
@@ -427,7 +428,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
               aria-label="About automations"
               data-testid="tasks-intro-button"
               componentId="tasks.intro.open"
-              className="text-muted-foreground"
+              className="mobile-touch-target text-muted-foreground"
               onClick={() => setIntroOpens((n) => n + 1)}
             >
               <InfoIcon className="size-4" />
@@ -437,7 +438,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
         <Button
           ref={newTaskButtonRef}
           data-testid="new-task-button"
-          className="shrink-0"
+          className="mobile-touch-target shrink-0"
           componentId="tasks.new"
           onClick={openManual}
         >
@@ -461,41 +462,11 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           });
         }}
       >
-        <TabsList
-          variant="pill"
-          aria-label="Automation views"
-          // Programmatic tab focus can retain :focus-visible after a pointer click.
-          onPointerDownCapture={() => setPointerTabInteraction(true)}
-          onKeyDownCapture={() => setPointerTabInteraction(false)}
-          onFocus={(event) => {
-            // After a pointer click, Radix can leave keyboard re-entry on the container.
-            if (event.target === event.currentTarget) {
-              event.currentTarget
-                .querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
-                ?.focus();
-            }
-          }}
-          onBlurCapture={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setPointerTabInteraction(false);
-          }}
-          className={cn(
-            "gap-1",
-            pointerTabInteraction &&
-              "[&_[role=tab]:focus-visible]:border-transparent [&_[role=tab]:focus-visible]:ring-0 [&_[role=tab]:focus-visible]:outline-none",
-          )}
-        >
-          <TabsTrigger value="yours" className="h-8 flex-none px-3">
-            Your automations
-          </TabsTrigger>
-          {(sharedListAvailable || view === "shared") && (
-            <TabsTrigger value="shared" className="h-8 flex-none px-3">
-              Shared with me
-            </TabsTrigger>
-          )}
-          <TabsTrigger value="templates" className="h-8 flex-none px-3">
-            Templates
-          </TabsTrigger>
-        </TabsList>
+        <AutomationsViewTabs
+          showShared={sharedListAvailable || view === "shared"}
+          pointerTabInteraction={pointerTabInteraction}
+          onPointerTabInteractionChange={setPointerTabInteraction}
+        />
         <TabsContent value="yours" className="mt-4">
           {listControls(hasAnyTasks)}
 
