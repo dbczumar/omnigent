@@ -1,7 +1,7 @@
 """Add the goals table and nullable goal_id logical FK columns.
 
 Revision ID: f4c8e2a91b3d
-Revises: 9c27d4e8b6a1
+Revises: a7c4e91f2b30
 
 Adds the ``goals`` table (agent-scoped and personal cross-agent goals) and
 nullable indexed ``goal_id`` columns on ``project_tickets``, ``projects``, and
@@ -13,7 +13,7 @@ Deploy the schema before the application writer or any reader that selects
 but an older binary may refuse startup when its revision check does not
 recognize this revision.
 To roll back, stop servers running the goal-aware build, downgrade to
-9c27d4e8b6a1 with this migration-aware build, then start the older release.
+a7c4e91f2b30 with this migration-aware build, then start the older release.
 Downgrade drops the ``goals`` table, the ``goal_id`` columns, and their goal
 links, except on Cloudflare D1: D1 keeps the ``goal_id`` columns and their
 CHECKs because a table rebuild is not atomic, and older code never names them.
@@ -33,7 +33,7 @@ from alembic import op
 from sqlalchemy.dialects import mysql
 
 revision: str = "f4c8e2a91b3d"
-down_revision: str | None = "9c27d4e8b6a1"
+down_revision: str | None = "a7c4e91f2b30"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

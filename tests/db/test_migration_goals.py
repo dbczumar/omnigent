@@ -21,7 +21,7 @@ from alembic.script import ScriptDirectory
 from omnigent.db.utils import _build_alembic_config, clear_engine_cache
 
 _REVISION = "f4c8e2a91b3d"
-_PARENT_REVISION = "9c27d4e8b6a1"
+_PARENT_REVISION = "a7c4e91f2b30"
 _GOAL_ID_TABLES = {
     "project_tickets": "ix_project_tickets_goal",
     "projects": "ix_projects_goal",
