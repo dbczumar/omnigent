@@ -98,13 +98,12 @@ function isMissing(error: unknown): boolean {
   return error instanceof ScheduledTaskApiError && error.status === 404;
 }
 
-/** The automation as it is now, re-read on an interval; a missing one stops retrying. */
+/** The automation as it is now, re-read on an interval; uses APP_QUERY_DEFAULTS retry policy. */
 function useLiveAutomation(id: string) {
   return useQuery({
     queryKey: scheduledTaskKey(id),
     queryFn: () => getScheduledTask(id),
     refetchInterval: CHIP_REFRESH_MS,
-    retry: (failureCount, error) => !isMissing(error) && failureCount < 2,
   });
 }
 

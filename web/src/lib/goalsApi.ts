@@ -142,6 +142,7 @@ async function sendGoalJson(url: string, method: string, body: unknown): Promise
     method,
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),
+    retryRateLimited: true,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return unwrapGoal(await res.json());
@@ -185,6 +186,7 @@ export function updateGoal(goalId: string, patch: GoalUpdateInput): Promise<Goal
 export async function deleteGoal(goalId: string): Promise<void> {
   const res = await authenticatedFetch(`/v1/goals/${encodeURIComponent(goalId)}`, {
     method: "DELETE",
+    retryRateLimited: true,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
 }

@@ -2,7 +2,6 @@
 // since a goal's task counts and the Tasks filter both change with it.
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { ApiError } from "@/lib/apiError";
 import {
   agentGoalsQueryKey,
   createGlobalGoal,
@@ -18,19 +17,6 @@ import {
 } from "@/lib/goalsApi";
 
 const AGENT_GOALS_REFRESH_MS = 10_000;
-const TRANSIENT_RETRY_LIMIT = 2;
-
-/**
- * Retries network failures and server errors a few times, but not client errors
- * (a 403 or 404 will not change on retry). Rate limits and timeouts do retry.
- */
-export function retryTransientErrors(failureCount: number, error: unknown): boolean {
-  if (failureCount >= TRANSIENT_RETRY_LIMIT) return false;
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-    return error.status === 408 || error.status === 429;
-  }
-  return true;
-}
 
 export function useAgentGoals(agentId: string | null) {
   return useQuery({
@@ -38,7 +24,6 @@ export function useAgentGoals(agentId: string | null) {
     queryFn: ({ signal }) => listAgentGoals(agentId as string, signal),
     enabled: agentId !== null && agentId !== "",
     refetchInterval: AGENT_GOALS_REFRESH_MS,
-    retry: retryTransientErrors,
   });
 }
 
@@ -48,7 +33,6 @@ export function useGlobalGoals(
   return useQuery({
     queryKey: globalGoalsQueryKey(params),
     queryFn: ({ signal }) => listGlobalGoals(params, signal),
-    retry: retryTransientErrors,
   });
 }
 

@@ -77,6 +77,7 @@ export async function answerNeedsYouItem(
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(answer),
+    retryRateLimited: true,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
 }
@@ -86,6 +87,7 @@ export async function bulkUnblockSystemicBlocker(groupKey: string): Promise<Bulk
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ group_key: groupKey }),
+    retryRateLimited: true,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   const body = (await res.json()) as Partial<BulkUnblockResult> | null;

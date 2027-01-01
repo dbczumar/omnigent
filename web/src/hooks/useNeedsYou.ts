@@ -8,7 +8,6 @@ import {
   NEEDS_YOU_QUERY_KEY,
   type SystemicBlockerGroup,
 } from "@/lib/needsYouApi";
-import { retryTransientErrors } from "@/hooks/useGoals";
 
 const NEEDS_YOU_REFETCH_MS = 10_000;
 const GLOBAL_TASKS_QUERY_KEY = ["global-tasks"] as const;
@@ -18,7 +17,6 @@ export function useNeedsYouFeed(enabled = true) {
     queryKey: NEEDS_YOU_QUERY_KEY,
     queryFn: ({ signal }) => getNeedsYouFeed(signal),
     enabled,
-    retry: retryTransientErrors,
     refetchInterval: NEEDS_YOU_REFETCH_MS,
   });
 }
