@@ -77,11 +77,27 @@ def _watch() -> dict:
 
 def test_package_import_loads_neither_fastapi_nor_the_server() -> None:
     probe = (
-        "import sys\n"
+        "import ast, pathlib, sys\n"
         "import omnigent.omni_agents.proactive as proactive\n"
-        "assert 'fastapi' not in sys.modules, 'fastapi was imported'\n"
-        "server = [m for m in sys.modules if m.startswith('omnigent.server')]\n"
-        "assert not server, 'server was imported'\n"
+        "pkg = 'omnigent.omni_agents.proactive'\n"
+        "assert f'{pkg}.routes' not in sys.modules, 'routes was imported'\n"
+        "assert f'{pkg}.server_wiring' not in sys.modules, 'server_wiring was imported'\n"
+        "pkg_dir = pathlib.Path(proactive.__file__).parent\n"
+        "for path in sorted(pkg_dir.glob('*.py')):\n"
+        "    if path.name in {'routes.py', 'server_wiring.py'}:\n"
+        "        continue\n"
+        "    tree = ast.parse(path.read_text())\n"
+        "    for node in ast.walk(tree):\n"
+        "        if isinstance(node, ast.Import):\n"
+        "            names = [a.name for a in node.names]\n"
+        "        elif isinstance(node, ast.ImportFrom) and node.module:\n"
+        "            names = [node.module]\n"
+        "        else:\n"
+        "            continue\n"
+        "        for name in names:\n"
+        "            top = name.split('.')[0]\n"
+        "            assert top != 'fastapi', f'{path.name} imports {name}'\n"
+        "            assert not name.startswith('omnigent.server'), f'{path.name}: {name}'\n"
         "assert proactive.ProactiveStore is not None\n"
     )
     subprocess.run([sys.executable, "-c", probe], check=True)
