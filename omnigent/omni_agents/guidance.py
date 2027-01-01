@@ -15,6 +15,7 @@ session's other layers in their fixed order.
 from __future__ import annotations
 
 import enum
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -30,6 +31,8 @@ from omnigent.omni_agents.startup_text import (
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "ALWAYS_LOADED_GUIDANCE_MAX_CHARS",
@@ -209,8 +212,21 @@ class OmniGuidanceProvider:
         target = self._target_for(conversation)
         if target is None:
             return None
-        text = assemble_startup_text(self.startup_context(conversation, target))
+        ctx = self.startup_context(conversation, target)
         # The guidance is a package constant, so an overrun is a build bug the CI gate
-        # catches; checking here keeps a bad build from launching sessions with it.
-        measure_startup_text(text, enforce=True)
+        # catches; checking it here keeps a bad build from launching sessions with it.
+        # Only the identity layer is enforced: the others hold people's text, which must
+        # never be able to stop a session from starting.
+        measure_startup_text(
+            assemble_startup_text(
+                StartupContext(identity_and_hard_rules=ctx.identity_and_hard_rules)
+            ),
+            enforce=True,
+        )
+        text = assemble_startup_text(ctx)
+        report = measure_startup_text(text)
+        if not report.order_ok:
+            # Assembly fences and demotes every layer body, so this is a bug there;
+            # log it rather than fail the session.
+            logger.error("Startup text for agent %s: %s", target.agent_id, report.problems)
         return text

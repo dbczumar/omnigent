@@ -19,6 +19,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from omnigent.omni_agents.memory import PREFERENCES_MAX_CHARS
+
 #: The hard cap on always-loaded guidance, in characters.
 ALWAYS_LOADED_GUIDANCE_MAX_CHARS = 6_000
 #: Active goals stay a short grounding block (roughly 300-500 tokens).
@@ -26,7 +28,6 @@ GOALS_MAX_CHARS = 2_000
 #: The mandate's soft target; :mod:`omnigent.omni_agents.mandate_edits` reports overruns.
 MANDATE_TARGET_TOKENS = 1_500
 SKILL_INDEX_MAX_CHARS = 1_500
-PREFERENCES_MAX_CHARS = 2_000
 
 
 class StartupLayer(enum.IntEnum):
@@ -109,8 +110,9 @@ class StartupContext:
         ]
 
 
-def fenced_lines(lines: Sequence[str]) -> set[int]:
-    """The indexes of *lines* inside a fenced code block, its fence lines included."""
+def _scan_fences(lines: Sequence[str]) -> tuple[set[int], str | None]:
+    """The indexes of *lines* inside a fenced code block, its fence lines included, and
+    the fence still open after the last line, if any."""
     fenced: set[int] = set()
     fence: str | None = None
     for index, line in enumerate(lines):
@@ -122,18 +124,30 @@ def fenced_lines(lines: Sequence[str]) -> set[int]:
             fence = match.group(1) if match else None
         elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
             fence = None
-    return fenced
+    return fenced, fence
+
+
+def fenced_lines(lines: Sequence[str]) -> set[int]:
+    """The indexes of *lines* inside a fenced code block, its fence lines included."""
+    return _scan_fences(lines)[0]
 
 
 def _nested(body: str) -> str:
-    """*body* with its level-1 and level-2 headings demoted below the layer headings,
-    so a mandate section titled "Skills" can't pass for the skill layer."""
+    """*body* made safe to sit under a layer heading.
+
+    Its level-1 and level-2 headings are demoted below the layer headings, so a mandate
+    section titled "Skills" can't pass for the skill layer, and a code fence it leaves
+    open is closed, so it can't swallow the headings of the layers after it.
+    """
     lines = body.split("\n")
-    fenced = fenced_lines(lines)
-    return "\n".join(
+    fenced, open_fence = _scan_fences(lines)
+    nested = [
         "###" + line.lstrip("#") if n not in fenced and _TOP_HEADING.match(line) else line
         for n, line in enumerate(lines)
-    )
+    ]
+    if open_fence is not None:
+        nested.append(open_fence)
+    return "\n".join(nested)
 
 
 def assemble_startup_text(ctx: StartupContext) -> str:

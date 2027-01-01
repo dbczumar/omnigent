@@ -8,7 +8,8 @@ whole-text write, so a change to one rule can't silently drop the others.
 
 Every edit made through :func:`edit_mandate` is a :class:`MandateRevision`. Undoing one
 reverts just that change and records a :class:`DoNotRedoRecord`, so the same edit (for
-instance a self-auditor fix) is refused until someone deliberately redoes it.
+instance a self-auditor fix) is refused until the person who undid it, or a Manager,
+deliberately redoes it.
 """
 
 from __future__ import annotations
@@ -426,8 +427,16 @@ class MandateHistory:
         return found
 
 
+#: What :func:`edit_fingerprint` returns: a lowercase SHA-256 hex digest, the key format
+#: the self-auditor's persistent do-not-redo records use.
+EDIT_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{64}")
+
+
 def edit_fingerprint(edit: MandateEdit) -> str:
-    """A stable key for *edit*: the same change, however it is spaced or cased."""
+    """A stable key for *edit*: the same change, however it is spaced or cased.
+
+    It matches :data:`EDIT_FINGERPRINT_PATTERN`, so the self-auditor can store it as is.
+    """
     parts = [edit.operation, edit.section, edit.bullet, edit.text]
     payload = json.dumps([p if p is None else _normalized(p) for p in parts])
     return hashlib.sha256(payload.encode()).hexdigest()
@@ -445,22 +454,34 @@ def edit_mandate(
     actor: str,
     reason: str,
     redo_undone: bool = False,
+    actor_is_manager: bool = False,
     now: datetime | None = None,
 ) -> MandateRevision:
-    """Apply *edit* to *history* as a new revision. *redo_undone* is a person
-    deliberately redoing an undone edit, and clears its :class:`DoNotRedoRecord`.
+    """Apply *edit* to *history* as a new revision.
+
+    *redo_undone* is *actor* deliberately redoing an undone edit, which clears its
+    :class:`DoNotRedoRecord`. Only the person who undid it may, or a Manager
+    (*actor_is_manager*), so nobody else, the self-auditor included, can override an Undo.
 
     :raises OmnigentError: ``CONFLICT`` for an undone edit without *redo_undone*;
-        ``INVALID_INPUT`` as :func:`apply_mandate_edit`, or for an edit that changes nothing.
+        ``FORBIDDEN`` for *redo_undone* by someone who may not redo it; ``INVALID_INPUT``
+        as :func:`apply_mandate_edit`, or for an edit that changes nothing.
     """
     fingerprint = edit_fingerprint(edit)
     blocked = history.do_not_redo.get(fingerprint)
-    if blocked is not None and not redo_undone:
-        raise OmnigentError(
-            f"{blocked.undone_by} undid this change before ({blocked.reason}); "
-            "don't make it again unless they ask",
-            code=ErrorCode.CONFLICT,
-        )
+    if blocked is not None:
+        if not redo_undone:
+            raise OmnigentError(
+                f"{blocked.undone_by} undid this change before ({blocked.reason}); "
+                "don't make it again unless they ask",
+                code=ErrorCode.CONFLICT,
+            )
+        may_redo = actor_is_manager or (bool(actor) and actor == blocked.undone_by)
+        if not may_redo:
+            raise OmnigentError(
+                f"Only {blocked.undone_by}, who undid this change, or a Manager can redo it",
+                code=ErrorCode.FORBIDDEN,
+            )
     after = apply_mandate_edit(history.mandate, edit)
     if after == history.mandate:
         raise _invalid("That edit doesn't change the mandate")
