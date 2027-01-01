@@ -184,6 +184,26 @@ MEMORY_ACTOR_TYPE: dict[str, int] = {
     "user": 1,
 }
 
+# First-class Omni Agent goals (``goals``). Codes are stable and append-only.
+GOAL_STATUS: dict[str, int] = {
+    "active": 1,
+    "achieved": 2,
+    "paused": 3,
+    "archived": 4,
+}
+
+GOAL_PRIORITY: dict[str, int] = {
+    "urgent": 1,
+    "high": 2,
+    "normal": 3,
+    "low": 4,
+}
+
+GOAL_CREATED_BY: dict[str, int] = {
+    "user": 1,
+    "agent": 2,
+}
+
 
 def _assert_item_type_codes_cover_data_classes() -> None:
     """
@@ -479,3 +499,33 @@ def encode_memory_actor_type(name: str) -> int:
 def decode_memory_actor_type(code: int) -> str:
     """Decode a ``memories.actor_type`` int code to its name."""
     return _decode(MEMORY_ACTOR_TYPE, code, field="memories.actor_type")
+
+
+def encode_goal_status(name: str) -> int:
+    """Encode a ``goals.status`` name to its int code."""
+    return _encode(GOAL_STATUS, name, field="goals.status")
+
+
+def decode_goal_status(code: int) -> str:
+    """Decode a ``goals.status`` int code to its name."""
+    return _decode(GOAL_STATUS, code, field="goals.status")
+
+
+def encode_goal_priority(name: str) -> int:
+    """Encode a ``goals.priority`` name to its int code."""
+    return _encode(GOAL_PRIORITY, name, field="goals.priority")
+
+
+def decode_goal_priority(code: int) -> str:
+    """Decode a ``goals.priority`` int code to its name."""
+    return _decode(GOAL_PRIORITY, code, field="goals.priority")
+
+
+def encode_goal_created_by(name: str) -> int:
+    """Encode a ``goals.created_by`` name to its int code."""
+    return _encode(GOAL_CREATED_BY, name, field="goals.created_by")
+
+
+def decode_goal_created_by(code: int) -> str:
+    """Decode a ``goals.created_by`` int code to its name."""
+    return _decode(GOAL_CREATED_BY, code, field="goals.created_by")
