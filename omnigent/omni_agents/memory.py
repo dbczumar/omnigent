@@ -9,7 +9,12 @@ Every write goes through :func:`route_memory_write`, which decides its audience 
 
 Something learned from a private source (a DM, a personal doc or email, a private chat,
 or a task's ticket or result) never reaches shared memory on its own: it stays personal
-unless its person answers a :class:`PendingMemorySave` with "Save for everyone".
+unless its person answers a :class:`PendingMemorySave` with "Save for everyone". A shared
+write that only lacks a Manager waits for a Manager's "Save for everyone".
+
+What the model may set is :class:`MemoryToolInput`. Who acts, whether they manage the
+agent, how visible the source really is, and a person's answer are server facts, passed to
+:func:`route_memory_write` as keyword arguments and never read from the model's input.
 
 :class:`DocStore` is the document interface the learning primitives use; the Factory
 beta store satisfies it.
@@ -170,11 +175,13 @@ class SaveChoice(StrEnum):
 
     EVERYONE = "everyone"  # [Save for everyone]
     MINE = "mine"  # [Keep it mine]
+    DISCARD = "discard"  # [Don't save]
 
 
 class RoutingAction(StrEnum):
     WRITE = "write"
     ASK = "ask"
+    DISCARD = "discard"
 
 
 class RoutingReason(StrEnum):
@@ -185,16 +192,38 @@ class RoutingReason(StrEnum):
     SHARED_ALLOWED = "shared_allowed"
     PERSON_CHOSE_EVERYONE = "person_chose_everyone"
     PERSON_CHOSE_MINE = "person_chose_mine"
+    PERSON_DISCARDED = "person_discarded"
+    MANAGER_APPROVED = "manager_approved"
     PRIVATE_SOURCE = "private_source"
     NEEDS_MANAGER = "needs_manager"
 
 
-class MemoryWriteRequest(BaseModel):
-    """One thing to remember, as the agent's memory tool asks to save it.
+class MemoryToolInput(BaseModel):
+    """What the model may set when it asks to remember something; nothing here is trusted.
 
-    :param requested_scope: Where the agent suggests it goes; code decides.
-    :param choice: Set only from the person's own answer to a pending save card.
+    :param path: The entry's path inside the agent's memory.
+    :param scope: Where the model suggests it goes; code decides.
+    :param source_kind: What the model says it learned this from. It can only make a
+        write more private; the server's verified visibility decides sharing.
     :param transient: A one-off ("just this once"): used for this task, never saved.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: str = Field(min_length=1, max_length=LEAF_MAX_CHARS)
+    content: str
+    scope: AudienceScope | None = None
+    summary: str | None = None
+    kind: MemoryKind = MemoryKind.FACT
+    source_kind: SourceKind | None = None
+    transient: bool = False
+
+
+class MemoryWriteRequest(BaseModel):
+    """One thing to remember, for the server-known *person* on *agent_id*.
+
+    Build it from the model's input with :meth:`from_tool`; the fields besides
+    *agent_id* and *person* are the model's and are routed as suggestions only.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -207,7 +236,20 @@ class MemoryWriteRequest(BaseModel):
     requested_scope: AudienceScope | None = None
     source_kind: SourceKind | None = None
     transient: bool = False
-    choice: SaveChoice | None = None
+
+    @classmethod
+    def from_tool(cls, tool: MemoryToolInput, *, agent_id: str, person: str) -> MemoryWriteRequest:
+        """*tool*'s write, for the *person* and *agent_id* the server resolved."""
+        return cls(
+            agent_id=agent_id,
+            person=person,
+            leaf=tool.path,
+            content=tool.content,
+            kind=tool.kind,
+            requested_scope=tool.scope,
+            source_kind=tool.source_kind,
+            transient=tool.transient,
+        )
 
 
 @dataclass(frozen=True)
@@ -221,7 +263,7 @@ class PendingMemorySave:
     content: str
     source_kind: SourceKind | None
     reason: RoutingReason
-    choices: tuple[SaveChoice, ...] = (SaveChoice.EVERYONE, SaveChoice.MINE)
+    choices: tuple[SaveChoice, ...] = (SaveChoice.EVERYONE, SaveChoice.MINE, SaveChoice.DISCARD)
 
 
 @dataclass(frozen=True)
@@ -283,16 +325,35 @@ def _ask(request: MemoryWriteRequest, reason: RoutingReason, leaf: str) -> Memor
     return MemoryRoutingDecision(RoutingAction.ASK, None, reason, pending=pending)
 
 
+def _visibility(
+    request: MemoryWriteRequest, verified: SourceVisibility | None
+) -> SourceVisibility:
+    # Unverified counts as private, and the model's claim can only narrow what's verified.
+    if verified is None:
+        return SourceVisibility.PRIVATE_SOURCE
+    claimed = source_visibility(request.source_kind)
+    return verified if claimed is SourceVisibility.SHARED else claimed
+
+
 def route_memory_write(
-    request: MemoryWriteRequest, *, actor_is_manager: bool
+    request: MemoryWriteRequest,
+    *,
+    actor_is_manager: bool,
+    verified_source_visibility: SourceVisibility | None = None,
+    choice: SaveChoice | None = None,
 ) -> MemoryRoutingDecision:
     """Decide the audience of *request*.
 
-    A preference is always its person's. A shared write needs a source everyone can see
-    and a Manager, or its person's explicit "Save for everyone"; anything else the agent
-    wants shared becomes a :class:`PendingMemorySave` for the person to answer.
+    A preference is always its person's. A shared write needs a source the server
+    verified everyone can see and a Manager, or an answer to a pending save; anything
+    else the agent wants shared becomes a :class:`PendingMemorySave`.
+
+    Every keyword argument is server-supplied, never from the model's input.
 
     :param actor_is_manager: Whether the person the write acts for manages the agent.
+    :param verified_source_visibility: Who the server checked can see the source;
+        ``None`` when it didn't, which counts as private.
+    :param choice: The answer :func:`decide_memory_save` already authorized.
     """
     if request.transient:
         return MemoryRoutingDecision(
@@ -308,9 +369,11 @@ def route_memory_write(
             path=preferences_path(request.agent_id),
         )
     leaf = _leaf(request.leaf)
-    if request.choice is SaveChoice.MINE:
+    if choice is SaveChoice.DISCARD:
+        return MemoryRoutingDecision(RoutingAction.DISCARD, None, RoutingReason.PERSON_DISCARDED)
+    if choice is SaveChoice.MINE:
         return _personal(request, RoutingReason.PERSON_CHOSE_MINE, leaf)
-    if request.choice is SaveChoice.EVERYONE:
+    if choice is SaveChoice.EVERYONE:
         return _shared(RoutingReason.PERSON_CHOSE_EVERYONE, leaf)
     if request.requested_scope is AudienceScope.SCRATCH:
         return MemoryRoutingDecision(
@@ -318,29 +381,60 @@ def route_memory_write(
         )
     if request.requested_scope is not AudienceScope.SHARED:
         return _personal(request, RoutingReason.PERSONAL_REQUESTED, leaf)
-    if source_visibility(request.source_kind) is not SourceVisibility.SHARED:
+    if _visibility(request, verified_source_visibility) is not SourceVisibility.SHARED:
         return _ask(request, RoutingReason.PRIVATE_SOURCE, leaf)
     if not actor_is_manager:
         return _ask(request, RoutingReason.NEEDS_MANAGER, leaf)
     return _shared(RoutingReason.SHARED_ALLOWED, leaf)
 
 
+#: What a non-Manager is told when they try to share a save that needs a Manager.
+NEEDS_MANAGER_MEMORY = "Only a Manager of this agent can save this for everyone"
+
+
 def decide_memory_save(
-    pending: PendingMemorySave, choice: SaveChoice, *, person: str | None
+    pending: PendingMemorySave,
+    choice: SaveChoice,
+    *,
+    person: str | None,
+    actor_is_manager: bool,
 ) -> MemoryRoutingDecision:
-    """Route *pending* by its person's answer; anyone else's answer is refused."""
-    if person is None or person != pending.person:
+    """Route *pending* by an authorized answer.
+
+    Its person may keep it theirs or discard it. "Save for everyone" on a save that
+    waits for a Manager (:attr:`RoutingReason.NEEDS_MANAGER`) needs a Manager, who may
+    answer it though it isn't theirs; a private-source save is answered only by its
+    person.
+
+    :param actor_is_manager: Whether *person* manages the agent, from the server.
+    """
+    if person is None:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     if choice not in pending.choices:
         raise OmnigentError(
             f"{choice!r} isn't one of this save's choices", code=ErrorCode.INVALID_INPUT
         )
+    needs_manager = pending.reason is RoutingReason.NEEDS_MANAGER
+    if person != pending.person:
+        # A Manager approves or declines another person's save that waits for one.
+        if not (needs_manager and actor_is_manager):
+            raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+        if choice is SaveChoice.MINE:
+            raise OmnigentError(
+                "Only its person can keep this save as theirs", code=ErrorCode.FORBIDDEN
+            )
+    if needs_manager and choice is SaveChoice.EVERYONE and not actor_is_manager:
+        raise OmnigentError(NEEDS_MANAGER_MEMORY, code=ErrorCode.FORBIDDEN)
     request = MemoryWriteRequest(
         agent_id=pending.agent_id,
         person=pending.person,
         leaf=pending.leaf,
         content=pending.content,
         source_kind=pending.source_kind,
-        choice=choice,
     )
-    return route_memory_write(request, actor_is_manager=False)
+    decision = route_memory_write(request, actor_is_manager=actor_is_manager, choice=choice)
+    if needs_manager and choice is SaveChoice.EVERYONE:
+        return MemoryRoutingDecision(
+            decision.action, decision.scope, RoutingReason.MANAGER_APPROVED, path=decision.path
+        )
+    return decision

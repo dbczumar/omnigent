@@ -2,9 +2,10 @@
 
 "Don't ask again" on a task worker's harness prompt saves the rule the harness offered
 (a tool, a WebFetch domain, a Bash command, or a command prefix) on the agent, under the
-person who clicked it. The person may widen a command to a prefix of it when they
-answer. Every worker later started on that person's tasks for that agent starts with
-their rules: Claude Code gets them as allow rules, Codex as execpolicy prefix rules.
+task's person; anyone else's click saves nothing. The person may widen a command to a
+prefix of it when they answer. Every worker later started on that person's tasks for
+that agent starts with their rules: Claude Code gets them as allow rules, Codex as
+execpolicy prefix rules.
 Other people's tasks, and other agents, never get them.
 
 What a rule may allow is the person's call: any rule the harness can apply is kept.
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,6 +29,8 @@ from typing import Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.memory import DocStore, StoredDoc
+
+_logger = logging.getLogger(__name__)
 
 KIND = "standing_approval"
 ID_PREFIX = "sa_"
@@ -122,10 +126,12 @@ def _parts(raw: object) -> list[str] | None:
 
 
 def _bash_text(raw: object) -> str | None:
-    # Claude's ``Bash(...)`` specifier ends at a parenthesis, so one can't be stored.
+    # Claude's ``Bash(...)`` specifier ends at a parenthesis, and ``*`` (or a trailing
+    # ``:*``) is its glob and prefix syntax, so none can be stored: an exact command or a
+    # prefix must never widen into a pattern.
     if not isinstance(raw, str) or not 0 < len(raw) <= _COMMAND_MAX or not raw.isprintable():
         return None
-    return None if "(" in raw or ")" in raw else raw
+    return None if any(char in raw for char in "()*") else raw
 
 
 def normalized_rule(harness: str, rule: Mapping[str, Any]) -> dict[str, Any]:
@@ -229,12 +235,13 @@ def _docs(docs: DocStore, agent_id: str, prefix: str) -> Iterator[StoredDoc]:
 def list_rules(docs: DocStore, agent_id: str, owner: str | None = None) -> list[StandingApproval]:
     """*owner*'s rules on the agent, or everyone's for ``None``, oldest first. No access check."""
     prefix = f"{_hash(owner)}:" if owner is not None else ""
-    found = [
-        approval
-        for doc in _docs(docs, agent_id, prefix)
-        if (approval := _approval(agent_id, doc.key, doc.payload)) is not None
-        and (owner is None or approval.owner == owner)
-    ]
+    found: list[StandingApproval] = []
+    for doc in _docs(docs, agent_id, prefix):
+        approval = _approval(agent_id, doc.key, doc.payload)
+        if approval is None:
+            _logger.warning("Skipping a damaged standing approval %s on %s", doc.key, agent_id)
+        elif owner is None or approval.owner == owner:
+            found.append(approval)
     return sorted(found, key=lambda approval: (approval.created_at, approval.id))
 
 
@@ -357,13 +364,17 @@ def save_from_answer(
     """Save the rule an accepted "Don't ask again" on a task worker's prompt offered.
 
     ``content.widen_to`` holds a command prefix when the person chose to widen it.
-    ``None`` when the answer didn't ask to remember, the card offered no rule, or the
-    session isn't a worker on a person's task.
+    ``None`` when the answer didn't ask to remember, the card offered no rule, the
+    session isn't a worker on a person's task, or someone other than that person
+    answered: a rule is only ever saved for the person whose task the worker runs.
     """
     content = data.get("content")
     if not user_id or data.get("action") != "accept" or not isinstance(content, Mapping):
         return None
     if content.get("remember") is not True or worker is None:
+        return None
+    if user_id != worker.person:
+        _logger.info("Not saving a standing approval answered by someone else's session")
         return None
     offered = offered_rule((pending_event or {}).get("params"))
     if offered is None:

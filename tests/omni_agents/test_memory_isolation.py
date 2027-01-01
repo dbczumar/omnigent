@@ -11,10 +11,12 @@ from pydantic import ValidationError
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.memory import (
+    NEEDS_MANAGER_MEMORY,
     SHARED_ROOT,
     SOURCE_VISIBILITY,
     AudienceScope,
     MemoryKind,
+    MemoryToolInput,
     MemoryWriteRequest,
     RoutingAction,
     RoutingReason,
@@ -123,7 +125,9 @@ def _request(**overrides: Any) -> MemoryWriteRequest:
 @pytest.mark.parametrize("kind", list(SourceKind))
 def test_a_source_not_everyone_sees_is_never_shared_on_its_own(kind: SourceKind) -> None:
     request = _request(requested_scope=AudienceScope.SHARED, source_kind=kind)
-    decision = route_memory_write(request, actor_is_manager=True)
+    decision = route_memory_write(
+        request, actor_is_manager=True, verified_source_visibility=SOURCE_VISIBILITY[kind]
+    )
     if SOURCE_VISIBILITY[kind] is SourceVisibility.SHARED:
         assert decision.action is RoutingAction.WRITE
         assert decision.scope is AudienceScope.SHARED
@@ -153,11 +157,113 @@ def test_a_task_source_needs_the_persons_ok_even_for_a_manager() -> None:
         assert decision.action is RoutingAction.ASK
 
 
-def test_a_shared_write_by_a_non_manager_asks() -> None:
+def _needs_manager() -> Any:
     request = _request(requested_scope=AudienceScope.SHARED, source_kind=SourceKind.PR)
-    decision = route_memory_write(request, actor_is_manager=False)
+    decision = route_memory_write(
+        request, actor_is_manager=False, verified_source_visibility=SourceVisibility.SHARED
+    )
+    assert decision.pending is not None
+    return decision
+
+
+def test_a_shared_write_by_a_non_manager_asks() -> None:
+    decision = _needs_manager()
     assert decision.action is RoutingAction.ASK
     assert decision.reason is RoutingReason.NEEDS_MANAGER
+
+
+def test_an_editor_cannot_self_approve_a_save_that_needs_a_manager() -> None:
+    pending = _needs_manager().pending
+    with pytest.raises(OmnigentError) as caught:
+        decide_memory_save(pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=False)
+    assert caught.value.code is ErrorCode.FORBIDDEN
+    assert caught.value.message == NEEDS_MANAGER_MEMORY
+    mine = decide_memory_save(pending, SaveChoice.MINE, person="alice", actor_is_manager=False)
+    assert mine.scope is AudienceScope.PERSONAL and mine.owner == "alice"
+    dropped = decide_memory_save(
+        pending, SaveChoice.DISCARD, person="alice", actor_is_manager=False
+    )
+    assert dropped.action is RoutingAction.DISCARD and dropped.path is None
+
+
+def test_a_manager_approves_a_save_that_needs_one() -> None:
+    pending = _needs_manager().pending
+    approved = decide_memory_save(
+        pending, SaveChoice.EVERYONE, person="boss", actor_is_manager=True
+    )
+    assert approved.action is RoutingAction.WRITE and approved.scope is AudienceScope.SHARED
+    assert approved.reason is RoutingReason.MANAGER_APPROVED
+    assert approved.path == f"{SHARED_ROOT}/build/notes" and approved.owner is None
+    own = decide_memory_save(pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=True)
+    assert own.scope is AudienceScope.SHARED
+    # A Manager can't file another person's save in that person's own memory.
+    with pytest.raises(OmnigentError) as caught:
+        decide_memory_save(pending, SaveChoice.MINE, person="boss", actor_is_manager=True)
+    assert caught.value.code is ErrorCode.FORBIDDEN
+    # Nor answer another Editor's save without being a Manager.
+    with pytest.raises(OmnigentError) as caught:
+        decide_memory_save(pending, SaveChoice.EVERYONE, person="bob", actor_is_manager=False)
+    assert caught.value.code is ErrorCode.NOT_FOUND
+
+
+def test_a_manager_cannot_answer_someone_elses_private_source_save() -> None:
+    request = _request(requested_scope=AudienceScope.SHARED, source_kind=SourceKind.DM)
+    pending = route_memory_write(request, actor_is_manager=True).pending
+    with pytest.raises(OmnigentError) as caught:
+        decide_memory_save(pending, SaveChoice.EVERYONE, person="boss", actor_is_manager=True)
+    assert caught.value.code is ErrorCode.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "verified", [None, SourceVisibility.PRIVATE_SOURCE, SourceVisibility.TASK_ONLY]
+)
+def test_a_claimed_public_source_is_not_shared_unless_verified(verified) -> None:
+    request = _request(requested_scope=AudienceScope.SHARED, source_kind=SourceKind.FILE)
+    decision = route_memory_write(
+        request, actor_is_manager=True, verified_source_visibility=verified
+    )
+    assert decision.action is RoutingAction.ASK
+    assert decision.reason is RoutingReason.PRIVATE_SOURCE
+
+
+def test_a_verified_source_cannot_widen_a_private_claim() -> None:
+    request = _request(requested_scope=AudienceScope.SHARED, source_kind=SourceKind.DM)
+    decision = route_memory_write(
+        request, actor_is_manager=True, verified_source_visibility=SourceVisibility.SHARED
+    )
+    assert decision.action is RoutingAction.ASK
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["choice", "person", "agent_id", "actor_is_manager", "verified_source_visibility", "owner"],
+)
+def test_the_model_cannot_set_trusted_fields(field_name: str) -> None:
+    base = {"path": "build/notes", "content": "c"}
+    with pytest.raises(ValidationError):
+        MemoryToolInput(**base, **{field_name: "everyone"})
+
+
+def test_the_write_request_carries_no_answer() -> None:
+    with pytest.raises(ValidationError):
+        MemoryWriteRequest(agent_id="a", person="p", leaf="x", content="c", choice="everyone")
+
+
+def test_a_tool_input_routes_for_the_server_known_person() -> None:
+    tool = MemoryToolInput(
+        path="build/notes",
+        content="c",
+        scope=AudienceScope.SHARED,
+        summary="cache",
+        source_kind=SourceKind.PR,
+    )
+    request = MemoryWriteRequest.from_tool(tool, agent_id="agent-1", person="alice")
+    assert request.person == "alice" and request.leaf == "build/notes"
+    assert route_memory_write(request, actor_is_manager=True).action is RoutingAction.ASK
+    shared = route_memory_write(
+        request, actor_is_manager=True, verified_source_visibility=SourceVisibility.SHARED
+    )
+    assert shared.scope is AudienceScope.SHARED
 
 
 def test_a_preference_always_goes_to_its_persons_entry() -> None:
@@ -210,10 +316,12 @@ def test_the_persons_answer_routes_the_pending_save() -> None:
     request = _request(requested_scope=AudienceScope.SHARED, source_kind=SourceKind.DM)
     pending = route_memory_write(request, actor_is_manager=True).pending
     assert pending is not None
-    everyone = decide_memory_save(pending, SaveChoice.EVERYONE, person="alice")
+    everyone = decide_memory_save(
+        pending, SaveChoice.EVERYONE, person="alice", actor_is_manager=False
+    )
     assert everyone.scope is AudienceScope.SHARED
     assert everyone.path == f"{SHARED_ROOT}/build/notes"
-    mine = decide_memory_save(pending, SaveChoice.MINE, person="alice")
+    mine = decide_memory_save(pending, SaveChoice.MINE, person="alice", actor_is_manager=False)
     assert mine.scope is AudienceScope.PERSONAL and mine.owner == "alice"
 
 
@@ -223,7 +331,7 @@ def test_no_one_else_can_answer_a_pending_save(person: str | None) -> None:
     pending = route_memory_write(request, actor_is_manager=True).pending
     assert pending is not None
     with pytest.raises(OmnigentError) as caught:
-        decide_memory_save(pending, SaveChoice.EVERYONE, person=person)
+        decide_memory_save(pending, SaveChoice.EVERYONE, person=person, actor_is_manager=False)
     assert caught.value.code is ErrorCode.NOT_FOUND
 
 

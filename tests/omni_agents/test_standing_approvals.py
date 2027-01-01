@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -122,14 +123,56 @@ def test_rules_stay_with_their_person_and_agent() -> None:
     assert len(rules_for_session(docs, WorkerTask("agent-1", "alice"))) == 1
 
 
-def test_the_rule_is_saved_under_who_clicked_it() -> None:
+def test_someone_else_answering_the_workers_prompt_saves_nothing() -> None:
     docs = FakeDocs()
     prompt = _claude_prompt(tool="Read")
-    saved = save_from_answer(
-        docs, WorkerTask("agent-1", "alice"), prompt, _remember(), user_id="bob"
-    )
-    assert saved is not None and saved.owner == "bob"
+    worker = WorkerTask("agent-1", "alice")
+    assert save_from_answer(docs, worker, prompt, _remember(), user_id="bob") is None
+    assert list_rules(docs, "agent-1", "bob") == []
     assert list_rules(docs, "agent-1", "alice") == []
+    assert docs.docs == {}
+    saved = save_from_answer(docs, worker, prompt, _remember(), user_id="alice")
+    assert saved is not None and saved.owner == "alice"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"type": "command", "command": "ls *"},
+        {"type": "command", "command": "git:*"},
+        {"type": "command", "command": "rm -rf build/*.o"},
+        {"type": "command_prefix", "command": ["git:*"]},
+        {"type": "command_prefix", "command": ["ls", "*"]},
+    ],
+)
+def test_a_claude_command_cannot_carry_glob_or_prefix_syntax(rule: dict[str, Any]) -> None:
+    with pytest.raises(OmnigentError) as caught:
+        normalized_rule("claude", rule)
+    assert caught.value.code is ErrorCode.INVALID_INPUT
+
+
+def test_a_wildcard_prompt_is_not_saved_and_never_reaches_claude() -> None:
+    docs = FakeDocs()
+    worker = WorkerTask("agent-1", "alice")
+    with pytest.raises(OmnigentError):
+        save_from_answer(
+            docs, worker, _claude_prompt(tool="Bash", command="ls *"), _remember(), user_id="alice"
+        )
+    assert docs.docs == {}
+    responses = [
+        {"harness": "claude", "rule": {"type": "command", "command": "git:*"}},
+        {"harness": "claude", "rule": {"type": "command_prefix", "command": ["ls", "*"]}},
+    ]
+    assert claude_allow_rules(responses) == ()
+
+
+def test_a_damaged_rule_is_skipped_with_a_warning(caplog) -> None:
+    docs = FakeDocs()
+    save_rule(docs, "agent-1", "alice", "claude", {"type": "tool", "tool": "Read"})
+    docs.put_doc("agent-1", KIND, "0" * 32 + ":" + "1" * 32, {"owner": 3})
+    with caplog.at_level(logging.WARNING, logger="omnigent.omni_agents.standing_approvals"):
+        assert len(list_rules(docs, "agent-1")) == 1
+    assert "damaged standing approval" in caplog.text
 
 
 @pytest.mark.parametrize(

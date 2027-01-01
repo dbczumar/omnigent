@@ -7,11 +7,13 @@
 - the agent's own team sessions write directly;
 - a person's private chat holds every write for that person's OK, since skills are
   shared with everyone who uses the agent;
-- a worker on a task acts with its requester's rights: citing a source everyone can see
-  shares at once, otherwise the requester OKs it.
+- a worker on a task acts with its requester's rights: citing a source the server's
+  :data:`SharedSourceVerifier` confirms everyone can see shares at once, otherwise the
+  requester OKs it.
 
 A held write returns a structured ``card`` the chat renders. :func:`build_proactive_skill_offer`
-offers a procedure that just worked, refining an existing skill rather than duplicating it.
+offers a procedure that just worked, refining the skill of that exact name, or the one the
+model names in ``existing_skill_name``, rather than duplicating it.
 :class:`OmniSkillsIndexProvider` adds only the compact index to the startup text.
 """
 
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -38,12 +41,13 @@ from omnigent.omni_agents.skills import (
     SkillChange,
     ask_person,
     delete_skill,
-    find_matching_skill,
     may_replace,
     read_skill,
     read_skills,
+    refinement_target,
     refuse_reserved,
     save_card,
+    skill_name,
     skill_view,
     skills_index,
     update_skill_in_place,
@@ -54,6 +58,8 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
     from omnigent.omni_agents.memory import DocStore
+
+_logger = logging.getLogger(__name__)
 
 LIST_TOOL = "omni_skill_list"
 READ_TOOL = "omni_skill_read"
@@ -106,6 +112,17 @@ class SkillSource(BaseModel):
     ref: str = Field(min_length=1, max_length=500)
 
 
+#: Whether a cited source is a shared artifact everyone with access to the agent can see,
+#: checked by the server as ``(conversation, agent_id, source)``. The model's citation
+#: alone never proves it.
+SharedSourceVerifier = Callable[["Conversation", str, SkillSource], bool]
+
+
+def _unverified(conversation: Conversation, agent_id: str, source: SkillSource) -> bool:
+    del conversation, agent_id, source
+    return False
+
+
 _NAME = {"type": "string", "minLength": 1, "maxLength": SKILL_NAME_MAX_CHARS}
 _NAME_ONLY = {
     "type": "object",
@@ -131,8 +148,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Create or change a skill shared with everyone who uses this agent. A new "
             "skill needs a description and instructions; a change gives only what "
             "changes. Fix the skill that caused a miss rather than adding one beside it. "
-            "Set `proactive` when offering a procedure that just worked. Tell the person "
-            "with the result's `reply`."
+            "Set `proactive` when offering a procedure that just worked; to refine a "
+            "different skill from the index, name it in `existing_skill_name`. Tell the "
+            "person with the result's `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -150,6 +168,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "description": "On a task: what everyone can check the skill against.",
                 },
                 "proactive": {"type": "boolean"},
+                "existing_skill_name": {
+                    **_NAME,
+                    "description": "With `proactive`: the indexed skill this refines.",
+                },
             },
             "required": ["name"],
             "additionalProperties": False,
@@ -191,10 +213,10 @@ def build_proactive_skill_offer(
     person: str,
     session_id: str,
     from_task: bool = False,
+    existing_skill_name: str | None = None,
 ) -> dict[str, Any]:
-    """Offer *change* to *person* as a held save; a matching skill is edited in place."""
-    match = find_matching_skill(read_skills(docs, agent_id), change.name)
-    target = change.renamed(match.name) if match is not None else change
+    """Offer *change* to *person* as a held save; the skill it refines is edited in place."""
+    target, exists = refinement_target(docs, agent_id, change, existing_skill_name)
     pending = ask_person(
         docs,
         agent_id,
@@ -204,20 +226,27 @@ def build_proactive_skill_offer(
         from_task=from_task,
         proactive=True,
     )
-    verb = "update" if match is not None else "save"
+    verb = "update" if exists else "save"
     reply = f"That worked; want me to {verb} it as the `{target.name}` skill?"
-    return _needs_ok(agent_id, pending.id, target.name, reply, updates_existing=match is not None)
+    return _needs_ok(agent_id, pending.id, target.name, reply, updates_existing=exists)
 
 
 class OmniSkillTools:
     """Serves the skill tools; they work only in sessions that use an agent's skills."""
 
     def __init__(
-        self, contexts: SkillSessionContexts, docs: DocStore, *, system: SystemSkills | None = None
+        self,
+        contexts: SkillSessionContexts,
+        docs: DocStore,
+        *,
+        system: SystemSkills | None = None,
+        verify_shared_source: SharedSourceVerifier | None = None,
     ) -> None:
+        """:param verify_shared_source: Without one, every cited source is held for an OK."""
         self._contexts = contexts
         self._docs = docs
         self._system = system or NoSystemSkills()
+        self._verify_shared_source = verify_shared_source or _unverified
 
     def tools(self) -> list[dict[str, Any]]:
         return TOOL_SCHEMAS
@@ -266,18 +295,36 @@ class OmniSkillTools:
         change = SkillChange.parse({"name": arguments.get("name")} if delete else arguments)
         refuse_reserved(change.name, reserved)
         proactive = not delete and arguments.get("proactive") is True
+        raw_existing = arguments.get("existing_skill_name") if proactive else None
+        existing = None if raw_existing is None else skill_name(raw_existing)
+        if existing is not None:
+            refuse_reserved(existing, reserved)
         if context.mode is SkillWriteMode.READ_ONLY:
             return _error(NO_REQUESTER)
         if context.mode is SkillWriteMode.DIRECT:
-            return self._direct(conversation, agent_id, change, delete=delete, proactive=proactive)
+            return self._direct(
+                conversation,
+                agent_id,
+                change,
+                delete=delete,
+                proactive=proactive,
+                existing=existing,
+            )
         if context.person is None:
             return _error(NO_REQUESTER)
         if context.mode is SkillWriteMode.TASK:
-            return self._task(conversation, context, change, delete, proactive, arguments)
+            return self._task(
+                conversation, context, change, delete, proactive, existing, arguments
+            )
         if proactive:
             return _result(
                 build_proactive_skill_offer(
-                    docs, agent_id, change, person=context.person, session_id=conversation.id
+                    docs,
+                    agent_id,
+                    change,
+                    person=context.person,
+                    session_id=conversation.id,
+                    existing_skill_name=existing,
                 )
             )
         pending = ask_person(
@@ -299,13 +346,19 @@ class OmniSkillTools:
         *,
         delete: bool,
         proactive: bool,
+        existing: str | None,
     ) -> Any:
         if delete:
             if not delete_skill(self._docs, agent_id, change.name):
                 return _error(f"No skill named {change.name!r}")
             return _result({"deleted": change.name})
-        write: Callable[..., Any] = update_skill_in_place if proactive else write_skill
-        skill, created = write(self._docs, agent_id, change, by=f"session:{conversation.id}")
+        by = f"session:{conversation.id}"
+        if proactive:
+            skill, created = update_skill_in_place(
+                self._docs, agent_id, change, by=by, existing_skill_name=existing
+            )
+        else:
+            skill, created = write_skill(self._docs, agent_id, change, by=by)
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
 
     def _task(
@@ -315,6 +368,7 @@ class OmniSkillTools:
         change: SkillChange,
         delete: bool,
         proactive: bool,
+        existing: str | None,
         arguments: Mapping[str, Any],
     ) -> Any:
         """A worker's write, with its requester's rights; the skill is saved on the agent."""
@@ -328,8 +382,13 @@ class OmniSkillTools:
                 cited = SkillSource.model_validate(arguments["source"])
             except ValidationError as error:
                 return _error(f"Invalid source: {error.errors(include_url=False)}")
-        # A ticket or result is visible to everyone only on a Manager's task.
-        if cited is not None and (cited.kind not in _TASK_SOURCE_KINDS or level >= LEVEL_MANAGE):
+        # A ticket or result is visible to everyone only on a Manager's task, and any
+        # citation shares at once only when the server confirms everyone can see it.
+        if (
+            cited is not None
+            and (cited.kind not in _TASK_SOURCE_KINDS or level >= LEVEL_MANAGE)
+            and self._source_is_shared(conversation, agent_id, cited)
+        ):
             if not may_replace(read_skill(self._docs, agent_id, change.name), level, person):
                 return _error(NOT_YOURS_SKILL)
             skill, created = write_skill(self._docs, agent_id, change, by=person)
@@ -345,6 +404,7 @@ class OmniSkillTools:
                 person=person,
                 session_id=conversation.id,
                 from_task=True,
+                existing_skill_name=existing,
             )
             return _result(offer)
         pending = ask_person(
@@ -361,6 +421,15 @@ class OmniSkillTools:
             f"{'deleted' if delete else 'saved'} once the person this task is for OKs it."
         )
         return _result(_needs_ok(agent_id, pending.id, change.name, reply))
+
+    def _source_is_shared(
+        self, conversation: Conversation, agent_id: str, source: SkillSource
+    ) -> bool:
+        try:
+            return self._verify_shared_source(conversation, agent_id, source) is True
+        except Exception:  # An unverifiable source is held for an OK, never shared.
+            _logger.warning("Couldn't verify a skill's cited source", exc_info=True)
+            return False
 
 
 class OmniSkillsIndexProvider:

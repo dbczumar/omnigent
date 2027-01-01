@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -34,8 +35,11 @@ from omnigent.omni_agents.skill_tools import (
 )
 from omnigent.omni_agents.skills import (
     CARD_TYPE,
+    FACTORY_OFF_SKILL,
+    NOT_YOURS_SKILL,
     SKILL_FILE,
     SKILL_INDEX_MAX_BYTES,
+    SKILL_KIND,
     SKILL_MAX_BYTES,
     SKILLS_HEADER,
     AgentSkill,
@@ -152,21 +156,107 @@ def test_listeners_hear_committed_changes() -> None:
     assert heard == [AGENT, AGENT]
 
 
-def test_a_matching_skill_is_refined_in_place() -> None:
+def test_only_the_exact_name_or_a_named_skill_is_refined_in_place() -> None:
     docs = FakeDocs()
     write_skill(docs, AGENT, _new(), by=None)
     skills = read_skills(docs, AGENT)
     assert find_matching_skill(skills, "review-migrations").name == "review-migrations"
-    assert find_matching_skill(skills, "migrations-review-steps").name == "review-migrations"
-    assert find_matching_skill(skills, "deploy-service") is None
+    assert find_matching_skill(skills, " Review_Migrations ").name == "review-migrations"
+    assert find_matching_skill(skills, "migrations-review-steps") is None
+    assert find_matching_skill(skills, "migrations-review") is None
+    assert find_matching_skill(skills, "") is None
     skill, created = update_skill_in_place(
         docs,
         AGENT,
         SkillChange.parse({"name": "migrations-review", "instructions": "Step 2"}),
         by=None,
+        existing_skill_name="review-migrations",
     )
     assert not created and skill.name == "review-migrations" and skill.instructions == "Step 2"
     assert len(read_skills(docs, AGENT)) == 1
+    with pytest.raises(OmnigentError) as caught:
+        update_skill_in_place(
+            docs, AGENT, _new(name="x"), by=None, existing_skill_name="no-such-skill"
+        )
+    assert caught.value.code is ErrorCode.NOT_FOUND
+
+
+def _deploy_rollback(docs: FakeDocs) -> None:
+    write_skill(
+        docs,
+        AGENT,
+        SkillChange.parse(
+            {"name": "deploy-rollback", "description": "Roll back", "instructions": "Undo"}
+        ),
+        by="boss",
+    )
+
+
+CHECKLIST = {
+    "name": "deploy-checklist",
+    "description": "Before a deploy",
+    "instructions": "Check",
+    "proactive": True,
+}
+
+
+def test_a_shared_word_never_picks_a_different_skill() -> None:
+    docs = FakeDocs()
+    _deploy_rollback(docs)
+    assert find_matching_skill(read_skills(docs, AGENT), "deploy-checklist") is None
+    skill, created = update_skill_in_place(
+        docs, AGENT, SkillChange.parse(CHECKLIST), by="session:c"
+    )
+    assert created and skill.name == "deploy-checklist"
+    assert read_skill(docs, AGENT, "deploy-rollback").instructions == "Undo"
+
+
+@pytest.mark.parametrize(
+    ("mode", "level"),
+    [
+        (SkillWriteMode.DIRECT, None),
+        (SkillWriteMode.PERSON_CHAT, LEVEL_EDIT),
+        (SkillWriteMode.TASK, LEVEL_EDIT),
+    ],
+)
+def test_a_proactive_write_never_overwrites_a_differently_named_skill(mode, level) -> None:
+    docs = FakeDocs()
+    _deploy_rollback(docs)
+    result, error = _call(_tools(docs, mode, "alice", level), WRITE_TOOL, CHECKLIST)
+    assert not error and result["name"] == "deploy-checklist"
+    assert result.get("updates_existing") in (None, False)
+    assert read_skill(docs, AGENT, "deploy-rollback").instructions == "Undo"
+    if mode is not SkillWriteMode.DIRECT:
+        assert read_save(docs, AGENT, result["save"]).change.name == "deploy-checklist"
+
+
+class _GatedDocs(FakeDocs):
+    """A store whose Factory gate is closed: reads are empty and writes are dropped."""
+
+    def get_doc(self, project_id, kind, key):
+        return None
+
+    def put_doc(self, project_id, kind, key, payload, *, insert_only=False) -> bool:
+        return False
+
+    def update_doc(self, project_id, kind, key, change, *, matches=None, take_quota=True) -> bool:
+        return False
+
+
+def test_a_write_while_factory_is_off_says_so() -> None:
+    with pytest.raises(OmnigentError) as caught:
+        write_skill(_GatedDocs(), AGENT, _new(), by=None)
+    assert caught.value.code is ErrorCode.STORAGE_UNAVAILABLE
+    assert caught.value.message == FACTORY_OFF_SKILL
+
+
+def test_a_damaged_skill_is_skipped_with_a_warning(caplog) -> None:
+    docs = FakeDocs()
+    write_skill(docs, AGENT, _new(), by=None)
+    docs.put_doc(AGENT, SKILL_KIND, "0" * 32, {"v": 1, "name": "broken"})
+    with caplog.at_level(logging.WARNING, logger="omnigent.omni_agents.skills"):
+        assert [skill.name for skill in read_skills(docs, AGENT)] == ["review-migrations"]
+    assert "damaged skill" in caplog.text
 
 
 # ── Held saves ─────────────────────────────────────────────────────────────
@@ -220,13 +310,38 @@ def test_a_held_delete() -> None:
     docs = FakeDocs()
     with pytest.raises(OmnigentError):
         ask_person(docs, AGENT, _new(), person="a", session_id="c", delete=True)
-    write_skill(docs, AGENT, _new(), by=None)
+    write_skill(docs, AGENT, _new(), by="a")
     pending = ask_person(docs, AGENT, _new(), person="a", session_id="c", delete=True)
     assert (
         decide_save(docs, AGENT, pending.id, person="a", choice="everyone", level=LEVEL_EDIT)[0]
         == "deleted"
     )
     assert read_skills(docs, AGENT) == []
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_an_editor_cannot_replace_a_managers_skill_from_chat(delete: bool) -> None:
+    docs = FakeDocs()
+    write_skill(docs, AGENT, _new(), by="boss")
+    change = _new() if delete else SkillChange.parse({"name": NEW["name"], "instructions": "Ed's"})
+    pending = ask_person(docs, AGENT, change, person="ed", session_id="chat", delete=delete)
+    assert not pending.from_task
+    with pytest.raises(OmnigentError) as caught:
+        decide_save(docs, AGENT, pending.id, person="ed", choice="everyone", level=LEVEL_EDIT)
+    assert caught.value.code is ErrorCode.FORBIDDEN and caught.value.message == NOT_YOURS_SKILL
+    kept = read_skill(docs, AGENT, NEW["name"])
+    assert kept is not None and kept.instructions == "Step 1" and kept.updated_by == "boss"
+    assert read_save(docs, AGENT, pending.id).answered is None
+
+
+def test_a_chat_held_save_rechecks_who_owns_the_skill_now() -> None:
+    docs = FakeDocs()
+    pending = ask_person(docs, AGENT, _new(), person="ed", session_id="chat")
+    write_skill(docs, AGENT, _new(instructions="Boss's"), by="boss")
+    with pytest.raises(OmnigentError) as caught:
+        decide_save(docs, AGENT, pending.id, person="ed", choice="everyone", level=LEVEL_EDIT)
+    assert caught.value.message == NOT_YOURS_SKILL
+    assert read_skill(docs, AGENT, NEW["name"]).instructions == "Boss's"
 
 
 def test_a_bad_save_id_is_not_found() -> None:
@@ -394,9 +509,16 @@ def _call(tools: OmniSkillTools, name: str, arguments: dict[str, Any]) -> tuple[
     return json.loads(output), False
 
 
-def _tools(docs: FakeDocs, mode: SkillWriteMode, person=None, level=None) -> OmniSkillTools:
+def _tools(
+    docs: FakeDocs, mode: SkillWriteMode, person=None, level=None, verify=None
+) -> OmniSkillTools:
     context = SkillSessionContext(AGENT, mode, person, level)
-    return OmniSkillTools(_Contexts(context), docs, system=_System())
+    return OmniSkillTools(_Contexts(context), docs, system=_System(), verify_shared_source=verify)
+
+
+def _verified(conversation, agent_id, source) -> bool:
+    del conversation
+    return agent_id == AGENT
 
 
 def test_team_sessions_write_directly() -> None:
@@ -437,19 +559,45 @@ def test_a_proactive_offer_refines_the_matching_skill() -> None:
     write_skill(docs, AGENT, _new(), by=None)
     tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_EDIT)
     result, _ = _call(
-        tools, WRITE_TOOL, {"name": "migrations-review", "instructions": "v2", "proactive": True}
+        tools,
+        WRITE_TOOL,
+        {
+            "name": "migrations-review",
+            "instructions": "v2",
+            "proactive": True,
+            "existing_skill_name": "review-migrations",
+        },
     )
     assert result["updates_existing"] is True and result["name"] == "review-migrations"
     pending = read_save(docs, AGENT, result["save"])
     assert pending.proactive and pending.change.name == "review-migrations"
 
 
-def test_a_task_write_with_a_public_source_shares_at_once() -> None:
+def test_a_task_write_with_a_verified_public_source_shares_at_once() -> None:
     docs = FakeDocs()
-    tools = _tools(docs, SkillWriteMode.TASK, "alice", LEVEL_EDIT)
+    tools = _tools(docs, SkillWriteMode.TASK, "alice", LEVEL_EDIT, verify=_verified)
     result, error = _call(tools, WRITE_TOOL, NEW | {"source": {"kind": "pr", "ref": "#12"}})
     assert not error and result["status"] == "created" and result["cites"] == "pr #12"
     assert read_skill(docs, AGENT, NEW["name"]).updated_by == "alice"
+
+
+def _refuses(conversation, agent_id, source) -> bool:
+    return False
+
+
+def _broken(conversation, agent_id, source) -> bool:
+    raise RuntimeError("lookup down")
+
+
+@pytest.mark.parametrize("verify", [None, _refuses, _broken])
+@pytest.mark.parametrize("level", [LEVEL_EDIT, LEVEL_MANAGE])
+def test_an_unverified_source_is_held_for_an_ok(verify, level) -> None:
+    docs = FakeDocs()
+    tools = _tools(docs, SkillWriteMode.TASK, "alice", level, verify=verify)
+    result, error = _call(tools, WRITE_TOOL, NEW | {"source": {"kind": "file", "ref": "x"}})
+    assert not error and result["status"] == "needs_ok"
+    assert read_skill(docs, AGENT, NEW["name"]) is None
+    assert read_save(docs, AGENT, result["save"]).from_task
 
 
 def test_a_task_write_citing_the_ticket_waits_unless_a_manager_asked() -> None:
@@ -462,7 +610,7 @@ def test_a_task_write_citing_the_ticket_waits_unless_a_manager_asked() -> None:
     )
     assert held["status"] == "needs_ok" and read_save(docs, AGENT, held["save"]).from_task
     shared, _ = _call(
-        _tools(docs, SkillWriteMode.TASK, "boss", LEVEL_MANAGE),
+        _tools(docs, SkillWriteMode.TASK, "boss", LEVEL_MANAGE, verify=_verified),
         WRITE_TOOL,
         NEW | {"source": source},
     )
@@ -472,7 +620,7 @@ def test_a_task_write_citing_the_ticket_waits_unless_a_manager_asked() -> None:
 def test_a_task_cannot_replace_someone_elses_skill() -> None:
     docs = FakeDocs()
     write_skill(docs, AGENT, _new(), by="boss")
-    tools = _tools(docs, SkillWriteMode.TASK, "alice", LEVEL_EDIT)
+    tools = _tools(docs, SkillWriteMode.TASK, "alice", LEVEL_EDIT, verify=_verified)
     result, error = _call(
         tools,
         WRITE_TOOL,

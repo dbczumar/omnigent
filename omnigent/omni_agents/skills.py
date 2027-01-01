@@ -285,7 +285,12 @@ def read_skills(docs: DocStore, agent_id: str) -> list[AgentSkill]:
     after: str | None = None
     while len(found) < SKILLS_MAX:
         page = docs.list_docs(agent_id, SKILL_KIND, after=after, limit=_PAGE)
-        found.extend(s for doc in page.items if (s := _skill(doc.payload, doc.updated_at)))
+        for doc in page.items:
+            skill = _skill(doc.payload, doc.updated_at)
+            if skill is None:
+                _logger.warning("Skipping a damaged skill document %s on %s", doc.key, agent_id)
+                continue
+            found.append(skill)
         if page.next_cursor is None:
             break
         after = page.next_cursor
@@ -297,7 +302,14 @@ def read_skill(docs: DocStore, agent_id: str, name: str) -> AgentSkill | None:
     doc = docs.get_doc(agent_id, SKILL_KIND, _key(name))
     if doc is None or doc.payload.get("name") != name:
         return None
-    return _skill(doc.payload, doc.updated_at)
+    skill = _skill(doc.payload, doc.updated_at)
+    if skill is None:
+        _logger.warning("Skipping a damaged skill document %s on %s", doc.key, agent_id)
+    return skill
+
+
+#: What a write is told while the Factory gate is closed for the agent.
+FACTORY_OFF_SKILL = "Factory is off for this agent, so the skill wasn't saved"
 
 
 def write_skill(
@@ -315,6 +327,10 @@ def write_skill(
         if not created and not docs.update_doc(
             agent_id, SKILL_KIND, key, functools.partial(change.applied, by=by)
         ):
+            # With the gate closed reads are empty and writes are dropped, so a new skill
+            # that can be neither inserted nor updated is still absent.
+            if new and docs.get_doc(agent_id, SKILL_KIND, key) is None:
+                raise OmnigentError(FACTORY_OFF_SKILL, code=ErrorCode.STORAGE_UNAVAILABLE)
             raise OmnigentError("The skill is changing; try again", code=ErrorCode.CONFLICT)
     except ValueError as error:
         raise _invalid(f"Couldn't save the skill: {error}") from error
@@ -334,37 +350,51 @@ def delete_skill(docs: DocStore, agent_id: str, name: str) -> bool:
     return deleted
 
 
-def _words(text: str) -> frozenset[str]:
-    return frozenset(word for word in re.split(r"[^a-z0-9]+", text.casefold()) if word)
+def _normalized_name(text: str) -> str:
+    return "-".join(word for word in re.split(r"[^a-z0-9]+", text.casefold()) if word)
 
 
-#: Share of a skill's name words a topic must cover to count as that skill.
-MATCH_MIN_OVERLAP = 0.5
+def find_matching_skill(skills: Sequence[AgentSkill], name: str) -> AgentSkill | None:
+    """The skill named exactly *name*, after case and separators are normalized.
+
+    Never a different skill whose name shares words: ``deploy-checklist`` is not
+    ``deploy-rollback``. A refinement of another skill names it explicitly.
+    """
+    wanted = _normalized_name(name)
+    if not wanted:
+        return None
+    return next((skill for skill in skills if _normalized_name(skill.name) == wanted), None)
 
 
-def find_matching_skill(skills: Sequence[AgentSkill], name_or_topic: str) -> AgentSkill | None:
-    """The skill *name_or_topic* refers to: its exact name, else the one whose name words
-    the topic covers most, at least :data:`MATCH_MIN_OVERLAP` of them."""
-    wanted = name_or_topic.strip().casefold()
-    exact = [skill for skill in skills if skill.name == wanted]
-    topic = _words(wanted)
+def refinement_target(
+    docs: DocStore, agent_id: str, change: SkillChange, existing_skill_name: str | None = None
+) -> tuple[SkillChange, bool]:
+    """*change* aimed at the skill it refines, and whether that skill exists.
 
-    def overlap(skill: AgentSkill) -> float:
-        words = _words(skill.name)
-        return len(words & topic) / len(words) if words else 0.0
-
-    ranked = sorted(skills, key=overlap, reverse=True)
-    if exact or not ranked:
-        return exact[0] if exact else None
-    return ranked[0] if overlap(ranked[0]) >= MATCH_MIN_OVERLAP else None
+    :param existing_skill_name: The skill the model picked from the index to refine; it
+        must exist. Without it, only a skill of exactly the change's name is refined.
+    """
+    skills = read_skills(docs, agent_id)
+    if existing_skill_name is not None:
+        match = find_matching_skill(skills, skill_name(existing_skill_name))
+        if match is None:
+            message = f"No skill named {existing_skill_name!r} to refine"
+            raise OmnigentError(message, code=ErrorCode.NOT_FOUND)
+    else:
+        match = find_matching_skill(skills, change.name)
+    return (change.renamed(match.name), True) if match is not None else (change, False)
 
 
 def update_skill_in_place(
-    docs: DocStore, agent_id: str, change: SkillChange, *, by: str | None
+    docs: DocStore,
+    agent_id: str,
+    change: SkillChange,
+    *,
+    by: str | None,
+    existing_skill_name: str | None = None,
 ) -> tuple[AgentSkill, bool]:
-    """Write *change* to the existing skill it refines, or create it when none matches."""
-    match = find_matching_skill(read_skills(docs, agent_id), change.name)
-    target = change.renamed(match.name) if match is not None else change
+    """Write *change* to the skill it refines (see :func:`refinement_target`), or create it."""
+    target, _exists = refinement_target(docs, agent_id, change, existing_skill_name)
     return write_skill(docs, agent_id, target, by=by)
 
 
@@ -467,8 +497,9 @@ def decide_save(
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    Saving needs an Editor, and for a worker's ask one who :func:`may_replace` the skill.
-    It's marked answered only once applied, so a refused write can be retried.
+    Saving or deleting needs an Editor who :func:`may_replace` the skill as it is now,
+    whether a chat or a worker asked. It's marked answered only once applied, so a
+    refused write can be retried.
     """
     if choice not in CHOICES:
         raise _invalid(f"choice is one of {', '.join(CHOICES)}")
@@ -478,10 +509,11 @@ def decide_save(
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
-        current = read_skill(docs, agent_id, pending.change.name) if pending.from_task else None
         if (level or 0) < LEVEL_EDIT:
             raise OmnigentError(NOT_AN_EDITOR_SKILL, code=ErrorCode.FORBIDDEN)
-        if pending.from_task and not may_replace(current, level, person):
+        # Read now, not when asked: the skill may have changed hands since.
+        current = read_skill(docs, agent_id, pending.change.name)
+        if not may_replace(current, level, person):
             raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
         if pending.delete:
             delete_skill(docs, agent_id, pending.change.name)

@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from omnigent.omni_agents.memory import PREFERENCES_MAX_CHARS
+from omnigent.omni_agents.memory import PREFERENCES_MAX_CHARS, preferences_path
 from omnigent.omni_agents.preferences import (
     GENERALIZE_AFTER_SUBJECTS,
+    LEARNED_RULE_MARK,
     TRUNCATED_POINTER,
     FeedbackKind,
     OmniPreferencesInstructionsProvider,
@@ -18,9 +19,13 @@ from omnigent.omni_agents.preferences import (
     SessionKind,
     add_rules_to_preferences,
     generalize_preference_from_feedback,
+    memory_preference_reader,
     preferences_block,
     preferences_person,
+    sorting_line,
+    truncated_pointer,
 )
+from omnigent.stores.memory_store import ACTOR_TYPE_USER
 
 SAVED = {
     ("agent-1", "alice"): "Alice likes short summaries.",
@@ -110,7 +115,33 @@ def test_long_preferences_fit_the_startup_budget(kind: SessionKind) -> None:
     text = _provider(context, saved=saved).current_instructions(SESSION)
     assert text is not None
     assert len(text) <= PREFERENCES_MAX_CHARS
-    assert TRUNCATED_POINTER.strip() in text
+    assert truncated_pointer("agent-1").strip() in text
+
+
+class _Store:
+    def __init__(self) -> None:
+        self.read: list[tuple[object, str]] = []
+
+    def get(self, actor: object, path: str) -> None:
+        self.read.append((actor, path))
+
+
+@pytest.mark.parametrize("is_manager", [True, False])
+def test_the_guidance_names_the_path_and_tools_the_reader_uses(is_manager: bool) -> None:
+    store = _Store()
+    memory_preference_reader(lambda person: store)("agent-1", "alice")
+    ((actor, read_path),) = store.read
+    assert actor.type == ACTOR_TYPE_USER and read_path == preferences_path("agent-1")
+    context = PreferenceContext(
+        "agent-1", SessionKind.FRONT_CHAT, chat_person="alice", is_manager=is_manager
+    )
+    line = sorting_line(context)
+    assert f"`memory_write` path `{read_path}`" in line
+    pointer = truncated_pointer("agent-1")
+    assert f"`memory_get` path `{read_path}`" in pointer
+    for text in (line, pointer, TRUNCATED_POINTER):
+        assert "memory_read" not in text
+    assert "memory_get" in TRUNCATED_POINTER
 
 
 def test_the_block_cap_holds_even_when_markup_is_defused() -> None:
@@ -140,7 +171,9 @@ def test_approvals_on_several_subjects_generalize_to_the_class() -> None:
     rule = rules[0]
     assert rule.decision is RuleDecision.ACT and rule.subject is None
     assert rule.adjustments == ("use a draft",)
-    assert rule.as_line() == "- open pull request: go ahead without asking; use a draft"
+    assert rule.as_line() == (
+        f"- open pull request: go ahead without asking; use a draft{LEARNED_RULE_MARK}"
+    )
 
 
 def test_one_approval_stays_per_subject() -> None:
@@ -195,14 +228,14 @@ def test_people_and_classes_generalize_separately() -> None:
 
 
 def test_rules_replace_their_own_lines_and_keep_the_persons() -> None:
-    text = "Keep replies short.\n- open pull request on repo-a: ask first"
+    text = f"Keep replies short.\n- open pull request on repo-a: ask first{LEARNED_RULE_MARK}"
     per_subject = generalize_preference_from_feedback(
         [_feedback(FeedbackKind.APPROVAL, "repo-a", 1)]
     )
     updated = add_rules_to_preferences(text, per_subject)
     assert updated.splitlines() == [
         "Keep replies short.",
-        "- open pull request on repo-a: go ahead without asking",
+        f"- open pull request on repo-a: go ahead without asking{LEARNED_RULE_MARK}",
     ]
     class_wide = generalize_preference_from_feedback(
         [
@@ -213,9 +246,41 @@ def test_rules_replace_their_own_lines_and_keep_the_persons() -> None:
     final = add_rules_to_preferences(updated, class_wide)
     assert final.splitlines() == [
         "Keep replies short.",
-        "- open pull request: go ahead without asking",
+        f"- open pull request: go ahead without asking{LEARNED_RULE_MARK}",
     ]
     assert (
         add_rules_to_preferences(None, class_wide)
-        == "- open pull request: go ahead without asking"
+        == f"- open pull request: go ahead without asking{LEARNED_RULE_MARK}"
     )
+
+
+def test_the_persons_own_lines_on_the_same_action_are_kept() -> None:
+    text = (
+        "- open pull request: only after the tests pass, and tag me\n"
+        "- open pull request on repo-a: never on Fridays"
+    )
+    class_wide = generalize_preference_from_feedback(
+        [
+            _feedback(FeedbackKind.APPROVAL, "repo-a", 1),
+            _feedback(FeedbackKind.APPROVAL, "repo-b", 2),
+        ]
+    )
+    assert add_rules_to_preferences(text, class_wide).splitlines() == [
+        "- open pull request: only after the tests pass, and tag me",
+        "- open pull request on repo-a: never on Fridays",
+        f"- open pull request: go ahead without asking{LEARNED_RULE_MARK}",
+    ]
+
+
+def test_an_exact_duplicate_of_a_rule_is_replaced_once() -> None:
+    text = "Keep replies short.\n-  Open pull request:  go ahead without asking"
+    class_wide = generalize_preference_from_feedback(
+        [
+            _feedback(FeedbackKind.APPROVAL, "repo-a", 1),
+            _feedback(FeedbackKind.APPROVAL, "repo-b", 2),
+        ]
+    )
+    assert add_rules_to_preferences(text, class_wide).splitlines() == [
+        "Keep replies short.",
+        f"- open pull request: go ahead without asking{LEARNED_RULE_MARK}",
+    ]

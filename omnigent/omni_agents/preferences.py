@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from omnigent.factory.instructions import fenced_data
 from omnigent.omni_agents.memory import (
-    PREFERENCES_LEAF,
     PREFERENCES_MAX_CHARS,
     PREFERENCES_TARGET_TOKENS,
     preferences_path,
@@ -42,8 +41,22 @@ _logger = logging.getLogger(__name__)
 
 PREFERENCES_HEADING = "## Saved preferences of "
 PREFERENCES_FENCE = "PREFERENCES"
-#: Ends preferences cut to fit the startup budget.
-TRUNCATED_POINTER = f"\n… (cut to fit; `memory_read` path `{PREFERENCES_LEAF}` has the rest)"
+#: The memory tool that reads one entry by path.
+MEMORY_READ_TOOL = "memory_get"
+#: The memory tool that replaces one entry by path.
+MEMORY_WRITE_TOOL = "memory_write"
+#: Ends preferences cut to fit the startup budget when the agent isn't known.
+TRUNCATED_POINTER = f"\n… (cut to fit; `{MEMORY_READ_TOOL}` your preferences entry for the rest)"
+
+
+def truncated_pointer(agent_id: str | None) -> str:
+    """What ends preferences cut to fit: where :data:`MEMORY_READ_TOOL` finds the rest."""
+    if not agent_id:
+        return TRUNCATED_POINTER
+    return (
+        f"\n… (cut to fit; `{MEMORY_READ_TOOL}` path `{preferences_path(agent_id)}` has the rest)"
+    )
+
 
 _UNSAFE_NAME = re.compile(r"[^\w@.+-]+")
 
@@ -70,7 +83,6 @@ class PreferenceContext:
     chat_person: str | None = None
     task_requester: str | None = None
     is_manager: bool = False
-    shared: bool = False
 
 
 class PreferenceContextSource(Protocol):
@@ -112,11 +124,11 @@ def _display_name(person: str) -> str:
     return _UNSAFE_NAME.sub(" ", person).strip() or "this person"
 
 
-def _fit(text: str, limit: int) -> str:
+def _fit(text: str, limit: int, pointer: str) -> str:
     if len(text) <= limit:
         return text
-    keep = max(0, limit - len(TRUNCATED_POINTER))
-    return text[:keep].rstrip() + TRUNCATED_POINTER
+    keep = max(0, limit - len(pointer))
+    return text[:keep].rstrip() + pointer
 
 
 def sorting_line(context: PreferenceContext) -> str:
@@ -126,15 +138,24 @@ def sorting_line(context: PreferenceContext) -> str:
     else:
         where = "anything about how you work for them goes in"
     return (
-        f"Saving remarks: {where} `memory_write` path `{PREFERENCES_LEAF}` (about "
-        f"{PREFERENCES_TARGET_TOKENS} tokens; a write replaces the whole entry)."
+        f"Saving remarks: {where} `{MEMORY_WRITE_TOOL}` path "
+        f"`{preferences_path(context.agent_id)}` (about {PREFERENCES_TARGET_TOKENS} tokens; "
+        "a write replaces the whole entry)."
     )
 
 
 def preferences_block(
-    person: str, text: str, *, for_chat: bool, max_chars: int = PREFERENCES_MAX_CHARS
+    person: str,
+    text: str,
+    *,
+    for_chat: bool,
+    max_chars: int = PREFERENCES_MAX_CHARS,
+    agent_id: str | None = None,
 ) -> str:
-    """The fenced section for *person*'s saved preferences, at most *max_chars* long."""
+    """The fenced section for *person*'s saved preferences, at most *max_chars* long.
+
+    :param agent_id: Names the entry's full path when the text is cut.
+    """
     name = _display_name(person)
     if for_chat:
         intro = (
@@ -146,7 +167,7 @@ def preferences_block(
     head = f"{PREFERENCES_HEADING}{name} (below the agent's rules)\n{intro}\n\n"
     empty = fenced_data(PREFERENCES_FENCE, f"{name}'s saved preferences", "")
     room = max_chars - len(head) - len(empty)
-    body = _fit(text.strip(), max(0, room))
+    body = _fit(text.strip(), max(0, room), truncated_pointer(agent_id))
     block = head + fenced_data(PREFERENCES_FENCE, f"{name}'s saved preferences", body)
     # Defusing markup can lengthen the body; the cap holds regardless.
     return block if len(block) <= max_chars else block[: max_chars - 1] + "…"
@@ -193,7 +214,11 @@ class OmniPreferencesInstructionsProvider:
         room = PREFERENCES_MAX_CHARS - (len(line) + 2 if line else 0)
         blocks = []
         if text and text.strip():
-            blocks.append(preferences_block(person, text, for_chat=for_chat, max_chars=room))
+            blocks.append(
+                preferences_block(
+                    person, text, for_chat=for_chat, max_chars=room, agent_id=context.agent_id
+                )
+            )
         if line:
             blocks.append(line)
         return "\n\n".join(blocks) or None
@@ -213,6 +238,9 @@ class RuleDecision(StrEnum):
     ACT = "act"
     ASK = "ask"
 
+
+#: Ends every line :func:`add_rules_to_preferences` writes, so only those are replaced.
+LEARNED_RULE_MARK = " (learned)"
 
 #: Approvals on this many different subjects generalize to the whole action class.
 GENERALIZE_AFTER_SUBJECTS = 2
@@ -265,13 +293,14 @@ class GeneralizedPreferenceRule:
         return f"- {what}{where}:"
 
     def as_line(self) -> str:
+        """The rule's line, marked with :data:`LEARNED_RULE_MARK` as machine-written."""
         if self.decision is RuleDecision.ACT:
             line = f"{self.line_key()} go ahead without asking"
         else:
             line = f"{self.line_key()} ask first"
         if self.adjustments:
             line += "; " + "; ".join(self.adjustments)
-        return line
+        return line + LEARNED_RULE_MARK
 
 
 @dataclass
@@ -330,18 +359,33 @@ def generalize_preference_from_feedback(
     return rules
 
 
-def add_rules_to_preferences(text: str | None, rules: Sequence[GeneralizedPreferenceRule]) -> str:
-    """*text* with each rule's line in place of the line it last wrote for the same key.
+def _normalized_line(line: str) -> str:
+    return " ".join(line.split()).casefold()
 
-    Only lines this module rendered share a :meth:`~GeneralizedPreferenceRule.line_key`,
-    so the person's own wording is kept as written.
+
+def _replaced_by(line: str, rule: GeneralizedPreferenceRule) -> bool:
+    if _normalized_line(line) in {
+        _normalized_line(rule.as_line()),
+        _normalized_line(rule.as_line().removesuffix(LEARNED_RULE_MARK)),
+    }:
+        return True  # An exact duplicate of the rule, however it was written.
+    if not line.rstrip().endswith(LEARNED_RULE_MARK.strip()):
+        return False  # The person's own line, kept as written.
+    keys = [rule.line_key()]
+    if rule.subject is None:
+        # A class-wide rule replaces the class's learned per-subject ones too.
+        keys.append(rule.line_key().removesuffix(":") + " on ")
+    return line.startswith(tuple(keys))
+
+
+def add_rules_to_preferences(text: str | None, rules: Sequence[GeneralizedPreferenceRule]) -> str:
+    """*text* with each rule's line in place of the learned line it last wrote for its key.
+
+    Only lines ending in :data:`LEARNED_RULE_MARK`, and exact duplicates of a rule, are
+    replaced; the person's own lines are kept as written, even on the same action.
     """
     lines = (text or "").rstrip().splitlines()
     for rule in rules:
-        keys = [rule.line_key()]
-        if rule.subject is None:
-            # A class-wide rule replaces the class's per-subject ones too.
-            keys.append(rule.line_key().removesuffix(":") + " on ")
-        lines = [line for line in lines if not line.startswith(tuple(keys))]
+        lines = [line for line in lines if not _replaced_by(line, rule)]
         lines.append(rule.as_line())
     return "\n".join(lines)
