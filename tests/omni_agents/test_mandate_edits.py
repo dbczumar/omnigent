@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import pytest
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.mandate_edits import (
+    EDIT_FINGERPRINT_PATTERN,
     MANDATE_MAX_BYTES,
     MANDATE_TARGET_BYTES,
     MANDATE_TARGET_TOKENS,
@@ -200,6 +202,55 @@ def test_undo_reverts_and_blocks_redo() -> None:
     edit_mandate(history, edit, actor="pat", reason="changed my mind", redo_undone=True)
     assert not is_blocked_by_undo(history, edit)
     assert "- No jargon." in history.mandate
+
+
+def _undone_by_pat() -> tuple[MandateHistory, MandateEdit]:
+    history = MandateHistory(mandate=MANDATE)
+    edit = MandateEdit(operation="add_bullet", section="Voice", text="No jargon.")
+    revision = edit_mandate(history, edit, actor="auditor", reason="r")
+    undo_mandate_edit(history, revision.revision_id, "pat", reason="I like jargon", now=NOW)
+    return history, edit
+
+
+@pytest.mark.parametrize("actor", ["auditor", "sam", ""])
+def test_only_the_undoer_or_a_manager_may_redo_an_undone_edit(actor: str) -> None:
+    history, edit = _undone_by_pat()
+    with pytest.raises(OmnigentError) as caught:
+        edit_mandate(history, edit, actor=actor, reason="again", redo_undone=True)
+    assert caught.value.code == ErrorCode.FORBIDDEN
+    assert is_blocked_by_undo(history, edit)
+    assert history.mandate == MANDATE
+
+
+def test_a_manager_may_redo_someone_elses_undone_edit() -> None:
+    history, edit = _undone_by_pat()
+    edit_mandate(
+        history, edit, actor="sam", reason="approved", redo_undone=True, actor_is_manager=True
+    )
+    assert not is_blocked_by_undo(history, edit)
+    assert "- No jargon." in history.mandate
+
+
+def test_manager_flag_alone_does_not_skip_the_redo_request() -> None:
+    history, edit = _undone_by_pat()
+    with pytest.raises(OmnigentError) as caught:
+        edit_mandate(history, edit, actor="sam", reason="again", actor_is_manager=True)
+    assert caught.value.code == ErrorCode.CONFLICT
+
+
+def test_fingerprint_is_a_lowercase_sha256_hex_digest_and_deterministic() -> None:
+    edit = MandateEdit(operation="replace_bullet", section="Voice", bullet="Plain", text="Brief.")
+    fingerprint = edit_fingerprint(edit)
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+    assert EDIT_FINGERPRINT_PATTERN.fullmatch(fingerprint)
+    # The self-auditor's persistent do-not-redo records accept 32-64 hex chars.
+    assert re.fullmatch(r"[0-9a-f]{32,64}", fingerprint)
+    assert fingerprint == edit_fingerprint(MandateEdit(**edit.model_dump()))
+    respaced = MandateEdit(
+        operation="replace_bullet", section=" VOICE ", bullet="plain", text="brief. "
+    )
+    assert edit_fingerprint(respaced) == fingerprint
+    assert edit_fingerprint(edit.model_copy(update={"text": "Briefer."})) != fingerprint
 
 
 def test_undo_keeps_later_edits() -> None:

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,15 +18,16 @@ from pathlib import Path
 import yaml
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.omni_agents.skills import (
+    DESCRIPTION_MAX_CHARS,
+    SKILL_NAME_MAX_CHARS,
+    SKILL_NAME_PATTERN,
+)
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_SKILLS_DIR = Path(__file__).resolve().parent
 SKILL_FILE = "SKILL.md"
-SKILL_NAME_MAX_CHARS = 64
-#: Lowercase words joined by single hyphens, as skill folders are named.
-SKILL_NAME_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-DESCRIPTION_MAX_CHARS = 1_024
 
 #: Every system skill, by folder name. A test keeps it in step with the folders.
 SYSTEM_SKILL_NAMES = frozenset(

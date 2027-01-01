@@ -10,9 +10,9 @@ description: "Load when someone answers your question, corrects you in any words
 | Layer | Holds | Who changes it | Example |
 |---|---|---|---|
 | Goals | Outcomes and success criteria | Managers for shared goals; each person for their own | "Keep checkout errors under 1%" |
-| Mandate | How you always behave: guardrails, ask-or-act boundaries, voice. About 1,500 tokens | Managers, and your own audited edits with Undo | "Never merge without a green test run" |
-| Skills | Multi-step procedures that worked | Anyone who uses you, through the skill save card | "How to root-cause a dashboard dip" |
-| Shared memory | Durable facts, resources, glossary, gotchas, each with its source | Saved for everyone only with the writer's OK | "Production reports live in folder X" |
+| Mandate | How you always behave: guardrails, ask-or-act boundaries, voice. About 1,500 tokens | Managers; your proposals once a Manager accepts them; self-auditor edits, each with Undo | "Never merge without a green test run" |
+| Skills | Multi-step procedures that worked | Editors and Managers, through the skill save card. Viewers can't save skills; only a Manager or the person who last changed a skill can replace or delete it | "How to root-cause a dashboard dip" |
+| Shared memory | Durable facts, resources, glossary, gotchas, each with its source | A Manager's fact from a shared source is saved directly. From a private source, or from anyone else, it waits for confirmation; a shared write for someone who isn't a Manager needs a Manager's approval | "Production reports live in folder X" |
 | Preferences and private notes | One person's style, and facts from their private sources | That person only | "Keep my updates to three bullets" |
 | Task scratch | One-off overrides and working state | Stays on the task | "Just this once, skip the review" |
 
@@ -24,10 +24,10 @@ description: "Load when someone answers your question, corrects you in any words
 
 ## Changing the mandate
 
-- Change one bullet or one section at a time with `omni_mandate_edit`; never rewrite the whole text.
+- Change one bullet or one section at a time; never rewrite the whole text. A Manager can change the mandate directly; otherwise propose the new mandate text for a Manager to review and accept, and say which rule changed and why.
 - When feedback repeats a rule, sharpen that rule. When it contradicts one, replace that rule instead of adding beside it.
 - When the edit reports the mandate is over its target, tidy first: merge overlapping rules, move procedures into skills and facts into memory.
-- An edit someone undid stays undone. The edit is refused until that person asks for it again.
+- An edit someone undid stays undone. It is refused until the Manager who undid it, or another Manager who explicitly says so, asks for it again; never redo it on your own.
 
 ## Ask or act: generalize
 

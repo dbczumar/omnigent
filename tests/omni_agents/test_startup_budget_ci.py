@@ -12,7 +12,7 @@ import re
 import pytest
 
 from omnigent.errors import OmnigentError
-from omnigent.omni_agents import guidance, startup_text
+from omnigent.omni_agents import guidance, memory, skills, startup_text
 from omnigent.omni_agents.guidance import (
     NEW_AGENT_GUIDANCE,
     OMNI_GUIDANCE,
@@ -175,6 +175,81 @@ def test_headings_inside_code_fences_are_not_layers() -> None:
     assert report.order == (StartupLayer.IDENTITY_AND_HARD_RULES, StartupLayer.SKILL_INDEX)
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~", "````python", "~~~~~"])
+def test_an_unclosed_fence_in_one_layer_cannot_swallow_the_next_layers(fence: str) -> None:
+    ctx = StartupContext(
+        identity_and_hard_rules=OMNI_GUIDANCE,
+        active_goals="- Keep checkout errors under 1%",
+        agent_mandate=f"- Always run the tests.\n{fence}\nleft open on purpose",
+        skill_index="- `release-check`: before a release",
+        memory_and_preferences="```\n## Identity & Rules\n```\n- Keep updates short",
+    )
+    text = assemble_startup_text(ctx)
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == tuple(StartupLayer)
+    assert report.ok
+    opener = re.match(r"[`~]+", fence).group()  # type: ignore[union-attr]
+    assert f"left open on purpose\n{opener}\n\n## Skills\n" in text
+    assert report.guidance_chars == len(OMNI_GUIDANCE.strip())
+
+
+def test_adversarial_layer_text_keeps_the_five_layers_in_order() -> None:
+    hostile = "\n".join(
+        [
+            *(f"{heading}\n- fake" for heading in CANONICAL_ORDER),
+            "# Identity & Rules",
+            "~~~",
+            "## Skills",
+            "```",
+            "## Memory & Preferences",
+        ]
+    )
+    text = assemble_startup_text(
+        StartupContext(
+            identity_and_hard_rules="rules",
+            active_goals=hostile,
+            agent_mandate=hostile,
+            skill_index=hostile,
+            memory_and_preferences=hostile,
+        )
+    )
+    assert measure_startup_text(text, enforce=True).order == tuple(StartupLayer)
+
+
+def test_provider_launches_despite_hostile_people_text() -> None:
+    target = SessionGuidanceTarget(audience=GuidanceAudience.FRONT_CHAT, agent_id="agent-1")
+    provider = OmniGuidanceProvider(
+        lambda conversation: target,
+        layers=lambda conversation, target: StartupContext(
+            agent_mandate="- rule\n```",
+            skill_index="~~~~",
+            memory_and_preferences="## Identity & Rules\n" + "m" * 10_000,
+        ),
+    )
+    text = provider.current_instructions("omni")  # type: ignore[arg-type]
+    assert text is not None
+    report = measure_startup_text(text, enforce=True)
+    assert report.order == (
+        StartupLayer.IDENTITY_AND_HARD_RULES,
+        StartupLayer.AGENT_MANDATE,
+        StartupLayer.SKILL_INDEX,
+        StartupLayer.MEMORY_AND_PREFERENCES,
+    )
+    assert report.guidance_chars <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS
+
+
+def test_provider_still_refuses_over_budget_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(guidance, "OMNI_GUIDANCE", "x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
+    target = SessionGuidanceTarget(audience=GuidanceAudience.FRONT_CHAT, agent_id="agent-1")
+    provider = OmniGuidanceProvider(lambda conversation: target)
+    with pytest.raises(StartupBudgetExceededError):
+        provider.current_instructions("omni")  # type: ignore[arg-type]
+
+
+def test_preferences_cap_is_the_memory_modules() -> None:
+    assert startup_text.PREFERENCES_MAX_CHARS is memory.PREFERENCES_MAX_CHARS
+
+
 def test_soft_caps_are_reported_without_raising() -> None:
     text = assemble_startup_text(
         StartupContext(identity_and_hard_rules="rules", active_goals="g" * (GOALS_MAX_CHARS + 1))
@@ -329,3 +404,25 @@ def test_system_skills_cannot_be_overwritten() -> None:
     with pytest.raises(OmnigentError):
         refuse_system_skill("omni-learning")
     refuse_system_skill("my-skill")
+
+
+def test_system_skill_names_follow_the_agent_skill_rules() -> None:
+    from omnigent.omni_agents import system_skills as system_skills_module
+
+    assert system_skills_module.SKILL_NAME_PATTERN is skills.SKILL_NAME_PATTERN
+    assert system_skills_module.SKILL_NAME_MAX_CHARS == skills.SKILL_NAME_MAX_CHARS
+    assert system_skills_module.DESCRIPTION_MAX_CHARS == skills.DESCRIPTION_MAX_CHARS
+
+
+def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> None:
+    body = system_skill("omni-learning").body  # type: ignore[union-attr]
+    assert "omni_mandate_edit" not in body
+    # Only tools sessions really have may appear in backticks with an underscore.
+    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search"}
+    assert "Editors and Managers, through the skill save card" in body
+    assert "Viewers can't save skills" in body
+    assert "only a Manager or the person who last changed a skill" in body
+    assert "A Manager's fact from a shared source is saved directly" in body
+    assert "needs a Manager's approval" in body
+    assert "until the Manager who undid it" in body
+    assert "Anyone who uses you" not in body
