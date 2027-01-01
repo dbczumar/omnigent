@@ -61,6 +61,8 @@ export type SessionUpdatesFrame =
   | { type: "access_changed"; ids: string[] }
   | { type: "hosts_changed" }
   | { type: "projects_changed" }
+  // A task was filed on a board the viewer can read, or moved to another stage. Ids only.
+  | { type: "tasks_changed"; project_id: string; ticket_id: string }
   | { type: "heartbeat" }
   // Local control: a different socket now owns this tab's subscriptions.
   | { type: "ticket_subscriptions_reset" }
