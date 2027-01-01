@@ -66,7 +66,7 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePath, PureWindowsPath
 from threading import Thread as _McpRequestThread
-from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, NamedTuple, TypeVar, cast
 from urllib import request
 
 from filelock import FileLock
@@ -1173,6 +1173,10 @@ class ClaudeTranscriptItem:
         must correlate it by text without draining unrelated pending input.
     :param failure_context: Explicit API-error evidence for diagnostic logging;
         kept outside model-visible conversation content.
+    :param elicitation_resolution: Structured terminal resolution for an
+        ``AskUserQuestion`` tool result (``"answered"`` or ``"declined"``);
+        transported transiently on ``external_conversation_item`` and never
+        persisted on ``FunctionCallOutputData``.
     """
 
     source_id: str
@@ -1184,6 +1188,7 @@ class ClaudeTranscriptItem:
     subagent_return_id: str | None = None
     agent_message_candidate: bool = False
     failure_context: FailureContext | None = None
+    elicitation_resolution: Literal["answered", "declined"] | None = None
 
     transcript_path: str | None = field(default=None, compare=False)
     transcript_offset: int | None = field(default=None, compare=False)
@@ -6704,6 +6709,19 @@ def read_transcript_items_since(
     return result.line_cursor, result.current_response_id, result.items
 
 
+def _record_parsed_tool_names(
+    items: Sequence[ClaudeTranscriptItem], seen_tool_names: dict[str, str]
+) -> None:
+    """Remember ``call_id -> name`` for any ``function_call`` items in a parsed record."""
+    for item in items:
+        if item.item_type != "function_call":
+            continue
+        call_id = item.data.get("call_id")
+        name = item.data.get("name")
+        if isinstance(call_id, str) and call_id and isinstance(name, str) and name:
+            seen_tool_names[call_id] = name
+
+
 def read_transcript_items_since_with_position(
     transcript_path: Path,
     start_line: int,
@@ -6715,6 +6733,7 @@ def read_transcript_items_since_with_position(
     pending_settled_at: float | None = None,
     settled_at: float | None = None,
     transcript_root: Path | None = None,
+    tool_names_by_call_id: Mapping[str, str] | None = None,
 ) -> TranscriptReadResult:
     """
     Read transcript items from a line cursor and return byte position.
@@ -6758,6 +6777,7 @@ def read_transcript_items_since_with_position(
     latest_model: str | None = None
     latest_custom_title: str | None = None
     stop_hook_feedback_at: float | None = None
+    seen_tool_names: dict[str, str] = dict(tool_names_by_call_id) if tool_names_by_call_id else {}
     record_items: list[TranscriptRecordItems] = []
     for record in read_result.records:
         parsed: list[ClaudeTranscriptItem] = []
@@ -6787,7 +6807,9 @@ def read_transcript_items_since_with_position(
             settled_response_id=active_settled_id,
             pending_settled_response_id=active_pending_settled_id,
             pending_settled_at=pending_settled_at,
+            tool_names_by_call_id=seen_tool_names,
         )
+        _record_parsed_tool_names(parsed, seen_tool_names)
         items.extend(parsed)
         # Post-compaction output continues the SAME turn: a batch holding
         # the compact summary AND the resumed output must not parse the
@@ -6929,6 +6951,7 @@ def read_transcript_items_from_offset(
     legacy_agent_messages: bool = False,
     byte_limit: int | None = None,
     transcript_root: Path | None = None,
+    tool_names_by_call_id: Mapping[str, str] | None = None,
 ) -> TranscriptReadResult:
     """
     Read transcript items appended after a byte offset.
@@ -6987,6 +7010,7 @@ def read_transcript_items_from_offset(
     stop_hook_feedback_at: float | None = None
     undecodable_records = 0
     invalid_utf8_records = 0
+    seen_tool_names: dict[str, str] = dict(tool_names_by_call_id) if tool_names_by_call_id else {}
     record_items: list[TranscriptRecordItems] = []
     for record in read_result.records:
         parsed: list[ClaudeTranscriptItem] = []
@@ -7027,7 +7051,9 @@ def read_transcript_items_from_offset(
             pending_settled_response_id=active_pending_settled_id,
             pending_settled_at=pending_settled_at,
             include_sidechains=include_sidechains,
+            tool_names_by_call_id=seen_tool_names,
         )
+        _record_parsed_tool_names(parsed, seen_tool_names)
         parsed = [
             replace(
                 item, transcript_path=str(transcript_path), transcript_offset=record.byte_offset
@@ -14286,6 +14312,7 @@ def _transcript_items_from_entry(
     pending_settled_response_id: str | None = None,
     pending_settled_at: float | None = None,
     include_sidechains: bool = False,
+    tool_names_by_call_id: Mapping[str, str] | None = None,
 ) -> tuple[str | None, list[ClaudeTranscriptItem]]:
     """
     Convert one Claude transcript entry into Omnigent conversation items.
@@ -14359,6 +14386,7 @@ def _transcript_items_from_entry(
             record_offset=record_offset,
             agent_name=agent_name,
             current_response_id=current_response_id,
+            tool_names_by_call_id=tool_names_by_call_id,
         )
         marker = _peer_message_wake_marker(
             entry,
@@ -15370,6 +15398,7 @@ def _user_transcript_items_from_entry(
     record_offset: int | None,
     agent_name: str,
     current_response_id: str | None,
+    tool_names_by_call_id: Mapping[str, str] | None = None,
 ) -> tuple[str | None, list[ClaudeTranscriptItem]]:
     """
     Parse a Claude ``role=user`` transcript entry.
@@ -15577,6 +15606,9 @@ def _user_transcript_items_from_entry(
         response_id = current_response_id or _response_id_from_source(
             _parent_or_record_source_key(entry, line_number, record_offset)
         )
+        tool_name = (
+            tool_names_by_call_id.get(call_id) if tool_names_by_call_id is not None else None
+        )
         items.append(
             ClaudeTranscriptItem(
                 source_id=_source_id(source_key, item_index, "function_call_output"),
@@ -15587,6 +15619,9 @@ def _user_transcript_items_from_entry(
                 },
                 response_id=response_id,
                 subagent_return_id=_completed_subagent_tool_id(entry),
+                elicitation_resolution=_tool_result_elicitation_resolution(
+                    entry, block, tool_name=tool_name
+                ),
             )
         )
         item_index += 1
@@ -16069,6 +16104,45 @@ def _completed_subagent_tool_id(entry: _JsonObject) -> str | None:
         return None
     agent_id = result.get("agentId")
     return agent_id if isinstance(agent_id, str) and agent_id else None
+
+
+def _tool_result_elicitation_resolution(
+    entry: _JsonObject,
+    block: _JsonObject,
+    *,
+    tool_name: str | None = None,
+) -> Literal["answered", "declined"] | None:
+    """
+    Read how an ``AskUserQuestion`` tool result settled its prompt, from structured fields only.
+
+    Emits ``"declined"`` only when the matching ``tool_use`` is known to be
+    ``AskUserQuestion``, ``block["is_error"]`` is ``True``, and no structured
+    interrupt/cancel flag is set (so ordinary tool failures and interrupts are
+    never mislabelled as declined). Emits ``"answered"`` when the result is not
+    an error and ``toolUseResult`` carries a non-empty ``answers`` object (the
+    shape only ``AskUserQuestion`` produces). Output prose is never read.
+
+    :param entry: Decoded Claude transcript record with optional ``toolUseResult``.
+    :param block: ``tool_result`` content block from ``message``.
+    :param tool_name: Tool name from the matching ``tool_use`` block, if seen.
+    :returns: ``"declined"``, ``"answered"``, or ``None`` when neither applies.
+    """
+    tool_use_result = entry.get("toolUseResult")
+    if block.get("is_error") is True:
+        if tool_name != "AskUserQuestion":
+            return None
+        if block.get("cancelled") is True or (
+            isinstance(tool_use_result, dict) and tool_use_result.get("interrupted") is True
+        ):
+            return None
+        return "declined"
+    if tool_name is not None and tool_name != "AskUserQuestion":
+        return None
+    if isinstance(tool_use_result, dict):
+        answers = tool_use_result.get("answers")
+        if isinstance(answers, dict) and answers:
+            return "answered"
+    return None
 
 
 def _tool_result_output(entry: _JsonObject, block: _JsonObject) -> str:

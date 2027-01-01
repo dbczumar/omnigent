@@ -2924,6 +2924,62 @@ describe("ApprovalCard — prompt expired", () => {
   });
 });
 
+describe("ApprovalCard — AskUserQuestion resolution", () => {
+  const askUserQuestion = {
+    questions: [
+      {
+        question: "Which colour?",
+        options: [{ label: "Blue" }, { label: "Green" }],
+        multiSelect: false,
+      },
+    ],
+  };
+  const props = {
+    elicitationId: "elic_ask_resolution",
+    message: "Claude wants to call **AskUserQuestion**",
+    phase: "pre_tool_use",
+    policyName: "claude_native_permission",
+    contentPreview: "AskUserQuestion({})",
+    requestedSchema: {},
+    askUserQuestion,
+  } as const;
+
+  it("says an unanswered question expired, never 'Resolved elsewhere'", () => {
+    // The unanswered clear from the server (hook stopped waiting, nobody
+    // answered) must not read as if someone answered it somewhere else.
+    render(
+      <TooltipProvider>
+        <ApprovalCard
+          {...props}
+          status="responded"
+          response={{ action: "auto_resolved", reason: "unanswered" }}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByText(/Prompt expired/)).toBeDefined();
+    expect(screen.queryByText(/Resolved elsewhere/)).toBeNull();
+  });
+
+  it("labels a question answered on another surface as answered, not approved", () => {
+    // The terminal's answer arrives as a verdict with no answers attached
+    // here, so the label must not say a yes/no approval happened.
+    render(<ApprovalCard {...props} status="responded" response={{ action: "accept" }} />);
+
+    expect(screen.getByText("Answered")).toBeDefined();
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(screen.queryByText(/Resolved elsewhere/)).toBeNull();
+  });
+
+  it("labels a declined question as 'Declined to answer', not 'Rejected'", () => {
+    render(<ApprovalCard {...props} status="responded" response={{ action: "decline" }} />);
+
+    expect(screen.getByText("Declined to answer")).toBeDefined();
+    expect(screen.queryByText("Rejected")).toBeNull();
+    expect(screen.queryByText(/Resolved elsewhere/)).toBeNull();
+  });
+});
+
 describe("ElicitationCard — prompts mirrored from a sub-agent", () => {
   type ElicitationItem = Extract<RenderItem, { kind: "elicitation" }>;
 

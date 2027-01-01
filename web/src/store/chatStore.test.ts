@@ -13983,6 +13983,137 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
     await closeLoop(sinks, loop);
   });
 
+  it("clears an AskUserQuestion a snapshot drops without claiming an outcome, and revives it when it re-lists", async () => {
+    // Absence from a snapshot is the only evidence, so the card gets the neutral
+    // auto-resolved response: no "unanswered" reason, which only the server's own
+    // unanswered publish may set. The prompt stays revivable if it re-lists.
+    const askParams = {
+      mode: "form",
+      message: "Which colour?",
+      phase: "tool_call_approval",
+      policy_name: "claude_native_permission",
+      content_preview: "AskUserQuestion({})",
+      ask_user_question: {
+        questions: [
+          { question: "Which colour?", options: [{ label: "Blue" }], multiSelect: false },
+        ],
+      },
+    };
+    const askRaw = {
+      type: "response.elicitation_request",
+      elicitation_id: "elic_ask_gap",
+      params: askParams,
+    };
+    seedSession("conv_askgap", []);
+    seedPendingElicitations("conv_askgap", [askRaw]);
+    const { sinks, loop } = await openLoop("conv_askgap");
+
+    sinks[0]!.push(
+      sse("response.elicitation_request", { elicitation_id: "elic_ask_gap", params: askParams }),
+    );
+    await drainAsync();
+    expect(elicitationCards()[0]!.status).toBe("pending");
+
+    seedPendingElicitations("conv_askgap", []);
+    sinks[0]!.error();
+    await drainAsync();
+    expect(sinks).toHaveLength(2);
+    expect(elicitationCards()).toHaveLength(1);
+    expect(elicitationCards()[0]!.status).toBe("responded");
+    expect(elicitationCards()[0]!.response).toEqual({ action: "auto_resolved" });
+
+    seedPendingElicitations("conv_askgap", [askRaw]);
+    sinks[1]!.error();
+    await drainAsync();
+    expect(sinks).toHaveLength(3);
+    expect(elicitationCards()).toHaveLength(1);
+    expect(elicitationCards()[0]!.status).toBe("pending");
+
+    await closeLoop(sinks, loop);
+  });
+
+  it("carries action and reason into buffered elicitation cards before the frame flushes", async () => {
+    const setState = useChatStore.setState as unknown as Parameters<typeof pumpStreamEvents>[3];
+    const getState = useChatStore.getState as unknown as Parameters<typeof pumpStreamEvents>[4];
+    useChatStore.setState({
+      conversationId: "conv_buf_edge",
+      blocks: [],
+      activeResponse: null,
+      status: "idle",
+    });
+
+    const scheduled: Array<() => void> = [];
+    const sink = pushableStream();
+    const controller = new AbortController();
+    const pump = pumpStreamEvents("conv_buf_edge", sink.stream, controller, setState, getState, {
+      schedule: (flush) => {
+        scheduled.push(flush);
+        return scheduled.length;
+      },
+      cancel: () => {},
+    });
+
+    const askParams = {
+      mode: "form",
+      message: "Which colour?",
+      phase: "tool_call_approval",
+      policy_name: "claude_native_permission",
+      content_preview: "AskUserQuestion({})",
+    };
+    // Prime the first-content fast path so subsequent elicitation cards batch
+    // into `buffer` until the scheduled animation frame runs.
+    sink.push(
+      sse("response.output_item.done", {
+        item: {
+          id: "item_primer",
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "Checking..." }],
+        },
+      }),
+    );
+    sink.push(
+      sse("response.elicitation_request", { elicitation_id: "elic_buf_accept", params: askParams }),
+    );
+    sink.push(
+      sse("response.elicitation_resolved", {
+        elicitation_id: "elic_buf_accept",
+        action: "accept",
+      }),
+    );
+    sink.push(
+      sse("response.elicitation_request", {
+        elicitation_id: "elic_buf_unanswered",
+        params: askParams,
+      }),
+    );
+    sink.push(
+      sse("response.elicitation_resolved", {
+        elicitation_id: "elic_buf_unanswered",
+        reason: "unanswered",
+      }),
+    );
+    await drainAsync();
+
+    // Both elicitation cards are still in `buffer` until the frame flushes.
+    expect(elicitationCards()).toHaveLength(0);
+    for (const flush of scheduled) flush();
+
+    const cards = elicitationCards();
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.elicitationId).toBe("elic_buf_accept");
+    expect(cards[0]!.status).toBe("responded");
+    expect(cards[0]!.response).toEqual({ action: "accept" });
+    expect(cards[1]!.elicitationId).toBe("elic_buf_unanswered");
+    expect(cards[1]!.status).toBe("responded");
+    expect(cards[1]!.response).toEqual({ action: "auto_resolved", reason: "unanswered" });
+
+    controller.abort();
+    sink.close();
+    await pump;
+  });
+
   it("keeps a question draft when a later snapshot reopens the card", async () => {
     const reopened = pendingElicitationRaw("elic_reopen", "Pick a region?");
     seedSession("conv_gapreopen", []);

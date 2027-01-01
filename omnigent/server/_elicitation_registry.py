@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from omnigent.db.workspace_cache import WorkspaceScopedCache
 from omnigent.server.schemas import ElicitationResult
@@ -87,6 +87,9 @@ class _ParkedHarnessElicitation:
     :param effects: How the parking caller handled the verdict; joined retries
         answer only once it's done. ``None`` lets them answer as soon as the
         wait ends.
+    :param terminal_outcome: The verdict action the terminal's resolution
+        settled this prompt with, e.g. ``"accept"`` or ``"decline"``. Written
+        before ``resolved_elsewhere`` is set and read once by the parked wait.
     """
 
     session_id: str
@@ -99,6 +102,7 @@ class _ParkedHarnessElicitation:
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     verdict: ElicitationResult | None = None
     effects: _HarnessElicitationEffects | None = None
+    terminal_outcome: Literal["accept", "decline"] | None = None
 
 
 @dataclass(frozen=True)

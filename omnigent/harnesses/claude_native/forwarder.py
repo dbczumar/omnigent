@@ -1198,6 +1198,10 @@ class _ForwardDedupeState:
     # bridge dir once (see ``_resume_adjusted_status_cost``).
     resume_cost_baseline: ResumeCostBaseline | None = None
     resume_cost_baseline_read: bool = False
+    # Tool names seen in mirrored ``AskUserQuestion`` tool_use blocks keyed by
+    # ``call_id``, so a later poll's ``tool_result`` knows its tool without
+    # rescanning the transcript.
+    tool_names_by_call_id: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2540,6 +2544,11 @@ def _external_conversation_item_event(item: ClaudeTranscriptItem) -> dict[str, o
             **(
                 {"subagent_return_id": item.subagent_return_id}
                 if item.subagent_return_id is not None
+                else {}
+            ),
+            **(
+                {"elicitation_resolution": item.elicitation_resolution}
+                if item.elicitation_resolution is not None
                 else {}
             ),
             **({"agent_message_candidate": True} if item.agent_message_candidate else {}),
@@ -7013,8 +7022,20 @@ async def _forward_available_items(
         dedupe.pending_settled_at,
         end_offset,
         *((transcript_root,) if transcript_root is not None else ()),
+        **(
+            {"tool_names_by_call_id": dict(dedupe.tool_names_by_call_id)}
+            if dedupe.tool_names_by_call_id
+            else {}
+        ),
     )
     items = result.items
+    for item in items:
+        if item.item_type == "function_call" and item.data.get("name") == "AskUserQuestion":
+            call_id = item.data.get("call_id")
+            if isinstance(call_id, str) and call_id:
+                dedupe.tool_names_by_call_id[call_id] = "AskUserQuestion"
+                while len(dedupe.tool_names_by_call_id) > 256:
+                    dedupe.tool_names_by_call_id.pop(next(iter(dedupe.tool_names_by_call_id)))
     if not items:
         if result.line_cursor == state.line_cursor and result.byte_offset == (
             state.byte_offset or 0
@@ -7703,6 +7724,8 @@ def _read_transcript_items_for_state(
     pending_settled_at: float | None = None,
     end_offset: int | None = None,
     transcript_root: Path | None = None,
+    *,
+    tool_names_by_call_id: Mapping[str, str] | None = None,
 ) -> TranscriptReadResult:
     """
     Read transcript items using the best cursor available in ``state``.
@@ -7731,6 +7754,7 @@ def _read_transcript_items_for_state(
             pending_settled_at=pending_settled_at,
             settled_at=state.settled_at,
             transcript_root=transcript_root,
+            tool_names_by_call_id=tool_names_by_call_id,
         )
     return read_transcript_items_from_offset(
         state.transcript_path,
@@ -7744,6 +7768,7 @@ def _read_transcript_items_for_state(
         settled_at=state.settled_at,
         byte_limit=None if end_offset is None else max(0, end_offset - state.byte_offset),
         transcript_root=transcript_root,
+        tool_names_by_call_id=tool_names_by_call_id,
     )
 
 
@@ -7895,6 +7920,11 @@ async def _post_external_conversation_item(
                     **(
                         {"subagent_return_id": item.subagent_return_id}
                         if item.subagent_return_id is not None
+                        else {}
+                    ),
+                    **(
+                        {"elicitation_resolution": item.elicitation_resolution}
+                        if item.elicitation_resolution is not None
                         else {}
                     ),
                     **({"agent_message_candidate": True} if item.agent_message_candidate else {}),

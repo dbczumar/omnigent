@@ -3963,18 +3963,22 @@ def register_events_routes(
                     code=ErrorCode.INVALID_INPUT,
                 )
             _signal_harness_elicitation_resolved_by_id(session_id, elicitation_id)
+            native_resolution = pending_elicitations.native_resolution_for(
+                session_id, elicitation_id
+            )
             if (
                 entry is not None and entry[1].get("params", {}).get("native_delivery") is not None
-            ) or pending_elicitations.native_resolution_for(
-                session_id, elicitation_id
-            ) == "unanswered":
-                # The attempted web verdict may differ from the terminal's answer.
-                _publish_elicitation_resolved(session_id, elicitation_id)
+            ) or native_resolution == "unanswered":
+                # The attempted web verdict may differ from the terminal's answer, so no verdict
+                # is published. "unanswered" must still reach the card, or it reads as resolved elsewhere.
+                reason = "unanswered" if native_resolution == "unanswered" else None
+                _publish_elicitation_resolved(session_id, elicitation_id, reason=reason)
                 await asyncio.to_thread(
                     _publish_elicitation_resolved_to_ancestors,
                     conversation_store,
                     session_id,
                     elicitation_id,
+                    reason=reason,
                 )
             return {"queued": False}
         if body.type in (_EXTERNAL_SESSION_STATUS_TYPE, _SUBAGENT_STATUS_TYPE):
