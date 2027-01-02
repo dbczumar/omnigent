@@ -103,6 +103,16 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete(
+    text: str,
+) -> None:
+    lower = text.lower()
+    assert "mktemp -d" in lower
+    assert "never recursively delete unchecked paths" in lower
+    assert "clean up only what this run created" in lower
+
+
 def test_over_budget_guidance_raises_when_enforced() -> None:
     text = assemble_startup_text(
         StartupContext(identity_and_hard_rules="x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
