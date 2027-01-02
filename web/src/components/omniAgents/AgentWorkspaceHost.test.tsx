@@ -31,10 +31,19 @@ const apiMocks = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
   claimOmniAgentThread: vi.fn(),
+  updateOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...apiMocks,
+}));
+
+const extrasMocks = vi.hoisted(() => ({
+  getOmniAgentSpend: vi.fn(),
+}));
+vi.mock("@/lib/omniAgentExtrasApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...extrasMocks,
 }));
 
 const sessionStartMock = vi.hoisted(() => ({
@@ -305,6 +314,46 @@ describe("AgentWorkspaceHost", () => {
     expect(apiMocks.claimOmniAgentThread).toHaveBeenCalledWith("agent-1", "conv-first");
     await waitFor(() => {
       expect(screen.getByTestId("location-probe")).toHaveTextContent("/c/conv-first");
+    });
+  });
+
+  it("opens Agent Settings from desktop and mobile triggers and saves monthly_limit_micros", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: null });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    apiMocks.updateOmniAgent.mockResolvedValue({ ...agent, monthly_limit_micros: 10_000 });
+    extrasMocks.getOmniAgentSpend.mockResolvedValue({
+      object: "omni_agent.spend",
+      agent_id: "agent-1",
+      unit: "micro_usd",
+      month: "2027-01",
+      tracked: true,
+      spent_micros: 0,
+      approximation_reasons: [],
+      limit_micros: null,
+      remaining_micros: null,
+      over_limit: false,
+      tasks: { status: "ready", days: 1, by_task: {} },
+    });
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    renderHost("conv-1");
+
+    const mobileTrigger = await screen.findByTestId("agent-settings-mobile-trigger");
+    expect(mobileTrigger.className).toContain("min-h-[44px]");
+    expect(mobileTrigger.className).toContain("min-w-[44px]");
+
+    fireEvent.click(screen.getByTestId("agent-settings-trigger"));
+    const limitInput = await screen.findByTestId("agent-monthly-limit-input");
+    fireEvent.change(limitInput, { target: { value: "0.01" } });
+    fireEvent.click(screen.getByTestId("agent-settings-save"));
+
+    await waitFor(() => {
+      expect(apiMocks.updateOmniAgent).toHaveBeenCalledWith("agent-1", {
+        monthly_limit_micros: 10_000,
+      });
     });
   });
 });
