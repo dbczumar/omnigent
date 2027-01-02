@@ -312,6 +312,7 @@ def register(
                 auth_provider=auth_provider,
                 orchestration_store=store,
                 state_machine=state_machine,
+                dispatcher=dispatcher,
             ),
             prefix="/v1",
             tags=["omni-agents"],

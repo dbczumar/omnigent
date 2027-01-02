@@ -371,8 +371,17 @@ class TaskStateMachine:
 
         return self._store.run_write("record_systemic_blocker", write)
 
-    def bulk_unblock(self, owner_user_id: str, group_key: str) -> BulkUnblockResult:
+    def bulk_unblock(
+        self,
+        owner_user_id: str,
+        group_key: str,
+        *,
+        change_summary: str | None = None,
+    ) -> BulkUnblockResult:
         """Resolve one blocker's notice and item and requeue every task it paused, at once."""
+        summary = (
+            change_summary if change_summary is not None else "Resumed — re-queued for execution"
+        )
 
         def write(session: Session) -> BulkUnblockResult:
             notice_ids = self._store.resolve_notices_by_group(
@@ -402,6 +411,7 @@ class TaskStateMachine:
                     task,
                     state=TaskLifecycleState.QUEUED,
                     blocker_group_key=None,
+                    change_summary=summary,
                     updated_at=now,
                 )
                 self._store.update_task(session, requeued)

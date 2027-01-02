@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import logging
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -33,11 +34,14 @@ from omnigent.omni_agents.models import (
 from omnigent.server.routes._auth_helpers import require_user
 
 if TYPE_CHECKING:
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
     from omnigent.omni_agents.state_machine import TaskStateMachine
     from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
     from omnigent.server.auth import AuthProvider
 
 __all__ = ["create_omni_agent_crud_router"]
+
+_logger = logging.getLogger(__name__)
 
 
 class OmniAgentOrderRequest(BaseModel):
@@ -145,6 +149,7 @@ def create_omni_agent_crud_router(
     auth_provider: AuthProvider | None,
     orchestration_store: SqlAlchemyOmniOrchestrationStore | None = None,
     state_machine: TaskStateMachine | None = None,
+    dispatcher: PlainTaskDispatcher | None = None,
 ) -> APIRouter:
     """Build the ``/v1/omni-agents`` CRUD and thread router."""
     router = APIRouter(include_in_schema=False)
@@ -268,7 +273,20 @@ def create_omni_agent_crud_router(
                 )
                 if not still_over:
                     owner_id = user_id or updated.project.user_id or ""
-                    state_machine.bulk_unblock(owner_id, f"budget:agent:{agent_id}")
+                    result = state_machine.bulk_unblock(
+                        owner_id,
+                        f"budget:agent:{agent_id}",
+                        change_summary="Spend limit updated — re-queued for execution",
+                    )
+                    if dispatcher is not None and dispatcher.can_launch:
+                        for task_id in result.resumed_task_ids:
+                            try:
+                                dispatcher.dispatch(task_id, owner_user_id=owner_id)
+                            except Exception:
+                                _logger.exception(
+                                    "Could not resume task %s after updating monthly spend limit",
+                                    task_id,
+                                )
             return payload
 
         return await asyncio.to_thread(_update)
