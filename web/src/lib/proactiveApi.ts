@@ -90,6 +90,7 @@ export async function updateAgentWatch(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+      retryRateLimited: false,
     },
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
@@ -108,6 +109,7 @@ export async function resolveAgentWatch(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ state: "canceled", resolution_summary: summary }),
+      retryRateLimited: false,
     },
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
@@ -132,7 +134,7 @@ export async function listAgentNotices(
 export async function resolveAgentNotice(agentId: string, noticeId: string): Promise<void> {
   const res = await authenticatedFetch(
     `/v1/omni-agents/${encodeURIComponent(agentId)}/proactive/notices/${encodeURIComponent(noticeId)}/resolve`,
-    { method: "POST" },
+    { method: "POST", retryRateLimited: false },
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
 }
