@@ -46,23 +46,41 @@ const OMNI_CHAT_VIEW = {
 };
 
 describe("SystemMessageView", () => {
-  it.each(["subagent_wake", "session_resumed", "background_task_completed"] as const)(
-    "hides %s control notices",
-    (kind) => {
-      const { container } = render(
-        <SystemMessageView
-          message={{
-            kind,
-            label: "Background task completed",
-            body: 'Background command "Wait for query and check output" completed (exit code 0)',
-          }}
-        />,
-      );
+  it.each(["subagent_wake", "session_resumed"] as const)("hides %s control notices", (kind) => {
+    const { container } = render(
+      <SystemMessageView
+        message={{
+          kind,
+          label: "Session resumed",
+          body: "",
+        }}
+      />,
+    );
 
-      expect(screen.queryByTestId("system-message")).toBeNull();
-      expect(container.textContent).toBe("");
-    },
-  );
+    expect(screen.queryByTestId("system-message")).toBeNull();
+    expect(container.textContent).toBe("");
+  });
+
+  it("renders background_task_completed notices in non-Omni chats and hides them in Omni Agent chats", () => {
+    const msg = {
+      kind: "background_task_completed" as const,
+      label: "Background task completed",
+      body: 'Background command "Wait for query and check output" completed (exit code 0)',
+    };
+
+    const nonOmni = render(<SystemMessageView message={msg} />);
+    expect(screen.getByTestId("system-message").textContent).toBe(
+      "System: Background task completed",
+    );
+    nonOmni.unmount();
+
+    const omni = render(
+      <OmniChatViewContext.Provider value={OMNI_CHAT_VIEW}>
+        <SystemMessageView message={msg} />
+      </OmniChatViewContext.Provider>,
+    );
+    expect(omni.container.firstChild).toBeNull();
+  });
 
   it("renders a titled reminder as a muted row without the System prefix", () => {
     const at = nowEpochSeconds();
