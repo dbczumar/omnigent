@@ -41,6 +41,7 @@ FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS: tuple[str, ...] = (
     f"{FACTORY_MCP_SERVICE}__sys_task_update",
     f"{FACTORY_MCP_SERVICE}__sys_specialist_list",
     f"{FACTORY_MCP_SERVICE}__sys_specialist_create",
+    f"{FACTORY_MCP_SERVICE}__sys_specialist_delegate",
     f"{FACTORY_MCP_SERVICE}__sys_project_create",
 )
 
