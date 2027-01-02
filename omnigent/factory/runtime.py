@@ -1120,8 +1120,15 @@ class FactoryRuntime:
         """Whether any tools are registered; when not, sessions are offered none. No query."""
         return bool(self._tool_providers)
 
-    def tool_schemas(self) -> list[dict[str, Any]]:
-        return [tool for provider in tuple(self._tool_providers) for tool in provider.tools()]
+    def tool_schemas(self, conversation: Conversation | None = None) -> list[dict[str, Any]]:
+        schemas: list[dict[str, Any]] = []
+        for provider in tuple(self._tool_providers):
+            if conversation is not None:
+                applies = getattr(provider, "applies", None)
+                if callable(applies) and not applies(conversation):
+                    continue
+            schemas.extend(provider.tools())
+        return schemas
 
     async def call_tool(
         self,

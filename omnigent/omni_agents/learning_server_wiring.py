@@ -54,6 +54,7 @@ from omnigent.omni_agents.skill_delivery import (
 )
 from omnigent.omni_agents.skill_routes import SkillAccess, create_omni_skill_router
 from omnigent.omni_agents.skill_tools import (
+    OmniSkillsIndexProvider,
     OmniSkillTools,
     SharedSourceVerifier,
     SkillSessionContexts,
@@ -222,6 +223,7 @@ class OmniLearningRuntime:
     skill_router: APIRouter
     auditor_router: APIRouter
     guidance_provider: OmniGuidanceProvider
+    skills_index_provider: OmniSkillsIndexProvider
     preferences_provider: OmniPreferencesInstructionsProvider
     skills_provider: AgentSkillsProvider
     skill_tools: OmniSkillTools
@@ -269,6 +271,9 @@ def build_omni_learning_runtime(
             check_revert=check_revert,
         ),
         guidance_provider=OmniGuidanceProvider(guidance_target_for, goals=goals, layers=layers),
+        skills_index_provider=OmniSkillsIndexProvider(
+            skill_resolver, docs, system=system, enabled=enabled
+        ),
         preferences_provider=OmniPreferencesInstructionsProvider(
             preference_contexts, preference_reader, enabled=enabled
         ),

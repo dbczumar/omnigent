@@ -248,6 +248,10 @@ class OmniSkillTools:
         self._system = system or NoSystemSkills()
         self._verify_shared_source = verify_shared_source or _unverified
 
+    def applies(self, conversation: Conversation) -> bool:
+        """Advertise skill tools only in sessions that belong to an active Omni Agent."""
+        return self._contexts.skill_context(conversation) is not None
+
     def tools(self) -> list[dict[str, Any]]:
         return TOOL_SCHEMAS
 

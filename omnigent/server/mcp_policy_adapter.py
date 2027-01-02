@@ -250,7 +250,9 @@ class McpPolicyAdapter:
         self, request: Request, context: McpPolicyContext
     ) -> list[dict[str, Any]]:
         if context.service is None:
-            return request.app.state.factory.tool_schemas()
+            return await asyncio.to_thread(
+                request.app.state.factory.tool_schemas, context.conversation
+            )
         backend = gateway_backend(request.app.state.mcp_registry, request.app.state)
         tools = await backend.list_tools(context.service, context.credential_user)
         allowed = context.service.allowed_tool_names(context.config.tools)
