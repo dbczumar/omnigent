@@ -55,7 +55,7 @@ export type SkillSaveOutcome = "saved" | "deleted" | "discarded";
 
 export interface SkillSaveDetail {
   name: string;
-  description: string;
+  description: string | null;
   instructions: string | null;
   action: "save" | "delete";
   files: string[];

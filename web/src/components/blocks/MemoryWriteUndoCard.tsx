@@ -117,9 +117,7 @@ export function MemoryWriteUndoCard({
             <span className="font-medium">Saved privately (only you)</span>
             <code className="text-xs break-all text-muted-foreground">{path}</code>
           </div>
-          {description && (
-            <p className="m-0 mt-0.5 text-xs text-muted-foreground">{description}</p>
-          )}
+          {description && <p className="m-0 mt-0.5 text-xs text-muted-foreground">{description}</p>}
           {status === "undone" && (
             <p className="m-0 mt-1 text-xs text-muted-foreground" role="status">
               {restoresPrevious
