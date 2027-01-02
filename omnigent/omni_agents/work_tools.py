@@ -90,7 +90,11 @@ class OmniTaskCreateInput(BaseModel):
     goal_id: str | None = Field(
         default=None,
         max_length=64,
-        description="Optional Goal id this task advances.",
+        description=(
+            "Goal id this task advances. Pass for all ongoing, recurring, or multi-step work "
+            "(check sys_goal_list or create a goal with sys_goal_create first); omit only for "
+            "isolated one-off asks."
+        ),
     )
     change_summary: str = Field(
         default="",
@@ -113,9 +117,14 @@ class OmniTaskUpdateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_id: str = Field(..., min_length=1, max_length=64)
-    state: TaskLifecycleState
-    change_summary: str = Field(..., min_length=1, max_length=500)
+    state: TaskLifecycleState | None = None
+    change_summary: str | None = Field(default=None, min_length=1, max_length=500)
     result_summary: str | None = Field(default=None, max_length=2000)
+    goal_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Link this task to a Goal id.",
+    )
 
 
 _TASK_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
@@ -127,13 +136,16 @@ _TASK_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     ),
     (
         "sys_task_create",
-        "Create an actionable Task in this Omni Agent's Goals & Tasks panel, linked to an "
-        "optional goal_id and automatically attributed to this chat exchange.",
+        "Create an actionable Task in this Omni Agent's Goals & Tasks panel. Always pass "
+        "goal_id for ongoing, recurring, or multi-step work (check sys_goal_list first and "
+        "create an outcome goal with sys_goal_create if none covers it); omit goal_id only for "
+        "true one-off asks.",
         OmniTaskCreateInput,
     ),
     (
         "sys_task_update",
-        "Update the lifecycle state and progress summary of a Task owned by this Omni Agent.",
+        "Update the lifecycle state, progress summary, or goal_id link of a Task owned by this "
+        "Omni Agent.",
         OmniTaskUpdateInput,
     ),
 )
@@ -344,20 +356,8 @@ class OmniWorkTools:
         if name == "sys_task_create":
             inp = OmniTaskCreateInput.model_validate(arguments)
             goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
-            if goal_id is not None and self._goal_store is not None:
-                goal = self._goal_store.get_goal(goal_id)
-                if goal is None:
-                    raise ValueError(f"Goal not found: {inp.goal_id}")
-                goal_agent = getattr(goal, "agent_id", None)
-                goal_owner = getattr(goal, "owner_user_id", None)
-                if goal_agent is not None and goal_agent != agent_id:
-                    raise ValueError("Task cannot link to a Goal belonging to another agent.")
-                if (
-                    goal_agent is None
-                    and caller_user_id is not None
-                    and goal_owner != caller_user_id
-                ):
-                    raise ValueError("Task cannot link to another user's personal Goal.")
+            if goal_id is not None:
+                self._validate_goal_link(inp.goal_id or goal_id, goal_id, agent_id, caller_user_id)
 
             # Only bind the conversation as requester_session_id / chat source when the
             # task owner actually owns this session; never attach another user's session.
@@ -381,12 +381,19 @@ class OmniWorkTools:
                 source_url=source_url,
                 requester_session_id=requester_session_id,
             )
-            return _ok({"task": _serialize_task(task)})
+            payload: dict[str, Any] = {"task": _serialize_task(task)}
+            if goal_id is None:
+                payload.update(self._unmapped_goal_hint(agent_id))
+            return _ok(payload)
 
         if name == "sys_task_update":
             inp = OmniTaskUpdateInput.model_validate(arguments)
             task_id = self._parse_optional_id(inp.task_id, "task_id")
             assert task_id is not None
+            if inp.state is None and inp.goal_id is None:
+                raise ValueError("Provide at least one of state or goal_id.")
+            if inp.state is not None and not (inp.change_summary or "").strip():
+                raise ValueError("change_summary is required when updating state.")
             existing = self._store.get_task(task_id)
             if (
                 existing is None
@@ -394,15 +401,67 @@ class OmniWorkTools:
                 or existing.agent_id != agent_id
             ):
                 raise ValueError(f"Task not found: {inp.task_id}")
-            updated_task, _card = self._state_machine.transition_task(
-                task_id,
-                inp.state,
-                change_summary=inp.change_summary.strip(),
-                result_summary=inp.result_summary,
-            )
+            updated_task = existing
+            if inp.goal_id is not None:
+                goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
+                assert goal_id is not None
+                self._validate_goal_link(inp.goal_id, goal_id, agent_id, caller_user_id)
+                updated_task = self._state_machine.set_task_goal(task_id, goal_id)
+            if inp.state is not None:
+                assert inp.change_summary is not None
+                updated_task, _card = self._state_machine.transition_task(
+                    task_id,
+                    inp.state,
+                    change_summary=inp.change_summary.strip(),
+                    result_summary=inp.result_summary,
+                )
             return _ok({"task": _serialize_task(updated_task)})
 
         return _err(f"Unknown Omni work tool {name!r}")
+
+    def _validate_goal_link(
+        self, raw_goal_id: str, goal_id: str, agent_id: str, caller_user_id: str | None
+    ) -> None:
+        if self._goal_store is None:
+            return
+        goal = self._goal_store.get_goal(goal_id)
+        if goal is None:
+            raise ValueError(f"Goal not found: {raw_goal_id}")
+        goal_agent = getattr(goal, "agent_id", None)
+        goal_owner = getattr(goal, "owner_user_id", None)
+        if goal_agent is not None and goal_agent != agent_id:
+            raise ValueError("Task cannot link to a Goal belonging to another agent.")
+        if goal_agent is None and caller_user_id is not None and goal_owner != caller_user_id:
+            raise ValueError("Task cannot link to another user's personal Goal.")
+
+    def _unmapped_goal_hint(self, agent_id: str) -> dict[str, Any]:
+        if self._goal_store is None:
+            return {}
+        list_page = getattr(self._goal_store, "list_agent_goals_page", None)
+        active: list[dict[str, str]] = []
+        if callable(list_page):
+            page = list_page(agent_id, status="active", limit=5)
+            active = [
+                {"id": g.id, "title": g.title}
+                for g in getattr(page, "goals", ())
+                if getattr(g, "id", None) and getattr(g, "title", None)
+            ]
+        if active:
+            return {
+                "active_goals": active,
+                "goal_hint": (
+                    "Task has no goal_id. If this advances an active goal above, link it with "
+                    "sys_task_update(task_id=..., goal_id=...); otherwise create a goal with "
+                    "sys_goal_create for ongoing/recurring work."
+                ),
+            }
+        return {
+            "goal_hint": (
+                "Task has no goal_id and this agent has no active goals. For ongoing, "
+                "recurring, or multi-step work, create an outcome goal with sys_goal_create "
+                "and link tasks with sys_task_update(task_id=..., goal_id=...)."
+            ),
+        }
 
     @staticmethod
     def _parse_optional_id(raw: str | None, field: str) -> str | None:
