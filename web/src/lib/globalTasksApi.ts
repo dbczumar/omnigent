@@ -468,6 +468,7 @@ export interface TaskListScope {
 
 export const globalTaskKeys = {
   all: ["global-tasks"] as const,
+  detail: (taskId: string) => ["global-tasks", "detail", taskId] as const,
   list: (show: TaskShow, doneDays: number) => ["global-tasks", show, doneDays] as const,
   scope: (scope: TaskListScope) => {
     const base =
@@ -550,6 +551,42 @@ export async function listTasks(
     agents: Array.isArray(body.agents) ? body.agents : undefined,
     truncated: Boolean(body.truncated),
     recovery_asks: Array.isArray(body.recovery_asks) ? body.recovery_asks : [],
+  };
+}
+
+export interface GlobalTaskNeedsYouItem {
+  id: string;
+  item_kind: string;
+  status: string;
+  title: string;
+  body: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GlobalTaskDetail {
+  task: GlobalTask & {
+    change_summary?: string | null;
+    result_summary?: string | null;
+    ticket_id?: string | null;
+  };
+  needs_you: GlobalTaskNeedsYouItem[];
+}
+
+/** Read one agent task with its current lifecycle status, updates, and open Needs-you items. */
+export async function getGlobalTask(
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<GlobalTaskDetail> {
+  const res = await authenticatedFetch(`/v1/factory/tasks/${encodeURIComponent(taskId)}`, {
+    signal,
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const body = (await res.json()) as Partial<GlobalTaskDetail>;
+  if (!body.task) throw new Error("Task detail response missing task payload");
+  return {
+    task: body.task,
+    needs_you: Array.isArray(body.needs_you) ? body.needs_you : [],
   };
 }
 

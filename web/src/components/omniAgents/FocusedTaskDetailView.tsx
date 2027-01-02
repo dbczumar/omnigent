@@ -8,23 +8,107 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { factoryKeys, getTicket, type Ticket } from "@/lib/factoryApi";
+import { ApiError } from "@/lib/apiError";
+import { getTicket, type Ticket } from "@/lib/factoryApi";
+import { getGlobalTask, globalTaskKeys, type GlobalTaskDetail } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { openTaskChat } from "@/pages/globalTasks/openGlobalTask";
 
-const PRIORITY_LABELS: Record<number, string> = {
-  1: "Urgent",
-  2: "High",
-  3: "Medium",
-  4: "Low",
+const TASK_DETAIL_REFETCH_MS = 2_000;
+
+const PRIORITY_LABELS: Record<string, string> = {
+  "1": "Urgent",
+  "2": "High",
+  "3": "Medium",
+  "4": "Low",
+  urgent: "Urgent",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
 };
 
-function formatStageLabel(ticket: Ticket): string {
-  if (ticket.ask) return "Needs you";
-  const raw = ticket.stage_id.trim();
-  if (!raw) return "Open";
-  return raw.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+const LIFECYCLE_LABELS: Record<string, string> = {
+  queued: "Queued",
+  running: "In progress",
+  in_progress: "In progress",
+  waiting_on_user: "Needs you",
+  needs_you: "Needs you",
+  waiting_on_dependency: "Waiting",
+  paused_budget: "Paused (budget)",
+  stuck: "Needs attention",
+  done: "Done",
+  canceled: "Canceled",
+};
+
+interface NormalizedTaskDetail {
+  title: string;
+  number: number | null;
+  statusLabel: string;
+  isNeedsYou: boolean;
+  priorityLabel: string | null;
+  goalTitle: string | null;
+  askQuestion: string | null;
+  latestUpdate: string | null;
+  resultSummary: string | null;
+  description: string | null;
+}
+
+function formatPriorityLabel(priority: unknown): string | null {
+  if (priority == null) return null;
+  const key = String(priority).trim().toLowerCase();
+  return PRIORITY_LABELS[key] ?? null;
+}
+
+function formatStageLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Open";
+  const known = LIFECYCLE_LABELS[trimmed.toLowerCase()];
+  if (known) return known;
+  return trimmed.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function normalizeGlobalTaskDetail(detail: GlobalTaskDetail): NormalizedTaskDetail {
+  const { task, needs_you: needsYouItems } = detail;
+  const openNeed = needsYouItems.find((item) => item.status === "open") ?? needsYouItems[0] ?? null;
+  const askQuestion =
+    openNeed?.body?.trim() || openNeed?.title?.trim() || task.ask?.question?.trim() || null;
+  const isNeedsYou = Boolean(task.needs_you || openNeed || task.ask);
+  const statusLabel = isNeedsYou
+    ? "Needs you"
+    : task.stage?.name?.trim() || formatStageLabel(task.lifecycle_state ?? task.state ?? "");
+  const latestUpdate = task.latest_update?.trim() || task.change_summary?.trim() || null;
+  const rawResult = task.result_summary?.trim() || null;
+  const resultSummary = rawResult && rawResult !== latestUpdate ? rawResult : null;
+
+  return {
+    title: task.title,
+    number: task.number ?? null,
+    statusLabel,
+    isNeedsYou,
+    priorityLabel: formatPriorityLabel(task.priority),
+    goalTitle: task.goal?.title?.trim() || null,
+    askQuestion,
+    latestUpdate,
+    resultSummary,
+    description: null,
+  };
+}
+
+function normalizeFactoryTicketDetail(ticket: Ticket): NormalizedTaskDetail {
+  const isNeedsYou = Boolean(ticket.ask);
+  return {
+    title: ticket.title,
+    number: ticket.number ?? null,
+    statusLabel: isNeedsYou ? "Needs you" : formatStageLabel(ticket.stage_id),
+    isNeedsYou,
+    priorityLabel: formatPriorityLabel(ticket.priority),
+    goalTitle: null,
+    askQuestion: ticket.ask?.question?.trim() || null,
+    latestUpdate: ticket.latest_update?.trim() || null,
+    resultSummary: null,
+    description: ticket.description?.trim() || null,
+  };
 }
 
 export interface FocusedTaskDetailViewProps {
@@ -47,18 +131,29 @@ export function FocusedTaskDetailView({
   const navigate = useNavigate();
   const [openingChat, setOpeningChat] = useState(false);
 
-  const ticketQuery = useQuery({
-    queryKey: factoryKeys.ticket(task.projectId, task.ticketId),
-    queryFn: () => getTicket(task.projectId, task.ticketId),
-    staleTime: 5_000,
+  const detailQuery = useQuery({
+    queryKey: globalTaskKeys.detail(task.ticketId),
+    queryFn: async ({ signal }) => {
+      try {
+        const detail = await getGlobalTask(task.ticketId, signal);
+        return normalizeGlobalTaskDetail(detail);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          const ticket = await getTicket(task.projectId, task.ticketId);
+          return normalizeFactoryTicketDetail(ticket);
+        }
+        throw error;
+      }
+    },
+    staleTime: 2_000,
+    refetchInterval: TASK_DETAIL_REFETCH_MS,
   });
 
-  const ticket = ticketQuery.data ?? null;
-  const title = ticket?.title ?? task.title;
-  const number = ticket?.number ?? task.number ?? null;
-  const statusLabel = ticket ? formatStageLabel(ticket) : null;
-  const priorityLabel =
-    ticket?.priority && PRIORITY_LABELS[ticket.priority] ? PRIORITY_LABELS[ticket.priority] : null;
+  const detail = detailQuery.data ?? null;
+  const title = detail?.title ?? task.title;
+  const number = detail?.number ?? task.number ?? null;
+  const statusLabel = detail?.statusLabel ?? null;
+  const priorityLabel = detail?.priorityLabel ?? null;
 
   const handleOpenTaskChat = async () => {
     setOpeningChat(true);
@@ -105,18 +200,27 @@ export function FocusedTaskDetailView({
           ) : null}
           {statusLabel ? (
             <Badge
-              variant={ticket?.ask ? "default" : "secondary"}
+              variant={detail?.isNeedsYou ? "default" : "secondary"}
               data-testid="focused-task-status"
             >
               {statusLabel}
             </Badge>
-          ) : ticketQuery.isLoading ? (
+          ) : detailQuery.isLoading ? (
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Spinner className="size-3" />
               Loading status…
             </span>
           ) : null}
           {priorityLabel ? <Badge variant="outline">{priorityLabel}</Badge> : null}
+          {detail?.goalTitle ? (
+            <Badge
+              variant="outline"
+              className="max-w-full truncate font-normal text-muted-foreground"
+              data-testid="focused-task-goal"
+            >
+              {detail.goalTitle}
+            </Badge>
+          ) : null}
         </div>
 
         <h3
@@ -126,33 +230,42 @@ export function FocusedTaskDetailView({
           {title}
         </h3>
 
-        {ticket?.ask?.question ? (
+        {detail?.askQuestion ? (
           <div
             className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-foreground"
             data-testid="focused-task-ask"
           >
             <div className="mb-1 font-medium text-amber-700 dark:text-amber-300">Needs you</div>
-            <p className="m-0 whitespace-pre-wrap wrap-anywhere">{ticket.ask.question}</p>
+            <p className="m-0 whitespace-pre-wrap wrap-anywhere">{detail.askQuestion}</p>
           </div>
         ) : null}
 
-        {ticket?.latest_update ? (
+        {detail?.latestUpdate ? (
           <div className="flex flex-col gap-0.5 text-xs" data-testid="focused-task-latest-update">
             <span className="font-medium text-muted-foreground">Latest update</span>
             <p className="m-0 whitespace-pre-wrap text-foreground wrap-anywhere">
-              {ticket.latest_update}
+              {detail.latestUpdate}
             </p>
           </div>
         ) : null}
 
-        {ticket?.description ? (
+        {detail?.resultSummary ? (
+          <div className="flex flex-col gap-0.5 text-xs" data-testid="focused-task-result">
+            <span className="font-medium text-muted-foreground">Result</span>
+            <p className="m-0 whitespace-pre-wrap text-foreground wrap-anywhere">
+              {detail.resultSummary}
+            </p>
+          </div>
+        ) : null}
+
+        {detail?.description ? (
           <div className="flex flex-col gap-0.5 text-xs" data-testid="focused-task-description">
             <span className="font-medium text-muted-foreground">Details</span>
             <p className="m-0 whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-              {ticket.description}
+              {detail.description}
             </p>
           </div>
-        ) : ticketQuery.isError ? (
+        ) : detailQuery.isError ? (
           <p className="m-0 text-xs text-muted-foreground">
             Could not load full task details. You can still chat with {agentName} about this task.
           </p>
