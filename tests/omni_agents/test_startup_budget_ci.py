@@ -103,6 +103,43 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
+def test_guidance_assembles_disjoint_per_pillar_fragments() -> None:
+    from omnigent.omni_agents.guidance_fragments import (
+        autonomy,
+        core,
+        learning,
+        proactive,
+        structuring,
+        ux_boundaries,
+    )
+
+    for fragment in (
+        core.FRONT_IDENTITY_AND_VOICE,
+        core.FRONT_CORE_RULES,
+        ux_boundaries.FRONT_UX_BOUNDARY_RULES,
+        learning.FRONT_LEARNING_RULES,
+        structuring.FRONT_STRUCTURING_SKILL,
+        learning.FRONT_LEARNING_SKILL,
+        proactive.FRONT_PROACTIVE_SKILL,
+        autonomy.FRONT_AUTONOMY_SKILL,
+    ):
+        assert fragment in OMNI_GUIDANCE
+    for fragment in (
+        core.WORKER_IDENTITY,
+        core.WORKER_SCOPE_RULE,
+        autonomy.WORKER_AUTONOMY_RULES,
+        core.WORKER_CORE_RULES,
+        ux_boundaries.WORKER_UX_BOUNDARY_RULES,
+        learning.WORKER_BEFORE_CLOSE,
+        autonomy.WORKER_AUTONOMY_SKILL,
+        learning.WORKER_LEARNING_SKILL,
+        structuring.WORKER_STRUCTURING_SKILL,
+        proactive.WORKER_PROACTIVE_SKILL,
+    ):
+        assert fragment in WORKER_OMNI_GUIDANCE
+    assert NEW_AGENT_GUIDANCE == core.NEW_AGENT_GUIDANCE
+
+
 def test_skill_write_guidance_and_schema_clarify_immediate_save_with_undo() -> None:
     from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
 
@@ -571,3 +608,25 @@ def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
     assert "in chat or on a task" in body
     assert "do not wait for the person to ask" in body.lower()
     assert "never write `skill.md` files directly to local disk" in body.lower()
+
+
+def test_skill_write_surfaces_clarify_immediate_save_and_respect_no_shared_save() -> None:
+    """Every surface must state sys_skill_write saves immediately and respects limits."""
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
+    write_schema = next(s for s in TOOL_SCHEMAS if s["name"] == WRITE_TOOL)
+    write_desc = write_schema["description"].lower()
+    proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
+    learning_body = system_skill("omni-learning").body.lower()  # type: ignore[union-attr]
+
+    for surface_name, text in (
+        ("OMNI_GUIDANCE", OMNI_GUIDANCE.lower()),
+        ("SKILLS_HEADER", skills.SKILLS_HEADER.lower()),
+        ("sys_skill_write.description", write_desc),
+        ("sys_skill_write.proactive", proactive_desc),
+        ("omni-learning", learning_body),
+    ):
+        assert "not a proposal" in text, surface_name
+        assert "immediately" in text, surface_name
+        assert "undo" in text, surface_name
+        assert "forb" in text or "disallow" in text, surface_name
