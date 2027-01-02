@@ -5,17 +5,16 @@ import { useEffect, useState } from "react";
 import { BookmarkCheckIcon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { authenticatedFetch } from "@/lib/identity";
+import {
+  dedupeMemoryWriteCards,
+  normalizeMemoryPath,
+  parseMemoryWriteResult,
+  type MemoryWriteUndoDetails,
+} from "@/lib/memoryWrite";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
-export interface MemoryWriteUndoDetails {
-  path: string;
-  content: string | null;
-  description: string | null;
-  existed: boolean;
-  previousContent: string | null;
-  previousDescription: string | null;
-}
+export { dedupeMemoryWriteCards, parseMemoryWriteResult, type MemoryWriteUndoDetails };
 
 type UndoStatus = "saved" | "pending" | "undone" | "error";
 
@@ -25,41 +24,14 @@ const MAX_STORED_UNDO_KEYS = 200;
 interface MemoryWriteUndoEvent {
   path: string;
   content: string | null;
+  status: "pending" | "undone" | "saved";
+  deleted?: boolean;
 }
 
 const undoListeners = new Set<(event: MemoryWriteUndoEvent) => void>();
 
-function notifyMemoryWriteUndone(event: MemoryWriteUndoEvent): void {
+function notifyMemoryWriteUndoState(event: MemoryWriteUndoEvent): void {
   for (const listener of undoListeners) listener(event);
-}
-
-/**
- * Collapse duplicate completed `memory_write` cards in the same assistant turn
- * (same path and summary, with matching or omitted content). Preserves the first
- * occurrence so its pre-change snapshot remains intact for Undo.
- */
-export function dedupeMemoryWriteCards<T>(
-  items: readonly T[],
-  getDetails: (item: T) => MemoryWriteUndoDetails | null,
-): T[] {
-  const seen: MemoryWriteUndoDetails[] = [];
-  return items.filter((item) => {
-    const details = getDetails(item);
-    if (!details) return true;
-    const path = details.path.trim();
-    const desc = (details.description ?? "").trim();
-    const content = (details.content ?? "").trim();
-    const isDuplicate = seen.some((prev) => {
-      if (prev.path.trim() !== path) return false;
-      const prevDesc = (prev.description ?? "").trim();
-      const prevContent = (prev.content ?? "").trim();
-      if (prevDesc !== desc) return false;
-      return prevContent === content || !prevContent || !content;
-    });
-    if (isDuplicate) return false;
-    seen.push(details);
-    return true;
-  });
 }
 
 function makeUndoKey(callId: string | undefined, path: string): string {
@@ -107,36 +79,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     }
   }
   return null;
-}
-
-/** Extract path, summary, and prior snapshot from a completed `memory_write` call. */
-export function parseMemoryWriteResult(
-  args: unknown,
-  output: unknown,
-): MemoryWriteUndoDetails | null {
-  const out = asRecord(output);
-  if (out && typeof out.error === "string") return null;
-  const input = asRecord(args);
-  const path =
-    (typeof out?.path === "string" && out.path.trim()) ||
-    (typeof input?.path === "string" && input.path.trim()) ||
-    "";
-  if (!path) return null;
-  const content =
-    typeof out?.content === "string"
-      ? out.content
-      : typeof input?.content === "string"
-        ? input.content
-        : null;
-  const description =
-    (typeof out?.description === "string" && out.description.trim()) ||
-    (typeof input?.description === "string" && input.description.trim()) ||
-    null;
-  const existed = out?.existed === true;
-  const previousContent = typeof out?.previous_content === "string" ? out.previous_content : null;
-  const previousDescription =
-    typeof out?.previous_description === "string" ? out.previous_description : null;
-  return { path, content, description, existed, previousContent, previousDescription };
 }
 
 /** Plain-language scope label for a private memory path, without exposing internal paths or IDs. */
@@ -238,24 +180,35 @@ export function MemoryWriteUndoCard({
 
   useEffect(() => {
     if (!hasDetails) return;
-    const onUndone = (event: MemoryWriteUndoEvent) => {
-      if (event.path.trim() !== path.trim()) return;
+    const normalizedPath = normalizeMemoryPath(path);
+    const onUndoEvent = (event: MemoryWriteUndoEvent) => {
+      if (normalizeMemoryPath(event.path) !== normalizedPath) return;
       const sameContent =
         (event.content ?? "").trim() === (content ?? "").trim() || !event.content || !content;
-      if (!sameContent) return;
-      if (undoKey) persistUndo(undoKey);
-      setStatus("undone");
+      if (!event.deleted && !sameContent) return;
+      if (event.status === "pending") {
+        setStatus((prev) => (prev === "undone" ? "undone" : "pending"));
+        return;
+      }
+      if (event.status === "undone") {
+        if (undoKey) persistUndo(undoKey);
+        setStatus("undone");
+        return;
+      }
+      setStatus((prev) => (prev === "pending" ? "saved" : prev));
     };
-    undoListeners.add(onUndone);
+    undoListeners.add(onUndoEvent);
     return () => {
-      undoListeners.delete(onUndone);
+      undoListeners.delete(onUndoEvent);
     };
   }, [content, hasDetails, path, undoKey]);
 
   if (!details) return null;
 
   const handleUndo = async () => {
+    const deleted = !restoresPrevious;
     setStatus("pending");
+    notifyMemoryWriteUndoState({ path, content, status: "pending", deleted });
     try {
       const response = restoresPrevious
         ? await authenticatedFetch("/v1/memory/entry", {
@@ -273,13 +226,15 @@ export function MemoryWriteUndoCard({
             retryRateLimited: false,
           });
       if (!response.ok) {
+        notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
         setStatus("error");
         return;
       }
       if (undoKey) persistUndo(undoKey);
       setStatus("undone");
-      notifyMemoryWriteUndone({ path, content });
+      notifyMemoryWriteUndoState({ path, content, status: "undone", deleted });
     } catch {
+      notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
       setStatus("error");
     }
   };

@@ -32,6 +32,12 @@ import type {
 import { isTerminalCommandInput, itemIdsShownBy, LIVE_ITEM_PREFIX } from "./blocks";
 import { isUserInputElicitation } from "./askUserQuestion";
 import {
+  isDuplicateMemoryWrite,
+  isMemoryWriteToolName,
+  parseMemoryWriteResult,
+  type MemoryWriteUndoDetails,
+} from "./memoryWrite";
+import {
   type RoutingDecisionExtras,
   isSessionScopedDecision,
   routingExtras,
@@ -444,7 +450,7 @@ export function buildBubbles(
   // it, so this is null unless the session is running.
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
-    return markContinuedTurns(
+    return finalizeBubbles(
       walkBubbles(
         blocks,
         activeResponse,
@@ -508,7 +514,7 @@ export function buildBubbles(
     cache.activeResponse = activeResponse;
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
-    cache.bubbles = markContinuedTurns(rest.bubbles, activeResponse);
+    cache.bubbles = finalizeBubbles(rest.bubbles, activeResponse);
     cache.lastBubbleStart = rest.lastBubbleStart;
     cache.lastBubbleCount = rest.lastBubbleCount;
     cache.supersededChips = superseded;
@@ -530,11 +536,54 @@ export function buildBubbles(
   cache.activeResponse = activeResponse;
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
-  cache.bubbles = markContinuedTurns(full.bubbles, activeResponse);
+  cache.bubbles = finalizeBubbles(full.bubbles, activeResponse);
   cache.lastBubbleStart = full.lastBubbleStart;
   cache.lastBubbleCount = full.lastBubbleCount;
   cache.supersededChips = superseded;
   return cache.bubbles;
+}
+
+function finalizeBubbles(bubbles: Bubble[], activeResponse: ActiveResponse | null): Bubble[] {
+  return dedupeTurnMemoryWriteCards(markContinuedTurns(bubbles, activeResponse));
+}
+
+/**
+ * Deduplicate completed `memory_write` cards across adjacent assistant bubbles
+ * within the same logical turn (resets on real human user messages, not system markers).
+ * Preserves the first card so its pre-change snapshot remains intact for Undo.
+ */
+function dedupeTurnMemoryWriteCards(bubbles: Bubble[]): Bubble[] {
+  let out: Bubble[] | null = null;
+  let seen: MemoryWriteUndoDetails[] = [];
+  for (let i = 0; i < bubbles.length; i += 1) {
+    const bubble = bubbles[i]!;
+    if (bubble.kind === "user") {
+      if (!isSystemUserContent(bubble.content)) seen = [];
+      continue;
+    }
+    if (bubble.kind !== "assistant") continue;
+    let filteredItems: RenderItem[] | null = null;
+    for (let j = 0; j < bubble.items.length; j += 1) {
+      const item = bubble.items[j]!;
+      const details =
+        item.kind === "tool" &&
+        item.state === "output-available" &&
+        isMemoryWriteToolName(item.execution.name)
+          ? parseMemoryWriteResult(item.execution.arguments, item.output)
+          : null;
+      if (details && seen.some((prev) => isDuplicateMemoryWrite(prev, details))) {
+        if (filteredItems === null) filteredItems = bubble.items.slice(0, j);
+        continue;
+      }
+      if (details) seen.push(details);
+      if (filteredItems !== null) filteredItems.push(item);
+    }
+    if (filteredItems !== null) {
+      if (out === null) out = bubbles.slice();
+      out[i] = { ...bubble, items: filteredItems };
+    }
+  }
+  return out ?? bubbles;
 }
 
 /**
