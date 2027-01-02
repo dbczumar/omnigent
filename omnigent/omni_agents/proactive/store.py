@@ -85,32 +85,26 @@ def _equal_filters(model: Any, **values: Any) -> list[Any]:
     return [getattr(model, name) == v for name, v in values.items() if v is not None]
 
 
-def _upsert(
+def _finalize_upsert(
     dialect: str,
     session: Session,
-    model: type[ProactiveBase],
+    stmt: Any,
     values: dict[str, Any],
     conflict: Sequence[str],
     update_columns: Sequence[str] | None,
 ) -> None:
-    """Insert *values*. On conflict, overwrite *update_columns*, or leave the row if None."""
+    """Attach conflict handling to a dialect-specific insert statement and execute it."""
+    stmt = stmt.values(**values)
     if dialect == "mysql":
         # MySQL has no DO NOTHING; a self-assignment on conflict changes nothing.
         cols = update_columns if update_columns is not None else [conflict[0]]
-        stmt: Any = (
-            mysql_insert(model)
-            .values(**values)
-            .on_duplicate_key_update(**{c: values[c] for c in cols})
-        )
+        stmt = stmt.on_duplicate_key_update(**{c: values[c] for c in cols})
+    elif update_columns is None:
+        stmt = stmt.on_conflict_do_nothing(index_elements=list(conflict))
     else:
-        insert = sqlite_insert if dialect == "sqlite" else pg_insert
-        stmt = insert(model).values(**values)
-        if update_columns is None:
-            stmt = stmt.on_conflict_do_nothing(index_elements=list(conflict))
-        else:
-            stmt = stmt.on_conflict_do_update(
-                index_elements=list(conflict), set_={c: values[c] for c in update_columns}
-            )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=list(conflict), set_={c: values[c] for c in update_columns}
+        )
     session.execute(stmt)
 
 
@@ -171,7 +165,14 @@ class ProactiveStore:
 
         def write(session: Session) -> SweepOutcomeRecord:
             cols = [k for k in values if k not in ("id", *keys)]
-            _upsert(self._engine.dialect.name, session, SqlSweepOutcome, values, keys, cols)
+            dialect = self._engine.dialect.name
+            if dialect == "mysql":
+                stmt: Any = mysql_insert(SqlSweepOutcome)
+            elif dialect == "sqlite":
+                stmt = sqlite_insert(SqlSweepOutcome)
+            else:
+                stmt = pg_insert(SqlSweepOutcome)
+            _finalize_upsert(dialect, session, stmt, values, keys, cols)
             row = session.scalars(_sweep_by_run(record.run_id)).one()
             return _to_model(SweepOutcomeRecord, row)
 
@@ -292,7 +293,14 @@ class ProactiveStore:
         keys = ("workspace_id", "agent_id", "category_key")
 
         def write(session: Session) -> CategoryDiscoveryRecord:
-            _upsert(self._engine.dialect.name, session, SqlCategoryDiscovery, values, keys, None)
+            dialect = self._engine.dialect.name
+            if dialect == "mysql":
+                stmt: Any = mysql_insert(SqlCategoryDiscovery)
+            elif dialect == "sqlite":
+                stmt = sqlite_insert(SqlCategoryDiscovery)
+            else:
+                stmt = pg_insert(SqlCategoryDiscovery)
+            _finalize_upsert(dialect, session, stmt, values, keys, None)
             row = session.scalars(_discovery_by_key(record.agent_id, record.category_key)).one()
             return _to_model(CategoryDiscoveryRecord, row)
 
@@ -385,7 +393,14 @@ class ProactiveStore:
 
         def write(session: Session) -> None:
             cols = [k for k in values if k not in keys]
-            _upsert(self._engine.dialect.name, session, SqlDomainScope, values, keys, cols)
+            dialect = self._engine.dialect.name
+            if dialect == "mysql":
+                stmt: Any = mysql_insert(SqlDomainScope)
+            elif dialect == "sqlite":
+                stmt = sqlite_insert(SqlDomainScope)
+            else:
+                stmt = pg_insert(SqlDomainScope)
+            _finalize_upsert(dialect, session, stmt, values, keys, cols)
 
         self._write("upsert_domain_scope", write)
         return config
