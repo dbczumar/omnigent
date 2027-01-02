@@ -1007,7 +1007,10 @@ def test_workflows_connect_selection_to_jobs():
     matrix = next(
         step for step in workflows["e2e"]["jobs"]["setup"]["steps"] if step.get("id") == "matrix"
     )
-    assert matrix["env"]["NUM_SHARDS"] == "16"
+    assert matrix["env"]["NUM_SHARDS"] == (
+        "${{ github.event_name == 'pull_request' "
+        "&& github.base_ref == 'omni-agents-v2' && '8' || '16' }}"
+    )
     jobs = workflows["ci"]["jobs"]
     sidecar_cache = next(
         step for step in jobs["codex-parity"]["steps"] if step.get("id") == "sidecar-cache"
@@ -1124,6 +1127,7 @@ def test_workflows_connect_selection_to_jobs():
     ui = workflows["e2e-ui"]["jobs"]
     shard = next(step for step in ui["setup"]["steps"] if step.get("id") == "matrix")
     assert "steps.scope.outputs.ui != 'full'" in shard["env"]["NUM_SHARDS"]
+    assert "github.base_ref == 'omni-agents-v2' && '8' || '20'" in shard["env"]["NUM_SHARDS"]
     assert "needs.setup.outputs.ui == 'full'" in ui["browser-contract"]["if"]
     run = next(step for step in ui["e2e-ui"]["steps"] if step.get("name") == "Run UI e2e tests")
     assert run["env"]["UI_SCOPE"] == "${{ needs.setup.outputs.ui }}"
@@ -1658,6 +1662,277 @@ def test_merge_gate_does_not_expire_dco_or_intentionally_skipped_checks(tmp_path
     assert process.returncode == 0, process.stdout + process.stderr
     assert "freshness_failed=false" in output
     assert "expires_at=2026-10-20T10:00:00Z" in output
+
+
+def _matrix_groups(selection: dict[str, str]) -> set[str]:
+    return {row["group"] for row in json.loads(selection["python_matrix"])["include"]}
+
+
+def test_v2_pure_omni_agents_pr_selects_narrow_scope(scope_module):
+    selection = scope_module.select_scope(
+        [{"filename": "omnigent/omni_agents/runtime.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert selection["backend"] == "true"
+    assert _matrix_groups(selection) == {
+        "misc",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-approvals",
+    }
+    assert selection["ui"] == "none"
+    assert selection["e2e"] == "false"
+    assert selection["integration"] == "false"
+    assert selection["database"] == "false"
+    assert selection["beta_database"] == "false"
+    assert selection["ios"] == "false"
+    assert selection["windows"] == "false"
+    assert selection["docker"] == "false"
+    assert selection["web"] == "false"
+    assert selection["omnidev"] == "false"
+    assert selection["sidecar"] == "false"
+
+
+def test_v2_pure_slack_pr_selects_slack_misc_and_e2e(scope_module):
+    selection = scope_module.select_scope(
+        [{"filename": "integrations/slack/bot.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert selection["backend"] == "true"
+    assert _matrix_groups(selection) == {"slack", "misc"}
+    assert selection["ui"] == "none"
+    assert selection["e2e"] == "true"
+    assert selection["integration"] == "false"
+    assert selection["docker"] == "false"
+
+
+def test_v2_leaf_buckets_combine_to_union_of_lanes(scope_module):
+    selection = scope_module.select_scope(
+        [
+            {"filename": "tests/omni_agents/test_runtime.py", "status": "added"},
+            {"filename": "dev/lint/lint_omni_agents_architecture.py", "status": "modified"},
+        ],
+        base_ref="omni-agents-v2",
+    )
+    assert selection["backend"] == "true"
+    assert _matrix_groups(selection) == {
+        "misc",
+        "misc-core",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-approvals",
+        "ci-tooling",
+    }
+    assert selection["ui"] == "none"
+    assert selection["e2e"] == "true"
+    assert selection["integration"] == "false"
+    assert selection["docker"] == "false"
+
+    web_and_agents = scope_module.select_scope(
+        [
+            {"filename": "omnigent/omni_agents/runtime.py", "status": "modified"},
+            {"filename": "web/src/components/Board.tsx", "status": "modified"},
+        ],
+        base_ref="omni-agents-v2",
+    )
+    assert web_and_agents["backend"] == "true"
+    assert _matrix_groups(web_and_agents) == {
+        "misc",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-approvals",
+    }
+    assert web_and_agents["web"] == "true"
+    assert web_and_agents["docker"] == "true"
+    assert web_and_agents["ui"] == "full"
+    assert web_and_agents["e2e"] == "false"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "web/src/components/Board.tsx",
+        "tests/e2e_ui/test_board.py",
+        "tests/browser_ui/test_board.py",
+    ],
+)
+def test_v2_web_only_pr_skips_backend_and_runs_ui_and_docker(scope_module, path):
+    selection = scope_module.select_scope(
+        [{"filename": path, "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert selection["ui"] == "full"
+    assert selection["web"] == "true"
+    assert selection["docker"] == "true"
+    assert selection["backend"] == "false"
+    assert selection["python_matrix"] == '{"include":[]}'
+    assert selection["e2e"] == "false"
+    assert selection["integration"] == "false"
+    assert selection["database"] == "false"
+    assert selection["ios"] == "false"
+    assert selection["windows"] == "false"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["docs/architecture.md", "designs/v2.md", "CHANGELOG.md", "README.md"],
+)
+def test_v2_docs_only_pr_skips_backend_and_ui(scope_module, path):
+    selection = scope_module.select_scope(
+        [{"filename": path, "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert selection["backend"] == "false"
+    assert selection["python_matrix"] == '{"include":[]}'
+    assert selection["ui"] == "none"
+    assert selection["web"] == "false"
+    assert selection["docker"] == "false"
+    assert selection["e2e"] == "false"
+    assert selection["integration"] == "false"
+
+
+def test_v2_scripts_tests_and_dev_lint_select_exact_test_groups(scope_module):
+    scripts_test = scope_module.select_scope(
+        [{"filename": "tests/scripts/test_dependency_ci.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert scripts_test["backend"] == "true"
+    assert _matrix_groups(scripts_test) == {"ci-tooling"}
+    assert scripts_test["ui"] == "none"
+    assert scripts_test["e2e"] == "false"
+    assert scripts_test["integration"] == "false"
+    assert scripts_test["docker"] == "false"
+
+    lint_change = scope_module.select_scope(
+        [{"filename": "dev/lint/lint_reference_policy.py", "status": "modified"}],
+        base_ref="omni-agents-v2",
+    )
+    assert lint_change["backend"] == "true"
+    assert _matrix_groups(lint_change) == {"ci-tooling", "misc", "misc-core"}
+    assert lint_change["ui"] == "none"
+    assert lint_change["e2e"] == "true"
+    assert lint_change["integration"] == "false"
+    assert lint_change["docker"] == "false"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_database"),
+    [
+        (".github/workflows/e2e.yml", "false"),
+        (".github/workflows/ci.yml", "true"),
+        (".github/scripts/ci/dependency_scope.py", "true"),
+        ("uv.toml", "false"),
+        ("setup.py", "false"),
+        ("pyproject.toml", "true"),
+        ("docs/ci-model-usage.sql", "false"),
+        ("scripts/dump_openapi.py", "false"),
+        ("scripts/uninstall_oss.sh", "false"),
+        ("integrations/slack/pyproject.toml", "false"),
+        ("omnigent/stores/host_store.py", "true"),
+        ("omnigent/server/routes/sessions.py", "false"),
+        ("omnigent/runtime/loop.py", "false"),
+        ("omnigent/entities/conversation.py", "false"),
+        ("omnigent/factory/tools.py", "false"),
+        ("omnigent/inner/sandbox.py", "false"),
+        ("omnigent/runner/app.py", "false"),
+        ("tests/inner/test_sandbox.py", "false"),
+        ("tests/runner/test_app.py", "false"),
+        ("tests/e2e_ui/conftest.py", "false"),
+        ("web/src/lib/projectRoutes.json", "false"),
+        ("web/src/spaces/templates/spaceSchemaKeywords.json", "false"),
+        ("web/ios/App/AppDelegate.swift", "false"),
+        ("web/electron/main.ts", "false"),
+    ],
+)
+def test_v2_non_leaf_paths_fall_back_to_full_upstream_selection(
+    scope_module, path, expected_database
+):
+    files = [{"filename": path, "status": "modified"}]
+    selection = scope_module.select_scope(files, base_ref="omni-agents-v2")
+    assert selection == scope_module.select_scope(files)
+    assert selection["backend"] == "true"
+    assert selection["ui"] == "full"
+    assert selection["e2e"] == "true"
+    assert selection["integration"] == "true"
+    assert selection["windows"] == "true"
+    assert selection["ios"] == "true"
+    assert selection["web"] == "true"
+    assert selection["database"] == expected_database
+
+
+def test_v2_main_reads_github_base_ref_from_env(scope_module, tmp_path, monkeypatch):
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps({"pull_request": {"head": {"sha": "headsha"}}}))
+    monkeypatch.setattr(
+        scope_module,
+        "pr_files",
+        lambda event, rev: [{"filename": "docs/guide.md", "status": "A"}],
+    )
+
+    for base_ref, expected_backend in (("omni-agents-v2", "false"), ("main", "true")):
+        out_path = tmp_path / f"out-{base_ref}"
+        monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+        monkeypatch.setenv("GITHUB_SHA", "mergesha")
+        monkeypatch.setenv("GITHUB_BASE_REF", base_ref)
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out_path))
+        scope_module.main()
+        outputs = dict(
+            line.split("=", 1) for line in out_path.read_text().splitlines() if "=" in line
+        )
+        assert outputs["backend"] == expected_backend
+
+
+def test_v2_deleted_leaf_or_mixed_leaf_and_non_leaf_falls_back_to_full(scope_module):
+    deleted = scope_module.select_scope(
+        [{"filename": "omnigent/omni_agents/runtime.py", "status": "removed"}],
+        base_ref="omni-agents-v2",
+    )
+    mixed = scope_module.select_scope(
+        [
+            {"filename": "omnigent/omni_agents/runtime.py", "status": "modified"},
+            {"filename": "omnigent/server/app.py", "status": "modified"},
+        ],
+        base_ref="omni-agents-v2",
+    )
+    for selection in (deleted, mixed):
+        assert selection["backend"] == "true"
+        assert selection["ui"] == "full"
+        assert selection["e2e"] == "true"
+        assert selection["integration"] == "true"
+        assert len(_matrix_groups(selection)) > 5
+
+
+@pytest.mark.parametrize("base_ref", ["", "main"])
+def test_main_and_default_base_ref_keep_upstream_behavior(scope_module, base_ref):
+    files = [{"filename": "omnigent/omni_agents/runtime.py", "status": "modified"}]
+    default_selection = scope_module.select_scope(files)
+    selection = scope_module.select_scope(files, base_ref=base_ref)
+    assert selection == default_selection
+    assert selection["ui"] == "full"
+    assert selection["e2e"] == "true"
+    assert selection["windows"] == "true"
+    assert selection["ios"] == "true"
+    assert selection["integration"] == "true"
+    assert len(_matrix_groups(selection)) > 5
+
+
+def test_v2_unscoped_reason_or_empty_files_keeps_full_ci(scope_module):
+    empty_selection = scope_module.select_scope([], base_ref="omni-agents-v2")
+    reason_selection = scope_module.select_scope(
+        [{"filename": "omnigent/omni_agents/runtime.py", "status": "modified"}],
+        reason="Push, scheduled and manual runs use full CI",
+        base_ref="omni-agents-v2",
+    )
+    for selection in (empty_selection, reason_selection):
+        assert selection["ui"] == "full"
+        assert selection["e2e"] == "true"
+        assert selection["database"] == "true"
+        assert selection["windows"] == "true"
+        assert selection["ios"] == "true"
 
 
 @pytest.mark.parametrize("conclusion", ["success", "skipped", "no-run"])

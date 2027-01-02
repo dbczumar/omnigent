@@ -68,11 +68,13 @@ def test_projects_indexes_at_head(db_engine: Engine) -> None:
         "id",
     ]
     # Per-owner name uniqueness moved wholly into the store (_name_taken), so no
-    # unique index remains — leaving this the table's only secondary index.
+    # unique index remains.
     assert "ix_projects_name" not in indexes, (
         f"ix_projects_name should be dropped; found {set(indexes)}"
     )
-    assert set(indexes) == {"ix_projects_user_id"}, f"Unexpected extra indexes: {set(indexes)}"
+    assert set(indexes) == {"ix_projects_user_id", "ix_projects_goal"}, (
+        f"Unexpected extra indexes: {set(indexes)}"
+    )
 
 
 def test_downgrade_restores_owner_user_id(tmp_path: Path) -> None:

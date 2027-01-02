@@ -67,10 +67,10 @@ export function NewAgentLandingView() {
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-8 pt-14"
+      className="flex min-h-0 flex-1 flex-col items-center justify-start overflow-y-auto px-4 pb-6 pt-20 md:justify-center md:pb-8 md:pt-14"
       data-testid="new-agent-landing"
     >
-      <div className="flex w-full max-w-2xl flex-col items-center gap-6">
+      <div className="flex w-full max-w-2xl flex-col items-center gap-4 md:gap-6">
         <AgentGreeting
           icon={<AgentAvatar icon={null} builtin="omni" size={40} className="size-10" />}
           agentName="your new agent"
