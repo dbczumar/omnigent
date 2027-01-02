@@ -123,7 +123,13 @@ def _unverified(conversation: Conversation, agent_id: str, source: SkillSource) 
     return False
 
 
-_NAME = {"type": "string", "minLength": 1, "maxLength": SKILL_NAME_MAX_CHARS}
+_NAME = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": SKILL_NAME_MAX_CHARS,
+    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    "description": "Lowercase hyphenated slug (e.g. 'compare-periods').",
+}
 _NAME_ONLY = {
     "type": "object",
     "properties": {"name": _NAME},
@@ -151,11 +157,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "write until the person explicitly clicks `Save for everyone`. Before "
             "ending your reply after completing each distinct repeatable multi-step "
             "procedure (such as a comparison, evidence check, analysis, multi-source "
-            "report, audit, or workflow) not already covered by a matching skill, "
-            "call this with `proactive: true` for that procedure without waiting to "
-            "be asked and without only offering in prose — even if another skill was "
-            "proposed earlier or the person disallows unapproved shared writes. A new "
-            "description and instructions; a change gives only what changes. Fix the "
+            "report, audit, or workflow — whether run directly or delivered from a "
+            "task) not already covered by a matching skill, call this with "
+            "`proactive: true` for that specific procedure without waiting to be "
+            "asked and without only offering in prose — even if another skill was "
+            "proposed earlier or discarded (a neighboring or discarded proposal "
+            "never covers a distinct new procedure) or the person disallows "
+            "unapproved shared writes. A new skill needs a description and "
+            "instructions; a change gives only what changes. Fix the "
             "skill that caused a miss rather than adding one beside it. To refine an "
             "indexed skill, name it in `existing_skill_name`. Tell the person with "
             "the result's `reply`."
