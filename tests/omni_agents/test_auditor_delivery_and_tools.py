@@ -55,7 +55,7 @@ def test_skill_tools_advertised_only_for_active_omni_agent_sessions(tmp_path: Pa
         agent_id = _new_project(client, db_uri, opted_in=True)
         conv = _create_session(db_uri, agent_id)
 
-        # Gate closed by default: non-Omni Factory sessions must not see omni_skill_* tools.
+        # Gate closed by default: non-Omni Factory sessions must not see sys_skill_* tools.
         closed_names = {t["name"] for t in app.state.factory.tool_schemas(conv)}
         assert LIST_TOOL not in closed_names
         assert WRITE_TOOL not in closed_names

@@ -204,7 +204,7 @@ def test_lifespan_starts_and_stops_the_learning_layers(db_uri: str, tmp_path: Pa
         # 3 instruction providers + skill tools + work (goal & task) tools.
         assert registered and len(registered) == 5
         tool_names = {t["name"] for t in app.state.factory.tool_schemas()}
-        assert {"omni_goal_create", "omni_task_create"}.issubset(tool_names)
+        assert {"sys_goal_create", "sys_task_create"}.issubset(tool_names)
         assert passes._task is not None and not passes._task.done()
         assert auditor_passes.installed() is passes
         assert session_instructions.has_session_instructions_providers()
@@ -495,7 +495,7 @@ def test_the_sessions_gate_gives_front_chats_and_role_sessions_their_layers(live
 def test_default_sessions_gate_enables_active_omni_agent_projects_and_skill_tools(
     live: Live,
 ) -> None:
-    """Real Omni Agent projects get guidance, skills index, and omni_skill_write by default."""
+    """Real Omni Agent projects get guidance, skills index, and sys_skill_write by default."""
     projects = SqlAlchemyProjectStore(live.db_uri)
     omni_project = projects.create(
         project_id=uuid.uuid4().hex,
@@ -516,11 +516,11 @@ def test_default_sessions_gate_enables_active_omni_agent_projects_and_skill_tool
         OWNER,
     )
     guidance = live.learning.runtime.guidance_provider.current_instructions(front)
-    assert guidance is not None and "omni_skill_write" in guidance
+    assert guidance is not None and "sys_skill_write" in guidance
     skills_text = live.learning.runtime.skills_index_provider.current_instructions(front)
-    assert skills_text is not None and "omni_skill_write" in skills_text
+    assert skills_text is not None and "sys_skill_write" in skills_text
     tool_names = {schema["name"] for schema in live.app.state.factory.tool_schemas(front)}
-    assert "omni_skill_write" in tool_names
+    assert "sys_skill_write" in tool_names
 
     # Plain Factory projects without omni_agent config remain gated off by default.
     plain_front = _session(live, ALICE)
@@ -528,7 +528,7 @@ def test_default_sessions_gate_enables_active_omni_agent_projects_and_skill_tool
     plain_tool_names = {
         schema["name"] for schema in live.app.state.factory.tool_schemas(plain_front)
     }
-    assert "omni_skill_write" not in plain_tool_names
+    assert "sys_skill_write" not in plain_tool_names
 
 
 def _preferences_record(live: Live, owner: str, before: str) -> AuditActionRecord:
