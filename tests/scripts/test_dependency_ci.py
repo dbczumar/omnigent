@@ -662,7 +662,16 @@ def merged_repo(tmp_path):
     return repo, git
 
 
-def run_selection(tmp_path, repo, head, merge, *, event_name="pull_request"):
+def run_selection(
+    tmp_path,
+    repo,
+    head,
+    merge,
+    *,
+    event_name="pull_request",
+    base_ref="main",
+    repository="omnigent-ai/omnigent",
+):
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"pull_request": {"head": {"sha": head}}}))
     output = tmp_path / "output"
@@ -674,6 +683,8 @@ def run_selection(tmp_path, repo, head, merge, *, event_name="pull_request"):
             GITHUB_EVENT_NAME=event_name,
             GITHUB_EVENT_PATH=str(event),
             GITHUB_SHA=merge,
+            GITHUB_BASE_REF=base_ref,
+            GITHUB_REPOSITORY=repository,
             GITHUB_OUTPUT=str(output),
             GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
         ),
