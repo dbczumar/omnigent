@@ -574,4 +574,119 @@ test.describe("Omni Agents Pillar 5 — browser E2E", () => {
     await closeBtn.click();
     await expect(drawerTitle).toBeHidden();
   });
+
+  test("Phone 390x844 sidebar agent menu is >=44x44 and unobstructed after reopening scrolled sidebar", async ({
+    page,
+  }) => {
+    await page.setViewportSize(PHONE_VIEWPORT);
+
+    page.on("response", async (response) => {
+      if (
+        response.request().method() === "POST" &&
+        /\/v1\/omni-agents(\?|$)/.test(response.url())
+      ) {
+        const payload: unknown = await response.json().catch(() => null);
+        const record =
+          payload !== null && typeof payload === "object" && "data" in payload
+            ? (payload as { data: unknown }).data
+            : payload;
+        if (
+          record !== null &&
+          typeof record === "object" &&
+          "id" in record &&
+          typeof (record as { id: unknown }).id === "string"
+        ) {
+          createdAgentIds.push((record as { id: string }).id);
+        }
+      }
+    });
+
+    await page.goto(BASE_URL, { waitUntil: "domcontentloaded" });
+    await ensureSidebarOpen(page, true);
+
+    // Ensure at least one manageable custom agent exists so its ⋯ button is rendered.
+    let actionsTrigger = page.locator('[data-testid^="sidebar-agent-actions-"]').first();
+    if (!(await actionsTrigger.isVisible().catch(() => false))) {
+      await page.locator('[data-testid="sidebar-new-agent-button"]').click();
+      await page.getByLabel(/Name/i).fill(`E2E Menu Agent ${Date.now()}`);
+      await page.getByRole("button", { name: /Create agent/i }).click();
+      await ensureSidebarOpen(page, true);
+      actionsTrigger = page.locator('[data-testid^="sidebar-agent-actions-"]').first();
+    }
+    await expect(actionsTrigger).toBeVisible();
+
+    // Simulate a user who previously scrolled down into Projects/Sessions, then
+    // closed and reopened the mobile sidebar drawer.
+    await page.evaluate(() => {
+      const agentsSection = document.querySelector('[data-testid="sidebar-agents-section"]');
+      const scrollNav = agentsSection?.closest("nav");
+      if (scrollNav instanceof HTMLElement) {
+        scrollNav.scrollTop = 240;
+      }
+    });
+
+    // Close the mobile sidebar via its backdrop and reopen it.
+    await page.mouse.click(PHONE_VIEWPORT.width - 15, Math.round(PHONE_VIEWPORT.height / 2));
+    await expect(page.locator('[data-testid="sidebar-primary-nav"]')).toBeHidden();
+    await ensureSidebarOpen(page, true);
+    await saveShot(page, "phone-sidebar-reopened-agent-menu");
+
+    // Verify rendered bounding box is >= 44x44px and sits strictly below the
+    // fixed primary nav ("Workflows" / "Usage") with unobstructed elementFromPoint.
+    const menuGeometry = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid^="sidebar-agent-actions-"]');
+      if (!(btn instanceof HTMLElement)) {
+        return { error: "Missing sidebar-agent-actions button" as const };
+      }
+      const primaryNav = document.querySelector('[data-testid="sidebar-primary-nav"]');
+      const primaryNavBottom =
+        primaryNav instanceof HTMLElement
+          ? Math.round(primaryNav.getBoundingClientRect().bottom * 100) / 100
+          : null;
+      const rect = btn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const hitEl = document.elementFromPoint(cx, cy);
+      const hitInsideBtn = hitEl !== null && (hitEl === btn || btn.contains(hitEl));
+      return {
+        error: null,
+        primaryNavBottom,
+        rect: {
+          top: Math.round(rect.top * 100) / 100,
+          width: Math.round(rect.width * 100) / 100,
+          height: Math.round(rect.height * 100) / 100,
+        },
+        hitInsideBtn,
+        hitText: hitEl instanceof HTMLElement ? hitEl.innerText.trim().slice(0, 40) : null,
+      };
+    });
+
+    expect(menuGeometry.error).toBeNull();
+    if (menuGeometry.error === null) {
+      expect(
+        menuGeometry.rect.width,
+        `Agent ⋯ menu width (${menuGeometry.rect.width}px) < ${MIN_PHONE_TAP_HEIGHT}px`,
+      ).toBeGreaterThanOrEqual(MIN_PHONE_TAP_HEIGHT);
+      expect(
+        menuGeometry.rect.height,
+        `Agent ⋯ menu height (${menuGeometry.rect.height}px) < ${MIN_PHONE_TAP_HEIGHT}px`,
+      ).toBeGreaterThanOrEqual(MIN_PHONE_TAP_HEIGHT);
+      if (menuGeometry.primaryNavBottom !== null) {
+        expect(
+          menuGeometry.rect.top,
+          `Agent ⋯ menu top (${menuGeometry.rect.top}px) must sit below primary nav bottom (${menuGeometry.primaryNavBottom}px)`,
+        ).toBeGreaterThanOrEqual(menuGeometry.primaryNavBottom);
+      }
+      expect(
+        menuGeometry.hitInsideBtn,
+        `elementFromPoint at agent ⋯ center hit "${menuGeometry.hitText}" instead of actions button`,
+      ).toBe(true);
+    }
+
+    // Real click opens the agent dropdown menu (Rename/Delete) without navigating to /workflows.
+    await actionsTrigger.click();
+    await expect(page.getByRole("menuitem", { name: /Rename agent/i })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /Delete agent/i })).toBeVisible();
+    expect(page.url()).not.toContain("/workflows");
+  });
 });

@@ -1724,6 +1724,17 @@ function SidebarImpl({
     const opened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!opened || !overlayOpen) return;
+    // Reset stale scroll offset when reopening the mobile drawer so Agents and
+    // any active agent row never stay clipped behind the fixed primary nav.
+    const list = scrollContainerRef.current;
+    if (list) {
+      list.scrollTop = 0;
+      setHasScrolled(false);
+      const activeAgent = list.querySelector<HTMLElement>('[data-agent-active="true"]');
+      if (activeAgent && typeof activeAgent.scrollIntoView === "function") {
+        activeAgent.scrollIntoView({ block: "nearest" });
+      }
+    }
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
