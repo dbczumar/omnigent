@@ -720,6 +720,9 @@ function serve({
     // Project settings' repository picker lists GitHub repos; none are connected here.
     if (path === "/v1/connections/github/repos" && method === "GET")
       return json({ connected: false, repos: [] });
+    // TasksPage lists active proactive watches across authorized Omni Agents; none are active here.
+    if (path === "/v1/omni-agents/proactive/watches" && method === "GET")
+      return json({ watches: [], count: 0 });
     unhandled.push(`${method} ${path}`);
     return json(
       { error: { code: "not_found", message: `Unexpected request: ${method} ${path}` } },
