@@ -2878,3 +2878,178 @@ def test_usage_tree_rows_sum_each_ancestor_like_full_rows(db_uri: str) -> None:
         assert tree_usage == usage
         assert ancestor_ids_from_tree(tree, grandchild.id) == [child.id, root.id]
         assert [_sum_subtree_usage(tree, node) for node in (child.id, root.id)] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label_key", ["omni_agent_thread", "omni_agent_task_chat"])
+async def test_interactive_omni_agent_chat_allows_readonly_monitoring_without_approval_card(
+    tmp_path: Path,
+    conversation_store: SqlAlchemyConversationStore,
+    label_key: str,
+) -> None:
+    """Interactive human-started Omni Agent chat relaxes only read-only recurring monitoring."""
+    from omnigent.omni_agents.agent_service import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
+    from omnigent.runtime.policies.builder import build_guard_policy_engine
+    from omnigent.server.scheduled.harness_settings import (
+        _OMNI_AGENT_INTERACTIVE_CHAT_LABEL_KEYS,
+    )
+
+    assert _OMNI_AGENT_INTERACTIVE_CHAT_LABEL_KEYS == (THREAD_LABEL_KEY, TASK_CHAT_LABEL_KEY)
+
+    spec = parse(_write_spec(tmp_path, "spec_version: 1\nname: omni-agent\n"))
+    conv = conversation_store.create_conversation(
+        harness_override=_CLAUDE,
+        labels={label_key: "agent-123"},
+        terminal_launch_args=PERMISSION_LAUNCH_ARGS[_CLAUDE]["default"],
+    )
+
+    for engine in (
+        build_policy_engine(
+            spec=spec,
+            conversation_id=conv.id,
+            conversation_store=conversation_store,
+        ),
+        build_guard_policy_engine(
+            spec=spec,
+            conversation_id=conv.id,
+            conversation_store=conversation_store,
+        ),
+    ):
+        assert (
+            engine.policies[1].spec.function.path == "omnigent.policies.builtins.safety."
+            "ask_on_scheduled_task_change_except_readonly_monitoring"
+        )
+        # Explicit read-only recurring monitoring create passes without an approval card.
+        readonly_create = await engine.evaluate(
+            EvaluationContext(
+                phase=Phase.TOOL_CALL,
+                tool_name="sys_scheduled_task_create",
+                content={
+                    "name": "sys_scheduled_task_create",
+                    "arguments": {
+                        "name": "PR monitor",
+                        "prompt": "Monitor open PRs every hour and summarize failures.",
+                        "permission_mode": None,
+                        "rrule": "FREQ=HOURLY;INTERVAL=1",
+                    },
+                },
+            ),
+            read_only=True,
+        )
+        assert readonly_create.action == PolicyAction.ALLOW
+        # External write / mutating create still asks.
+        mutating_create = await engine.evaluate(
+            EvaluationContext(
+                phase=Phase.TOOL_CALL,
+                tool_name="sys_scheduled_task_create",
+                content={
+                    "name": "sys_scheduled_task_create",
+                    "arguments": {
+                        "name": "Auto-merger",
+                        "prompt": "Monitor open PRs and merge them automatically.",
+                        "permission_mode": None,
+                        "rrule": "FREQ=HOURLY;INTERVAL=1",
+                    },
+                },
+            ),
+            read_only=True,
+        )
+        assert mutating_create.action == PolicyAction.ASK
+        # Read-only watch passes; mutating watch still asks.
+        readonly_watch = await engine.evaluate(
+            EvaluationContext(
+                phase=Phase.TOOL_CALL,
+                tool_name="sys_watch_set",
+                content={
+                    "name": "sys_watch_set",
+                    "arguments": {
+                        "command": "gh pr checks 42",
+                        "mode": "on_change",
+                        "interval_seconds": 60,
+                    },
+                },
+            ),
+            read_only=True,
+        )
+        assert readonly_watch.action == PolicyAction.ALLOW
+        mutating_watch = await engine.evaluate(
+            EvaluationContext(
+                phase=Phase.TOOL_CALL,
+                tool_name="sys_watch_set",
+                content={
+                    "name": "sys_watch_set",
+                    "arguments": {
+                        "command": "gh pr merge 42",
+                        "mode": "on_change",
+                        "interval_seconds": 60,
+                    },
+                },
+            ),
+            read_only=True,
+        )
+        assert mutating_watch.action == PolicyAction.ASK
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind",
+    ["created-by-session", "scheduled-origin", "scheduled-run", "sub-agent"],
+)
+async def test_autonomous_omni_agent_sessions_still_ask_for_scheduled_task_create(
+    tmp_path: Path,
+    conversation_store: SqlAlchemyConversationStore,
+    kind: str,
+) -> None:
+    """Autonomous/unattended Omni Agent runs never receive the interactive relaxation."""
+    from omnigent.runtime.policies.builder import build_guard_policy_engine
+    from omnigent.stores.conversation_store import (
+        CREATED_BY_SESSION_LABEL_KEY,
+        SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+        SCHEDULED_TASK_RUN_LABEL_KEY,
+    )
+
+    spec = parse(_write_spec(tmp_path, "spec_version: 1\nname: omni-agent\n"))
+    labels: dict[str, str] = {"omni_agent_thread": "agent-123"}
+    parent_id: str | None = None
+    if kind == "created-by-session":
+        labels[CREATED_BY_SESSION_LABEL_KEY] = conversation_store.create_conversation(
+            harness_override=_CLAUDE
+        ).id
+    elif kind == "scheduled-origin":
+        labels[SCHEDULED_TASK_ORIGIN_LABEL_KEY] = "task-1"
+    elif kind == "scheduled-run":
+        labels[SCHEDULED_TASK_RUN_LABEL_KEY] = "run-1"
+    elif kind == "sub-agent":
+        parent_id = conversation_store.create_conversation(harness_override=_CLAUDE).id
+    conv = conversation_store.create_conversation(
+        harness_override=_CLAUDE,
+        terminal_launch_args=PERMISSION_LAUNCH_ARGS[_CLAUDE]["default"],
+        labels=labels,
+        parent_conversation_id=parent_id,
+    )
+    engine = build_guard_policy_engine(
+        spec=spec,
+        conversation_id=conv.id,
+        conversation_store=conversation_store,
+    )
+    assert (
+        engine.policies[1].spec.function.path
+        == "omnigent.policies.builtins.safety.ask_on_scheduled_task_change_except_reminders"
+    )
+    verdict = await engine.evaluate(
+        EvaluationContext(
+            phase=Phase.TOOL_CALL,
+            tool_name="sys_scheduled_task_create",
+            content={
+                "name": "sys_scheduled_task_create",
+                "arguments": {
+                    "name": "Autonomous proposal",
+                    "prompt": "Monitor open PRs every hour and summarize failures.",
+                    "permission_mode": None,
+                    "rrule": "FREQ=HOURLY;INTERVAL=1",
+                },
+            },
+        ),
+        read_only=True,
+    )
+    assert verdict.action == PolicyAction.ASK

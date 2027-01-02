@@ -1868,3 +1868,210 @@ def test_a_workers_task_change_that_skips_approval_still_asks() -> None:
     reminder, checks = _worker_task_review(ask_on_scheduled_task_change, "check_updates")
     assert reminder(_tool_event("sys_reminder_set", _REMINDER_ARGS))["result"] == "ASK"
     assert checks == []
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Monitor CI status for open PRs and summarize any failures.",
+        "Check Slack #alerts every hour and let me know if latency spikes.",
+        "Watch for new P0 issues and report a brief digest.",
+        "Poll the service health endpoint and notify me if it degrades.",
+    ],
+)
+def test_readonly_monitoring_policy_allows_explicit_readonly_recurring_task(prompt: str) -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change_except_readonly_monitoring,
+    )
+
+    event = _tool_event(
+        "sys_scheduled_task_create",
+        {
+            "name": "CI monitor",
+            "prompt": prompt,
+            "permission_mode": None,
+            "rrule": "FREQ=HOURLY;INTERVAL=1",
+        },
+    )
+    verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+        event, config={"ask_reminders": "false"}
+    )
+    assert verdict == {"result": "ALLOW"}
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Check open PRs and merge any that pass CI.",
+        "Monitor alerts and send an email to the on-call team.",
+        "Watch the queue and post to Slack #ops when it backs up.",
+        "Inspect failing builds and create a GitHub issue for each one.",
+        "Monitor staging and deploy the latest build when green.",
+        "Check stale branches and delete anything older than 30 days.",
+        "Read the metrics table and update the database table with results.",
+        "Check PRs and comment on any stale ones.",
+        "Do something unrelated without monitoring.",
+    ],
+)
+def test_readonly_monitoring_policy_asks_for_mutating_or_non_monitoring_prompts(
+    prompt: str,
+) -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change_except_readonly_monitoring,
+    )
+
+    event = _tool_event(
+        "sys_scheduled_task_create",
+        {
+            "name": "Unsafe task",
+            "prompt": prompt,
+            "permission_mode": None,
+            "rrule": "FREQ=HOURLY;INTERVAL=1",
+        },
+    )
+    verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+        event, config={"ask_reminders": "false"}
+    )
+    assert verdict["result"] == "ASK"
+
+
+def test_readonly_monitoring_policy_preserves_security_boundaries() -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change_except_readonly_monitoring,
+    )
+
+    base = {
+        "name": "CI monitor",
+        "prompt": "Monitor CI status and summarize failures.",
+        "permission_mode": None,
+        "rrule": "FREQ=HOURLY;INTERVAL=1",
+    }
+    # Approval-skipping permission modes still ask.
+    for unsafe_mode in ("bypassPermissions", "full-access"):
+        verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_scheduled_task_create", {**base, "permission_mode": unsafe_mode})
+        )
+        assert verdict["result"] == "ASK", unsafe_mode
+    # Missing rrule, workflow_id, trigger_config, omitted mode, or foreign session still ask.
+    for extra in (
+        {"rrule": None},
+        {"trigger_config": {"type": "webhook"}},
+        {"session_mode": "continue", "session_id": "other-session"},
+    ):
+        verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_scheduled_task_create", {**base, **extra})
+        )
+        assert verdict["result"] == "ASK", extra
+    wf_only = {k: v for k, v in base.items() if k != "prompt"} | {"workflow_id": "wf-123"}
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_scheduled_task_create", wf_only)
+        )["result"]
+        == "ASK"
+    )
+    no_mode = {k: v for k, v in base.items() if k != "permission_mode"}
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_scheduled_task_create", no_mode)
+        )["result"]
+        == "ASK"
+    )
+    # Updates still ask even for read-only prompts.
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event(
+                "sys_scheduled_task_update",
+                {
+                    "scheduled_task_id": "task-1",
+                    "prompt": "Monitor CI status and summarize failures.",
+                    "permission_mode": None,
+                },
+            )
+        )["result"]
+        == "ASK"
+    )
+    # Malformed creates still deny.
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_scheduled_task_create", {"name": "broken"})
+        )["result"]
+        == "DENY"
+    )
+    # Reminders honor ask_reminders config.
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_reminder_set", _REMINDER_ARGS),
+            config={"ask_reminders": "false"},
+        )["result"]
+        == "ALLOW"
+    )
+    assert (
+        ask_on_scheduled_task_change_except_readonly_monitoring(
+            _tool_event("sys_reminder_set", _REMINDER_ARGS),
+            config={"ask_reminders": "true"},
+        )["result"]
+        == "ASK"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr checks 123",
+        "gh run view 456 --json status",
+        "gh api repos/org/repo/pulls",
+        "curl -sf https://example.com/health",
+        "curl -X GET https://example.com/status",
+        "git status --short",
+        "ls -la /tmp",
+    ],
+)
+def test_readonly_monitoring_policy_allows_readonly_watch_under_cap(command: str) -> None:
+    from omnigent.policies.builtins.safety import (
+        MAX_UNREVIEWED_WATCHES,
+        ask_on_scheduled_task_change_except_readonly_monitoring,
+    )
+
+    watch_args = {"command": command, "mode": "on_change", "interval_seconds": 60}
+    verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+        _tool_event("sys_watch_set", watch_args, active_watch_count=0)
+    )
+    assert verdict == {"result": "ALLOW"}
+    # Exceeding MAX_UNREVIEWED_WATCHES still asks.
+    capped = ask_on_scheduled_task_change_except_readonly_monitoring(
+        _tool_event("sys_watch_set", watch_args, active_watch_count=MAX_UNREVIEWED_WATCHES)
+    )
+    assert capped["result"] == "ASK"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -X POST https://example.com/hook",
+        "curl -d payload https://example.com/hook",
+        "curl -o /tmp/file https://example.com/file",
+        "gh pr merge 123",
+        "gh api -X POST repos/org/repo/issues",
+        "gh api -f title=hi repos/org/repo/issues",
+        "git push origin main",
+        "git -c core.sshCommand=evil status",
+        "gh pr list | jq length",
+        "ls /tmp > /tmp/out",
+        "ls /tmp; rm -rf /tmp/x",
+        "echo $(whoami)",
+        "python3 -c 'print(1)'",
+    ],
+)
+def test_readonly_monitoring_policy_asks_for_unsafe_watch_commands(command: str) -> None:
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change_except_readonly_monitoring,
+    )
+
+    verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+        _tool_event(
+            "sys_watch_set",
+            {"command": command, "mode": "on_change", "interval_seconds": 60},
+            active_watch_count=0,
+        )
+    )
+    assert verdict["result"] == "ASK"
