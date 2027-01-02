@@ -141,8 +141,16 @@ describe("useScheduledTasks", () => {
       await act(() => vi.advanceTimersByTimeAsync(0));
       expect(api.listScheduledTasks).toHaveBeenCalledTimes(2);
       expect(result.current.data).toEqual([]);
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       expect(api.listScheduledTasks).toHaveBeenCalledTimes(3);
+
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(api.listScheduledTasks).toHaveBeenCalledTimes(3);
+      } finally {
+        visibility.mockRestore();
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -266,10 +274,10 @@ describe("useSharedScheduledTasks", () => {
       expect(tab.result.current.data?.pages.flatMap((page) => page.tasks)).toEqual([SHARED]);
 
       visibility.mockReturnValue("hidden");
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(list).toHaveBeenCalledTimes(2);
       visibility.mockReturnValue("visible");
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       expect(list).toHaveBeenCalledTimes(3);
     } finally {
       list.mockReset();

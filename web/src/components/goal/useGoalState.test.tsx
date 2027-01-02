@@ -51,7 +51,7 @@ describe("useGoalState", () => {
     expect(mockGetGoal).toHaveBeenNthCalledWith(1, "conv", { strict: false });
     expect(result.current.goal).toEqual(GOAL);
 
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(mockGetGoal).toHaveBeenNthCalledWith(2, "conv", { strict: false });
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(mockGetGoal).toHaveBeenNthCalledWith(3, "conv", { strict: false });
@@ -81,7 +81,7 @@ describe("useGoalState", () => {
       const initialRevision = result.current.goalRevision;
       const initialCommits = committed.mock.calls.length;
 
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       await act(async () => window.dispatchEvent(new Event("focus")));
 
       expect(result.current.goal).toBe(initialGoal);
@@ -152,7 +152,7 @@ describe("useGoalState", () => {
           message: "runner unavailable",
         });
       });
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
 
       expect(fetch).toHaveBeenCalledTimes(3);
       expect(result.current.goal).toBeNull();
@@ -191,7 +191,7 @@ describe("useGoalState", () => {
       });
       mockGetGoal.mockResolvedValue({ available: false });
 
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       await act(async () => window.dispatchEvent(new Event("focus")));
 
       expect(result.current.goal).toBe(goal);
@@ -217,7 +217,7 @@ describe("useGoalState", () => {
         refresh = result.current.refreshGoal();
       });
 
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       expect(result.current.goalRevision).toBe(revision);
       await act(async () => {
         olderRead.resolve({ goal });
@@ -243,9 +243,9 @@ describe("useGoalState", () => {
     await act(async () => {});
     expect(result.current.goal).toBeNull();
 
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(result.current.goal).toEqual(GOAL);
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(result.current.goal?.status).toBe("paused");
 
     rerender({ pollingEnabled: false });
@@ -269,7 +269,7 @@ describe("useGoalState", () => {
     await act(async () => {});
     expect(result.current.goal).toEqual(GOAL);
     expect(mockGetGoal).toHaveBeenCalledTimes(5);
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(mockGetGoal).toHaveBeenCalledTimes(6);
   });
 
@@ -323,7 +323,7 @@ describe("useGoalState", () => {
           dialogRefresh = result.current.refreshGoal();
         });
       }
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       if (newest === "dialog refresh") {
         act(() => {
           dialogRefresh = result.current.refreshGoal();
@@ -521,10 +521,10 @@ describe("useGoalState", () => {
       await act(async () => {});
       const initialGoal = result.current.goal;
       expect(initialGoal).toEqual({ ...GOAL, threadId: "thread-1" });
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
       expect(result.current.goal).toEqual(initialGoal);
       expect(fetch).toHaveBeenCalledTimes(2);
-      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
       expect(result.current.goal).toBeNull();
       expect(fetch).toHaveBeenCalledTimes(3);
       expect(fetch).toHaveBeenLastCalledWith(
@@ -553,7 +553,9 @@ describe("useGoalState", () => {
 
       // Each timer boundary must settle before the next clock advance.
       /* oxlint-disable no-await-in-loop */
-      for (const [index, delay] of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000].entries()) {
+      for (const [index, delay] of [
+        2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+      ].entries()) {
         await act(() => vi.advanceTimersByTimeAsync(delay - 1));
         expect(mockGetGoal).toHaveBeenCalledTimes(index + 1);
         expect(result.current.goal).toEqual(GOAL);
@@ -565,15 +567,15 @@ describe("useGoalState", () => {
       const pausedGoal = { ...GOAL, status: "paused" as const };
       mockGetGoal.mockResolvedValue({ goal: pausedGoal });
       await act(() => vi.advanceTimersByTimeAsync(59_999));
-      expect(mockGetGoal).toHaveBeenCalledTimes(7);
+      expect(mockGetGoal).toHaveBeenCalledTimes(8);
       expect(result.current.goal).toEqual(GOAL);
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(result.current.goal).toEqual(pausedGoal);
-      expect(mockGetGoal).toHaveBeenCalledTimes(8);
-      await act(() => vi.advanceTimersByTimeAsync(4_999));
-      expect(mockGetGoal).toHaveBeenCalledTimes(8);
-      await act(() => vi.advanceTimersByTimeAsync(1));
       expect(mockGetGoal).toHaveBeenCalledTimes(9);
+      await act(() => vi.advanceTimersByTimeAsync(1_999));
+      expect(mockGetGoal).toHaveBeenCalledTimes(9);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(mockGetGoal).toHaveBeenCalledTimes(10);
     },
   );
 
@@ -614,7 +616,7 @@ describe("useGoalState", () => {
 
         await act(async () => recovery.resolve({ goal: GOAL }));
         expect(result.current.goal).toEqual(GOAL);
-        await act(() => vi.advanceTimersByTimeAsync(5_000));
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
         expect(mockGetGoal).toHaveBeenCalledTimes(4);
       } finally {
         visibility.mockRestore();
@@ -627,11 +629,11 @@ describe("useGoalState", () => {
     mockGetGoal.mockResolvedValue({ goal: null });
     const { result } = renderHook(() => useGoalState("conv", true));
     await act(async () => {});
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(mockGetGoal).toHaveBeenCalledTimes(2);
 
     /* oxlint-disable no-await-in-loop */
-    for (const [index, delay] of [10_000, 20_000, 40_000, 60_000, 60_000].entries()) {
+    for (const [index, delay] of [4_000, 8_000, 16_000, 32_000, 60_000, 60_000].entries()) {
       await act(() => vi.advanceTimersByTimeAsync(delay - 1));
       expect(mockGetGoal).toHaveBeenCalledTimes(index + 2);
       await act(() => vi.advanceTimersByTimeAsync(1));
@@ -641,13 +643,13 @@ describe("useGoalState", () => {
     /* oxlint-enable no-await-in-loop */
 
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(mockGetGoal).toHaveBeenCalledTimes(8);
+    expect(mockGetGoal).toHaveBeenCalledTimes(9);
     mockGetGoal.mockResolvedValue({ goal: GOAL });
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(result.current.goal).toEqual(GOAL);
-    expect(mockGetGoal).toHaveBeenCalledTimes(9);
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(mockGetGoal).toHaveBeenCalledTimes(10);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(mockGetGoal).toHaveBeenCalledTimes(11);
   });
 
   it.each(["unavailable", "empty"])(
@@ -662,11 +664,11 @@ describe("useGoalState", () => {
       expect(mockGetGoal).toHaveBeenCalledTimes(2);
       await act(() => vi.advanceTimersByTimeAsync(180_000));
       const readsAfterSetupWindow = mockGetGoal.mock.calls.length;
-      await act(() => vi.advanceTimersByTimeAsync(9_999));
+      await act(() => vi.advanceTimersByTimeAsync(3_999));
       expect(mockGetGoal).toHaveBeenCalledTimes(readsAfterSetupWindow);
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(mockGetGoal).toHaveBeenCalledTimes(readsAfterSetupWindow + 1);
-      await act(() => vi.advanceTimersByTimeAsync(19_999));
+      await act(() => vi.advanceTimersByTimeAsync(7_999));
       expect(mockGetGoal).toHaveBeenCalledTimes(readsAfterSetupWindow + 1);
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(mockGetGoal).toHaveBeenCalledTimes(readsAfterSetupWindow + 2);

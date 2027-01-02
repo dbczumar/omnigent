@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getGoal, type Goal, type GoalReadResponse } from "@/lib/goalApi";
 
-const GOAL_POLL_INTERVAL_MS = 5_000;
+export const GOAL_POLL_INTERVAL_MS = 2_000;
 const GOAL_POLL_MAX_DELAY_MS = 60_000;
 // Cover the native update/recovery budget before idle backoff resumes.
 const GOAL_ACTIVITY_RETRY_WINDOW_MS = 180_000;

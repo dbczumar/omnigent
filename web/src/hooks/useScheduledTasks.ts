@@ -63,11 +63,14 @@ export function scheduledTaskRunsKey(id: string): readonly unknown[] {
   return ["scheduled-task-runs", id];
 }
 
+/** Active-view refresh cadence for scheduled tasks/watches; pauses on hidden tabs. */
+export const SCHEDULED_TASKS_REFETCH_MS = 2_000;
+
 /**
  * The caller's scheduled tasks. There is no push stream for scheduled tasks, so
- * a 30 s stale window keeps quick remounts cheap and a 60 s background poll
- * catches out-of-band changes (a task created from the agent tool, or a run
- * that just fired) without hammering the server.
+ * a 30 s stale window keeps quick remounts cheap and a 2 s active-view poll
+ * (paused on hidden tabs) catches out-of-band changes (a task created from the
+ * agent tool, or a run that just fired) promptly without background traffic.
  *
  * Inactive views can set `loadIfMissing` for the guide, which waits for the
  * first successful read but doesn't need subsequent refreshes.
@@ -79,15 +82,16 @@ export function useScheduledTasks({ active = true, loadIfMissing = false } = {})
     enabled: (query) => active || (loadIfMissing && query.state.data === undefined),
     staleTime: 30_000,
     // POLLING CONTRACT — read before reusing this hook.
-    // The 60s interval only runs while a component that mounts this hook is
-    // mounted; TanStack Query tears the interval down on unmount. Its consumers
-    // are route-scoped pages, so polling stops the moment the user leaves them.
+    // The 2s interval only runs while an active, visible route-scoped page mounts
+    // this hook (`refetchIntervalInBackground: false`); TanStack Query tears the
+    // interval down on unmount and pauses it when the tab is hidden.
     // GUARD RAIL: do NOT mount this hook in a persistent / always-rendered spot
     // (sidebar, global layout, an app-shell badge). That would silently turn a
-    // page-scoped poll into app-wide 60s background traffic. If you need a
+    // page-scoped poll into app-wide background traffic. If you need a
     // persistent scheduled-tasks indicator, add a SEPARATE lightweight query
     // (no short refetchInterval, or a much longer one) — don't reuse this one.
-    refetchInterval: 60_000,
+    refetchInterval: active ? SCHEDULED_TASKS_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -108,7 +112,8 @@ export function useSharedScheduledTasks(enabled: boolean, projectId?: string) {
     // A disabled observer would keep a refresh paging after the last reader leaves.
     subscribed: enabled,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: enabled ? SCHEDULED_TASKS_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -148,7 +153,7 @@ export function useScheduledTask(id: string, enabled = true) {
 const ACTIVE_RUN_STATUSES = new Set(["scheduled", "starting", "running"]);
 
 /** Live-refresh cadence for a task's run history while anything is in flight. */
-const RUNS_REFETCH_INTERVAL_MS = 4_000;
+export const RUNS_REFETCH_INTERVAL_MS = 2_000;
 
 /**
  * Cadence once everything has settled, so a scheduled run that starts later
@@ -224,6 +229,7 @@ export function useScheduledTaskRuns(id: string, enabled = true, awaitingRun = f
       awaitingRun || hasUnsettledRun(query.state.data)
         ? RUNS_REFETCH_INTERVAL_MS
         : RUNS_IDLE_REFETCH_INTERVAL_MS,
+    refetchIntervalInBackground: false,
   });
 }
 
