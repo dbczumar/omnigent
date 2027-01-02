@@ -949,6 +949,7 @@ function renderItem(
         return (
           <MemoryWriteUndoCard
             key={key}
+            callId={item.execution.callId}
             arguments={item.execution.arguments}
             output={item.output}
           />
