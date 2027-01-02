@@ -129,7 +129,7 @@ _NAME = {
     "minLength": 1,
     "maxLength": SKILL_NAME_MAX_CHARS,
     "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-    "description": "Lowercase hyphenated slug (e.g. 'cohort-comparison').",
+    "description": "Lowercase hyphenated slug (e.g. 'compare-periods').",
 }
 _NAME_ONLY = {
     "type": "object",
@@ -158,13 +158,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "inline card with one-click Undo. Before ending your reply after "
             "completing each distinct repeatable multi-step procedure (such as a "
             "comparison, evidence check, analysis, multi-source report, audit, or "
-            "workflow) not already covered by a matching skill, call this with "
-            "`proactive: true` for that procedure without waiting to be asked and "
-            "without only offering in prose — even if another skill was saved "
-            "earlier. Never put private/personal data or secrets into a shared "
-            "skill. A new skill needs description and instructions; a change gives "
-            "only what changes. Fix the skill that caused a miss rather than adding "
-            "one beside it. To refine an indexed skill, name it in "
+            "workflow — whether run directly or delivered from a task) not already "
+            "covered by a matching skill, call this with `proactive: true` for that "
+            "specific procedure without waiting to be asked and without only "
+            "offering in prose — even if another skill was saved earlier or undone "
+            "(a neighboring or undone skill never covers a distinct new procedure). "
+            "Never put private/personal data or secrets into a shared skill. A new "
+            "skill needs a description and instructions; a change gives only what "
+            "changes. Fix the skill that caused a miss rather than adding one "
+            "beside it. To refine an indexed skill, name it in "
             "`existing_skill_name`. Tell the person with the result's `reply`."
         ),
         "inputSchema": {

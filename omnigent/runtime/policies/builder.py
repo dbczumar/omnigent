@@ -40,6 +40,7 @@ from omnigent.policies.builtins.safety import (
     PI_NATIVE_NO_ASK_TOOLS,
     SCHEDULED_TASK_APPROVAL_TOOLS,
     ask_on_scheduled_task_change,
+    ask_on_scheduled_task_change_except_readonly_monitoring,
     ask_on_scheduled_task_change_except_reminders,
     check_scheduled_task_change,
     role_automation_review,
@@ -153,6 +154,25 @@ _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_REMINDERS_SPEC = FunctionPolicySpec(
         arguments=None,
     ),
 )
+# Interactive human-started Omni Agent chat threads allow explicit read-only
+# recurring monitoring and read-only watchers without a redundant approval card,
+# while still asking for mutations, external writes, updates, and autonomous runs.
+_ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_SPEC = FunctionPolicySpec(
+    name=ASK_ON_SCHEDULED_TASK_CHANGE_POLICY,
+    on=[PhaseSelector(Phase.TOOL_CALL)],
+    function=FunctionRef(
+        path=(
+            "omnigent.policies.builtins.safety."
+            "ask_on_scheduled_task_change_except_readonly_monitoring"
+        ),
+        arguments=None,
+    ),
+    config={"ask_reminders": "true"},
+)
+_ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_AND_REMINDERS_SPEC = replace(
+    _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_SPEC,
+    config={"ask_reminders": "false"},
+)
 _UNREVIEWED_REMINDER_HARNESSES = frozenset({"claude-native", "codex-native"})
 
 # A Pi session in its ``ask`` mode asks before every Pi tool but a read, on its tool hook.
@@ -222,6 +242,7 @@ def _required_approval_specs(
     :returns: The guard specs, in evaluation order.
     """
     from omnigent.server.scheduled.harness_settings import (
+        is_interactive_omni_agent_chat,
         scheduled_task_review,
         session_asks_before_pi_changes,
     )
@@ -233,6 +254,13 @@ def _required_approval_specs(
         specs = (_ASK_ON_ADD_POLICY_SPEC, _CHECK_SCHEDULED_TASK_UPDATES_SPEC)
     elif review == "check":
         specs = (_ASK_ON_ADD_POLICY_SPEC, _CHECK_SCHEDULED_TASK_CHANGE_SPEC)
+    elif is_interactive_omni_agent_chat(conversation):
+        monitoring_spec = (
+            _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_AND_REMINDERS_SPEC
+            if canonicalize_harness(harness) in _UNREVIEWED_REMINDER_HARNESSES
+            else _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_SPEC
+        )
+        specs = (_ASK_ON_ADD_POLICY_SPEC, monitoring_spec)
     elif canonicalize_harness(harness) in _UNREVIEWED_REMINDER_HARNESSES:
         specs = (_ASK_ON_ADD_POLICY_SPEC, _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_REMINDERS_SPEC)
     else:
@@ -733,6 +761,18 @@ def _scheduled_task_policy_fallback(
         )
     if policy_spec is _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_REMINDERS_SPEC:
         return ask_on_scheduled_task_change_except_reminders
+    if policy_spec is _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_SPEC:
+        return partial(
+            ask_on_scheduled_task_change_except_readonly_monitoring,
+            config=_ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_SPEC.config,
+        )
+    if policy_spec is _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_AND_REMINDERS_SPEC:
+        return partial(
+            ask_on_scheduled_task_change_except_readonly_monitoring,
+            config=(
+                _ASK_ON_SCHEDULED_TASK_CHANGE_EXCEPT_READONLY_MONITORING_AND_REMINDERS_SPEC.config
+            ),
+        )
     return None
 
 
