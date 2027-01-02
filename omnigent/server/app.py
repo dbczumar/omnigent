@@ -93,12 +93,7 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import module as omni_agents_module
-from omnigent.omni_agents.live_adapters import (
-    build_ephemeral_worker_launcher,
-    build_progress_card_sink,
-    build_prompt_answer_sink,
-)
+from omnigent.omni_agents import registry as omni_agents_registry
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -3336,11 +3331,7 @@ def create_app(
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        reconciler_task = getattr(app.state, "omni_reconciler_task", None)
-        if reconciler_task is not None:
-            reconciler_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await reconciler_task
+        await omni_agents_registry.stop_omni_agents_lifespan(app)
 
     async def start_project_factory_loops_after_write() -> None:
         """A project-plane push starts the loops only while the project gate is open."""
@@ -3667,12 +3658,7 @@ def create_app(
             if factory_inputs is not None:
                 factory_inputs.start_factory_idle_drain(app_inst)
         app.state.factory_retention_task = start_factory_retention()
-        omni_agents_runtime = getattr(app.state, "omni_agents", None)
-        app.state.omni_reconciler_task = (
-            omni_agents_runtime.start_reconciler_loop(gate=app.state.factory_background_gate)
-            if omni_agents_runtime is not None
-            else None
-        )
+        omni_agents_registry.start_omni_agents_lifespan(app)
         # Runner ``runner_last_seen`` is refreshed per-tunnel from each
         # runner tunnel's ping loop (``runner_tunnel._ping_loop``), inside
         # that handler's ``workspace_scope`` — not from a lifespan sweep,
@@ -6503,16 +6489,6 @@ def create_app(
             prefix="/v1",
             tags=["projects"],
         )
-        from omnigent.omni_agents.server_wiring import register_omni_goals_from_project_store
-
-        register_omni_goals_from_project_store(
-            app,
-            auth_provider=auth_provider,
-            project_store=project_store,
-            project_access_provider=app.state.project_access_provider,
-            factory_enabled_for=app.state.factory_enabled_for,
-            scheduled_task_store=scheduled_task_store,
-        )
     # Mounted on every server; each Factory route answers 404 while Factory is gated off.
     factory_module.register(
         app,
@@ -6523,29 +6499,28 @@ def create_app(
             announce_projects_changed=announce_projects_changed,
         ),
     )
-    if project_store is not None and getattr(project_store, "storage_location", None):
 
-        def omni_session_owner(session_id: str) -> str | None:
-            conversation = conversation_store.get_conversation(session_id)
-            if conversation is None:
-                return None
-            return session_owner_id(conversation_store, permission_store, conversation)
+    def omni_session_owner(session_id: str) -> str | None:
+        conversation = conversation_store.get_conversation(session_id)
+        if conversation is None:
+            return None
+        return session_owner_id(conversation_store, permission_store, conversation)
 
-        omni_agents_module.register(
-            app,
-            db_uri=project_store.storage_location,
+    omni_agents_registry.mount_omni_agents(
+        omni_agents_registry.OmniAgentsServerContext(
+            app=app,
             auth_provider=auth_provider,
-            enabled_for=factory_enabled_for,
-            # A server without permissions has one user, so there is no other owner.
-            session_owner=omni_session_owner if permission_store is not None else None,
-            worker_launcher=build_ephemeral_worker_launcher(conversation_store, permission_store),
-            card_sink=build_progress_card_sink(conversation_store),
-            prompt_answer_sink=build_prompt_answer_sink(),
             project_store=project_store,
             conversation_store=conversation_store,
             permission_store=permission_store,
             agent_store=agent_store,
+            scheduled_task_store=scheduled_task_store,
+            project_access_provider=getattr(app.state, "project_access_provider", None),
+            factory_enabled_for=factory_enabled_for,
+            # A server without permissions has one user, so there is no other owner.
+            session_owner=omni_session_owner if permission_store is not None else None,
         )
+    )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
