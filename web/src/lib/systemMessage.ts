@@ -57,6 +57,7 @@ export type SystemMessageKind =
   | "terminal_idle"
   | "session_resumed"
   | "subagent_wake"
+  | "peer_message_wake"
   | "interrupted"
   | "reminder"
   | "host_note"
@@ -116,6 +117,12 @@ export function parseSystemMessage(text: string): ParsedSystemMessage | null {
 
   if (firstLine === "[System: session resumed]") {
     return { kind: "session_resumed", label: "Session resumed", body };
+  }
+
+  // Runtime wake prompt (`PEER_MESSAGE_WAKE_TEXT`) injected when a sub-agent or
+  // peer session delivers a message to wake the parent turn.
+  if (firstLine === "[System: Message from another session]") {
+    return { kind: "peer_message_wake", label: "Message from another session", body };
   }
 
   if (INTERRUPT_RE.test(firstLine)) {

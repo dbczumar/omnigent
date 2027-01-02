@@ -128,7 +128,8 @@ function isHiddenControlSystemBubble(bubble: Bubble): boolean {
     !first ||
     !isTextBlock(first) ||
     (!first.text.startsWith("[System: sub-agent ") &&
-      !first.text.startsWith("[System: background task "))
+      !first.text.startsWith("[System: background task ") &&
+      !first.text.startsWith("[System: Message from another session]"))
   ) {
     return false;
   }
@@ -136,7 +137,7 @@ function isHiddenControlSystemBubble(bubble: Bubble): boolean {
   const parsed = parseSystemMessage(extractUserText(bubble.content));
   if (!parsed) return false;
   if (parsed.kind === "subagent_wake") return parsed.body === "";
-  return parsed.kind === "background_task_completed";
+  return parsed.kind === "background_task_completed" || parsed.kind === "peer_message_wake";
 }
 
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */

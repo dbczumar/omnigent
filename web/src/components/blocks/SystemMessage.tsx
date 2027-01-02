@@ -15,7 +15,10 @@ import type { ParsedSystemMessage, SystemMessageKind } from "@/lib/systemMessage
 import { cn } from "@/lib/utils";
 
 const KIND_ICON: Record<
-  Exclude<SystemMessageKind, "subagent_wake" | "session_resumed" | "background_task_completed">,
+  Exclude<
+    SystemMessageKind,
+    "subagent_wake" | "session_resumed" | "background_task_completed" | "peer_message_wake"
+  >,
   LucideIcon
 > = {
   task_completed: CheckCircle2Icon,
@@ -58,7 +61,8 @@ export function SystemMessageView({ message }: SystemMessageViewProps) {
   if (
     message.kind === "subagent_wake" ||
     message.kind === "session_resumed" ||
-    message.kind === "background_task_completed"
+    message.kind === "background_task_completed" ||
+    message.kind === "peer_message_wake"
   ) {
     return null;
   }
