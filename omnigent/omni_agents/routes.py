@@ -414,6 +414,7 @@ def create_omni_agents_router(
                 host_id=options.host_id,
             )
             return _task_and_card(result)
+        request.app.state.omni_agents_loop = asyncio.get_running_loop()
         dispatched = await _call(
             plain_dispatcher.dispatch,
             task.id,

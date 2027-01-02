@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.omni_agents import module as omni_agents_module
+from omnigent.omni_agents.agent_threads import OmniAgentThreads
 from omnigent.omni_agents.live_adapters import (
+    build_app_turn_deliverer,
     build_ephemeral_worker_launcher,
     build_progress_card_sink,
     build_prompt_answer_sink,
@@ -116,6 +118,7 @@ def _mount_goals(ctx: OmniAgentsServerContext) -> None:
 def _mount_core_runtime(ctx: OmniAgentsServerContext) -> None:
     if ctx.project_store is None or not getattr(ctx.project_store, "storage_location", None):
         return
+    threads = OmniAgentThreads(ctx.conversation_store, ctx.permission_store)
     omni_agents_module.register(
         ctx.app,
         db_uri=ctx.project_store.storage_location,
@@ -123,7 +126,10 @@ def _mount_core_runtime(ctx: OmniAgentsServerContext) -> None:
         enabled_for=ctx.factory_enabled_for,
         session_owner=ctx.session_owner,
         worker_launcher=build_ephemeral_worker_launcher(
-            ctx.conversation_store, ctx.permission_store
+            ctx.conversation_store,
+            ctx.permission_store,
+            turn_deliverer=build_app_turn_deliverer(ctx.app, ctx.conversation_store),
+            threads=threads,
         ),
         card_sink=build_progress_card_sink(ctx.conversation_store),
         prompt_answer_sink=build_prompt_answer_sink(),
@@ -138,6 +144,7 @@ def _start_core_reconciler(app: FastAPI) -> asyncio.Task[None] | None:
     runtime = getattr(app.state, "omni_agents", None)
     if runtime is None:
         return None
+    app.state.omni_agents_loop = asyncio.get_running_loop()
     task = runtime.start_reconciler_loop(gate=app.state.factory_background_gate)
     app.state.omni_reconciler_task = task
     return task
