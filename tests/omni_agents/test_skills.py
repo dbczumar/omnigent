@@ -611,6 +611,82 @@ def test_a_proactive_offer_refines_the_matching_skill() -> None:
     assert read_skill(docs, AGENT, "review-migrations").instructions == "Step 1"
 
 
+def test_undoing_saved_skill_reconciles_pending_delete_requests() -> None:
+    docs = FakeDocs()
+    tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_EDIT)
+    saved, err = _call(tools, WRITE_TOOL, NEW)
+    assert not err
+    pending_del, err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
+    assert not err and pending_del["status"] == "needs_ok"
+
+    # An unrelated skill's pending delete must remain unaffected.
+    other = {"name": "other-skill", "description": "Other", "instructions": "Do other."}
+    _other_saved, err = _call(tools, WRITE_TOOL, other)
+    assert not err
+    other_del, err = _call(tools, DELETE_TOOL, {"name": other["name"]})
+    assert not err
+
+    status, _ = decide_save(
+        docs, AGENT, saved["save"], person="alice", choice="undo", level=LEVEL_EDIT
+    )
+    assert status == "undone"
+    assert read_skill(docs, AGENT, NEW["name"]) is None
+
+    reconciled = read_save(docs, AGENT, pending_del["save"])
+    assert reconciled is not None and reconciled.answered == "undone"
+    for choice in ("everyone", "discard"):
+        with pytest.raises(OmnigentError) as raised:
+            decide_save(
+                docs, AGENT, pending_del["save"], person="alice", choice=choice, level=LEVEL_EDIT
+            )
+        assert raised.value.code is ErrorCode.NOT_FOUND
+
+    unrelated = read_save(docs, AGENT, other_del["save"])
+    assert unrelated is not None and unrelated.answered is None
+
+
+def test_undoing_skill_update_reconciles_pending_delete_for_reverted_revision() -> None:
+    docs = FakeDocs()
+    write_skill(docs, AGENT, _new(), by="alice")
+    tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_EDIT)
+    updated, err = _call(tools, WRITE_TOOL, {"name": NEW["name"], "instructions": "Step 2"})
+    assert not err
+    pending_del, err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
+    assert not err
+
+    status, _ = decide_save(
+        docs, AGENT, updated["save"], person="alice", choice="undo", level=LEVEL_EDIT
+    )
+    assert status == "undone"
+    # Prior revision is restored, and the pending delete targeting the reverted revision is closed.
+    restored = read_skill(docs, AGENT, NEW["name"])
+    assert restored is not None and restored.instructions == "Step 1"
+    reconciled = read_save(docs, AGENT, pending_del["save"])
+    assert reconciled is not None and reconciled.answered == "undone"
+    with pytest.raises(OmnigentError) as raised:
+        decide_save(
+            docs, AGENT, pending_del["save"], person="alice", choice="everyone", level=LEVEL_EDIT
+        )
+    assert raised.value.code is ErrorCode.NOT_FOUND
+
+
+def test_read_save_reconciles_stale_pending_delete_when_skill_already_deleted() -> None:
+    docs = FakeDocs()
+    write_skill(docs, AGENT, _new(), by="alice")
+    tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_EDIT)
+    pending_del, err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
+    assert not err
+    assert delete_skill(docs, AGENT, NEW["name"]) is True
+
+    stale = read_save(docs, AGENT, pending_del["save"])
+    assert stale is not None and stale.answered == "undone"
+    with pytest.raises(OmnigentError) as raised:
+        decide_save(
+            docs, AGENT, pending_del["save"], person="alice", choice="everyone", level=LEVEL_EDIT
+        )
+    assert raised.value.code is ErrorCode.NOT_FOUND
+
+
 def test_a_task_write_with_a_verified_public_source_shares_at_once() -> None:
     docs = FakeDocs()
     tools = _tools(docs, SkillWriteMode.TASK, "alice", LEVEL_EDIT, verify=_verified)

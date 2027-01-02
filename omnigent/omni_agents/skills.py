@@ -537,6 +537,13 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
         person, session_id = payload["person"], payload["session_id"]
     except (KeyError, TypeError, OmnigentError):
         return None
+    resolved_answer = answered if answered in _ANSWERS else None
+    if (
+        flags["delete"]
+        and resolved_answer is None
+        and read_skill(docs, agent_id, change.name) is None
+    ):
+        resolved_answer = "undone"
     return PendingSave(
         save_id,
         person,
@@ -544,9 +551,58 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
         change,
         doc.updated_at,
         **flags,
-        answered=answered if answered in _ANSWERS else None,
+        answered=resolved_answer,
         previous=previous,
     )
+
+
+def _reconcile_pending_deletes(
+    docs: DocStore,
+    agent_id: str,
+    name: str,
+    *,
+    reason: str,
+    exclude_save_id: str | None = None,
+) -> int:
+    """Resolve open held delete requests for *name* after that skill revision is undone/deleted."""
+    wanted = _normalized_name(name)
+    if not wanted:
+        return 0
+    reconciled = 0
+    after: str | None = None
+    while True:
+        page = docs.list_docs(agent_id, SAVE_KIND, after=after, limit=_PAGE)
+        for doc in page.items:
+            if doc.key == exclude_save_id:
+                continue
+            payload = doc.payload
+            if not payload.get("delete") or payload.get("answered") is not None:
+                continue
+            change_payload = payload.get("change")
+            raw_name = change_payload.get("name") if isinstance(change_payload, dict) else None
+            if not isinstance(raw_name, str) or _normalized_name(raw_name) != wanted:
+                continue
+            resolved = {
+                "v": _VERSION,
+                "person": payload.get("person"),
+                "session_id": payload.get("session_id"),
+                "change": {"name": raw_name},
+                "delete": True,
+                "answered": reason,
+            }
+            if docs.update_doc(
+                agent_id,
+                SAVE_KIND,
+                doc.key,
+                lambda _payload, _resolved=resolved: _resolved,
+                matches=lambda current: current.get("answered") is None,
+                take_quota=False,
+            ):
+                reconciled += 1
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    return reconciled
 
 
 def decide_save(
@@ -602,6 +658,7 @@ def decide_save(
             matches=lambda payload: payload.get("answered") in ("saved", "undone"),
             take_quota=False,
         )
+        _reconcile_pending_deletes(docs, agent_id, pending.change.name, reason="undone")
         return "undone", None
     if pending.answered is not None:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
@@ -616,6 +673,9 @@ def decide_save(
             raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
         if pending.delete:
             delete_skill(docs, agent_id, pending.change.name)
+            _reconcile_pending_deletes(
+                docs, agent_id, pending.change.name, reason="deleted", exclude_save_id=save_id
+            )
             status = "deleted"
         else:
             skill, _created = write_skill(docs, agent_id, pending.change, by=person)
