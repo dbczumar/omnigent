@@ -121,6 +121,9 @@ def test_sorting_follows_the_role_and_whether_others_use_the_agent() -> None:
     assert "a Manager" in manager_shared and "both unclear and significant" in manager_shared
     editor = sorting_block(BOB, LEVEL_EDIT, shared=True)
     assert "Editor" in editor and "never the mandate" in editor
+    # Their rule for everyone isn't silently kept to themselves: a Manager is offered.
+    assert "Only a Manager can make a rule for everyone" in editor
+    assert "offer to ask a Manager" in editor
     assert "say in one line" in editor
 
 

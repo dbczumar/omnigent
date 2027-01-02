@@ -525,6 +525,7 @@ def test_an_editors_remark_is_saved_to_their_preferences_not_the_mandate(stack: 
     chat = stack.chat(_BOB)
     turn = stack.send(_BOB, chat, "Keep my replies to two lines.")
     assert SORTING_HEADING in turn and "never the mandate" in turn
+    assert "offer to ask a Manager" in turn
     assert remark not in turn
 
     # As with the taught-preference tests, the model's tool calls take the routes they'd take:
