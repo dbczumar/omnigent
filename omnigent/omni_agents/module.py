@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -52,7 +51,6 @@ if TYPE_CHECKING:
 __all__ = ["OmniAgentsRuntime", "register"]
 
 _logger = logging.getLogger(__name__)
-_FOCUSED_TASK_TICKET_RE = re.compile(r"\[Focused task:[^\]]*\bticket=([A-Za-z0-9_:-]+)\b[^\]]*\]")
 
 
 def _format_budget_exhausted_message(spent_micros: int, limit_micros: int) -> tuple[str, str]:
@@ -102,12 +100,11 @@ class OmniAgentsRuntime:
         conv: Conversation,
         *,
         user_id: str | None = None,
-        message_text: str | None = None,
     ) -> None:
         """Refuse interactive or task-chat turns when *conv*'s Omni Agent hit its monthly cap.
 
-        Any non-terminal task associated with the chat (via ``omni_agent_task_chat`` label
-        or a ``[Focused task: ... ticket=<id>; ...]`` hint) is paused into
+        Uses structured task links only (``omni_agent_task_chat`` label plus queued tasks owned
+        by the caller on this agent) to pause non-terminal tasks into
         :attr:`TaskLifecycleState.PAUSED_BUDGET` behind the agent's grouped budget blocker.
         """
         if self.agent_service is None or self.agent_threads is None:
@@ -132,13 +129,11 @@ class OmniAgentsRuntime:
         task_chat_id = labels.get(TASK_CHAT_LABEL_KEY)
         if isinstance(task_chat_id, str) and task_chat_id:
             candidate_task_ids.append(task_chat_id)
-        if isinstance(message_text, str) and message_text:
-            for match in _FOCUSED_TASK_TICKET_RE.findall(message_text):
-                if match not in candidate_task_ids:
-                    candidate_task_ids.append(match)
 
         # Group affected tasks by owner so record_systemic_blocker preserves ownership invariants.
+        blocker_owner = user_id or record.project.user_id or ""
         tasks_by_owner: dict[str, list[str]] = {}
+        seen_task_ids: set[str] = set()
         for tid in candidate_task_ids:
             task = self.store.get_task(tid)
             if (
@@ -148,7 +143,21 @@ class OmniAgentsRuntime:
                 or task.state == TaskLifecycleState.PAUSED_BUDGET
             ):
                 continue
-            tasks_by_owner.setdefault(task.owner_user_id, []).append(task.id)
+            if task.id not in seen_task_ids:
+                seen_task_ids.add(task.id)
+                tasks_by_owner.setdefault(task.owner_user_id, []).append(task.id)
+
+        # Monthly spend caps are per-agent: pause any queued tasks owned by this caller on
+        # the same agent (covers "Chat about this task" when reusing the agent's main thread).
+        queued_page = self.store.list_tasks(
+            owner_user_id=blocker_owner,
+            agent_id=agent_id,
+            states=(TaskLifecycleState.QUEUED,),
+        )
+        for queued_task in queued_page.tasks:
+            if queued_task.id not in seen_task_ids:
+                seen_task_ids.add(queued_task.id)
+                tasks_by_owner.setdefault(queued_task.owner_user_id, []).append(queued_task.id)
 
         group_key = f"budget:agent:{agent_id}"
         if tasks_by_owner:
@@ -164,7 +173,6 @@ class OmniAgentsRuntime:
                     target_state=TaskLifecycleState.PAUSED_BUDGET,
                 )
         else:
-            blocker_owner = user_id or record.project.user_id or ""
             self.state_machine.record_systemic_blocker(
                 blocker_owner,
                 SystemNoticeKind.BUDGET_EXHAUSTED,
