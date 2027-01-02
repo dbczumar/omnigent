@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { SystemMessageView } from "./SystemMessage";
 
 // formatMessageTimestamp renders in the viewer's local zone and the runtime's
@@ -37,6 +38,12 @@ function clockAt(epochSeconds: number): string {
     minute: "2-digit",
   });
 }
+
+const OMNI_CHAT_VIEW = {
+  isOmniAgentChat: true,
+  showInternals: false,
+  setShowInternals: () => {},
+};
 
 describe("SystemMessageView", () => {
   it.each(["subagent_wake", "session_resumed", "background_task_completed"] as const)(
@@ -115,17 +122,24 @@ describe("SystemMessageView", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("hides peer-message wake control notices", () => {
-    const { container } = render(
-      <SystemMessageView
-        message={{
-          kind: "peer_message_wake",
-          label: "Message from another session",
-          body: "",
-        }}
-      />,
-    );
+  it("renders peer-message wake notices in non-Omni chats and hides them in Omni Agent chats", () => {
+    const msg = {
+      kind: "peer_message_wake" as const,
+      label: "Message from another session",
+      body: "",
+    };
 
-    expect(container.firstChild).toBeNull();
+    const nonOmni = render(<SystemMessageView message={msg} />);
+    expect(screen.getByTestId("system-message").textContent).toBe(
+      "System: Message from another session",
+    );
+    nonOmni.unmount();
+
+    const omni = render(
+      <OmniChatViewContext.Provider value={OMNI_CHAT_VIEW}>
+        <SystemMessageView message={msg} />
+      </OmniChatViewContext.Provider>,
+    );
+    expect(omni.container.firstChild).toBeNull();
   });
 });
