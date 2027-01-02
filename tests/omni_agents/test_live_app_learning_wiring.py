@@ -201,7 +201,10 @@ def test_lifespan_starts_and_stops_the_learning_layers(db_uri: str, tmp_path: Pa
     passes = app.state.omni_learning.auditor_passes
     with TestClient(app):
         registered = app.state.omni_learning_unregister
-        assert registered and len(registered) == 4
+        # 3 instruction providers + skill tools + work (goal & task) tools.
+        assert registered and len(registered) == 5
+        tool_names = {t["name"] for t in app.state.factory.tool_schemas()}
+        assert {"omni_goal_create", "omni_task_create"}.issubset(tool_names)
         assert passes._task is not None and not passes._task.done()
         assert auditor_passes.installed() is passes
         assert session_instructions.has_session_instructions_providers()

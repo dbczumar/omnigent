@@ -28,6 +28,7 @@ from omnigent.omni_agents.models import (
     TaskLifecycle,
     TaskLifecycleState,
     TaskPriority,
+    TaskSourceKind,
 )
 from omnigent.omni_agents.records import (
     MAX_PAGE_SIZE,
@@ -74,6 +75,60 @@ def _path_id(value: str) -> str:
 
 def _dump(record: Any) -> dict[str, Any] | None:
     return None if record is None else dataclasses.asdict(record)
+
+
+def _task_source(task: TaskLifecycle) -> dict[str, Any] | None:
+    """Build the structured ``GlobalTaskSource`` payload for *task*, or ``None``."""
+    kind_enum = task.source_kind
+    chat_url = f"/c/{task.requester_session_id}" if task.requester_session_id else None
+    url = task.source_url or chat_url
+    if kind_enum is None and not url:
+        return None
+    if kind_enum is TaskSourceKind.SCHEDULE:
+        kind, name = "schedule", "Schedule"
+    elif kind_enum in (TaskSourceKind.AGENT, TaskSourceKind.HANDOFF):
+        kind, name = "agent", "Another agent"
+    elif kind_enum is TaskSourceKind.EXTERNAL:
+        kind, name = "chat", "External"
+        if url:
+            lower = url.lower()
+            if "slack.com" in lower:
+                kind, name = "slack", "Slack"
+            elif "github.com" in lower:
+                kind, name = "github", "GitHub"
+            elif "pagerduty.com" in lower:
+                kind, name = "pagerduty", "PagerDuty"
+            elif "atlassian.net" in lower or "jira" in lower:
+                kind, name = "jira", "Jira"
+            elif "linear.app" in lower:
+                kind, name = "linear", "Linear"
+    else:
+        kind, name = "chat", "Chat"
+    return {
+        "kind": kind,
+        "name": name,
+        "where": None,
+        "who": task.owner_user_id,
+        "when": task.created_at,
+        "url": url,
+        "quote": None,
+        "automation": None,
+    }
+
+
+def _dump_task(task: TaskLifecycle, goals_by_id: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Serialize a task with frontend-facing lifecycle, goal summary, and source metadata."""
+    data = dataclasses.asdict(task)
+    data["lifecycle_state"] = task.state.value
+    data["latest_update"] = task.change_summary
+    goal_obj = (goals_by_id or {}).get(task.goal_id) if task.goal_id else None
+    if goal_obj is not None:
+        status_val = getattr(goal_obj.status, "value", str(goal_obj.status))
+        data["goal"] = {"id": goal_obj.id, "title": goal_obj.title, "status": status_val}
+    else:
+        data["goal"] = None
+    data["source"] = _task_source(task)
+    return data
 
 
 def _task_and_card(
@@ -173,6 +228,38 @@ def create_omni_agents_router(
 
     # ── Tasks ──────────────────────────────────────────
 
+    def _readable_goals_by_id(request: Request, owner: str, goal_ids: list[str]) -> dict[str, Any]:
+        goal_store = getattr(request.app.state, "goal_store", None)
+        if goal_store is None or not goal_ids or not hasattr(goal_store, "get_goals_by_ids"):
+            return {}
+        raw: dict[str, Any] = goal_store.get_goals_by_ids(goal_ids)
+        resolver = getattr(request.app.state, "goal_access_resolver", None)
+        if resolver is None:
+            # Without a resolver (e.g. minimal unit tests), still block other users'
+            # personal goals.
+            return {
+                gid: g
+                for gid, g in raw.items()
+                if getattr(g, "agent_id", None) is not None
+                or getattr(g, "owner_user_id", None) in (None, owner)
+            }
+        from omnigent.omni_agents.goal_tools import can_read_agent_goals
+
+        allowed: dict[str, Any] = {}
+        agent_ok: dict[str, bool] = {}
+        for gid, goal in raw.items():
+            agent_id = getattr(goal, "agent_id", None)
+            if agent_id is None:
+                if getattr(goal, "owner_user_id", None) == owner:
+                    allowed[gid] = goal
+            else:
+                if agent_id not in agent_ok:
+                    access = resolver.resolve_agent(owner, agent_id)
+                    agent_ok[agent_id] = access is not None and can_read_agent_goals(access)
+                if agent_ok[agent_id]:
+                    allowed[gid] = goal
+        return allowed
+
     @router.get("/factory/tasks")
     async def list_tasks(
         request: Request,
@@ -200,8 +287,10 @@ def create_omni_agents_router(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        goal_ids = [task.goal_id for task in page.tasks if task.goal_id]
+        goals_by_id = await asyncio.to_thread(_readable_goals_by_id, request, owner, goal_ids)
         return {
-            "tasks": [_dump(task) for task in page.tasks],
+            "tasks": [_dump_task(task, goals_by_id) for task in page.tasks],
             "next_cursor": page.next_cursor,
             # The count on this page; a full count would need an unbounded scan.
             "total_count": len(page.tasks),
@@ -238,8 +327,14 @@ def create_omni_agents_router(
         task = await _owned_task(task_id, owner)
         handoffs = await _call(store.list_handoffs_for_task, task.id)
         feed = await _call(store.list_needs_you_feed, owner, task_id=task.id)
+        goals_by_id = await asyncio.to_thread(
+            _readable_goals_by_id,
+            request,
+            owner,
+            [task.goal_id] if task.goal_id else [],
+        )
         return {
-            "task": _dump(task),
+            "task": _dump_task(task, goals_by_id),
             "handoffs": [_dump(handoff) for handoff in handoffs],
             "needs_you": [_dump(item) for item in feed.items],
         }

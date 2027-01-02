@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from sqlalchemy import Engine, and_, case, delete, func, or_, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,7 @@ from omnigent.db.db_models import (
     SqlScheduledTask,
     current_workspace_id,
 )
+from omnigent.db.omni_agents_models import TASK_STATE_CODES, SqlOmniTaskLifecycle
 from omnigent.db.utils import (
     SchemaPolicy,
     get_or_create_engine,
@@ -208,10 +210,23 @@ class GoalStore:
             engine = get_or_create_engine(db_uri, schema_policy=schema_policy)
         self._engine = engine
         self._pause_scheduled_task = pause_scheduled_task
+        self._has_lifecycle_table: bool | None = None
         self._session_maker = make_named_managed_session_maker(
             engine,
             query_name_prefix="omnigent.omni_agents.goals",
         )
+
+    def _lifecycle_table_exists(self, session: Session) -> bool:
+        """Cache table existence once seen so production queries avoid catalog round-trips."""
+        if self._has_lifecycle_table is True:
+            return True
+        bind = session.get_bind()
+        if bind is None:
+            return False
+        exists = bool(sa_inspect(bind).has_table(SqlOmniTaskLifecycle.__tablename__))
+        if exists:
+            self._has_lifecycle_table = True
+        return exists
 
     def _load_counts(
         self,
@@ -286,6 +301,55 @@ class GoalStore:
                 for gid, cnt in session.execute(project_stmt):
                     if gid is not None:
                         project_totals[gid] = project_totals.get(gid, 0) + int(cnt or 0)
+
+        # Also count standalone omni_task_lifecycles (ticket_id IS NULL avoids double-counting
+        # rows mirrored from project_tickets). Guard table existence for goal-only test DBs.
+        if self._lifecycle_table_exists(session):
+            done_code = TASK_STATE_CODES["done"]
+            canceled_code = TASK_STATE_CODES["canceled"]
+            needs_you_codes = (TASK_STATE_CODES["waiting_on_user"], TASK_STATE_CODES["stuck"])
+            for goal_batch in goal_batches:
+                for project_batch in project_batches:
+                    lifecycle_stmt = (
+                        select(
+                            SqlOmniTaskLifecycle.goal_id,
+                            func.sum(
+                                case(
+                                    (
+                                        SqlOmniTaskLifecycle.state.notin_(
+                                            (done_code, canceled_code)
+                                        ),
+                                        1,
+                                    ),
+                                    else_=0,
+                                )
+                            ),
+                            func.sum(case((SqlOmniTaskLifecycle.state == done_code, 1), else_=0)),
+                            func.sum(
+                                case(
+                                    (SqlOmniTaskLifecycle.state.in_(needs_you_codes), 1),
+                                    else_=0,
+                                )
+                            ),
+                        )
+                        .where(
+                            SqlOmniTaskLifecycle.workspace_id == ws_id,
+                            SqlOmniTaskLifecycle.ticket_id.is_(None),
+                            SqlOmniTaskLifecycle.goal_id.in_(goal_batch),
+                        )
+                        .group_by(SqlOmniTaskLifecycle.goal_id)
+                    )
+                    if project_batch is not None:
+                        lifecycle_stmt = lifecycle_stmt.where(
+                            SqlOmniTaskLifecycle.project_id.in_(project_batch)
+                        )
+                    for gid, active, done, needs_you in session.execute(lifecycle_stmt):
+                        if gid is None:
+                            continue
+                        totals = ticket_totals.setdefault(gid, [0, 0, 0])
+                        totals[0] += int(active or 0)
+                        totals[1] += int(done or 0)
+                        totals[2] += int(needs_you or 0)
 
         return {
             gid: GoalCounts(
@@ -370,6 +434,29 @@ class GoalStore:
                 else None
             )
             return _row_to_goal(row, counts)
+
+    def get_goals_by_ids(self, goal_ids: Sequence[str]) -> dict[str, Goal]:
+        """Bulk-load Goals by id without counts for lightweight task-row enrichment."""
+        normalized: list[str] = []
+        for raw in goal_ids:
+            try:
+                norm = normalize_uuid(raw)
+            except InvalidUuidError:
+                continue
+            if norm is not None:
+                normalized.append(norm)
+        if not normalized:
+            return {}
+        ws_id = current_workspace_id()
+        result: dict[str, Goal] = {}
+        with self._session_maker("get_goals_by_ids") as session:
+            for batch in _id_batches(normalized):
+                rows = session.execute(
+                    select(SqlGoal).where(SqlGoal.workspace_id == ws_id, SqlGoal.id.in_(batch))
+                ).scalars()
+                for row in rows:
+                    result[row.id] = _row_to_goal(row, None)
+        return result
 
     def _list_page(
         self,
@@ -652,7 +739,10 @@ class GoalStore:
 
         def _unlink(
             session: Session,
-            model: type[SqlProjectTicket] | type[SqlProject] | type[SqlScheduledTask],
+            model: type[SqlProjectTicket]
+            | type[SqlProject]
+            | type[SqlScheduledTask]
+            | type[SqlOmniTaskLifecycle],
         ) -> int:
             res = cast(
                 CursorResult[object],
@@ -673,6 +763,8 @@ class GoalStore:
             _assert_agent_unchanged(row, expected_agent_id, norm_expected_agent_id)
 
             unlinked_tasks = _unlink(session, SqlProjectTicket)
+            if self._lifecycle_table_exists(session):
+                unlinked_tasks += _unlink(session, SqlOmniTaskLifecycle)
             unlinked_projects = _unlink(session, SqlProject)
             unlinked_automations = _unlink(session, SqlScheduledTask)
             session.execute(

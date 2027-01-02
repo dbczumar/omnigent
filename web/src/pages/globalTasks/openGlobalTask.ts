@@ -155,6 +155,16 @@ export async function openGlobalTask(
   from?: string | null,
 ): Promise<void> {
   markTaskOpened(task.id);
+  const focused: FocusedTaskRef = {
+    projectId: task.project_id,
+    ticketId: task.id,
+    number: task.number ?? null,
+    title: task.title,
+  };
+  if (task.requester_session_id && !task.hand_off) {
+    showInChat(task.requester_session_id, focused, navigate, from);
+    return;
+  }
   const onItsBoard = () => {
     if (task.number != null) navigate(`/projects/${task.project_id}/T-${task.number}`);
   };
@@ -166,12 +176,7 @@ export async function openGlobalTask(
   try {
     await openAgentTask(
       { id: agent.id, name: agent.name ?? task.project_name },
-      {
-        projectId: task.project_id,
-        ticketId: task.id,
-        number: task.number ?? null,
-        title: task.title,
-      },
+      focused,
       navigate,
       from,
     );

@@ -214,6 +214,7 @@ def register_omni_goals(
         factory_enabled_for=factory_enabled_for,
     )
     app.state.goal_store = goal_store
+    app.state.goal_access_resolver = resolver
     app.include_router(
         create_omni_goals_router(
             auth_provider,
