@@ -3238,7 +3238,7 @@ def create_app(
     from omnigent.runner.routing import RunnerRouter
     from omnigent.runner.transports.ws_tunnel.frames import RUNNER_IDLE_SHUTDOWN_CLOSE_REASON
     from omnigent.runner.transports.ws_tunnel.registry import RunnerSession, TunnelRegistry
-    from omnigent.server.host_registry import HostRegistry, RunnerExitReports
+    from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
     from omnigent.server.routes._host_launch import configure_host_sharding
 
     configure_host_sharding(host_sharded)
@@ -6605,6 +6605,72 @@ def create_app(
     # sleep-wake reconnects) that re-register within the grace never
     # flap their sessions to failed.
     _disconnect_grace_tasks: dict[str, asyncio.Task[None]] = {}
+    # One per pending grace timer: set when the runner's host reconnects as a new
+    # process that does not list the runner, so the runner cannot come back.
+    _host_restart_signals: dict[str, asyncio.Event] = {}
+
+    def _host_restarted_without(runner_id: str) -> bool:
+        signal = _host_restart_signals.get(runner_id)
+        return signal is not None and signal.is_set()
+
+    async def _wait_for_runner_unless_host_restarted(
+        runner_id: str, timeout_s: float
+    ) -> RunnerSession | None:
+        """Wait for *runner_id* to re-register, ending early once its host restarted without it."""
+        signal = _host_restart_signals.get(runner_id)
+        if signal is None or timeout_s <= 0:
+            return await tunnel_registry.wait_for_runner(runner_id, timeout_s=timeout_s)
+        if signal.is_set():
+            return tunnel_registry.get(runner_id)
+        waiter = asyncio.ensure_future(
+            tunnel_registry.wait_for_runner(runner_id, timeout_s=timeout_s)
+        )
+        restarted = asyncio.ensure_future(signal.wait())
+        try:
+            await asyncio.wait({waiter, restarted}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            restarted.cancel()
+            if not waiter.done():
+                waiter.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await waiter
+        if waiter.cancelled():
+            return tunnel_registry.get(runner_id)
+        return waiter.result()
+
+    async def _note_host_restart(connection: HostConnection) -> None:
+        """End the reconnect grace of runners a freshly started host process no longer runs.
+
+        A host process terminates its runners before a new process for the same
+        host takes over, and a new process only runs runners it launched. Its first
+        hello therefore proves that a pending runner it does not list is gone, so
+        the interrupted turn is settled now instead of after the liveness lease.
+        """
+        if connection.hello.process_age_ms is None:
+            return
+        alive = set(connection.hello.runners)
+        for runner_id, signal in list(_host_restart_signals.items()):
+            if runner_id in alive or signal.is_set():
+                continue
+            affected = await asyncio.to_thread(
+                conversation_store.list_conversations_by_runner_id, runner_id
+            )
+            if (
+                affected
+                and tunnel_registry.get(runner_id) is None
+                and await _routing_host_id(affected) == connection.host_id
+            ):
+                _logger.info(
+                    "Host %s restarted without runner %s; settling its turns now",
+                    connection.host_id,
+                    runner_id,
+                    extra=debug_event(
+                        "runner_lost_to_host_restart",
+                        runner_id=runner_id,
+                        host_id=connection.host_id,
+                    ),
+                )
+                signal.set()
 
     def _cancel_disconnect_grace(runner_id: str) -> None:
         """Cancel and forget the pending disconnect-grace timer, if any."""
@@ -6695,8 +6761,8 @@ def create_app(
         # reconnects here. A non-positive grace collapses to an immediate
         # registry check, matching the sleep(0) behavior tests pin.
         interrupted_at = reference_stamp if reference_stamp is not None else int(time.time())
-        reconnected = await tunnel_registry.wait_for_runner(
-            runner_id, timeout_s=RUNNER_DISCONNECT_GRACE_S
+        reconnected = await _wait_for_runner_unless_host_restarted(
+            runner_id, RUNNER_DISCONNECT_GRACE_S
         )
         if shutdown_state.server_shutting_down():
             _logger.info(
@@ -6753,10 +6819,24 @@ def create_app(
             message="Runner disconnected unexpectedly.",
         )
         hold_started = time.monotonic()
-        held = None if idle_shutdown else await _hold_for_offline_host(runner_id, affected)
+        held = (
+            None
+            if idle_shutdown
+            else await _hold_for_offline_host(
+                runner_id, affected, host_restarted=_host_restarted_without(runner_id)
+            )
+        )
         hold = held.outcome if held is not None else None
         hold_s = None if hold is None else time.monotonic() - hold_started
         relaunch_host_id: str | None = None
+        # The host restarted under these turns, so none of them finished.
+        continue_turns: frozenset[str] = (
+            held.mid_turn_sessions
+            if held is not None
+            and hold == "host_back_without_runner"
+            and _host_restarted_without(runner_id)
+            else frozenset()
+        )
         if hold in ("runner_reconnected", "server_shutdown"):
             return
         if held is not None:
@@ -6857,7 +6937,9 @@ def create_app(
         )
         if relaunch_host_id is not None:
             # Settlement must still own the old binding before a launch rotates it.
-            await _relaunch_held_sessions(affected, relaunch_host_id)
+            await _relaunch_held_sessions(
+                affected, relaunch_host_id, continue_turns=continue_turns
+            )
 
     async def _routing_host_id(convs: "list[Conversation]") -> str | None:
         """Return the host *convs*' shared runner runs on, or ``None`` when unknown."""
@@ -6880,11 +6962,16 @@ def create_app(
             return False
         return await _host_row_offline(host_store, host_id)
 
-    async def _relaunch_held_sessions(held: "list[Conversation]", host_id: str) -> None:
+    async def _relaunch_held_sessions(
+        held: "list[Conversation]", host_id: str, *, continue_turns: frozenset[str] = frozenset()
+    ) -> None:
         """Restore settled root sessions on a host that returned without its runner.
 
         The interrupted input may already have executed, so only the user's next
-        message starts new work. Stop and newer bindings retain ownership.
+        message starts new work, except in *continue_turns*: a host restart ended
+        those turns unfinished, so each input continues once on its new runner with
+        the prompt to check interrupted work first. Stop and newer bindings retain
+        ownership.
         """
         from omnigent.server.routes.sessions import (
             _intentional_stop_sessions,
@@ -6919,14 +7006,34 @@ def create_app(
                     or tunnel_registry.get(fresh.runner_id) is not None
                 ):
                     continue
-                await _launch_runner_on_host(conv, conversation_store, host_registry, host_conn)
+                launch = await _launch_runner_on_host(
+                    conv, conversation_store, host_registry, host_conn
+                )
+                if (
+                    conv.id in continue_turns
+                    and launch.acknowledged
+                    and not launch.error
+                    and not launch.error_code
+                ):
+                    from omnigent.server.host_restart_continuation import (
+                        continue_after_host_restart,
+                    )
+
+                    await continue_after_host_restart(
+                        conv.id,
+                        launch.runner_id,
+                        store=conversation_store,
+                        tunnel_registry=tunnel_registry,
+                        runner_router=runner_router,
+                        initializer=runner_session_initializer,
+                    )
             except Exception:  # a failed relaunch keeps the interruption visible
                 _logger.warning(
                     "Relaunch after host return failed for session=%s", conv.id, exc_info=True
                 )
 
     async def _hold_for_offline_host(
-        runner_id: str, affected: "list[Conversation]"
+        runner_id: str, affected: "list[Conversation]", *, host_restarted: bool = False
     ) -> _HostOfflineHold | None:
         """Wait for a runner whose user-run host dropped with it mid-turn.
 
@@ -6936,6 +7043,8 @@ def create_app(
         then the caller settles the turn before relaunching its runner.
         A crash report cancels this task and fails the turn as before.
 
+        :param host_restarted: The host already came back as a new process without the
+            runner, so the turns are settled without holding.
         :returns: ``None`` when nothing was held, else its status snapshots and outcome:
             ``"runner_reconnected"``, ``"server_shutdown"``, ``"expired"``,
             or ``"host_back_without_runner"`` (the host returned without its runner).
@@ -6956,7 +7065,7 @@ def create_app(
             and _session_status_cache.get(conv.id, conv.live_status) in _MID_TURN_STATUSES
         ]
         host_id = await _routing_host_id(held)
-        if not held or await _host_offline(host_id) is not True:
+        if not held or (not host_restarted and await _host_offline(host_id) is not True):
             return None
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -6999,6 +7108,9 @@ def create_app(
             )
         try:
             while True:
+                if _host_restarted_without(runner_id):
+                    outcome = "host_back_without_runner"
+                    break
                 now = loop.time()
                 remaining = deadline - now
                 if remaining <= 0:
@@ -7007,12 +7119,15 @@ def create_app(
                 if host_back_deadline is not None:
                     remaining = min(remaining, max(0.0, host_back_deadline - now))
                 if (
-                    await tunnel_registry.wait_for_runner(
-                        runner_id, timeout_s=min(HOST_OFFLINE_RECHECK_S, remaining)
+                    await _wait_for_runner_unless_host_restarted(
+                        runner_id, min(HOST_OFFLINE_RECHECK_S, remaining)
                     )
                     is not None
                 ):
                     outcome = "runner_reconnected"
+                    break
+                if _host_restarted_without(runner_id):
+                    outcome = "host_back_without_runner"
                     break
                 if shutdown_state.server_shutting_down():
                     outcome = "server_shutdown"
@@ -7197,6 +7312,8 @@ def create_app(
         # Replace any pending timer so a rapid drop-reconnect-drop gives
         # each outage a full grace window.
         _cancel_disconnect_grace(runner_id)
+        signal = asyncio.Event()
+        _host_restart_signals[runner_id] = signal
         task = asyncio.create_task(
             _mark_disconnected_runner_failed(
                 runner_id,
@@ -7211,6 +7328,8 @@ def create_app(
         def _clear_grace_slot(t: asyncio.Task[None]) -> None:
             if _disconnect_grace_tasks.get(runner_id) is t:
                 _disconnect_grace_tasks.pop(runner_id, None)
+            if _host_restart_signals.get(runner_id) is signal:
+                _host_restart_signals.pop(runner_id, None)
 
         task.add_done_callback(_clear_grace_slot)
 
@@ -7806,6 +7925,11 @@ def create_app(
         async def _on_host_connected(host_id: str, owner: str | None) -> None:
             await _on_hosts_changed(host_id, owner)
             connection = host_registry.get(host_id)
+            if connection is not None and _host_restart_signals:
+                try:
+                    await _note_host_restart(connection)
+                except Exception:  # the grace timers still settle these turns
+                    _logger.exception("Host restart reconciliation failed for %s", host_id)
             if connection is not None and host_session_recoverer is not None:
                 host_session_recoverer.schedule_retirement(connection)
             if app.state.factory is not None:

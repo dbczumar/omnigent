@@ -1109,6 +1109,32 @@ async def _reattach_subagent_runner(
     )
 
 
+def _retry_resumes_lost_turn(conv: Conversation) -> bool:
+    """
+    Whether Resume session must continue a turn its runner or host took down.
+
+    A fresh runner starts no turn of its own for a native session, so without
+    this the resumed session would sit idle under the unanswered input.
+
+    :param conv: The session as read before the runner was relaunched.
+    :returns: ``True`` for a root session whose last turn failed with a
+        run-interruption code and that has no pending approval.
+    """
+    from omnigent.server.routes._sessions.helpers import (
+        RUN_INTERRUPTION_ERROR_CODES,
+        _last_task_error_from_labels,
+    )
+
+    last_error = _last_task_error_from_labels(conv.labels)
+    return (
+        conv.kind != "sub_agent"
+        and not conv.pending_elicitation_count
+        and _session_status_cache.get(conv.id, conv.live_status) == "failed"
+        and last_error is not None
+        and last_error["code"] in RUN_INTERRUPTION_ERROR_CODES
+    )
+
+
 async def _recover_retry_session(
     *,
     request: Request,
@@ -1125,6 +1151,8 @@ async def _recover_retry_session(
         raise _session_not_found()
 
     original_runner_id = conv.runner_id
+    # Read before a relaunch: the new runner's connect clears the interruption.
+    resume_lost_turn = _retry_resumes_lost_turn(conv)
     runner_client = await _get_runner_client(session_id, runner_router)
     was_connected = runner_client is not None
     runner_relaunched = False
@@ -1186,13 +1214,15 @@ async def _recover_retry_session(
         if startup
         else []
     )
+    suppress_recovery_turn = was_connected or bool(saved_inputs)
     terminal_ready_from_init = await _ensure_runner_session_initialized(
         session_id,
         conv,
         runner_client,
         conversation_store,
         initializer=getattr(request.app.state, "runner_session_initializer", None),
-        suppress_recovery_turn=was_connected or bool(saved_inputs),
+        suppress_recovery_turn=suppress_recovery_turn,
+        resume_interrupted_turn=resume_lost_turn and not suppress_recovery_turn,
         require_success=True,
         trigger="retry_session",
     )
