@@ -9695,7 +9695,7 @@ async def test_mcp_relay_tool_call_ask_approval_persists_checkpoint(
     """A shared-session approval retains its stored actor and executes only once."""
     from omnigent.policies.builtins.cost import _ASK_APPROVED_KEY
     from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
-    from omnigent.server.auth import LEVEL_EDIT
+    from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
     from omnigent.server.routes import sessions as sessions_mod
     from omnigent.server.routes._sessions import orchestration
     from omnigent.server.routes._sessions.common import (
@@ -9808,9 +9808,34 @@ async def test_mcp_relay_tool_call_ask_approval_persists_checkpoint(
             assert store.get_conversation(sid).labels[_TURN_ACTOR_LABEL] == bob
             if actor_access_revoked:
                 SqlAlchemyPermissionStore(db_uri).revoke(alice, parent_session_id)
+            approver = credential_user
+            if different_caller:
+                # Editor answers only a prompt raised for them; this one was raised on
+                # alice's turn, so bob is refused and the prompt stays pending.
+                refused_approval = await auth_client.post(
+                    f"/v1/sessions/{sid}/events",
+                    headers={"X-Forwarded-Email": bob},
+                    json={
+                        "type": "approval",
+                        "data": {"elicitation_id": elicitation_id, "action": "accept"},
+                    },
+                )
+                assert refused_approval.status_code == 403, refused_approval.text
+                assert not executions
+                assert _pending_policy_ask_writes.get(elicitation_id) is pending
+                if actor_access_revoked:
+                    # The raiser lost access; a manager approves so the revoked-actor
+                    # retry check below still runs end-to-end.
+                    carol = "carol@example.test"
+                    perms = SqlAlchemyPermissionStore(db_uri)
+                    perms.ensure_user(carol)
+                    perms.grant(carol, parent_session_id, LEVEL_MANAGE)
+                    approver = carol
+                else:
+                    approver = alice
             approval = await auth_client.post(
                 f"/v1/sessions/{sid}/events",
-                headers={"X-Forwarded-Email": credential_user},
+                headers={"X-Forwarded-Email": approver},
                 json={
                     "type": "approval",
                     "data": {"elicitation_id": elicitation_id, "action": "accept"},

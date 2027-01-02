@@ -13,6 +13,7 @@ from fastapi import (
 )
 from starlette.responses import JSONResponse
 
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runner.routing import RunnerRouter
 from omnigent.runtime import (
     pending_elicitations,
@@ -33,6 +34,9 @@ from omnigent.server.auth import (
 from omnigent.server.preference_requests import read_preference_payload
 from omnigent.server.routes._auth_helpers import (
     attribution_user as _attribution_user,
+)
+from omnigent.server.routes._auth_helpers import (
+    can_answer_elicitation,
 )
 from omnigent.server.routes._auth_helpers import (
     get_user_id as _get_user_id,
@@ -59,12 +63,11 @@ from omnigent.server.session_live_state import settle_pending_count_writes
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 
-# Level needed to view or answer an elicitation. Elicitations carry
-# collaborative prompts (``AskUserQuestion``, plan review, MCP forms) as
-# well as policy ASK gates, and the in-band ``approval`` session event
-# resolves the same elicitations at the events route's edit bar — so the
-# two paths must stay at the same level. Raising it to owner is a product
-# decision that needs a "waiting for the owner" UI state first.
+# Minimum session level needed to view or answer an elicitation. Both the
+# resolve URL and the in-band ``approval`` session event enforce this edit
+# bar first, then apply :func:`can_answer_elicitation`: owners and managers
+# may answer any prompt, while an editor may answer only a prompt raised on
+# their own turn.
 ELICITATION_RESOLVE_LEVEL: int = LEVEL_EDIT
 CHILD_QUESTION_ANSWER_MAX_BYTES = 32 * 1024
 
@@ -112,9 +115,10 @@ def register_elicitations_routes(
         The ``elicitation_id`` is taken from the URL rather than the
         body, so the unguessable id (``secrets.token_hex(16)``) is
         the capability scoping the resolution — combined with the
-        :data:`ELICITATION_RESOLVE_LEVEL` gate below (edit, not owner:
-        any collaborator who can drive the agent may answer it) and
-        the server-side ownership check inside
+        :data:`ELICITATION_RESOLVE_LEVEL` gate and
+        :func:`can_answer_elicitation` below (owners and managers may
+        answer any prompt; an editor may answer only a prompt raised on
+        their own turn) and the server-side ownership check inside
         :func:`_resolve_elicitation`.
 
         :param request: The inbound request, used for identity
@@ -135,6 +139,21 @@ def register_elicitations_routes(
         access = await _require_access_and_level(
             user_id, session_id, ELICITATION_RESOLVE_LEVEL, permission_store, conversation_store
         )
+        # Editors answer only their own prompts; a refused answer leaves the prompt pending.
+        if not await asyncio.to_thread(
+            can_answer_elicitation,
+            user_id,
+            session_id,
+            elicitation_id,
+            access.level,
+            permission_store,
+            conversation_store,
+            conversation=access.conversation,
+        ):
+            raise OmnigentError(
+                "Only the owner, a manager, or the person this prompt was raised for can answer it.",
+                code=ErrorCode.FORBIDDEN,
+            )
         conv = access.conversation
         if conv is None:
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)

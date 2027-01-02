@@ -315,7 +315,12 @@ def test_an_exhausted_budget_pauses_tasks_behind_one_banner(
     ("status", "failure_code", "notice_kind", "title"),
     [
         ("failed", None, SystemNoticeKind.HARNESS_UNAVAILABLE, "A worker's turn failed"),
-        ("failed", "auth_expired", SystemNoticeKind.AUTH_EXPIRED, "A worker's turn failed"),
+        (
+            "failed",
+            "auth_expired",
+            SystemNoticeKind.AUTH_EXPIRED,
+            "Sign-in required to continue",
+        ),
         (
             "incomplete",
             None,
@@ -344,6 +349,12 @@ def test_a_failed_or_incomplete_turn_is_surfaced_not_silently_stuck(
     assert notice.notice_kind == notice_kind and notice.title == title
     [banner] = store.list_needs_you_feed(OWNER).systemic_banners
     assert banner.affected_task_ids == [task.id] and banner.notice_kind == notice_kind
+    if notice_kind is SystemNoticeKind.AUTH_EXPIRED:
+        assert banner.action_label == "Sign in"
+        assert banner.action_url == "/settings/integrations"
+        assert "/settings/integrations" in banner.message
+        assert "ssh" not in banner.message.lower()
+        assert "certificate" not in banner.message.lower()
 
 
 # --- Host restarts ----------------------------------------------------------------

@@ -32,6 +32,7 @@ from omnigent.omni_agents.models import (
     NeedsYouItem,
     NeedsYouItemKind,
     NeedsYouStatus,
+    NoticeActionKind,
     ProgressCardPayload,
     SystemNoticeKind,
     TaskLifecycle,
@@ -153,6 +154,20 @@ class OmniOrchestrationReconciler(FactoryExtension):
             kind = FAILURE_NOTICE_KINDS.get(
                 failure_code or "", SystemNoticeKind.HARNESS_UNAVAILABLE
             )
+            if kind is SystemNoticeKind.AUTH_EXPIRED:
+                self._hold(
+                    task,
+                    kind,
+                    _group_key("auth_expired", task.agent_id),
+                    _State.STUCK,
+                    action_kind=NoticeActionKind.REAUTHENTICATE,
+                    title="Sign-in required to continue",
+                    message=(
+                        "Sign-in or service access expired. Sign in through Settings "
+                        "(/settings/integrations or /settings/mcp), then retry these tasks."
+                    ),
+                )
+                return
             ended = "failed" if status == TURN_FAILED else "stopped before finishing"
             self._hold(
                 task,
@@ -288,6 +303,7 @@ class OmniOrchestrationReconciler(FactoryExtension):
         *,
         title: str,
         message: str,
+        action_kind: NoticeActionKind | None = NoticeActionKind.BULK_UNBLOCK,
     ) -> bool:
         if task.state != target_state and not is_valid_task_transition(task.state, target_state):
             return False
@@ -299,6 +315,7 @@ class OmniOrchestrationReconciler(FactoryExtension):
             message,
             [task.id],
             agent_id=task.agent_id,
+            action_kind=action_kind,
             target_state=target_state,
         )
         return True

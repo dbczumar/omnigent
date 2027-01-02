@@ -238,16 +238,31 @@ async def test_list_worktrees_passes_through_legacy_entries_without_metadata(
     assert resp.json()["data"] == replies["/Users/corey/legacy"]["worktrees"]
 
 
-async def test_list_worktrees_non_git_path_400(
+async def test_list_worktrees_non_git_path_returns_empty_not_git_200(
     wt_setup: tuple[FastAPI, HostRegistry, ApplicationCommunicator, dict[str, dict[str, Any]]],
 ) -> None:
-    """A non-git path (host reports failed) maps to 400 so the picker shows nothing."""
+    """A non-git path returns 200 with is_git_repo=False so browsers avoid noisy 400 logs."""
     app, _reg, _comm, _replies = wt_setup
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # No reply registered → the drain replies "failed: not a git repository".
         resp = await client.get(
             f"/v1/hosts/{_HOST_ID}/worktrees",
             params={"path": "/tmp/not-a-repo"},
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"object": "list", "data": [], "is_git_repo": False}
+
+
+async def test_list_worktrees_git_failure_still_400(
+    wt_setup: tuple[FastAPI, HostRegistry, ApplicationCommunicator, dict[str, dict[str, Any]]],
+) -> None:
+    """Genuine git failures still surface as 400 instead of pretending the path is non-git."""
+    app, _reg, _comm, replies = wt_setup
+    replies["/tmp/locked-repo"] = {"status": "failed", "error": "git failed: index locked"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get(
+            f"/v1/hosts/{_HOST_ID}/worktrees",
+            params={"path": "/tmp/locked-repo"},
         )
     assert resp.status_code == 400, resp.text
 

@@ -1734,7 +1734,7 @@ function SidebarImpl({
       setHasScrolled(false);
       const activeAgent = list.querySelector<HTMLElement>('[data-agent-active="true"]');
       if (activeAgent && typeof activeAgent.scrollIntoView === "function") {
-        activeAgent.scrollIntoView({ block: "nearest" });
+        activeAgent.scrollIntoView({ block: "center" });
       }
     }
     const active = document.activeElement;
@@ -2261,7 +2261,7 @@ function SidebarImpl({
               </PromotedNavCustomization>
             </div>
 
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
               <div
                 aria-hidden="true"
                 data-testid="sidebar-scroll-divider"
@@ -2277,7 +2277,7 @@ function SidebarImpl({
                   markScrolling();
                 }}
                 className={cn(
-                  "relative flex-1 overflow-y-auto px-2 pt-4 pb-3",
+                  "relative min-h-0 flex-1 overflow-y-auto px-2 pt-4 pb-6 scroll-pb-6",
                   SIDEBAR_ROW_MOBILE_INSET,
                   // Reserve the gutter even when the list fits, so neither the thumb
                   // nor a section collapsing out of overflow reflows the rows.

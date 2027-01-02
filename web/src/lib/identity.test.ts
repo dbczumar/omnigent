@@ -1179,6 +1179,75 @@ describe("OSS host routing", () => {
     const headers = new Headers((fetchMock.mock.calls[0][1] as RequestInit).headers);
     expect(headers.get("X-Databricks-Omnigent-Slice-Key")).toBe("host_oss");
   });
+
+  it("automatically retries with the explicit slice_key from a wrong_replica refusal", async () => {
+    const { setSessionHost } = await import("./sessionHost");
+    setSessionHost("sess_oss_retry", "host_old");
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "wrong_replica",
+              message:
+                "host is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: host_new",
+              slice_key: "host_new",
+            },
+          },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const { authenticatedFetch } = await import("./identity");
+
+    const response = await authenticatedFetch("/v1/sessions/sess_oss_retry/events", {
+      method: "POST",
+      body: JSON.stringify({ text: "follow up" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      new Headers((fetchMock.mock.calls[1][1] as RequestInit).headers).get(
+        "X-Databricks-Omnigent-Slice-Key",
+      ),
+    ).toBe("host_new");
+  });
+
+  it("automatically retries keyless when wrong_replica explicitly names slice_key: null", async () => {
+    const { setSessionHost, isHostKeyless } = await import("./sessionHost");
+    setSessionHost("sess_oss_keyless", "host_keyed");
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              code: "wrong_replica",
+              message:
+                "host is on another replica; resend without the X-Databricks-Omnigent-Slice-Key header",
+              slice_key: null,
+            },
+          },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const { authenticatedFetch } = await import("./identity");
+
+    const response = await authenticatedFetch("/v1/sessions/sess_oss_keyless/events", {
+      method: "POST",
+      body: JSON.stringify({ text: "follow up" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      new Headers((fetchMock.mock.calls[1][1] as RequestInit).headers).has(
+        "X-Databricks-Omnigent-Slice-Key",
+      ),
+    ).toBe(false);
+    expect(isHostKeyless("host_keyed")).toBe(true);
+  });
 });
 
 describe("getCurrentAuthorId", () => {

@@ -331,6 +331,14 @@ def test_guidance_index_names_only_real_skills_and_all_of_them(text: str) -> Non
     assert "loading one is always allowed" in text
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_directs_missing_auth_to_in_app_signin_never_cli_cert_commands(text: str) -> None:
+    assert "/settings/integrations" in text
+    assert "/settings/mcp" in text
+    assert "certificate commands" in text
+    assert "Never ask" in text
+
+
 def test_skills_reference_only_real_skills() -> None:
     for skill in system_skills():
         referenced = set(re.findall(r"`(omni-[a-z0-9-]+)`", skill.body))

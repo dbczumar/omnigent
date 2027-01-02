@@ -28,6 +28,7 @@ from omnigent.omni_agents.models import (
     TaskLifecycleState,
     TaskPriority,
     TaskSourceKind,
+    banner_action_link,
 )
 
 _T = TypeVar("_T")
@@ -219,6 +220,15 @@ def build_banner(group_key: str, members: list[NeedsYouItem], blocked: set[str])
     options = lead.options if isinstance(lead.options, dict) else {}
     action = options.get("action_kind")
     kind = options.get("notice_kind")
+    try:
+        resolved_action = NoticeActionKind(action) if action else None
+    except ValueError:
+        resolved_action = None
+    try:
+        resolved_kind = SystemNoticeKind(kind) if kind else None
+    except ValueError:
+        resolved_kind = None
+    action_label, action_url = banner_action_link(resolved_action)
     return SystemicBanner(
         group_key=group_key,
         title=lead.title,
@@ -226,6 +236,8 @@ def build_banner(group_key: str, members: list[NeedsYouItem], blocked: set[str])
         affected_task_ids=affected,
         affected_count=len(affected),
         item_ids=[member.id for member in members],
-        action_kind=NoticeActionKind(action) if action else None,
-        notice_kind=SystemNoticeKind(kind) if kind else None,
+        action_kind=resolved_action,
+        notice_kind=resolved_kind,
+        action_label=action_label,
+        action_url=action_url,
     )

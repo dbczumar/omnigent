@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { withBasePath } from "@/lib/basePath";
 import { cn } from "@/lib/utils";
 import { bulkUnblockSystemicBlocker, type SystemicBlockerGroup } from "@/lib/needsYouApi";
 
@@ -78,7 +79,7 @@ function SystemicBlockerItem({
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {blocker.action_url ? (
             <a
-              href={blocker.action_url}
+              href={withBasePath(blocker.action_url)}
               className="inline-flex min-h-[44px] items-center rounded-md px-3 text-sm text-primary underline-offset-4 hover:underline sm:min-h-0 sm:py-1"
             >
               {blocker.action_label}

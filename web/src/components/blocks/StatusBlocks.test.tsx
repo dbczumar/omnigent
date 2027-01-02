@@ -884,6 +884,20 @@ describe("ErrorBanner", () => {
     },
   );
 
+  it("hides internal replica and header instructions when expanding a wrong_replica banner", () => {
+    render(
+      <ErrorBanner
+        message="host is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: host_abc"
+        source="execution"
+        code="wrong_replica"
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).not.toHaveTextContent("Something went wrong");
+    fireEvent.click(screen.getByTestId("error-pill"));
+    expect(screen.queryByText(/X-Databricks-Omnigent-Slice-Key/i)).toBeNull();
+    expect(screen.queryByText(/another replica/i)).toBeNull();
+  });
+
   it("offers Retry (not Resume session) for a connection_error", async () => {
     const onRetry = vi.fn(async () => {});
     render(
@@ -940,6 +954,21 @@ describe("ErrorBanner", () => {
       />,
     );
     expect(screen.getByTestId("error-diagnostics-content")).toHaveTextContent("pid: 99");
+  });
+
+  it("offers Resume session recovery when Claude Code's terminal exited", () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorBanner
+        message="Message not sent: Claude Code's terminal had already exited."
+        source="execution"
+        code="claude_terminal_exited"
+        onRetry={onRetry}
+      />,
+    );
+    const resumeBtn = screen.getByRole("button", { name: "Resume session" });
+    fireEvent.click(resumeBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });
 

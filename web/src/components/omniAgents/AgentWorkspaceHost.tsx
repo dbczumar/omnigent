@@ -10,15 +10,14 @@ import { useQuery } from "@tanstack/react-query";
 import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
 import { NewAgentLandingView } from "@/components/omniAgents/NewAgentLandingView";
-import { useSessionStart } from "@/components/sessionStart/SessionStartFields";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/useSession";
 import { useLoadedConversation } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import {
   agentOfChat,
-  claimOmniAgentThread,
   getOmniAgentThread,
   listOmniAgents,
   NEW_AGENT_PARAM,
@@ -33,50 +32,30 @@ import { TaskFocusTray } from "@/shell/agentTasks/TaskFocusTray";
 import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
 import { clearTaskFocus, hostTaskDetailInPanel, useFocusedTask } from "@/store/taskFocus";
 
-function AgentThreadBootstrap({ agentId, agentName }: { agentId: string; agentName: string }) {
+function AgentThreadRedirect({ agentId }: { agentId: string }) {
   const navigate = useNavigate();
-  const sessionStart = useSessionStart("omni-agent");
-  const startedForRef = useRef<string | null>(null);
+  const checkedForRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!sessionStart.ready || startedForRef.current === agentId) return;
-    startedForRef.current = agentId;
+    if (checkedForRef.current === agentId) return;
+    checkedForRef.current = agentId;
     let cancelled = false;
 
     void (async () => {
       try {
         const existing = await getOmniAgentThread(agentId);
-        if (cancelled) return;
-        if (existing.conversation_id) {
+        if (!cancelled && existing.conversation_id) {
           navigate(`/c/${encodeURIComponent(existing.conversation_id)}`, { replace: true });
-          return;
-        }
-        const { session } = await sessionStart.create({
-          projectId: agentId,
-          title: agentName,
-          text: "",
-          sendsTextOnOpen: false,
-        });
-        if (cancelled) return;
-        let targetConversationId = session.id;
-        try {
-          const claimed = await claimOmniAgentThread(agentId, session.id);
-          if (claimed.conversation_id) targetConversationId = claimed.conversation_id;
-        } catch {
-          // The session already lives in the agent's project and will be adopted on reselect.
-        }
-        if (!cancelled) {
-          navigate(`/c/${encodeURIComponent(targetConversationId)}`, { replace: true });
         }
       } catch {
-        // Leave the user on the agent landing view if session creation fails.
+        // Stay on AgentLandingView if thread lookup fails.
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [agentId, agentName, navigate, sessionStart]);
+  }, [agentId, navigate]);
 
   return null;
 }
@@ -218,13 +197,18 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
         ) : null}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {urlAgentId && !isNewAgentLanding ? (
-            <AgentThreadBootstrap
+          {urlAgentId && !isNewAgentLanding ? <AgentThreadRedirect agentId={urlAgentId} /> : null}
+          {isNewAgentLanding ? (
+            <NewAgentLandingView />
+          ) : urlAgentId ? (
+            <AgentLandingView
               agentId={urlAgentId}
-              agentName={agent?.name ?? searchParams.get("project")?.trim() ?? "Agent"}
+              agent={agent}
+              fallbackName={searchParams.get("project")?.trim() || "Agent"}
             />
-          ) : null}
-          {isNewAgentLanding ? <NewAgentLandingView /> : children}
+          ) : (
+            children
+          )}
         </div>
       </div>
 

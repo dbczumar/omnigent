@@ -34,6 +34,7 @@ import { useFinalAnswerReveal } from "./useFinalAnswerReveal";
 import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { ElicitationCard } from "./ApprovalCard";
 import { ReasoningView } from "./ReasoningView";
+import { MemoryWriteUndoCard, parseMemoryWriteResult } from "./MemoryWriteUndoCard";
 import { OutboundSessionMessageCard } from "./SessionMessageCard";
 import { SlashCommandCard } from "./SlashCommandCard";
 import { SmartRoutingCard } from "./SmartRoutingCard";
@@ -802,12 +803,23 @@ function TurnWorkedFold({
 
 const ADVISE_MODELS_NAMES = new Set(["sys_advise_models", "mcp__omnigent__sys_advise_models"]);
 const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_session_send"]);
+const MEMORY_WRITE_NAMES = new Set(["memory_write", "mcp__omnigent__memory_write"]);
+
+function isMemoryWriteUndoCard(item: RenderItem): boolean {
+  return (
+    item.kind === "tool" &&
+    MEMORY_WRITE_NAMES.has(item.execution.name) &&
+    item.state === "output-available" &&
+    parseMemoryWriteResult(item.execution.arguments, item.output) !== null
+  );
+}
 
 function isPersistentToolCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
     (ADVISE_MODELS_NAMES.has(item.execution.name) ||
       SESSION_SEND_NAMES.has(item.execution.name) ||
+      isMemoryWriteUndoCard(item) ||
       outboundSessionMessage(item) !== null)
   );
 }
@@ -907,6 +919,16 @@ function renderItem(
             arguments={item.execution.arguments}
             output={item.output}
             state={item.state}
+          />
+        );
+      }
+      // A completed private memory write shows its scope and a one-click Undo at the point of change.
+      if (isMemoryWriteUndoCard(item)) {
+        return (
+          <MemoryWriteUndoCard
+            key={key}
+            arguments={item.execution.arguments}
+            output={item.output}
           />
         );
       }

@@ -49,6 +49,7 @@ from omnigent.omni_agents.models import (
     TaskLifecycleState,
     TaskPriority,
     TaskSourceKind,
+    banner_action_link,
 )
 from omnigent.omni_agents.records import CapacityExceededError
 from omnigent.omni_agents.store import (
@@ -343,6 +344,7 @@ class TaskStateMachine:
                 ),
                 session=session,
             )
+            action_label, action_url = banner_action_link(action_kind)
             return SystemicBanner(
                 group_key=group_key,
                 title=title,
@@ -352,6 +354,8 @@ class TaskStateMachine:
                 item_ids=[item.id],
                 action_kind=action_kind,
                 notice_kind=notice_kind,
+                action_label=action_label,
+                action_url=action_url,
             )
 
         return self._store.run_write("record_systemic_blocker", write)

@@ -30,10 +30,23 @@ vi.mock("@/hooks/useSession", () => ({
 const apiMocks = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
+  claimOmniAgentThread: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...apiMocks,
+}));
+
+const sessionStartMock = vi.hoisted(() => ({
+  ready: true,
+  hosts: [],
+  agents: [],
+  hostOnline: true,
+  workspacePath: "/tmp",
+  create: vi.fn(),
+}));
+vi.mock("@/components/sessionStart/SessionStartFields", () => ({
+  useSessionStart: () => sessionStartMock,
 }));
 
 vi.mock("@/shell/agentTasks/AgentTasksPanel", () => ({
@@ -113,6 +126,8 @@ describe("AgentWorkspaceHost", () => {
     sessionState.session = null;
     apiMocks.listOmniAgents.mockReset();
     apiMocks.getOmniAgentThread.mockReset();
+    apiMocks.claimOmniAgentThread.mockReset();
+    sessionStartMock.create.mockReset();
     apiMocks.listOmniAgents.mockResolvedValue([makeAgent()]);
   });
 
@@ -235,5 +250,61 @@ describe("AgentWorkspaceHost", () => {
     );
     expect(screen.getByTestId("tasks-outlet")).toBeInTheDocument();
     expect(screen.queryByTestId("new-agent-landing")).toBeNull();
+  });
+
+  it("renders AgentLandingView with agent avatar and starts thread using agent project_id without creating a duplicate project", async () => {
+    apiMocks.getOmniAgentThread.mockResolvedValue({
+      agent_id: "agent-1",
+      conversation_id: null,
+    });
+    sessionStartMock.create.mockResolvedValue({
+      session: { id: "conv-first" },
+    });
+    apiMocks.claimOmniAgentThread.mockResolvedValue({
+      agent_id: "agent-1",
+      conversation_id: "conv-first",
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/?agent=agent-1&project=Omni"]}>
+          <Routes>
+            <Route
+              path="*"
+              element={
+                <>
+                  <AgentWorkspaceHost conversationId={undefined}>
+                    <div data-testid="generic-project-landing">Start a new session in Omni</div>
+                  </AgentWorkspaceHost>
+                  <LocationProbe />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("agent-landing-view")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-landing-avatar")).toBeInTheDocument();
+    expect(screen.queryByTestId("generic-project-landing")).toBeNull();
+
+    const input = screen.getByPlaceholderText("Message Omni…");
+    fireEvent.change(input, { target: { value: "Hello Omni" } });
+    fireEvent.click(screen.getByTestId("agent-landing-submit"));
+
+    await waitFor(() => {
+      expect(sessionStartMock.create).toHaveBeenCalledWith({
+        projectId: "agent-1",
+        title: "Omni",
+        text: "Hello Omni",
+        sendsTextOnOpen: true,
+      });
+    });
+    expect(apiMocks.claimOmniAgentThread).toHaveBeenCalledWith("agent-1", "conv-first");
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent("/c/conv-first");
+    });
   });
 });

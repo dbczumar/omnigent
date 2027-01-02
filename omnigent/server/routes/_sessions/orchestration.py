@@ -184,6 +184,8 @@ from omnigent.server._elicitation_registry import (
     _HarnessElicitationEffects,
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
+    pop_runner_prompt_owner,
+    remember_runner_prompt_owner,
 )
 from omnigent.server.activity_logging import log_activity
 from omnigent.server.agent_session_scope import agent_scope_enabled, require_session_scope
@@ -237,6 +239,7 @@ from omnigent.server.managed_hosts import (
     read_managed_repo_workspaces,
     stop_archived_session_sandbox,
 )
+from omnigent.server.mcp_identity import session_turn_user
 from omnigent.server.message_sender import session_sender_context
 from omnigent.server.permissions import check_session_access
 from omnigent.server.project_session_cleanup import (
@@ -662,6 +665,7 @@ async def _publish_and_wait_for_harness_elicitation(
     tool_input: dict[str, Any] | None = None,
     effects: _HarnessElicitationEffects | None = None,
     question_source: str | None = None,
+    prompt_owner_user_id: str | None = None,
 ) -> ElicitationResult | None:
     """
     Publish one harness-originated elicitation and wait for web verdict.
@@ -708,6 +712,9 @@ async def _publish_and_wait_for_harness_elicitation(
     :param effects: Where the caller records how it handled the verdict, so a
         joined retry answers only after that. ``None`` lets joined retries
         answer when the wait ends.
+    :param prompt_owner_user_id: The authenticated user whose turn raised the
+        prompt, e.g. ``"bob@example.com"``. An editor may answer their own prompt
+        in place; ``None`` leaves the session owner as the one who answers.
     :returns: Web verdict, or ``None`` on terminal-side resolution,
         timeout, or disconnect.
     """
@@ -731,6 +738,7 @@ async def _publish_and_wait_for_harness_elicitation(
         resolved_elsewhere=asyncio.Event(),
         request_fingerprint=request_fingerprint,
         effects=effects,
+        prompt_owner_user_id=prompt_owner_user_id,
     )
     # Before any registry write, so a refused call cannot touch another session's entries.
     _refuse_foreign_harness_elicitation(elicitation_id, session_id)
@@ -4411,6 +4419,7 @@ async def _hold_native_ask_gate_impl(
     elicitation_id: str | None = None,
     content_preview: str | None = None,
     effects: _HarnessElicitationEffects | None = None,
+    prompt_owner_user_id: str | None = None,
 ) -> bool:
     """
     Hold a server-side ASK gate until a human resolves it.
@@ -4495,6 +4504,7 @@ async def _hold_native_ask_gate_impl(
         timeout_s=timeout_s,
         elicitation_id=elicitation_id,
         conversation_store=conversation_store,
+        prompt_owner_user_id=prompt_owner_user_id,
         tool_name=tool_name if isinstance(tool_name, str) else None,
         tool_input=tool_input if isinstance(tool_input, dict) else None,
         effects=effects,
@@ -15031,6 +15041,11 @@ async def _evaluate_tool_call_policy(
         state_updates=result.state_updates,
         set_labels=result.set_labels,
     )
+    remember_runner_prompt_owner(
+        session_id,
+        elicitation_id,
+        _attribution_user(session_turn_user(conv, (actor or {}).get("run_as"))),
+    )
     return {
         "verdict": "pending",
         "elicitation_id": elicitation_id,
@@ -15184,6 +15199,9 @@ async def _evaluate_input_policy(
             engine=engine,
             result=result,
             conversation_store=conversation_store,
+            # Input policy runs before _record_turn_actor updates _TURN_ACTOR_LABEL,
+            # so attribute the ASK to the message sender rather than the prior turn.
+            prompt_owner_user_id=_attribution_user((actor or {}).get("run_as")),
         )
     except ElicitationDeclinedError as exc:
         return {
@@ -19279,6 +19297,7 @@ async def _handle_mcp_tools_call(
         # Recheck after policy evaluation yields: another retry may have consumed it.
         if _pending_policy_ask_writes.pop(elicitation_id_from_state, None) is not pending:
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
+        pop_runner_prompt_owner(elicitation_id_from_state)
         # A person may have approved a different target or a more permissive mode.
         # An unrelated policy's approval still needs the locked target check.
         if scheduled_change and (
@@ -19354,6 +19373,12 @@ async def _handle_mcp_tools_call(
                 conversation_store,
             )
             # Keep the reviewed call and deferred writes together until approval.
+            # actor["run_as"] already reflects mcp_policy_actor's runner_authorized precedence.
+            remember_runner_prompt_owner(
+                session_id,
+                elicitation_id,
+                _attribution_user((actor or {}).get("run_as")),
+            )
             _pending_policy_ask_writes[elicitation_id] = _PendingPolicyAskWrites(
                 state_updates=call_result.state_updates,
                 set_labels=call_result.set_labels,
@@ -19545,6 +19570,9 @@ async def _handle_mcp_tools_call(
                 params=elicit_params,
                 timeout_s=300.0,
                 conversation_store=conversation_store,
+                prompt_owner_user_id=_attribution_user(
+                    (actor or {}).get("run_as") or authorized_caller
+                ),
             )
             if elicit_result is None:
                 elicitation_responses[eid] = {"action": "decline"}

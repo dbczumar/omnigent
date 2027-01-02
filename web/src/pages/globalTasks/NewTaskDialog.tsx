@@ -98,6 +98,7 @@ export function NewTaskDialog({
   // Omni until the person picks, once the lists it comes from have loaded.
   const assignee = picked ?? fileableAgents[0]?.id ?? fileableProjects[0]?.id ?? "";
   const [picking, setPicking] = useState(false);
+  const [popoverContainer, setPopoverContainer] = useState<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const [targetDate, setTargetDate] = useState("");
   const [targetDatePartial, setTargetDatePartial] = useState(false);
@@ -150,7 +151,16 @@ export function NewTaskDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl" data-testid="new-task-dialog">
+      <DialogContent
+        className="sm:max-w-2xl"
+        data-testid="new-task-dialog"
+        onPointerDownOutside={(event) => {
+          if (picking) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (picking) event.preventDefault();
+        }}
+      >
         <DialogHeader className="pr-10">
           <DialogTitle className="sr-only">New task</DialogTitle>
           <Input
@@ -167,7 +177,10 @@ export function NewTaskDialog({
         </DialogHeader>
         {/* Priority is a compact chip at the row's end; a phone gives Assign to its own row so
             the name reads in full, and Target date shares the next with Priority. */}
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <div
+          ref={setPopoverContainer}
+          className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+        >
           <Popover
             open={picking}
             onOpenChange={(next) => {
@@ -193,6 +206,7 @@ export function NewTaskDialog({
             </PopoverTrigger>
             <PopoverContent
               align="start"
+              container={popoverContainer}
               className="w-80 max-w-[calc(100vw-2rem)] p-0 max-md:w-(--radix-popover-trigger-width)"
               data-testid="new-task-assign-options"
             >

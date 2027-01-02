@@ -107,10 +107,151 @@ BETA_DATABASE_FILES = {
 }
 
 V2_BASE_REF = "omni-agents-v2"
+V2_FORK_REPOSITORY = "dbczumar/omnigent"
 V2_DOCS_PREFIXES = ("docs/", "designs/")
 V2_DOCS_FILES = {"CHANGELOG.md", "README.md"}
 V2_DOCS_SUFFIXES = (".md", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp")
 V2_WEB_SRC_SUFFIXES = (".ts", ".tsx", ".css", ".svg", ".png")
+
+# Affected pytest groups per path bucket on dbczumar/omnigent omni-agents-v2 PRs.
+# Each bucket includes its own tests plus direct-importer suites; post-merge push,
+# scheduled, manual, upstream, and main/release PRs always run full CI.
+V2_FORK_BUCKET_GROUPS: dict[str, set[str]] = {
+    "omni_agents": {
+        "misc",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-approvals",
+    },
+    "slack": {"slack", "misc"},
+    "scripts_tests": {TOOLING_GROUP},
+    "lint": {TOOLING_GROUP, "misc", "misc-core"},
+    "server": {
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-integration",
+        "server-approvals",
+        "stores",
+        "stores-core",
+        "runner-app",
+        "runtime-core",
+        "harnesses",
+        "inner-rest",
+        "integration-mock",
+        "misc",
+        "misc-core",
+    },
+    "factory": {
+        "misc",
+        "misc-core",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "server-approvals",
+        "stores",
+        "stores-core",
+        "runner-app",
+    },
+    "stores_db": {
+        "stores-core",
+        "stores",
+        "db",
+        "server-rest",
+        "server-rest-core",
+        "server-integration",
+        "server-integration-core",
+        "runtime-core",
+        "runner-app",
+        "misc",
+        "misc-core",
+    },
+    "runtime": {
+        "runtime-core",
+        "runtime-harnesses",
+        "runtime-policies",
+        "server-approvals",
+        "server-rest",
+        "server-rest-core",
+        "server-integration",
+        "server-integration-core",
+        "runner-app",
+        "inner-rest",
+        "harnesses",
+    },
+    "harnesses": {
+        "harnesses",
+        "runtime-harnesses",
+        "runner-app",
+        "server-integration-core",
+        "misc",
+    },
+    "tools": {
+        "tools",
+        "runtime-core",
+        "runner-app",
+        "inner-rest",
+        "spec-llms",
+        "server-rest",
+        "server-rest-core",
+        "server-integration",
+    },
+    "inner": {
+        "inner-rest",
+        "runner-app",
+        "harnesses",
+        "runtime-core",
+        "server-integration-core",
+        "misc",
+    },
+    "runner": {
+        "runner-app",
+        "inner-rest",
+        "harnesses",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+    },
+    "host": {
+        "misc",
+        "misc-core",
+        "runner-app",
+        "inner-rest",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+    },
+    "entities_spec": {
+        "spec-llms",
+        "stores-core",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "runtime-core",
+        "runner-app",
+        "inner-rest",
+        "tools",
+        "harnesses",
+        "misc",
+        "misc-core",
+    },
+    "core_misc": {
+        "misc",
+        "misc-core",
+        "server-rest",
+        "server-rest-core",
+        "server-integration-core",
+        "runner-app",
+        "harnesses",
+        "inner-rest",
+        "stores",
+    },
+    "e2e_tests": {"misc-core"},
+    "web_e2e_ui": {"misc"},
+    "web_shared": {"misc", "misc-core", "server-rest", "server-rest-core"},
+    "integration_tests": {"integration-mock"},
+}
 
 
 def pin_only(before: str, after: str, pattern: str) -> bool:
@@ -259,6 +400,131 @@ def _v2_leaf_bucket(path: str) -> str | None:
     return None
 
 
+def _v2_fork_affected_bucket(path: str) -> str | None:
+    """Return the affected-lane bucket for ``path`` on dbczumar/omnigent v2 PRs, or ``None``."""
+    if (
+        path in DEPENDENCY_SCOPES
+        or Path(path).name.startswith("Dockerfile")
+        or path.startswith(
+            (
+                ".github/",
+                "deploy/",
+                "dev/omnidev/",
+                "tests/codex_parity/",
+                "web/ios/",
+                "web/android/",
+                "web/electron/",
+            )
+        )
+        or path.endswith(
+            (
+                "package.json",
+                "pyproject.toml",
+                "Cargo.toml",
+                "Cargo.lock",
+                "uv.lock",
+                "pnpm-lock.yaml",
+                "pnpm-workspace.yaml",
+            )
+        )
+    ):
+        return None
+    leaf = _v2_leaf_bucket(path)
+    if leaf is not None:
+        return leaf
+    if path.startswith(
+        ("omnigent/server/", "omnigent/onboarding/", "tests/server/", "tests/onboarding/")
+    ):
+        return "server"
+    if path.startswith(("omnigent/factory/", "tests/factory/")):
+        return "factory"
+    if path.startswith(
+        ("omnigent/stores/", "omnigent/db/", "omnigent/connections/", "tests/stores/", "tests/db/")
+    ):
+        return "stores_db"
+    if path.startswith(("omnigent/runtime/", "tests/runtime/")):
+        return "runtime"
+    if path.startswith(("omnigent/harnesses/", "tests/harnesses/")):
+        return "harnesses"
+    if path.startswith(("omnigent/tools/", "tests/tools/")) or path == "tests/test_errors.py":
+        return "tools"
+    if path.startswith(("omnigent/inner/", "tests/inner/")):
+        return "inner"
+    if path.startswith(("omnigent/runner/", "tests/runner/")):
+        return "runner"
+    if path.startswith(("omnigent/host/", "tests/host/")):
+        return "host"
+    if path.startswith(
+        (
+            "omnigent/entities/",
+            "omnigent/spec/",
+            "omnigent/llms/",
+            "tests/spec/",
+            "tests/llms/",
+        )
+    ):
+        return "entities_spec"
+    if path.startswith(
+        (
+            "omnigent/spaces/",
+            "tests/spaces/",
+            "omnigent/planes/",
+            "tests/planes/",
+            "tests/cli/",
+            "omnigent/util/",
+            "tests/util/",
+        )
+    ):
+        return "core_misc"
+    if path.startswith("tests/e2e/") and Path(path).name.startswith("test_"):
+        return "e2e_tests"
+    if path.startswith(("tests/e2e_ui/", "tests/browser_ui/")):
+        return "web_e2e_ui"
+    if path.startswith("web/src/"):
+        return "web_shared"
+    if path.startswith("tests/integration/"):
+        return "integration_tests"
+    return None
+
+
+def _v2_fork_affected_scope(paths: set[str]) -> dict[str, str] | None:
+    """Build affected-lane CI selection for dbczumar/omnigent omni-agents-v2 PRs.
+
+    Fork PRs run affected Python/server/web/DB lanes while skipping untouched
+    Windows, iOS, Rust (omnidev/sidecar), Docker, and unrelated E2E/integration
+    shards; post-merge push and nightly runs on omni-agents-v2 remain full CI.
+    """
+    buckets = {_v2_fork_affected_bucket(path) for path in paths}
+    if None in buckets:
+        return None
+    selected_groups: set[str] = set()
+    for bucket in buckets:
+        selected_groups.update(V2_FORK_BUCKET_GROUPS.get(bucket, set()))
+    if touches_tooling(paths):
+        selected_groups.add(TOOLING_GROUP)
+    backend = bool(selected_groups)
+    web = bool(buckets & {"web", "web_e2e_ui", "web_shared"})
+    e2e = bool(buckets & {"slack", "lint", "e2e_tests"})
+    integration = "integration_tests" in buckets
+    return {
+        "dependency": "false",
+        "backend": str(backend).lower(),
+        "python_matrix": python_matrix(backend, selected_groups=selected_groups),
+        "database": str(touches_database(paths)).lower(),
+        "beta_database": str(touches_beta_database(paths)).lower(),
+        "integration": str(integration).lower(),
+        "e2e": str(e2e).lower(),
+        "windows": "false",
+        "ios": "false",
+        "web": str(web).lower(),
+        "docker": "false",
+        "omnidev": "false",
+        "sidecar": "false",
+        "ui": "full" if web else "none",
+        "reason": f"omni-agents-v2 fork affected scope: {', '.join(sorted(buckets))}",
+    }
+
+
 def expand_shards(groups: list[dict]) -> list[dict]:
     """Split each group with `shards: N` into N hash-partitioned matrix rows."""
     rows = []
@@ -281,7 +547,12 @@ def expand_shards(groups: list[dict]) -> list[dict]:
 
 
 def select_scope(
-    files: list[dict], *, read=None, reason: str = "", base_ref: str = ""
+    files: list[dict],
+    *,
+    read=None,
+    reason: str = "",
+    base_ref: str = "",
+    repository: str = "",
 ) -> dict[str, str]:
     """Bundles retain the union of consumers; unknown or non-modified files expand it."""
     scopes = {file_scope(file["filename"], read) for file in files}
@@ -294,6 +565,10 @@ def select_scope(
         and not reason
         and all(file["status"] in {"A", "added", "modified"} for file in files)
     ):
+        if repository == V2_FORK_REPOSITORY:
+            fork_selection = _v2_fork_affected_scope(paths)
+            if fork_selection is not None:
+                return fork_selection
         leaf_buckets = {_v2_leaf_bucket(path) for path in paths}
         if None not in leaf_buckets:
             selected_groups: set[str] = set()
@@ -409,6 +684,7 @@ def main() -> None:
                 files,
                 read=lambda path: (git("show", f"HEAD^1:{path}"), git("show", f"HEAD:{path}")),
                 base_ref=os.environ.get("GITHUB_BASE_REF", ""),
+                repository=os.environ.get("GITHUB_REPOSITORY", ""),
             )
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             print(f"Cannot determine dependency scope ({type(exc).__name__}); running full CI")

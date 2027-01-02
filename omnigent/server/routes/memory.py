@@ -78,6 +78,14 @@ class MemoryEntryResponse(BaseModel):
     updated_at: int
 
 
+class MemoryWriteResponse(MemoryEntryResponse):
+    """Response of ``PUT /v1/memory/entry``, carrying prior snapshot for one-click Undo."""
+
+    existed: bool = False
+    previous_content: str | None = None
+    previous_description: str | None = None
+
+
 class SelectableMemoryEntry(MemoryEntryResponse):
     entry_id: str | None = None
 
@@ -240,13 +248,19 @@ def create_memory_router(
                 )
         return actor_for_user(user_id)
 
-    @router.put("/memory/entry", response_model=MemoryEntryResponse)
-    async def write_entry(request: Request, body: MemoryWriteRequest) -> MemoryEntryResponse:
+    @router.put("/memory/entry", response_model=MemoryWriteResponse)
+    async def write_entry(request: Request, body: MemoryWriteRequest) -> MemoryWriteResponse:
         actor = await resolve_actor(request)
+        previous = await asyncio.to_thread(memory_store.get, actor, body.path)
         entry = await asyncio.to_thread(
             memory_store.write, actor, body.path, body.content, body.description
         )
-        return _entry_response(entry)
+        return MemoryWriteResponse(
+            **_entry_response(entry).model_dump(),
+            existed=previous is not None,
+            previous_content=previous.content if previous is not None else None,
+            previous_description=previous.description if previous is not None else None,
+        )
 
     @router.get("/memory/entry", response_model=MemoryEntryResponse)
     async def get_entry(

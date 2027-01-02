@@ -139,6 +139,7 @@ from omnigent.server.message_sender import session_sender_context
 from omnigent.server.project_session_cleanup import guarded_launch_read
 from omnigent.server.routes._auth_helpers import (
     SessionAccess,
+    can_answer_elicitation,
     require_access_and_level_sync,
 )
 from omnigent.server.routes._auth_helpers import (
@@ -3555,6 +3556,28 @@ def register_events_routes(
             activity.attributes["outcome"] = "accepted"
             return {"queued": False}
         if body.type == _APPROVAL_TYPE:
+            # The in-band path answers the same prompts as the URL endpoint, so it takes
+            # the same check: an editor answers only their own prompt.
+            approval_elicitation_id = body.data.get("elicitation_id")
+            if not isinstance(approval_elicitation_id, str):
+                approval_elicitation_id = ""
+            approval_access = await _require_access_and_level(
+                user_id, session_id, LEVEL_EDIT, permission_store, conversation_store
+            )
+            if not await asyncio.to_thread(
+                can_answer_elicitation,
+                user_id,
+                session_id,
+                approval_elicitation_id,
+                approval_access.level,
+                permission_store,
+                conversation_store,
+                conversation=approval_access.conversation or conv,
+            ):
+                raise OmnigentError(
+                    "Only the owner, a manager, or the person this prompt was raised for can answer it.",
+                    code=ErrorCode.FORBIDDEN,
+                )
             # Deliver the verdict through the shared resolver: it
             # sets any server-side harness Future (owner-checked),
             # clears the sidebar badge, and forwards

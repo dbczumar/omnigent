@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import secrets
 import time
 import weakref
@@ -2696,18 +2697,21 @@ def create_hosts_router(
         Used by the Web UI's new-session worktree picker to show the
         worktrees a session can start in directly. Owner-scoped exactly
         like the filesystem browse endpoints; NOT scoped to a session.
-        A path that is not a git repository is reported as 400 so the
-        picker can quietly fall back to "no worktrees".
+        A path that is not a git repository is returned as an empty list
+        with ``"is_git_repo": false`` (HTTP 200) so the picker and status
+        bar can quietly treat it as a non-git directory without triggering
+        browser 400 console errors. Genuine git failures still return 400.
 
         :param request: FastAPI request (for auth).
         :param host_id: Host identifier, e.g. ``"host_a1b2c3d4..."``.
         :param path: Absolute path inside the repo on the host to list
             worktrees for, e.g. ``"/Users/alice/myrepo"``.
         :returns: ``{"object": "list", "data": [{path, branch,
-            is_main, detached, updated_at?}, ...]}`` (main first).
+            is_main, detached, updated_at?}, ...]}`` (main first), plus
+            ``"is_git_repo": false`` when ``path`` is not a git repo.
         :raises HTTPException: 404 if host not found, 403 if not owned
             by caller, 409 if host is offline/unresponsive, 400 on path
-            validation or a non-git path.
+            validation or a genuine git failure.
         """
         from omnigent.server.routes._host_worktree import (
             WorktreeHostUnavailableError,
@@ -2743,8 +2747,8 @@ def create_hosts_router(
         except WorktreeHostUnavailableError as exc:
             raise HTTPException(status_code=409, detail=exc.message) from exc
         except WorktreeProxyError as exc:
-            # Not a git repo / git failure — user-correctable; the picker
-            # treats this as "no worktrees here".
+            if re.search(r"not a git (?:repo|repository)", exc.message, re.IGNORECASE):
+                return {"object": "list", "data": [], "is_git_repo": False}
             raise HTTPException(status_code=400, detail=exc.message) from exc
 
         return {"object": "list", "data": worktrees}

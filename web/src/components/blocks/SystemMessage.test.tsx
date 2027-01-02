@@ -94,4 +94,21 @@ describe("SystemMessageView", () => {
     expect(row.textContent).toBe(`Reminder · ${clockAt(at)}`);
     expect(screen.queryByText(/Check whether CI passed/)).toBeNull();
   });
+
+  it("renders a host restart note as a non-expandable status row without the System prefix", () => {
+    render(
+      <SystemMessageView
+        message={{
+          kind: "host_note",
+          label: "Host restarted — resuming interrupted work",
+          body: "",
+        }}
+      />,
+    );
+
+    const row = screen.getByTestId("system-message");
+    expect(row).toHaveAttribute("data-system-kind", "host_note");
+    expect(row.textContent).toBe("Host restarted — resuming interrupted work");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 });
