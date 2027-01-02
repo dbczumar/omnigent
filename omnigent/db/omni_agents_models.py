@@ -28,6 +28,7 @@ OMNI_AGENTS_ENVELOPE_DOMAIN = FACTORY_ENVELOPE_DOMAIN
 
 # Byte caps for each enveloped column, envelope framing included.
 OMNI_TITLE_MAX_STORED_BYTES = 1_024
+OMNI_DESCRIPTION_MAX_STORED_BYTES = 20_480
 OMNI_CHANGE_SUMMARY_MAX_STORED_BYTES = 2_048
 OMNI_RESULT_SUMMARY_MAX_STORED_BYTES = 4_096
 OMNI_SOURCE_URL_MAX_STORED_BYTES = 1_024
@@ -150,6 +151,9 @@ class SqlOmniTaskLifecycle(OmnigentBase):
     form_factor: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     execution_mode: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     title: Mapped[str] = mapped_column(_text(OMNI_TITLE_MAX_STORED_BYTES), nullable=False)
+    description: Mapped[str | None] = mapped_column(
+        _text(OMNI_DESCRIPTION_MAX_STORED_BYTES), nullable=True
+    )
     change_summary: Mapped[str] = mapped_column(
         _text(OMNI_CHANGE_SUMMARY_MAX_STORED_BYTES), nullable=False
     )
@@ -185,6 +189,7 @@ class SqlOmniTaskLifecycle(OmnigentBase):
             },
             binary_bytes={
                 "title": OMNI_TITLE_MAX_STORED_BYTES,
+                "description": OMNI_DESCRIPTION_MAX_STORED_BYTES,
                 "change_summary": OMNI_CHANGE_SUMMARY_MAX_STORED_BYTES,
                 "result_summary": OMNI_RESULT_SUMMARY_MAX_STORED_BYTES,
                 "source_url": OMNI_SOURCE_URL_MAX_STORED_BYTES,

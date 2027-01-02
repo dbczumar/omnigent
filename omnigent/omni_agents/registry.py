@@ -130,6 +130,7 @@ def _mount_core_runtime(ctx: OmniAgentsServerContext) -> None:
             ctx.permission_store,
             turn_deliverer=build_app_turn_deliverer(ctx.app, ctx.conversation_store),
             threads=threads,
+            project_store=ctx.project_store,
         ),
         card_sink=build_progress_card_sink(ctx.conversation_store),
         prompt_answer_sink=build_prompt_answer_sink(),

@@ -429,7 +429,7 @@ def test_indexed_task_pages_read_500_tasks_in_under_a_second(
 def test_the_migration_creates_the_tables_the_models_declare(tmp_path: Path) -> None:
     uri = f"sqlite:///{tmp_path / 'migrated.db'}"
     config = _build_alembic_config(uri)
-    command.upgrade(config, "a7c4e91f2b30")
+    command.upgrade(config, "head")
     engine = sa.create_engine(uri)
     try:
         inspector = sa.inspect(engine)
@@ -447,7 +447,7 @@ def test_the_migration_creates_the_tables_the_models_declare(tmp_path: Path) -> 
 
         command.downgrade(config, "9c27d4e8b6a1")
         assert not any(sa.inspect(engine).has_table(model.__tablename__) for model in _TABLES)
-        command.upgrade(config, "a7c4e91f2b30")
+        command.upgrade(config, "head")
         assert all(sa.inspect(engine).has_table(model.__tablename__) for model in _TABLES)
     finally:
         engine.dispose()

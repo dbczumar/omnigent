@@ -543,16 +543,22 @@ def create_omni_agent_crud_router(
                     "Task orchestration store is unavailable", code=ErrorCode.INTERNAL_ERROR
                 )
             priority = _TASK_PRIORITY_MAP.get(body.priority or "normal", TaskPriority.NORMAL)
+            requester_session_id = (
+                threads.get_thread(agent_id, user_id, peek=True) if threads is not None else None
+            )
+            description = body.description.strip() or None
             record = state_machine.create_task(
                 owner_user_id=user_id or "",
                 agent_id=agent_id,
                 project_id=agent_id,
                 title=body.title,
+                description=description,
                 change_summary=body.description[:500] if body.description else "",
                 priority=priority,
                 form_factor=TaskFormFactor.TASK,
                 execution_mode=ExecutionMode.DIRECT_WORKER,
                 source_kind=TaskSourceKind.USER,
+                requester_session_id=requester_session_id,
             )
             return {
                 "id": record.id,

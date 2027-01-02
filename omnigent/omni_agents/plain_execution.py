@@ -45,6 +45,7 @@ class WorkerLaunchResult:
 
     worker_session_id: str
     host_id: str | None = None
+    requester_session_id: str | None = None
     turn_delivered: bool = True
     start_turn: Callable[[], bool | None] | None = None
 
@@ -155,17 +156,21 @@ class PlainTaskDispatcher:
                     self._card_sink(paused, card)
                 return paused, card
         launched: WorkerLaunchResult | None = None
+        requester_session_id: str | None = None
         if worker_session_id is None:
             if self._worker_launcher is None:
                 raise ValueError("a worker_session_id or a worker launcher is required")
             launched = self._worker_launcher(task)
             if require_turn_delivery and not launched.turn_delivered:
                 raise RuntimeError(f"No live host is bound to run task {task.id} automatically")
-            worker_session_id, host_id = launched.worker_session_id, launched.host_id
+            worker_session_id = launched.worker_session_id
+            host_id = launched.host_id
+            requester_session_id = launched.requester_session_id
         updated, card = self._state_machine.transition_task(
             task.id,
             TaskLifecycleState.RUNNING,
             change_summary=f"Started: {task.title}",
+            requester_session_id=requester_session_id,
             worker_session_id=worker_session_id,
             host_id=host_id,
             count_stall_restart=count_stall_restart,
