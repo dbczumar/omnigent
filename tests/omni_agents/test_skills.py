@@ -729,3 +729,16 @@ def test_a_held_save_is_answered_only_by_its_person_in_person(api) -> None:
     assert answered.status_code == 200 and answered.json()["status"] == "saved"
     assert client.get(url, headers=_as("ed")).json()["status"] == "saved"
     assert read_skill(docs, AGENT, "review-migrations").updated_by == "ed"
+
+
+def test_a_discarded_held_save_persists_discarded_status_and_blocks_reanswer(api) -> None:
+    client, docs = api
+    pending = ask_person(docs, AGENT, _new(), person="ed", session_id="conv-1", proactive=True)
+    url = f"/v1/omni-agents/{AGENT}/skill-saves/{pending.id}"
+    assert "status" not in client.get(url, headers=_as("ed")).json()
+    discarded = client.post(url, json={"choice": "discard"}, headers=_as("ed"))
+    assert discarded.status_code == 200 and discarded.json()["status"] == "discarded"
+    reloaded = client.get(url, headers=_as("ed"))
+    assert reloaded.status_code == 200 and reloaded.json()["status"] == "discarded"
+    assert client.post(url, json={"choice": "everyone"}, headers=_as("ed")).status_code == 404
+    assert read_skill(docs, AGENT, "review-migrations") is None
