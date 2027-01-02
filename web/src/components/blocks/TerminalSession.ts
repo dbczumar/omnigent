@@ -53,6 +53,18 @@ function terminalFontOptions({ sizePx, family, weight }: CodeFont) {
 // Mirrors ``ws_common.py`` ``WS_CLOSE_WRONG_REPLICA``.
 export const WS_CLOSE_WRONG_REPLICA = 4400;
 
+// The reason Omnigent puts on its own 4400 close, telling it apart from an
+// intermediary's. Mirrors ``ws_common.py`` ``WS_CLOSE_REASON_RETRY_KEYLESS``.
+export const WS_CLOSE_REASON_RETRY_KEYLESS = "retry_keyless";
+
+/**
+ * True when a close carries Omnigent's typed re-dial-without-slice-key token. Any other
+ * reason, including an older server's prose, gets the ordinary reconnect path.
+ */
+export function isRetryKeylessCloseReason(reason: string): boolean {
+  return reason === WS_CLOSE_REASON_RETRY_KEYLESS;
+}
+
 /**
  * Return an xterm `ITheme` in the given appearance, drawn in `colors`: the fixed terminal
  * colors unless the caller passes the theme's.

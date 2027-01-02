@@ -489,6 +489,12 @@ export interface ErrorBlock {
   cause?: string;
   /** Optional concrete next step to fix it, e.g. a command to run. */
   remediation?: string;
+  /** `message` without its diagnostics blocks; set alongside `terminal` or `lastOutput`. */
+  summary?: string;
+  /** Terminal diagnostics, e.g. "terminal: claude:main\ncwd: /work". */
+  terminal?: string;
+  /** The terminal's last captured pane text. */
+  lastOutput?: string;
   /**
    * The send behind a client-only card whose POST got no answer: the message
    * may still arrive, and its commit retracts the card. `text` is set on a
@@ -499,10 +505,16 @@ export interface ErrorBlock {
   fromSessionStatus?: true;
 }
 
+type StructuredErrorFields = Pick<
+  ErrorBlock,
+  "title" | "cause" | "remediation" | "summary" | "terminal" | "lastOutput"
+>;
+
 /**
  * Extract the optional structured failure fields (`title` / `cause` /
- * `remediation`), naming the agent for otherwise unclassified turn errors.
- * Capture the name with the failure so later agent switches cannot relabel it.
+ * `remediation` and the diagnostics), naming the agent for otherwise
+ * unclassified turn errors. Capture the name with the failure so later agent
+ * switches cannot relabel it.
  */
 export function structuredErrorFields(
   src: {
@@ -512,10 +524,15 @@ export function structuredErrorFields(
     title?: string | null;
     cause?: string | null;
     remediation?: string | null;
+    summary?: string | null;
+    terminal?: string | null;
+    /** Parsed stream events carry `lastOutput`; raw transcript items carry `last_output`. */
+    lastOutput?: string | null;
+    last_output?: string | null;
   } | null,
   agentName?: string | null,
-): Pick<ErrorBlock, "title" | "cause" | "remediation"> {
-  const out: Pick<ErrorBlock, "title" | "cause" | "remediation"> = {};
+): StructuredErrorFields {
+  const out: StructuredErrorFields = {};
   if (src?.title) out.title = src.title;
   if (!out.title && src?.level !== "info" && isAgentTurnError(src) && agentName?.trim()) {
     const rootName = agentRootName(agentName.trim());
@@ -525,6 +542,10 @@ export function structuredErrorFields(
   }
   if (src?.cause) out.cause = src.cause;
   if (src?.remediation) out.remediation = src.remediation;
+  if (src?.summary) out.summary = src.summary;
+  if (src?.terminal) out.terminal = src.terminal;
+  const lastOutput = src?.lastOutput || src?.last_output;
+  if (lastOutput) out.lastOutput = lastOutput;
   return out;
 }
 

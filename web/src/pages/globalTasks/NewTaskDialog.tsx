@@ -32,7 +32,8 @@ import {
   type GlobalTaskProject,
   globalTaskKeys,
 } from "@/lib/globalTasksApi";
-import { activateOmniAgent, listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { omniAgentsQueryOptions } from "@/components/omniAgents/useOmniAgents";
+import { activateOmniAgent, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { isRetryableRequestError } from "@/lib/queryRetry";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
@@ -83,10 +84,7 @@ export function NewTaskDialog({
   const queryClient = useQueryClient();
   // The same lists the sidebar shows, so every agent and project there can take a task.
   const sidebarAgents = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    enabled: open,
-    staleTime: 30_000,
+    ...omniAgentsQueryOptions({ enabled: open }),
     retry: (failureCount, error) => failureCount < 3 && isRetryableRequestError(error),
   }).data;
   const sidebarProjects = useProjects({ enabled: open }).data;

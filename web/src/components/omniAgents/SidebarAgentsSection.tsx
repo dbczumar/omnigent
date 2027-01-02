@@ -30,7 +30,6 @@ import { deleteOmniAgent } from "@/lib/omniAgentExtrasApi";
 import {
   agentOfChat,
   getOmniAgentThread,
-  listOmniAgents,
   NEW_AGENT_CHAT_PATH,
   NEW_AGENT_PARAM,
   OMNI_AGENTS_QUERY_KEY,
@@ -38,6 +37,7 @@ import {
   updateOmniAgent,
 } from "@/lib/omniAgentsApi";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
+import { omniAgentsQueryOptions } from "@/components/omniAgents/useOmniAgents";
 import { cn } from "@/lib/utils";
 import {
   SIDEBAR_ACTIVE_HIGHLIGHT,
@@ -76,12 +76,7 @@ export function SidebarAgentsSection({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [settingsAgentId, setSettingsAgentId] = useState<string | null>(null);
 
-  const agentsQuery = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    enabled: factoryAvailable,
-    refetchInterval: 3_000,
-  });
+  const agentsQuery = useQuery(omniAgentsQueryOptions({ enabled: factoryAvailable, live: true }));
 
   const loadedRows = useLoadedConversationsSelector((snapshot) => snapshot.rows);
   const { session: activeSession } = useSession(conversationId);

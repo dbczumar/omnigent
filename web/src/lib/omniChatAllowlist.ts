@@ -14,6 +14,7 @@
 import { parseMemoryWriteResult } from "@/components/blocks/MemoryWriteUndoCard";
 import { isSkillSaveToolName, parseSkillSaveCard } from "@/components/blocks/SkillSaveCard";
 import { isTextBlock, type MessageContentBlock } from "@/lib/blocks";
+import { isMemoryWriteToolName } from "@/lib/memoryWrite";
 import type { Bubble, RenderItem } from "@/lib/renderItems";
 import { splitSessionMessageOrigin } from "@/lib/sessionMessageOrigin";
 import {
@@ -29,8 +30,6 @@ function userTextFromContent(content: readonly MessageContentBlock[]): string {
     .map((block) => block.text)
     .join("\n");
 }
-
-const MEMORY_WRITE_TOOL_NAMES = new Set(["memory_write", "mcp__omnigent__memory_write"]);
 
 // Patterns for internal plumbing that can arrive on role="user" outside the
 // structured `[System: ...]` parser (wait-helper/timer completions, subagent
@@ -73,7 +72,7 @@ export function isAllowlistedOmniRenderItem(item: RenderItem): boolean {
       return true;
     case "tool": {
       if (
-        MEMORY_WRITE_TOOL_NAMES.has(item.execution.name) &&
+        isMemoryWriteToolName(item.execution.name) &&
         item.state === "output-available" &&
         parseMemoryWriteResult(item.execution.arguments, item.output) !== null
       ) {

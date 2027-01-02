@@ -5562,6 +5562,9 @@ async def test_required_terminal_exit_publishes_deleted_and_failed(
     assert len(failed_events) == 1, f"expected one failed status, got {queued_events!r}"
     assert failed_events[0]["error"]["code"] == "required_terminal_exited"
     assert "Required terminal exited unexpectedly" in failed_events[0]["error"]["message"]
+    assert failed_events[0]["error"]["summary"].startswith("Required terminal exited unexpectedly")
+    assert failed_events[0]["error"]["terminal"].startswith("terminal: worker:main\n")
+    assert failed_events[0]["error"]["last_output"] == "startup failed\ncomplete setup first"
     [exit_record] = [
         record
         for record in caplog.records
@@ -5583,7 +5586,11 @@ async def test_required_terminal_exit_publishes_deleted_and_failed(
                 "session_name": "main",
                 "busy": False,
                 "current_task_status": "failed",
-                "last_task_error": failed_events[0]["error"],
+                # The child summary carries only the code and composed message.
+                "last_task_error": {
+                    "code": failed_events[0]["error"]["code"],
+                    "message": failed_events[0]["error"]["message"],
+                },
             },
         }
     ]

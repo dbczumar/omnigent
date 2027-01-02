@@ -11,6 +11,7 @@ import {
   parseMemoryWriteResult,
   type MemoryWriteUndoDetails,
 } from "@/lib/memoryWrite";
+import { asRecord } from "@/lib/toolValue";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -70,23 +71,6 @@ function persistUndo(key: string): void {
   } catch {
     // Storage may be unavailable in restricted contexts; server reconciliation still covers reload.
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value === "string") {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
 }
 
 /** Plain-language scope label for a private memory path, without exposing internal paths or IDs. */

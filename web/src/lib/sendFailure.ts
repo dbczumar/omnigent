@@ -1,11 +1,10 @@
 import { formatDuration } from "./relativeTime";
-import { ApiError } from "./sessionsApi";
+import { ApiError, WRONG_REPLICA_CODE } from "./apiError";
 
 // Mirrors the server's ErrorCode.RUNNER_UNAVAILABLE (omnigent/errors.py) —
 // the 503 returned by POST /events when a host-bound runner never connects
 // within the connect-grace + relaunch window.
 const RUNNER_UNAVAILABLE_CODE = "runner_unavailable";
-const WRONG_REPLICA_CODE = "wrong_replica";
 
 // Replace only the server's no-context fallback; preserve phase-specific detail.
 const RUNNER_UNAVAILABLE_TERSE_MESSAGE = "No runner bound for session";
@@ -14,12 +13,9 @@ const RUNNER_UNAVAILABLE_TERSE_MESSAGE = "No runner bound for session";
 export const WRONG_REPLICA_USER_MESSAGE =
   "The connection to this session's host was momentarily routed elsewhere. Try sending your message again.";
 
-const INTERNAL_REPLICA_ROUTING_PATTERN =
-  /\banother replica\b|X-(?:Databricks-)?Omnigent-Slice-Key|\bomnigent_slice_key\b/i;
-
-/** Scrub internal replica-routing / slice-key header instructions from user-visible error copy. */
+/** Replace a `wrong_replica` refusal's internal routing instructions with user-facing copy. */
 export function sanitizeSendFailureMessage(message: string, code: string): string {
-  if (code === WRONG_REPLICA_CODE || INTERNAL_REPLICA_ROUTING_PATTERN.test(message)) {
+  if (code === WRONG_REPLICA_CODE) {
     return WRONG_REPLICA_USER_MESSAGE;
   }
   return message;

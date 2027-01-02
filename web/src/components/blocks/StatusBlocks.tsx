@@ -64,6 +64,12 @@ interface ErrorBannerProps {
   cause?: string;
   /** Concrete next step to fix it, e.g. a command to run. */
   remediation?: string;
+  /** `message` without its diagnostics blocks; set alongside `terminal` or `lastOutput`. */
+  summary?: string;
+  /** Terminal diagnostics, shown in the "Terminal" diagnostics tab. */
+  terminal?: string;
+  /** The terminal's last captured pane text, shown in its own diagnostics tab. */
+  lastOutput?: string;
   /** `"info"` renders a neutral notice (no failure tone) instead of a destructive error. */
   level?: "error" | "info";
   /** Recover the existing session or continue after a retryable turn failure. */
@@ -178,31 +184,14 @@ export const CONTINUE_TURN_ERROR_CODES = new Set([
   "connection_error",
 ]);
 
-interface ParsedErrorMessage {
-  message: string;
-  terminal: string | null;
-  lastOutput: string | null;
-}
-
-const DIAGNOSTICS_HEADING = /^(?:terminal|lifecycle) diagnostics:\s*$/i;
-const LAST_OUTPUT_HEADING = /^last captured (?:terminal )?output:\s*(.*)$/i;
-const UNAVAILABLE_OUTPUT =
-  /^unavailable(?:[.!]|\. The process exited before Omnigent captured a pane snapshot\.)?$/i;
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
-const MONTHLY_SPEND_LIMIT_PATTERN = /monthly spend limit/i;
+/** Mirrors the server's `ErrorCode.MONTHLY_SPEND_LIMIT` (omnigent/errors.py). */
+export const MONTHLY_SPEND_LIMIT_CODE = "monthly_spend_limit";
 
-/** True when an error represents an Omni Agent monthly spend cap refusal (HTTP 409). */
-export function isMonthlySpendLimitError(error: {
-  title?: string | null;
-  message?: string | null;
-  cause?: string | null;
-}): boolean {
-  return (
-    MONTHLY_SPEND_LIMIT_PATTERN.test(error.title ?? "") ||
-    MONTHLY_SPEND_LIMIT_PATTERN.test(error.message ?? "") ||
-    MONTHLY_SPEND_LIMIT_PATTERN.test(error.cause ?? "")
-  );
+/** True when an error is an Omni Agent monthly spend cap refusal (HTTP 409). */
+export function isMonthlySpendLimitError(error: { code?: string | null }): boolean {
+  return error.code === MONTHLY_SPEND_LIMIT_CODE;
 }
 
 function errorHeadline(error: RenderErrorDetails): string {
@@ -257,44 +246,6 @@ function relatedErrorText(error: RenderErrorDetails): string {
     error.message || error.code,
   ].filter((part): part is string => Boolean(part));
   return parts.filter((part, index) => parts.indexOf(part) === index).join("\n\n");
-}
-
-function trimBlankBoundaryLines(lines: string[]): string | null {
-  let start = 0;
-  let end = lines.length;
-  while (start < end && lines[start]!.trim() === "") start += 1;
-  while (end > start && lines[end - 1]!.trim() === "") end -= 1;
-  return start < end ? lines.slice(start, end).join("\n") : null;
-}
-
-function parseErrorMessage(rawMessage: string): ParsedErrorMessage {
-  const lines = rawMessage.replace(/\r\n?/g, "\n").split("\n");
-  const diagnosticsIndex = lines.findIndex((line) => DIAGNOSTICS_HEADING.test(line.trim()));
-  const searchStart = diagnosticsIndex >= 0 ? diagnosticsIndex + 1 : 0;
-  const lastOutputIndex = lines.findIndex(
-    (line, index) => index >= searchStart && LAST_OUTPUT_HEADING.test(line.trim()),
-  );
-
-  if (diagnosticsIndex < 0 && lastOutputIndex < 0) {
-    return { message: rawMessage.trim(), terminal: null, lastOutput: null };
-  }
-
-  const messageEnd = diagnosticsIndex >= 0 ? diagnosticsIndex : lastOutputIndex;
-  const message = lines.slice(0, messageEnd).join("\n").trim();
-  const terminal =
-    diagnosticsIndex >= 0
-      ? trimBlankBoundaryLines(
-          lines.slice(diagnosticsIndex + 1, lastOutputIndex >= 0 ? lastOutputIndex : undefined),
-        )
-      : null;
-  let lastOutput: string | null = null;
-  if (lastOutputIndex >= 0) {
-    const headingMatch = lines[lastOutputIndex]!.trim().match(LAST_OUTPUT_HEADING);
-    const headingValue = headingMatch?.[1]?.trim() ?? "";
-    lastOutput = trimBlankBoundaryLines([headingValue, ...lines.slice(lastOutputIndex + 1)]);
-    if (lastOutput && UNAVAILABLE_OUTPUT.test(lastOutput.trim())) lastOutput = null;
-  }
-  return { message, terminal, lastOutput };
 }
 
 /** An error card's fork action, shown only when this conversation can be forked. */
@@ -372,19 +323,22 @@ export function ErrorBanner({
   title,
   cause,
   remediation,
+  summary,
+  terminal,
+  lastOutput,
   level,
   onRetry,
   relatedErrors = EMPTY_RELATED_ERRORS,
 }: ErrorBannerProps) {
   const budgetPaused = useOmniChatBudgetPaused();
   const monthlySpendLimit =
-    isMonthlySpendLimitError({ title, message, cause }) &&
+    isMonthlySpendLimitError({ code }) &&
     relatedErrors.every((error) => isMonthlySpendLimitError(error));
   const workspaceMissing =
     code === "workspace_missing" ||
     relatedErrors.some((error) => error.code === "workspace_missing");
   const notice = level === "info" && relatedErrors.every((error) => error.level === "info");
-  const neutral = [{ code, level, title, message, cause }, ...relatedErrors].every(
+  const neutral = [{ code, level }, ...relatedErrors].every(
     (error) =>
       error.level === "info" ||
       NEUTRAL_TONE_CODES.has(error.code) ||
@@ -402,8 +356,12 @@ export function ErrorBanner({
     [relatedErrors],
   );
   const parsed = useMemo(
-    () => parseErrorMessage(sanitizeSendFailureMessage(message, code)),
-    [code, message],
+    () => ({
+      message: sanitizeSendFailureMessage((summary ?? message).trim(), code),
+      terminal: terminal ?? null,
+      lastOutput: lastOutput ?? null,
+    }),
+    [code, lastOutput, message, summary, terminal],
   );
   // Codex keeps compacting on its previous model, so only a rebuilt fork continues.
   const compactionModelError = [{ code, cause, message: parsed.message }, ...relatedErrors].find(

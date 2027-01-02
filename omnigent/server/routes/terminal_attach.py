@@ -97,6 +97,7 @@ from omnigent.stores.permission_store import PermissionStore
 from omnigent.terminals.control_bridge import bridge_tmux_control_to_websocket
 from omnigent.terminals.ws_common import (
     WS_CLOSE_INTERNAL_ERROR,
+    WS_CLOSE_REASON_RETRY_KEYLESS,
     WS_CLOSE_TERMINAL_NOT_FOUND,
     WS_CLOSE_WRONG_REPLICA,
 )
@@ -231,7 +232,7 @@ def create_terminal_attach_router(
                 # analogue of the fetch path's keyless re-address on a 400.
                 await websocket.close(
                     code=_WS_CLOSE_WRONG_REPLICA,
-                    reason="host on another replica; retry without slice key",
+                    reason=WS_CLOSE_REASON_RETRY_KEYLESS,
                 )
                 return
             except RunnerUnavailableWSError:

@@ -18,6 +18,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/apiError";
 import { globalTaskKeys } from "@/lib/globalTasksApi";
+import { SIGN_IN_EXPIRED_CODE } from "@/lib/sessionsApi";
 import {
   formatUsd,
   getOmniAgentSpend,
@@ -53,15 +54,14 @@ export interface AgentSettingsSaveError {
   needsReload: boolean;
 }
 
-const AUTH_EXPIRED_ERROR_PATTERN =
-  /^401(?:\b|\s|$)|\bunauthorized\b|\bsign[_\s-]?in[_\s-]?expired\b|\bsession expired\b/i;
-const BARE_HTTP_STATUS_PATTERN = /^\d{3}(?:\s+[a-z\s-]+)?$/i;
+// Codes the server sends when the caller's sign-in no longer holds.
+const SIGN_IN_REQUIRED_CODES = new Set(["unauthorized", SIGN_IN_EXPIRED_CODE]);
 
 /** Format a save error into a plain-language alert so bare status codes like `"401"` never appear. */
 export function formatAgentSettingsSaveError(err: unknown): AgentSettingsSaveError {
   if (
-    (err instanceof ApiError && err.status === 401) ||
-    (err instanceof Error && AUTH_EXPIRED_ERROR_PATTERN.test(err.message.trim()))
+    err instanceof ApiError &&
+    (err.status === 401 || (err.code !== null && SIGN_IN_REQUIRED_CODES.has(err.code)))
   ) {
     return {
       message:
@@ -75,14 +75,15 @@ export function formatAgentSettingsSaveError(err: unknown): AgentSettingsSaveErr
       needsReload: false,
     };
   }
-  const rawMessage = err instanceof Error ? err.message.trim() : "";
-  if (!rawMessage || BARE_HTTP_STATUS_PATTERN.test(rawMessage)) {
-    return {
-      message: "Settings were not saved. Please try again.",
-      needsReload: false,
-    };
+  // Only a coded error body carries a sentence the server wrote for the user;
+  // otherwise the message is the bare status line or a transport failure.
+  if (err instanceof ApiError && err.code !== null && err.message.trim()) {
+    return { message: err.message.trim(), needsReload: false };
   }
-  return { message: rawMessage, needsReload: false };
+  return {
+    message: "Settings were not saved. Please try again.",
+    needsReload: false,
+  };
 }
 
 /** Parse the USD input field into `monthly_limit_micros` (or `null` when blank/unlimited). */

@@ -33,6 +33,16 @@ describe("slash command display names", () => {
 });
 
 describe("structuredErrorFields", () => {
+  it("carries terminal diagnostics from stream events and transcript items alike", () => {
+    const fields = { summary: "Terminal exited.", terminal: "pid: 7" };
+    expect(
+      structuredErrorFields({ code: "required_terminal_exited", ...fields, lastOutput: "pane" }),
+    ).toEqual({ ...fields, lastOutput: "pane" });
+    expect(
+      structuredErrorFields({ code: "required_terminal_exited", ...fields, last_output: "pane" }),
+    ).toEqual({ ...fields, lastOutput: "pane" });
+  });
+
   it("keeps classified failures and informational notices intact", () => {
     const classified = {
       code: "executor_error",

@@ -27,13 +27,13 @@ vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
 
 afterEach(cleanup);
 
-const TERMINAL_ERROR = [
-  "Required terminal exited unexpectedly; the session runtime is no longer available.",
-  "",
-  "Terminal diagnostics:",
+const TERMINAL_ERROR_SUMMARY =
+  "Required terminal exited unexpectedly; the session runtime is no longer available.";
+
+const TERMINAL_ERROR_DIAGNOSTICS = [
   "terminal: claude:main",
   "command: claude (8 args; argv omitted because terminal args may contain secrets)",
-  "cwd: /Users/corey.zumar",
+  "cwd: /home/dev",
   "shell: /bin/zsh",
   "pid: 48291",
   "runtime: claude-code 1.0.83",
@@ -45,10 +45,25 @@ const TERMINAL_ERROR = [
   "pty_status: detached",
   "reconnect_attempts: 3",
   "termination_reason: terminal pane no longer available",
-  "",
-  "Last captured terminal output:",
-  "Pane is dead (status 0, Tue Aug 11 17:00:46 2026)",
 ].join("\n");
+
+const TERMINAL_ERROR_LAST_OUTPUT = "Pane is dead (status 0, Tue Aug 11 17:00:46 2026)";
+
+// The runner sends the composed `message` for older clients plus the typed parts.
+const TERMINAL_ERROR = {
+  message: [
+    TERMINAL_ERROR_SUMMARY,
+    "",
+    "Terminal diagnostics:",
+    TERMINAL_ERROR_DIAGNOSTICS,
+    "",
+    "Last captured terminal output:",
+    TERMINAL_ERROR_LAST_OUTPUT,
+  ].join("\n"),
+  summary: TERMINAL_ERROR_SUMMARY,
+  terminal: TERMINAL_ERROR_DIAGNOSTICS,
+  lastOutput: TERMINAL_ERROR_LAST_OUTPUT,
+};
 
 const RATE_LIMIT_ERROR = [
   "API Error: Request rejected (429) · REQUEST_LIMIT_EXCEEDED: Exceeded workspace",
@@ -60,9 +75,7 @@ describe("ErrorBanner", () => {
   beforeEach(() => vi.mocked(copyText).mockClear());
 
   it("renders compact by default and expands labeled message content", () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
 
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     expect(messageToggle).toHaveAttribute("aria-expanded", "false");
@@ -83,9 +96,7 @@ describe("ErrorBanner", () => {
   });
 
   it("disclosure chevron is always visible and rotates when expanded", () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
 
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     expect(screen.getByTestId("error-leading-slot")).toHaveClass("h-[18px]", "w-[18px]");
@@ -110,9 +121,7 @@ describe("ErrorBanner", () => {
   });
 
   it("expand and collapse toggle correctly via pointer clicks", () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
 
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     // Expand.
@@ -171,7 +180,7 @@ describe("ErrorBanner", () => {
     );
     render(
       <ErrorBanner
-        message={TERMINAL_ERROR}
+        {...TERMINAL_ERROR}
         source="execution"
         code="required_terminal_exited"
         onRetry={onRetry}
@@ -208,9 +217,7 @@ describe("ErrorBanner", () => {
   });
 
   it("matches the prototype pill structure and diagnostics treatment", () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
 
     const toggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     // The expand/collapse control is a real button wrapping icon + headline;
@@ -283,7 +290,7 @@ describe("ErrorBanner", () => {
   it("preserves classified title, cause, and remediation semantics", () => {
     render(
       <ErrorBanner
-        message={TERMINAL_ERROR}
+        {...TERMINAL_ERROR}
         source="execution"
         code="required_terminal_exited"
         title="Claude Code can't run as root"
@@ -522,9 +529,7 @@ describe("ErrorBanner", () => {
   });
 
   it("separates terminal diagnostics and last output into tabs", () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
     fireEvent.click(screen.getByRole("button", { name: /terminal exited unexpectedly/i }));
     fireEvent.click(screen.getByRole("button", { name: "View diagnostics" }));
     expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
@@ -546,9 +551,7 @@ describe("ErrorBanner", () => {
   });
 
   it("copies message and active diagnostics with accessible confirmation", async () => {
-    render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
-    );
+    render(<ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />);
     fireEvent.click(screen.getByRole("button", { name: /terminal exited unexpectedly/i }));
     fireEvent.click(screen.getByRole("button", { name: "Copy error message" }));
     await waitFor(() =>
@@ -621,7 +624,7 @@ describe("ErrorBanner", () => {
     );
     render(
       <ErrorBanner
-        message={TERMINAL_ERROR}
+        {...TERMINAL_ERROR}
         source="execution"
         code="required_terminal_exited"
         onRetry={onRetry}
@@ -654,7 +657,7 @@ describe("ErrorBanner", () => {
     );
     render(
       <ErrorBanner
-        message={TERMINAL_ERROR}
+        {...TERMINAL_ERROR}
         source="execution"
         code="required_terminal_exited"
         onRetry={onRetry}
@@ -682,7 +685,7 @@ describe("ErrorBanner", () => {
     const onRetry = vi.fn().mockRejectedValue(new Error("Host is still offline"));
     render(
       <ErrorBanner
-        message={TERMINAL_ERROR}
+        {...TERMINAL_ERROR}
         source="execution"
         code="required_terminal_exited"
         onRetry={onRetry}
@@ -919,7 +922,7 @@ describe("ErrorBanner", () => {
     );
   });
 
-  it("suppresses the runner's unavailable last-output diagnostics tab", () => {
+  it("omits the last-output tab when the runner captured no output", () => {
     render(
       <ErrorBanner
         message={[
@@ -930,19 +933,37 @@ describe("ErrorBanner", () => {
           "",
           "Last captured output: unavailable. The process exited before Omnigent captured a pane snapshot.",
         ].join("\n")}
+        summary="Terminal failed."
+        terminal="pid: 42"
         source="execution"
         code="required_terminal_exited"
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /terminal exited unexpectedly/i }));
+    expect(screen.getByTestId("error-message-content")).toHaveTextContent(/^Terminal failed\.$/);
     fireEvent.click(screen.getByRole("button", { name: "View diagnostics" }));
     expect(screen.queryByRole("tab", { name: "Last captured output" })).toBeNull();
     expect(screen.getByTestId("error-diagnostics-content")).toHaveTextContent("pid: 42");
   });
 
+  it("renders an error without typed diagnostics verbatim, with no diagnostics tabs", () => {
+    render(
+      <ErrorBanner
+        message={["Terminal failed.", "", "Terminal diagnostics:", "pid: 42"].join("\n")}
+        source="execution"
+        code="required_terminal_exited"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /terminal exited unexpectedly/i }));
+    expect(screen.getByTestId("error-message-content")).toHaveTextContent(
+      "Terminal diagnostics: pid: 42",
+    );
+    expect(screen.queryByRole("button", { name: "View diagnostics" })).toBeNull();
+  });
+
   it("keeps the selected diagnostics tab valid when parsed sections change", () => {
     const { rerender } = render(
-      <ErrorBanner message={TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
+      <ErrorBanner {...TERMINAL_ERROR} source="execution" code="required_terminal_exited" />,
     );
     fireEvent.click(screen.getByRole("button", { name: /terminal exited unexpectedly/i }));
     fireEvent.click(screen.getByRole("button", { name: "View diagnostics" }));
@@ -950,6 +971,8 @@ describe("ErrorBanner", () => {
     rerender(
       <ErrorBanner
         message={["Terminal failed.", "", "Terminal diagnostics:", "pid: 99"].join("\n")}
+        summary="Terminal failed."
+        terminal="pid: 99"
         source="execution"
         code="required_terminal_exited"
       />,
@@ -1586,7 +1609,7 @@ describe("ErrorBanner monthly spend limit deduplication", () => {
   it("suppresses the redundant 409 error pill when the calm amber budget banner is already active", () => {
     render(
       <OmniChatViewContext.Provider value={OMNI_BUDGET_PAUSED_VIEW}>
-        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="conflict" />
+        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="monthly_spend_limit" />
       </OmniChatViewContext.Provider>,
     );
     expect(screen.queryByTestId("error-pill")).toBeNull();
@@ -1605,13 +1628,25 @@ describe("ErrorBanner monthly spend limit deduplication", () => {
   it("renders a calm neutral Monthly spend limit reached headline if budgetPaused is not yet active", () => {
     render(
       <OmniChatViewContext.Provider value={OMNI_ACTIVE_BUDGET_VIEW}>
-        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="conflict" />
+        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="monthly_spend_limit" />
       </OmniChatViewContext.Provider>,
     );
     const headline = screen.getByTestId("error-headline");
     expect(headline).toHaveTextContent("Monthly spend limit reached");
     expect(headline).not.toHaveTextContent("Something went wrong");
     expect(headline).not.toHaveClass("text-destructive");
+  });
+
+  it("keys on the error code, not the message text", () => {
+    render(
+      <OmniChatViewContext.Provider value={OMNI_BUDGET_PAUSED_VIEW}>
+        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="conflict" />
+      </OmniChatViewContext.Provider>,
+    );
+    expect(screen.getByTestId("error-pill")).toBeInTheDocument();
+    expect(screen.getByTestId("error-headline")).not.toHaveTextContent(
+      "Monthly spend limit reached",
+    );
   });
 });
 

@@ -1227,6 +1227,11 @@ class ErrorDetail(BaseModel):
     :param undelivered: ``True`` when the harness reports it never received the
         message this turn carried (it failed before delivery), so the sender's
         queued copy is the only record of it; absent otherwise.
+    :param summary: ``message`` without its diagnostics blocks. Set alongside
+        ``terminal`` or ``last_output`` so a client can show them apart.
+    :param terminal: Terminal diagnostics, one ``name: value`` per line, e.g.
+        ``terminal: claude:main``.
+    :param last_output: The terminal's last captured pane text.
     """
 
     code: str
@@ -1235,6 +1240,9 @@ class ErrorDetail(BaseModel):
     cause: str | None = None
     remediation: str | None = None
     undelivered: bool | None = None
+    summary: str | None = None
+    terminal: str | None = None
+    last_output: str | None = None
 
 
 class ErrorResponse(BaseModel):

@@ -25,7 +25,11 @@ from omnigent.server.routes.terminal_attach import (
 )
 from omnigent.stores import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
-from omnigent.terminals.ws_common import WS_CLOSE_INTERNAL_ERROR, WS_CLOSE_WRONG_REPLICA
+from omnigent.terminals.ws_common import (
+    WS_CLOSE_INTERNAL_ERROR,
+    WS_CLOSE_REASON_RETRY_KEYLESS,
+    WS_CLOSE_WRONG_REPLICA,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -112,7 +116,7 @@ def create_chrome_browser_attach_router(
         except WrongReplicaWSError:
             await websocket.close(
                 code=WS_CLOSE_WRONG_REPLICA,
-                reason="host on another replica; retry without slice key",
+                reason=WS_CLOSE_REASON_RETRY_KEYLESS,
             )
             return
         except RunnerUnavailableWSError:

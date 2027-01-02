@@ -32,11 +32,10 @@ import {
   agentOfChat,
   canEditOmniAgent,
   getOmniAgentThread,
-  listOmniAgents,
   NEW_AGENT_PARAM,
   OMNI_AGENT_TASK_CHAT_LABEL,
-  OMNI_AGENTS_QUERY_KEY,
 } from "@/lib/omniAgentsApi";
+import { useOmniAgent } from "@/components/omniAgents/useOmniAgents";
 import { useLocation, useNavigate, useSearchParams } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
@@ -135,16 +134,7 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
     setSettingsOpen(false);
   }, [serverConversationId, agentId]);
 
-  const agentsQuery = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    enabled: agentId !== null,
-  });
-
-  const agent = useMemo(
-    () => (agentId ? ((agentsQuery.data ?? []).find((a) => a.id === agentId) ?? null) : null),
-    [agentId, agentsQuery.data],
-  );
+  const agent = useOmniAgent(agentId);
 
   const spendQuery = useQuery({
     queryKey: agentId ? omniAgentSpendQueryKey(agentId) : ["omni-agents", "spend", "none"],

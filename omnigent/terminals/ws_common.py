@@ -26,6 +26,9 @@ WS_CLOSE_TERMINAL_NOT_FOUND: Final[int] = 4404
 WS_CLOSE_TERMINAL_DETACHED: Final[int] = 4405
 # The runner tunnel exists on another replica; the client retries keyless.
 WS_CLOSE_WRONG_REPLICA: Final[int] = 4400
+# The reason Omnigent puts on its own 4400 close. Clients match it exactly to
+# tell this instruction from a 4400 that an intermediary sent.
+WS_CLOSE_REASON_RETRY_KEYLESS: Final[str] = "retry_keyless"
 WS_CLOSE_INTERNAL_ERROR: Final[int] = 4500
 
 # A local tmux liveness probe should never stall bridge teardown.

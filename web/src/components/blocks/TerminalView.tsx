@@ -89,6 +89,7 @@ import {
   type TerminalActivityListener,
   type TerminalInputListener,
   applyTerminalCopy,
+  isRetryKeylessCloseReason,
   isUnexpectedTerminalClose,
   resolveTerminalWorkspaceFileCitation,
   resolveTerminalWorkspaceFileLink,
@@ -1051,7 +1052,7 @@ export function TerminalView({
     const shouldDemoteKeyless =
       state.code === WS_CLOSE_WRONG_REPLICA &&
       (isDatabricksWorkspace() ||
-        (isHostRoutingEnabled() && /\bretry without slice key\b/i.test(state.reason)));
+        (isHostRoutingEnabled() && isRetryKeylessCloseReason(state.reason)));
     if (shouldDemoteKeyless) {
       if (keylessRef.current) {
         setReconnectPending(false);

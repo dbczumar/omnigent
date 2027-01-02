@@ -641,7 +641,7 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     # 1) Main chat send is refused before reaching a runner.
     with pytest.raises(OmnigentError) as exc_info:
         runtime.enforce_session_budget(thread_conv, user_id=None)
-    assert exc_info.value.code == ErrorCode.CONFLICT
+    assert exc_info.value.code == ErrorCode.MONTHLY_SPEND_LIMIT
     assert "$4.28 / $0.01" in exc_info.value.message
 
     # 2) "Chat about this task" on the main thread refuses the turn AND pauses the agent's
@@ -655,7 +655,7 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
 
     with pytest.raises(OmnigentError) as task_exc:
         runtime.enforce_session_budget(thread_conv, user_id=None)
-    assert task_exc.value.code == ErrorCode.CONFLICT
+    assert task_exc.value.code == ErrorCode.MONTHLY_SPEND_LIMIT
     paused_task = runtime.store.get_task(task_id)
     assert paused_task is not None and paused_task.state == TaskLifecycleState.PAUSED_BUDGET
 
@@ -677,7 +677,7 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
 
     with pytest.raises(OmnigentError) as chat_exc:
         runtime.enforce_session_budget(task_chat_conv, user_id=None)
-    assert chat_exc.value.code == ErrorCode.CONFLICT
+    assert chat_exc.value.code == ErrorCode.MONTHLY_SPEND_LIMIT
     paused_two = runtime.store.get_task(task_two_id)
     assert paused_two is not None and paused_two.state == TaskLifecycleState.PAUSED_BUDGET
 

@@ -1,6 +1,8 @@
 // Pure parsing and deduplication helpers for completed `memory_write` tool calls.
 // Shared between `renderItems` (cross-bubble turn deduplication) and `MemoryWriteUndoCard`.
 
+import { asRecord } from "./toolValue";
+
 export interface MemoryWriteUndoDetails {
   path: string;
   content: string | null;
@@ -19,23 +21,6 @@ export function isMemoryWriteToolName(name: string): boolean {
 /** Normalize a memory path so leading/trailing slash differences compare equal. */
 export function normalizeMemoryPath(path: string): string {
   return path.trim().replace(/^\/+|\/+$/g, "");
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value === "string") {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
-  }
-  return null;
 }
 
 /** Extract path, summary, and prior snapshot from a completed `memory_write` call. */

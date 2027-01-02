@@ -134,6 +134,31 @@ def test_compaction_error_resource_and_routing_items() -> None:
         "title": "Fix",
         "remediation": "Retry",
     }
+    # Terminal diagnostics persist as typed fields so history renders them like the live card.
+    terminal_error = helpers._error_item_from_sse(
+        {
+            "type": "response.failed",
+            "response": {
+                "id": "turn-1",
+                "error": {
+                    "code": "required_terminal_exited",
+                    "message": "Exited.\n\nTerminal diagnostics:\npid: 7",
+                    "summary": "Exited.",
+                    "terminal": "pid: 7",
+                    "last_output": "Pane is dead",
+                },
+            },
+        }
+    )
+    assert terminal_error is not None
+    assert terminal_error.data.model_dump(exclude_none=True) == {
+        "source": "execution",
+        "code": "required_terminal_exited",
+        "message": "Exited.\n\nTerminal diagnostics:\npid: 7",
+        "summary": "Exited.",
+        "terminal": "pid: 7",
+        "last_output": "Pane is dead",
+    }
     # A bare response.error before response.in_progress is a startup signal, not a turn item.
     assert (
         helpers._error_item_from_sse(

@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  asRecord,
   contentEnvelopeText,
   humanizeKey,
   isProseText,
   isoTimestampMs,
+  parseJson,
   parseToolOutput,
   pickTitleField,
   statusLabel,
@@ -245,5 +247,25 @@ describe("isProseText", () => {
     ]) {
       expect(isProseText(data, "body")).toBe(false);
     }
+  });
+});
+
+describe("parseJson", () => {
+  it("parses JSON and yields null for malformed text", () => {
+    expect(parseJson('{"a":1}')).toEqual({ a: 1 });
+    expect(parseJson("[1]")).toEqual([1]);
+    expect(parseJson("{not json")).toBeNull();
+  });
+});
+
+describe("asRecord", () => {
+  it("accepts an object or a JSON object string, and nothing else", () => {
+    expect(asRecord({ a: 1 })).toEqual({ a: 1 });
+    expect(asRecord('{"a":1}')).toEqual({ a: 1 });
+    expect(asRecord("[1]")).toBeNull();
+    expect(asRecord([{ a: 1 }])).toBeNull();
+    expect(asRecord("{not json")).toBeNull();
+    expect(asRecord(null)).toBeNull();
+    expect(asRecord(7)).toBeNull();
   });
 });

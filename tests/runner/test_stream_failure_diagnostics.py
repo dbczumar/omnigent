@@ -460,7 +460,7 @@ async def test_causeless_failure_names_the_exception_type_and_attaches_pane(
     _register_terminal(registry, _CONV_ID, instance)
 
     app = _make_app(cause="", terminal_registry=registry)
-    _, message = await _failed_event_message(app, _CONV_ID)
+    failed, message = await _failed_event_message(app, _CONV_ID)
 
     first_line = message.splitlines()[0]
     # No cause text, so the type stands in — never a dangling "error: ".
@@ -468,6 +468,9 @@ async def test_causeless_failure_names_the_exception_type_and_attaches_pane(
     # The live pane is still the most diagnostic thing available -- attached.
     assert "Last captured terminal output:" in message, message
     assert "Trust this folder?" in message, message
+    # The pane also travels typed, so the web never parses it out of the message.
+    assert failed["error"]["summary"] == first_line, failed
+    assert "Trust this folder?" in failed["error"]["last_output"], failed
 
 
 @pytest.mark.asyncio
@@ -484,6 +487,8 @@ async def test_blank_pane_snapshot_attaches_no_diagnostics_block(tmp_path: Path)
     assert failed["error"].get("code") == "connection_error", failed
     assert "ReadError(ClosedResourceError())" in message, message
     assert "last captured" not in message.lower(), message
+    assert "summary" not in failed["error"], failed
+    assert "last_output" not in failed["error"], failed
 
 
 @pytest.mark.asyncio
@@ -623,6 +628,11 @@ async def test_session_killed_outside_omnigent_names_that_cause() -> None:
     assert error["code"] == "required_terminal_exited"
     assert error["title"] == TERMINAL_CLOSED_OUTSIDE_OMNIGENT.title
     assert error["message"].startswith(TERMINAL_CLOSED_OUTSIDE_OMNIGENT.title)
+    # The typed parts split what the composed message runs together.
+    assert error["summary"].startswith(TERMINAL_CLOSED_OUTSIDE_OMNIGENT.title)
+    assert "Terminal diagnostics:" not in error["summary"]
+    assert error["terminal"].startswith("terminal: ")
+    assert "Terminal diagnostics:" in error["message"]
 
 
 @pytest.mark.asyncio
@@ -749,6 +759,9 @@ async def test_stream_drop_after_an_expected_close_reports_the_delivery_timeout(
     ), message
     assert "Last captured terminal output:\nWaiting for the API key helper" in message, message
     assert "Harness stream connection error" not in message, message
+    assert failed["error"]["summary"].startswith("Claude Code terminal did not become ready")
+    assert "Last captured" not in failed["error"]["summary"], failed
+    assert failed["error"]["last_output"].startswith("Waiting for the API key helper"), failed
     # Nothing reached the pane, so the server keeps the queued message.
     assert failed["error"]["undelivered"] is True, failed
     assert [

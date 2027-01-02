@@ -90,6 +90,12 @@ export interface ErrorItem extends BaseItem {
   cause?: string;
   /** Concrete next step to fix it, e.g. a command to run. */
   remediation?: string;
+  /** `message` without its diagnostics blocks; set alongside `terminal` or `last_output`. */
+  summary?: string;
+  /** Terminal diagnostics, e.g. "terminal: claude:main\ncwd: /work". */
+  terminal?: string;
+  /** The terminal's last captured pane text. */
+  last_output?: string;
 }
 
 export interface ReasoningItem extends BaseItem {

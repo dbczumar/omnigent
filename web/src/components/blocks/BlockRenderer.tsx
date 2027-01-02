@@ -22,6 +22,7 @@ import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatView
 import { isAllowlistedOmniRenderItem } from "@/lib/omniChatAllowlist";
 import { ChevronRightIcon } from "lucide-react";
 import { LIVE_ITEM_PREFIX } from "@/lib/blocks";
+import { isMemoryWriteToolName } from "@/lib/memoryWrite";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
@@ -827,7 +828,6 @@ function TurnWorkedFold({
 
 const ADVISE_MODELS_NAMES = new Set(["sys_advise_models", "mcp__omnigent__sys_advise_models"]);
 const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_session_send"]);
-const MEMORY_WRITE_NAMES = new Set(["memory_write", "mcp__omnigent__memory_write"]);
 
 const SKILL_SAVE_API: SkillSaveApi = {
   load: getOmniSkillSave,
@@ -837,7 +837,7 @@ const SKILL_SAVE_API: SkillSaveApi = {
 function isMemoryWriteUndoCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
-    MEMORY_WRITE_NAMES.has(item.execution.name) &&
+    isMemoryWriteToolName(item.execution.name) &&
     item.state === "output-available" &&
     parseMemoryWriteResult(item.execution.arguments, item.output) !== null
   );
@@ -1049,6 +1049,9 @@ function renderItem(
           title={item.title}
           cause={item.cause}
           remediation={item.remediation}
+          summary={item.summary}
+          terminal={item.terminal}
+          lastOutput={item.lastOutput}
           level={item.level}
           relatedErrors={item.relatedErrors}
           onRetry={

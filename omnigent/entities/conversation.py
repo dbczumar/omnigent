@@ -592,6 +592,11 @@ class ErrorData(BaseModel):
     :param cause: Optional one or two sentences explaining why it failed.
     :param remediation: Optional concrete next step, e.g. the sign-in link
         and code; the card offers it as an action.
+    :param summary: ``message`` without its diagnostics blocks; set alongside
+        ``terminal`` or ``last_output``.
+    :param terminal: Terminal diagnostics, one ``name: value`` per line, e.g.
+        ``terminal: claude:main``.
+    :param last_output: The terminal's last captured pane text.
     """
 
     source: Literal["llm", "execution", "tool", "harness"]
@@ -601,6 +606,9 @@ class ErrorData(BaseModel):
     title: str | None = None
     cause: str | None = None
     remediation: str | None = None
+    summary: str | None = None
+    terminal: str | None = None
+    last_output: str | None = None
 
     @field_validator("code", "message")
     @classmethod

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   describeRunFailure,
   describeSchedule,
+  describeScheduleInWords,
   formatClockTime,
   formatNextRunAt,
   formatRunDuration,
@@ -196,6 +197,20 @@ describe("validateSchedule — 1-hour floor + required selections", () => {
         model({ preset: "custom", customFreq: "yearly", interval: 1, monthDays: [] }),
       ),
     ).toMatch(/at least one day of the month/i);
+  });
+});
+
+describe("describeScheduleInWords", () => {
+  it("phrases a rule it understands", () => {
+    expect(describeScheduleInWords("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "UTC")).toBe(
+      "Every day at 9:00 AM",
+    );
+  });
+
+  it("returns null instead of the raw rule when it cannot phrase it", () => {
+    const rule = "FREQ=MINUTELY;BYHOUR=9";
+    expect(describeSchedule(rule)).toBe(rule);
+    expect(describeScheduleInWords(rule)).toBeNull();
   });
 });
 

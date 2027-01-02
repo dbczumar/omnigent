@@ -133,23 +133,24 @@ describe("BlockRenderer dispatch", () => {
   });
 
   it("renders error diagnostics with local wrapping and preserved line breaks", () => {
-    const message = [
-      "Required terminal exited unexpectedly; the session runtime is no longer available.",
-      "Lifecycle diagnostics:",
+    const summary =
+      "Required terminal exited unexpectedly; the session runtime is no longer available.";
+    const terminal = [
       "terminal: required-runtime:main",
       "command: runtime-worker (10 args; argv omitted because terminal args may contain secrets)",
       "cwd: /workspace/project",
-      "last captured output:",
-      "  - first diagnostic line",
-      "  - second diagnostic line",
     ].join("\n");
+    const lastOutput = "  - first diagnostic line\n  - second diagnostic line";
     const items: RenderItem[] = [
       {
         kind: "error",
         itemId: null,
         source: "",
         code: "required_terminal_exited",
-        message,
+        message: `${summary}\n\nTerminal diagnostics:\n${terminal}\n\nLast captured terminal output:\n${lastOutput}`,
+        summary,
+        terminal,
+        lastOutput,
       },
     ];
 
@@ -183,7 +184,7 @@ describe("BlockRenderer dispatch", () => {
     );
   });
 
-  it("suppresses the runner's unavailable last-output diagnostics tab", () => {
+  it("omits the last-output tab when the runner captured no output", () => {
     const items: RenderItem[] = [
       {
         kind: "error",
@@ -196,6 +197,9 @@ describe("BlockRenderer dispatch", () => {
           "terminal: required-runtime:main",
           "Last captured terminal output: unavailable. The process exited before Omnigent captured a pane snapshot.",
         ].join("\n"),
+        summary:
+          "Required terminal exited unexpectedly; the session runtime is no longer available.",
+        terminal: "terminal: required-runtime:main",
       },
     ];
 
@@ -220,6 +224,8 @@ describe("BlockRenderer dispatch", () => {
           "The agent terminal exited immediately because Claude Code refuses the flag as root.",
         remediation: "Run the host as a non-root user (uid != 0).",
         message: "Claude Code can't run as root\n\nTerminal diagnostics:\ncommand: claude",
+        summary: "Claude Code can't run as root",
+        terminal: "command: claude",
       },
     ];
 

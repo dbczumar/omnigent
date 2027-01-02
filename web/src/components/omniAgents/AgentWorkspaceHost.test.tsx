@@ -433,7 +433,7 @@ describe("AgentWorkspaceHost", () => {
             <ErrorBanner
               message="This agent reached its monthly spend limit ($0.02 / $0.01). Raise the limit in Agent settings or wait until next month, then retry."
               source=""
-              code="conflict"
+              code="monthly_spend_limit"
             />
           </AgentWorkspaceHost>
         </MemoryRouter>
