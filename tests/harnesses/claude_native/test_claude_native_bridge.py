@@ -21369,3 +21369,111 @@ def test_each_sandboxed_session_keeps_its_own_root_pin(
     assert first is not None and second is not None
     assert _read_items(transcript, first) == []
     assert [item.item_type for item in _read_items(transcript, second)] == ["message"]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "block", "tool_use_result", "expected"),
+    [
+        ("AskUserQuestion", {"is_error": True}, None, "declined"),
+        ("Bash", {"is_error": True}, None, None),
+        (None, {"is_error": True}, None, None),
+        ("AskUserQuestion", {"is_error": True, "cancelled": True}, None, None),
+        ("AskUserQuestion", {"is_error": True}, {"interrupted": True}, None),
+        (
+            "AskUserQuestion",
+            {"is_error": False},
+            {"questions": [], "answers": {"Colour?": "Blue"}},
+            "answered",
+        ),
+        (
+            None,
+            {"is_error": False},
+            {"questions": [], "answers": {"Colour?": "Blue"}},
+            "answered",
+        ),
+        ("Bash", {"is_error": False}, {"answers": {"Colour?": "Blue"}}, None),
+        ("AskUserQuestion", {"is_error": True}, {"answers": {"Colour?": "Blue"}}, "declined"),
+        ("AskUserQuestion", {"is_error": False}, {"answers": {}}, None),
+        ("AskUserQuestion", {"is_error": False}, "plain text result", None),
+        ("AskUserQuestion", {}, None, None),
+    ],
+)
+def test_tool_result_elicitation_resolution_reads_structure_only(
+    tool_name: str | None,
+    block: dict[str, Any],
+    tool_use_result: object,
+    expected: str | None,
+) -> None:
+    """Resolution is scoped to AskUserQuestion and read from structured fields only."""
+    entry: dict[str, Any] = {"type": "user"}
+    if tool_use_result is not None:
+        entry["toolUseResult"] = tool_use_result
+    assert (
+        claude_native_bridge._tool_result_elicitation_resolution(entry, block, tool_name=tool_name)
+        == expected
+    )
+
+
+def test_read_transcript_items_emits_transient_resolution_only_for_ask_user_question(
+    tmp_path: Path,
+) -> None:
+    """Transcript parsing correlates tool_use -> tool_result and keeps resolution off item.data."""
+    transcript = tmp_path / "session.jsonl"
+    records = [
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_ask_declined",
+                        "name": "AskUserQuestion",
+                        "input": {"questions": [{"question": "Colour?", "options": []}]},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_bash_err",
+                        "name": "Bash",
+                        "input": {"command": "false"},
+                    },
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "uuid": "u1",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_ask_declined",
+                        "is_error": True,
+                        "content": "declined",
+                    },
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_bash_err",
+                        "is_error": True,
+                        "content": "exit 1",
+                    },
+                ],
+            },
+        },
+    ]
+    transcript.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    result = claude_native_bridge.read_transcript_items_from_offset(
+        transcript, 0, start_line=0, agent_name="claude-native-ui"
+    )
+    outputs = {
+        item.data["call_id"]: item
+        for item in result.items
+        if item.item_type == "function_call_output"
+    }
+    assert outputs["toolu_ask_declined"].elicitation_resolution == "declined"
+    assert "elicitation_resolution" not in outputs["toolu_ask_declined"].data
+    assert outputs["toolu_bash_err"].elicitation_resolution is None
+    assert "elicitation_resolution" not in outputs["toolu_bash_err"].data

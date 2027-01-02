@@ -109,6 +109,7 @@ import {
 import { runSessionTimerMutation, stopSupersededSessionLoop } from "@/lib/sessionTimersApi";
 import { isStaleCursorError } from "@/lib/staleCursor";
 import type {
+  ElicitationResolved,
   McpServerStartup,
   SessionInputConsumedEvent,
   TerminalCommandEvent,
@@ -9658,15 +9659,16 @@ export async function pumpStreamEvents(
     tapSessionEvents(
       rawEvents,
       id,
-      (elicitationId) => {
+      (event) => {
         // A fast native approval can resolve in the few milliseconds between
         // the reducer yielding its card and the next animation-frame flush.
         // `handleSessionEvent` can only update committed blocks, so settle the
-        // buffered copy here instead of dropping that resolved edge.
+        // buffered copy here instead of dropping that resolved edge. It takes the
+        // same verdict or reason the committed card does.
         const at = buffer.findIndex(
           (block) =>
             block.type === "elicitation" &&
-            block.elicitationId === elicitationId &&
+            block.elicitationId === event.elicitationId &&
             block.status === "pending",
         );
         if (at === -1) return;
@@ -9674,7 +9676,10 @@ export async function pumpStreamEvents(
         buffer[at] = {
           ...target,
           status: "responded",
-          response: { action: "auto_resolved" },
+          response: {
+            action: event.action ?? "auto_resolved",
+            ...(event.reason ? { reason: event.reason } : {}),
+          },
         };
       },
       () => {
@@ -12199,7 +12204,7 @@ function applyChildSessionUpdated(
 async function* tapSessionEvents(
   events: AsyncIterable<StreamEvent>,
   conversationId: string,
-  onElicitationResolved?: (elicitationId: string) => void,
+  onElicitationResolved?: (event: ElicitationResolved) => void,
   beforeTurnEdge?: () => void,
 ): AsyncIterable<StreamEvent> {
   for await (const event of events) {
@@ -12219,7 +12224,7 @@ async function* tapSessionEvents(
     }
     handleSessionEvent(event, conversationId);
     if (event.type === "elicitation_resolved") {
-      onElicitationResolved?.(event.elicitationId);
+      onElicitationResolved?.(event);
     }
     pushSseEvent(conversationId, event);
     yield event;
