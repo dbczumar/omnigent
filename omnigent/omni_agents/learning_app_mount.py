@@ -688,6 +688,7 @@ def start_omni_learning(app: FastAPI) -> None:
                 goal_access_resolver=goal_resolver,
                 orchestration_store=getattr(omni_agents, "store", None),
                 state_machine=getattr(omni_agents, "state_machine", None),
+                agent_service=getattr(omni_agents, "agent_service", None),
                 session_owner=getattr(factory, "owner_of_session", None),
                 sessions=app.state.omni_learning_sessions,
             )

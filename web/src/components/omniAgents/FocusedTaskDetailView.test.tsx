@@ -202,6 +202,9 @@ describe("FocusedTaskDetailView", () => {
     expect(screen.getByTestId("focused-task-description").textContent).toContain(
       "Run smoke checks across all staging endpoints",
     );
+    expect(screen.getByTestId("focused-task-unmapped-goal").textContent).toContain(
+      "No goal linked",
+    );
     expect(screen.queryByText(/No tasks yet/i)).toBeNull();
   });
 });
