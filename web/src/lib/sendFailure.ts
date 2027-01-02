@@ -5,9 +5,25 @@ import { ApiError } from "./sessionsApi";
 // the 503 returned by POST /events when a host-bound runner never connects
 // within the connect-grace + relaunch window.
 const RUNNER_UNAVAILABLE_CODE = "runner_unavailable";
+const WRONG_REPLICA_CODE = "wrong_replica";
 
 // Replace only the server's no-context fallback; preserve phase-specific detail.
 const RUNNER_UNAVAILABLE_TERSE_MESSAGE = "No runner bound for session";
+
+/** Calm user-facing copy replacing internal replica/slice-key routing instructions. */
+export const WRONG_REPLICA_USER_MESSAGE =
+  "The connection to this session's host was momentarily routed elsewhere. Try sending your message again.";
+
+const INTERNAL_REPLICA_ROUTING_PATTERN =
+  /\banother replica\b|X-(?:Databricks-)?Omnigent-Slice-Key|\bomnigent_slice_key\b/i;
+
+/** Scrub internal replica-routing / slice-key header instructions from user-visible error copy. */
+export function sanitizeSendFailureMessage(message: string, code: string): string {
+  if (code === WRONG_REPLICA_CODE || INTERNAL_REPLICA_ROUTING_PATTERN.test(message)) {
+    return WRONG_REPLICA_USER_MESSAGE;
+  }
+  return message;
+}
 
 /**
  * Turn a thrown send failure into user-facing banner text + a code.
@@ -44,8 +60,13 @@ export function describeSendFailure(err: unknown): {
       code: RUNNER_UNAVAILABLE_CODE,
     };
   }
-  if (err instanceof ApiError) {
-    return { message: err.message, code: err.code ?? "" };
+  if (err instanceof ApiError && err.code === WRONG_REPLICA_CODE) {
+    return { message: WRONG_REPLICA_USER_MESSAGE, code: WRONG_REPLICA_CODE };
   }
-  return { message: err instanceof Error ? err.message : String(err), code: "" };
+  if (err instanceof ApiError) {
+    const code = err.code ?? "";
+    return { message: sanitizeSendFailureMessage(err.message, code), code };
+  }
+  const raw = err instanceof Error ? err.message : String(err);
+  return { message: sanitizeSendFailureMessage(raw, ""), code: "" };
 }

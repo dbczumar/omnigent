@@ -884,6 +884,20 @@ describe("ErrorBanner", () => {
     },
   );
 
+  it("hides internal replica and header instructions when expanding a wrong_replica banner", () => {
+    render(
+      <ErrorBanner
+        message="host is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: host_abc"
+        source="execution"
+        code="wrong_replica"
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).not.toHaveTextContent("Something went wrong");
+    fireEvent.click(screen.getByTestId("error-pill"));
+    expect(screen.queryByText(/X-Databricks-Omnigent-Slice-Key/i)).toBeNull();
+    expect(screen.queryByText(/another replica/i)).toBeNull();
+  });
+
   it("offers Retry (not Resume session) for a connection_error", async () => {
     const onRetry = vi.fn(async () => {});
     render(

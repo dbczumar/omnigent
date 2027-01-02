@@ -4253,7 +4253,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           // a standalone error block so the user sees WHY nothing happened
           // instead of being left on a silent, empty composer. Skipped when the
           // caller owns the error UX (it surfaces the failure elsewhere).
-          failSet((s) => ({ blocks: [...s.blocks, failureCard] }));
+          failSet((s) => ({ blocks: appendClientErrorBlock(s.blocks, failureCard) }));
         }
         // A message a rate limit put back in the queue changed nothing on the server. It waits
         // only behind a turn this session's stream reported, not a "running" replayed at open.
@@ -4279,7 +4279,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         // would fail a live response, and settling status would end a turn that
         // is still running. Skipped when the caller owns the error UX.
         if (!callerHandlesError && failureCard !== null) {
-          failSet((s) => ({ blocks: [...s.blocks, failureCard] }));
+          failSet((s) => ({ blocks: appendClientErrorBlock(s.blocks, failureCard) }));
         }
       }
     } finally {
@@ -4437,7 +4437,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         // Same as `send`: surface the failure without settling a turn that may
         // still be live, so a failed command can't vanish silently.
         const { code } = describeSendFailure(err);
-        failSet((s) => ({ blocks: [...s.blocks, makeClientErrorBlock(message, code)] }));
+        failSet((s) => ({
+          blocks: appendClientErrorBlock(s.blocks, makeClientErrorBlock(message, code)),
+        }));
       }
     } finally {
       releaseSend();
@@ -12401,4 +12403,22 @@ function makeClientErrorBlock(message: string, code: string): ErrorBlock {
     source: "",
     code,
   };
+}
+
+/**
+ * Append a client-only error block while collapsing consecutive duplicates
+ * (same code + message) so repeated failed send attempts never stack identical
+ * error banners in the conversation.
+ */
+function appendClientErrorBlock(blocks: AnyBlock[], card: ErrorBlock): AnyBlock[] {
+  const last = blocks[blocks.length - 1];
+  if (
+    last?.type === "error" &&
+    last.ctx.responseId === "" &&
+    last.code === card.code &&
+    last.message === card.message
+  ) {
+    return [...blocks.slice(0, -1), card];
+  }
+  return [...blocks, card];
 }

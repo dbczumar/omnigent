@@ -33,6 +33,7 @@ import { DatabricksIcon } from "@/components/icons/DatabricksIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { sanitizeSendFailureMessage, WRONG_REPLICA_USER_MESSAGE } from "@/lib/sendFailure";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
@@ -85,6 +86,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   runner_disconnected: "The connection to the host dropped unexpectedly.",
   session_recovery_failed: "Automatic resume failed. Please send a new message to continue.",
   runner_unavailable: "The session's runner isn't connected to the server.",
+  wrong_replica: WRONG_REPLICA_USER_MESSAGE,
   connection_error:
     "The connection to the agent dropped mid-turn; retrying usually continues the turn.",
   context_length_exceeded: "The conversation grew past the model's context window.",
@@ -374,7 +376,10 @@ export function ErrorBanner({
       })),
     [relatedErrors],
   );
-  const parsed = useMemo(() => parseErrorMessage(message), [message]);
+  const parsed = useMemo(
+    () => parseErrorMessage(sanitizeSendFailureMessage(message, code)),
+    [code, message],
+  );
   // Codex keeps compacting on its previous model, so only a rebuilt fork continues.
   const compactionModelError = [{ code, cause, message: parsed.message }, ...relatedErrors].find(
     (error) => error.code === COMPACTION_MODEL_FAILED_CODE,
