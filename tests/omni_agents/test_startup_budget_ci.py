@@ -156,6 +156,18 @@ def test_work_habits_skill_forbids_leaving_temp_exports_on_readonly_reviews() ->
 
 
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_forbids_shell_approval_for_cache_cleanup(text: str) -> None:
+    lower = text.lower()
+    assert "never ask shell approval for cache cleanup" in lower
+
+
+def test_work_habits_forbids_routing_cache_cleanup_through_shell_approval() -> None:
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "incidental tool-managed caches alone" in body
+    assert "shell approval prompt" in body
+
+
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
 def test_guidance_hides_internal_helpers_and_scratch_cleanup_from_user_replies(text: str) -> None:
     lower = text.lower()
     assert "helpers/sub-agents" in lower
