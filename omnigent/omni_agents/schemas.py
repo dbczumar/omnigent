@@ -45,6 +45,7 @@ class CreateTaskRequest(BaseModel):
     agent_id: Id
     project_id: Id
     title: str = Field(min_length=1)
+    description: str | None = Field(default=None, max_length=16_000)
     ticket_id: Id | None = None
     parent_task_id: Id | None = None
     goal_id: Id | None = None

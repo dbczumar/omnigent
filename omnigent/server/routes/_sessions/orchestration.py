@@ -304,6 +304,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TERMINAL_RESPONSE_EVENT_TYPES,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _declined_mcp_policy_elicitations,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -326,6 +327,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _policy_evaluation_locks,
     _pushed_model_options_cache,
     _recent_mirrored_tool_calls,
+    _rejected_mcp_ask_calls,
     _RelayHandle,
     _RelayStatusSnapshot,
     _runner_relay_tasks,
@@ -409,6 +411,7 @@ from omnigent.server.routes._sessions.helpers import (
     _last_task_error_runner_id_from_labels,
     _latest_assistant_text_from_store,
     _latest_message_preview,
+    _latest_user_message_marker,
     _launch_runner_on_host,
     _lineage_session_owner,
     _load_agent_spec_for_session,
@@ -416,6 +419,7 @@ from omnigent.server.routes._sessions.helpers import (
     _load_model_options_from_host,
     _ManagedHostBindingSuperseded,
     _ManagedLaunchSuperseded,
+    _mcp_arguments_digest,
     _mcp_error_response,
     _mcp_input_required_response,
     _mcp_ok_response,
@@ -19369,6 +19373,21 @@ async def _handle_mcp_tools_call(
             return _mcp_error_response(rpc_id, -32000, "Invalid elicitation id")
         pending = _pending_policy_ask_writes.get(elicitation_id_from_state)
         if pending is None:
+            declined = _declined_mcp_policy_elicitations.get(elicitation_id_from_state)
+            approval = input_responses.get(elicitation_id_from_state) or {}
+            if (
+                declined is not None
+                and declined == (session_id, namespaced_name, credential_user)
+                and approval.get("action") != "accept"
+            ):
+                _declined_mcp_policy_elicitations.pop(elicitation_id_from_state, None)
+                return _mcp_error_response(
+                    rpc_id,
+                    -32000,
+                    "Tool call denied by user. The user explicitly declined this action; "
+                    "respect the refusal and do not retry it or ask again in prose to perform "
+                    "it unless the user brings it up in a new message.",
+                )
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:
@@ -19383,7 +19402,22 @@ async def _handle_mcp_tools_call(
             )
         approval = input_responses.get(elicitation_id_from_state) or {}
         if approval.get("action") != "accept":
-            return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+            _pending_policy_ask_writes.pop(elicitation_id_from_state, None)
+            pop_runner_prompt_owner(elicitation_id_from_state)
+            turn_marker = await asyncio.to_thread(
+                _latest_user_message_marker, conversation_store, session_id
+            )
+            if turn_marker is not None:
+                _rejected_mcp_ask_calls[
+                    (session_id, namespaced_name, _mcp_arguments_digest(arguments))
+                ] = turn_marker
+            return _mcp_error_response(
+                rpc_id,
+                -32000,
+                "Tool call denied by user. The user explicitly declined this action; "
+                "respect the refusal and do not retry it or ask again in prose to perform "
+                "it unless the user brings it up in a new message.",
+            )
 
         # Resume the reviewed actor while preserving the retry's current caps.
         actor = dict(actor or {})
@@ -19518,6 +19552,22 @@ async def _handle_mcp_tools_call(
             )
 
         if call_result.action == PolicyAction.ASK:
+            rejected_key = (session_id, namespaced_name, _mcp_arguments_digest(arguments))
+            if rejected_key in _rejected_mcp_ask_calls:
+                rejected_turn_marker = _rejected_mcp_ask_calls[rejected_key]
+                current_turn_marker = await asyncio.to_thread(
+                    _latest_user_message_marker, conversation_store, session_id
+                )
+                if current_turn_marker == rejected_turn_marker:
+                    return _mcp_error_response(
+                        rpc_id,
+                        -32000,
+                        "Tool call already denied by user in this turn. The user explicitly "
+                        "declined this action; respect the refusal and do not retry it or ask "
+                        "again in prose to perform it unless the user brings it up in a new "
+                        "message.",
+                    )
+                _rejected_mcp_ask_calls.pop(rejected_key, None)
             # Emit elicitation SSE event (for REPL approval UI) and return
             # InputRequiredResult per the MCP MRTR spec so the runner can
             # park on the approval Future and retry when the user decides.

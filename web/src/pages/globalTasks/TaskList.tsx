@@ -29,8 +29,8 @@ import { ProjectRowIcon } from "@/shell/ProjectPicker";
 export { SUBTASK_INDENT_PX, TASK_ROW_GRID, TaskRow, questionSentence, shortQuestion };
 export type { TaskRowContext };
 
-/** A fallback for what the streams miss, such as a task newly filed for the viewer. */
-const TASK_LIST_REFETCH_MS = 30_000;
+/** Fast fallback poll so agent-created tasks appear within <= 2s even without a stream push. */
+const TASK_LIST_REFETCH_MS = 2_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {

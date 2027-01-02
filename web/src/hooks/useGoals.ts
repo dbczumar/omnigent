@@ -16,7 +16,7 @@ import {
   type GoalUpdateInput,
 } from "@/lib/goalsApi";
 
-const AGENT_GOALS_REFRESH_MS = 10_000;
+export const AGENT_GOALS_REFRESH_MS = 2_000;
 
 export function useAgentGoals(agentId: string | null) {
   return useQuery({
@@ -24,6 +24,7 @@ export function useAgentGoals(agentId: string | null) {
     queryFn: ({ signal }) => listAgentGoals(agentId as string, signal),
     enabled: agentId !== null && agentId !== "",
     refetchInterval: AGENT_GOALS_REFRESH_MS,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -33,6 +34,8 @@ export function useGlobalGoals(
   return useQuery({
     queryKey: globalGoalsQueryKey(params),
     queryFn: ({ signal }) => listGlobalGoals(params, signal),
+    refetchInterval: AGENT_GOALS_REFRESH_MS,
+    refetchIntervalInBackground: false,
   });
 }
 

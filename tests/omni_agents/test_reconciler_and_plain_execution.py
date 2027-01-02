@@ -16,6 +16,7 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.lifecycle_graph import InvalidTransitionError
 from omnigent.omni_agents.models import (
     NeedsYouItemKind,
+    NoticeActionKind,
     ProgressCardPayload,
     SystemNoticeKind,
     TaskLifecycle,
@@ -490,6 +491,41 @@ def test_without_a_launcher_a_stalled_task_goes_straight_to_stuck(
     bare.dispatch(task.id, worker_session_id=DIRECT_SESSION)
     report = reconciler.reconcile_once(now=LATER)
     assert report.stuck_task_ids == [task.id] and _state(store, task) == S.STUCK
+
+
+def test_failed_stall_restart_marks_task_stuck_with_retry_notice(
+    store: SqlAlchemyOmniOrchestrationStore, machine: TaskStateMachine
+) -> None:
+    """When a stall restart fails to launch, reconcile_once surfaces STUCK instead of crashing."""
+
+    class _FailingRestartLauncher:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, task: TaskLifecycle) -> WorkerLaunchResult:
+            del task
+            self.calls += 1
+            if self.calls == 1:
+                return WorkerLaunchResult(worker_session_id=DIRECT_SESSION)
+            raise RuntimeError("no live host available for restart")
+
+    failing_launcher = _FailingRestartLauncher()
+    failing_dispatcher = PlainTaskDispatcher(
+        machine, store=store, worker_launcher=failing_launcher
+    )
+    reconciler = OmniOrchestrationReconciler(store, machine, dispatcher=failing_dispatcher)
+    task = machine.create_task(
+        owner_user_id=OWNER, agent_id=AGENT, project_id=nonsecret_uuid4_hex(), title="Stalled job"
+    )
+    failing_dispatcher.dispatch(task.id)
+    assert _state(store, task) == S.RUNNING
+
+    report = reconciler.reconcile_once(now=LATER)
+    assert report.restarted_task_ids == []
+    assert report.stuck_task_ids == [task.id]
+    assert _state(store, task) == S.STUCK
+    notices, _ = store.list_system_notices(OWNER)
+    assert any(n.action_kind == NoticeActionKind.BULK_UNBLOCK for n in notices)
 
 
 # --- Factory runtime wiring -------------------------------------------------------

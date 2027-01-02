@@ -10412,10 +10412,10 @@ async def test_role_deletes_clone_automation_through_mcp_dispatch(
                         timeout=5,
                     )
                     assert declined.status_code == 200, declined.text
-                    assert declined.json()["error"] == {
-                        "code": -32000,
-                        "message": "Tool call denied by user",
-                    }
+                    err = declined.json()["error"]
+                    assert err["code"] == -32000
+                    assert err["message"].startswith("Tool call denied by user")
+                    assert "ask again in prose" in err["message"].lower()
                     assert tasks.get(task.id) is not None
                 else:
                     assert result.get("resultType") != "input_required", result

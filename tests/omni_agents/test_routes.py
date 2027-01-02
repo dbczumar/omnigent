@@ -622,6 +622,55 @@ def test_an_answer_reaches_the_waiting_prompt(
     assert delivered == [(WORKER, "prompt-1", {"text": "main"})]
 
 
+def test_queued_and_paused_tasks_reconcile_list_detail_and_allow_mark_done(
+    client: TestClient,
+) -> None:
+    queued_task = _create(client, title="Queued after unblock")
+    paused_task = _create(client, title="Paused on budget")
+
+    paused_res = client.patch(
+        f"/v1/factory/tasks/{paused_task['id']}",
+        json={
+            "state": "paused_budget",
+            "change_summary": "Limit reached",
+            "blocker_group_key": "budget:agent:test",
+        },
+        headers=ALICE,
+    )
+    assert paused_res.status_code == 200
+
+    # List and detail both report started=False for queued tasks and paused="budget" for paused.
+    list_res = client.get("/v1/factory/tasks", headers=ALICE)
+    assert list_res.status_code == 200
+    by_id = {row["id"]: row for row in list_res.json()["tasks"]}
+    assert by_id[queued_task["id"]]["started"] is False
+    assert by_id[queued_task["id"]]["paused"] is None
+    assert by_id[queued_task["id"]]["stage"]["name"] == "Queued"
+    assert by_id[paused_task["id"]]["started"] is True
+    assert by_id[paused_task["id"]]["paused"] == "budget"
+
+    detail_res = client.get(f"/v1/factory/tasks/{queued_task['id']}", headers=ALICE)
+    assert detail_res.status_code == 200
+    assert detail_res.json()["task"]["started"] is False
+    assert detail_res.json()["task"]["stage"]["name"] == "Queued"
+
+    # Explicit Mark done succeeds from both queued and paused_budget states.
+    for task_id in (queued_task["id"], paused_task["id"]):
+        done_res = client.patch(
+            f"/v1/factory/tasks/{task_id}",
+            json={"state": "done", "change_summary": "Marked done"},
+            headers=ALICE,
+        )
+        assert done_res.status_code == 200, done_res.text
+        assert done_res.json()["task"]["state"] == "done"
+
+        detail_done = client.get(f"/v1/factory/tasks/{task_id}", headers=ALICE)
+        assert detail_done.status_code == 200
+        assert detail_done.json()["task"]["lifecycle_state"] == "done"
+        assert detail_done.json()["task"]["stage"]["name"] == "Done"
+        assert detail_done.json()["task"]["stage"]["is_complete"] is True
+
+
 def test_needs_you_and_notices_page_with_a_cursor(
     client: TestClient, store: SqlAlchemyOmniOrchestrationStore, machine: TaskStateMachine
 ) -> None:

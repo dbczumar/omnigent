@@ -148,6 +148,8 @@ def _dump_task(task: TaskLifecycle, goals_by_id: dict[str, Any] | None = None) -
     data = dataclasses.asdict(task)
     data["lifecycle_state"] = task.state.value
     data["stage"] = _task_stage(task.state)
+    data["started"] = task.state != TaskLifecycleState.QUEUED
+    data["paused"] = "budget" if task.state == TaskLifecycleState.PAUSED_BUDGET else None
     data["canceled"] = task.state == TaskLifecycleState.CANCELED
     data["needs_you"] = task.state in (
         TaskLifecycleState.WAITING_ON_USER,
@@ -341,6 +343,7 @@ def create_omni_agents_router(
             agent_id=body.agent_id,
             project_id=body.project_id,
             title=body.title,
+            description=body.description,
             change_summary=body.change_summary,
             parent_task_id=body.parent_task_id,
             goal_id=body.goal_id,
@@ -412,6 +415,7 @@ def create_omni_agents_router(
                 host_id=options.host_id,
             )
             return _task_and_card(result)
+        request.app.state.omni_agents_loop = asyncio.get_running_loop()
         dispatched = await _call(
             plain_dispatcher.dispatch,
             task.id,

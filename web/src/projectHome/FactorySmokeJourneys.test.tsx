@@ -5828,7 +5828,10 @@ it.each([
       act(() => command.run());
     });
     expect(screen.queryByTestId("task-name-input")).toBeNull();
-    expect(server.requests.slice(before)).toEqual([]);
+    // Exclude routine 2s live-refresh list polls while still asserting no action-triggered reads.
+    expect(
+      server.requests.slice(before).filter((request) => request !== "GET /v1/scheduled-tasks"),
+    ).toEqual([]);
     expect(server.requests.filter((request) => request.includes("/slack/links"))).toEqual([]);
     expect(server.requests.filter((request) => /^(POST|PATCH|DELETE) /.test(request))).toEqual([]);
     if (

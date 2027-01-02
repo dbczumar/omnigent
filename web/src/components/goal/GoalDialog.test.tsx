@@ -540,7 +540,7 @@ describe("GoalDialog", () => {
 
     rerender(<ManagedDialog />);
     await act(async () => {});
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
 
     expect(screen.getByTestId("owner-goal")).toHaveTextContent(ACTIVE_GOAL.objective);
     expect(screen.getByTestId("goal-current")).toHaveTextContent(ACTIVE_GOAL.objective);
@@ -553,7 +553,7 @@ describe("GoalDialog", () => {
     expect(mockClearGoal).not.toHaveBeenCalled();
 
     background = { available: true, goal: null };
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
 
     expect(screen.getByTestId("owner-goal")).toHaveTextContent("No goal");
     expect(screen.getByTestId("goal-empty")).toBeInTheDocument();

@@ -417,6 +417,12 @@ describe("handOffToDesktopApp", () => {
         });
       },
     ],
+    [
+      "the viewport is a compact phone width",
+      () => {
+        vi.stubGlobal("innerWidth", 390);
+      },
+    ],
   ])("does nothing when %s", async (_label, arrange) => {
     arrange();
     const fetchMock = appOn(DESKTOP_OPEN_PORTS[0]);

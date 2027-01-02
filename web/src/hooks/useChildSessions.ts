@@ -56,6 +56,10 @@ export interface ChildSessionInfo {
   session_name: string | null;
   /** Session-scoped labels from the child conversation. */
   labels?: Record<string, string>;
+  /** Unix timestamp (seconds) when the child session was created. */
+  created_at?: number | null;
+  /** Unix timestamp (seconds) when the child session was last updated. */
+  updated_at?: number | null;
   /** Status of the latest task, e.g. ``"completed"``. */
   current_task_status: string | null;
   /** Durable error details from the latest failed child run. */
@@ -94,6 +98,8 @@ export interface ChildSessionWire {
   tool: string | null;
   session_name: string | null;
   labels?: Record<string, string>;
+  created_at?: number | null;
+  updated_at?: number | null;
   current_task_status: string | null;
   last_task_error?: ChildSessionError | null;
   busy: boolean;
@@ -263,6 +269,8 @@ export function childSessionInfoFromWire(row: ChildSessionWire): ChildSessionInf
     tool: row.tool,
     session_name: row.session_name,
     labels: row.labels ?? {},
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? null,
     current_task_status: row.current_task_status,
     last_task_error: parseChildSessionError(row.last_task_error),
     busy: row.busy,

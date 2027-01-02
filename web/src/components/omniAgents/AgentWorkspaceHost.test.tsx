@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ErrorBanner } from "@/components/blocks/StatusBlocks";
+import type { ChildSessionInfo } from "@/hooks/useChildSessions";
 import { AgentWorkspaceHost } from "./AgentWorkspaceHost";
 import {
   OMNI_AGENT_TASK_CHAT_LABEL,
@@ -27,14 +29,34 @@ vi.mock("@/hooks/useSession", () => ({
   useSession: () => ({ session: sessionState.session, isLoading: false, error: null }),
 }));
 
+const childSessionsState = vi.hoisted(() => ({
+  children: [] as ChildSessionInfo[],
+}));
+vi.mock("@/hooks/useChildSessions", () => ({
+  useChildSessions: () => ({
+    children: childSessionsState.children,
+    isLoading: false,
+    error: null,
+  }),
+}));
+
 const apiMocks = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
   claimOmniAgentThread: vi.fn(),
+  updateOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...apiMocks,
+}));
+
+const extrasMocks = vi.hoisted(() => ({
+  getOmniAgentSpend: vi.fn(),
+}));
+vi.mock("@/lib/omniAgentExtrasApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...extrasMocks,
 }));
 
 const sessionStartMock = vi.hoisted(() => ({
@@ -306,5 +328,162 @@ describe("AgentWorkspaceHost", () => {
     await waitFor(() => {
       expect(screen.getByTestId("location-probe")).toHaveTextContent("/c/conv-first");
     });
+  });
+
+  it("opens Agent Settings from desktop and mobile triggers and saves monthly_limit_micros", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: null });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    apiMocks.updateOmniAgent.mockResolvedValue({ ...agent, monthly_limit_micros: 10_000 });
+    extrasMocks.getOmniAgentSpend.mockResolvedValue({
+      object: "omni_agent.spend",
+      agent_id: "agent-1",
+      unit: "micro_usd",
+      month: "2027-01",
+      tracked: true,
+      spent_micros: 0,
+      approximation_reasons: [],
+      limit_micros: null,
+      remaining_micros: null,
+      over_limit: false,
+      tasks: { status: "ready", days: 1, by_task: {} },
+    });
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    renderHost("conv-1");
+
+    const mobileTrigger = await screen.findByTestId("agent-settings-mobile-trigger");
+    expect(mobileTrigger.className).toContain("min-h-[44px]");
+    expect(mobileTrigger.className).toContain("min-w-[44px]");
+
+    fireEvent.click(screen.getByTestId("agent-settings-trigger"));
+    const limitInput = await screen.findByTestId("agent-monthly-limit-input");
+    fireEvent.change(limitInput, { target: { value: "0.01" } });
+    fireEvent.click(screen.getByTestId("agent-settings-save"));
+
+    await waitFor(() => {
+      expect(apiMocks.updateOmniAgent).toHaveBeenCalledWith("agent-1", {
+        monthly_limit_micros: 10_000,
+      });
+    });
+  });
+
+  it("shows a single budget-paused banner with Raise limit recovery action when over limit", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: 10_000 });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    extrasMocks.getOmniAgentSpend.mockResolvedValue({
+      object: "omni_agent.spend",
+      agent_id: "agent-1",
+      unit: "micro_usd",
+      month: "2027-01",
+      tracked: true,
+      spent_micros: 4_280_000,
+      approximation_reasons: [],
+      limit_micros: 10_000,
+      remaining_micros: 0,
+      over_limit: true,
+      tasks: { status: "ready", days: 1, by_task: {} },
+    });
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    renderHost("conv-1");
+
+    const banners = await screen.findAllByTestId("agent-budget-paused-banner");
+    expect(banners).toHaveLength(1);
+    expect(banners[0].textContent).toContain("Monthly spend limit reached");
+    expect(banners[0].textContent).toContain("$4.28 of $0.01 this month");
+
+    fireEvent.click(screen.getByTestId("agent-budget-paused-raise-limit"));
+    expect(await screen.findByTestId("agent-settings-dialog")).toBeInTheDocument();
+  });
+
+  it("suppresses the redundant 409 ErrorBanner inside the host while the amber budget banner is shown", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: 10_000 });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    extrasMocks.getOmniAgentSpend.mockResolvedValue({
+      object: "omni_agent.spend",
+      agent_id: "agent-1",
+      unit: "micro_usd",
+      month: "2027-01",
+      tracked: true,
+      spent_micros: 20_000,
+      approximation_reasons: [],
+      limit_micros: 10_000,
+      remaining_micros: 0,
+      over_limit: true,
+      tasks: { status: "ready", days: 1, by_task: {} },
+    });
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/c/conv-1"]}>
+          <AgentWorkspaceHost conversationId="conv-1">
+            <ErrorBanner
+              message="This agent reached its monthly spend limit ($0.02 / $0.01). Raise the limit in Agent settings or wait until next month, then retry."
+              source=""
+              code="conflict"
+            />
+          </AgentWorkspaceHost>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("agent-budget-paused-banner")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId("error-pill")).toBeNull();
+    });
+  });
+
+  it("renders the mobile active-worker trigger in the phone bar when workers are active", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: null });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    childSessionsState.children = [
+      {
+        id: "conv_worker_mobile",
+        title: "Explore:a7f3c91e0b42d851f",
+        task_summary: "Inspect mobile layout",
+        tool: "Explore",
+        session_name: "a7f3c91e0b42d851f",
+        labels: {},
+        created_at: null,
+        updated_at: null,
+        current_task_status: "in_progress",
+        last_task_error: null,
+        busy: true,
+        last_message_preview: null,
+        pending_elicitations_count: 0,
+        routed_model: null,
+      },
+    ];
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    try {
+      renderHost("conv-1");
+      const mobileTrigger = await screen.findByTestId("agent-subagent-mobile-trigger");
+      expect(mobileTrigger).toHaveTextContent("1");
+      expect(mobileTrigger).toHaveClass("min-h-[44px]", "min-w-[44px]");
+      fireEvent.click(mobileTrigger);
+      expect(
+        screen.getByRole("link", { name: /Inspect mobile layout.*Working.*Explore/ }),
+      ).toBeInTheDocument();
+      expect(document.body.textContent ?? "").not.toContain("a7f3c91e0b42d851f");
+    } finally {
+      childSessionsState.children = [];
+    }
   });
 });

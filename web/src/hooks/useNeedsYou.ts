@@ -10,7 +10,7 @@ import {
   type SystemicBlockerGroup,
 } from "@/lib/needsYouApi";
 
-const NEEDS_YOU_REFETCH_MS = 10_000;
+export const NEEDS_YOU_REFETCH_MS = 2_000;
 const GLOBAL_TASKS_QUERY_KEY = ["global-tasks"] as const;
 
 export function useNeedsYouFeed(enabled = true) {
@@ -25,6 +25,7 @@ export function useNeedsYouFeed(enabled = true) {
     queryFn: ({ signal }) => getNeedsYouFeed(signal),
     enabled,
     refetchInterval: NEEDS_YOU_REFETCH_MS,
+    refetchIntervalInBackground: false,
   });
 }
 

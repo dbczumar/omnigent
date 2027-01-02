@@ -302,6 +302,40 @@ describe("ApprovalCard — binary approve/reject", () => {
     expect(screen.getByText(/tool_call/)).toBeDefined();
   });
 
+  it("replaces built-in scheduled-task approval policy names and tool_call phase with plain language", () => {
+    const { rerender, container } = render(
+      <ApprovalCard
+        elicitationId="elic_sched_1"
+        message="__ask_on_scheduled_task_change: Agent wants to update scheduled task Daily digest."
+        phase="tool_call"
+        policyName="__ask_on_scheduled_task_change"
+        contentPreview=""
+        requestedSchema={{}}
+        status="pending"
+        response={null}
+      />,
+    );
+    expect(screen.getByText(/Schedule change/)).toBeDefined();
+    expect(container.innerHTML).not.toContain("__ask_on_scheduled_task_change");
+    expect(container.innerHTML).not.toContain("tool_call");
+
+    rerender(
+      <ApprovalCard
+        elicitationId="elic_sched_1"
+        message="__ask_on_scheduled_task_change: Agent wants to update scheduled task Daily digest."
+        phase="tool_call"
+        policyName="__ask_on_scheduled_task_change"
+        contentPreview=""
+        requestedSchema={{}}
+        status="responded"
+        response={{ action: "accept" }}
+      />,
+    );
+    expect(screen.getByText(/Schedule change/)).toBeDefined();
+    expect(container.innerHTML).not.toContain("__ask_on_scheduled_task_change");
+    expect(container.innerHTML).not.toContain("tool_call");
+  });
+
   it("shows a real policy name on a Genie-relayed card whose policy is not native", () => {
     render(
       <ApprovalCard

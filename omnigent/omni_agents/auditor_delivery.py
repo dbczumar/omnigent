@@ -17,8 +17,10 @@ from typing import Any
 from fastapi import FastAPI
 
 from omnigent.db.db_models import current_workspace_id
+from omnigent.factory.background import background_scope
 from omnigent.omni_agents.auditor import AUDITOR_IDENTITY_UUID, ensure_auditor
 from omnigent.planes.api import TurnDeliveryRequest
+from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 
@@ -83,19 +85,65 @@ class AuditorPassDelivery:
         return delivered is True
 
     def _resolve_target(self, project_id: str) -> tuple[str, str | None, int] | None:
-        """Resolve ``(session_id, owner_id, workspace_id)`` for *project_id*'s auditor."""
-        project = self._factory.project(project_id)
-        if project is None:
+        """Resolve ``(session_id, owner_id, workspace_id)`` for *project_id*'s auditor.
+
+        When the Auditor identity has no live session yet and ``conversation_store`` is
+        mounted on ``app.state``, creates and binds one owned by the agent's owner within
+        existing project authority so background passes can wake automatically.
+        """
+        ws_id = current_workspace_id()
+        with background_scope(ws_id):
+            project = self._factory.project(project_id)
+            if project is None:
+                return None
+            if not ensure_auditor(self._factory, project):
+                return None
+            identity = self._factory.identities.get_identity(project.id, AUDITOR_IDENTITY_UUID)
+            if identity is None:
+                return None
+            session = self._factory.live_identity_session(project, identity, read_only=True)
+            if session is None:
+                session = self._ensure_auditor_session(project, identity)
+                if session is None:
+                    return None
+            return session.id, project.user_id, ws_id
+
+    def _ensure_auditor_session(self, project: Any, identity: Any) -> Any | None:
+        """Create and atomically bind a live session for *project*'s Auditor identity."""
+        conversation_store = getattr(self._factory, "conversation_store", None) or getattr(
+            self._app.state, "conversation_store", None
+        )
+        if conversation_store is None:
             return None
-        if not ensure_auditor(self._factory, project):
+        conv = conversation_store.create_conversation(
+            project_id=project.id,
+            title=f"{project.name} — Self-auditor",
+            labels={PROJECT_IDENTITY_LABEL_KEY: AUDITOR_IDENTITY_UUID},
+        )
+        permission_store = getattr(self._factory, "permission_store", None) or getattr(
+            self._app.state, "permission_store", None
+        )
+        if permission_store is not None and project.user_id:
+            permission_store.grant(project.user_id, conv.id, LEVEL_OWNER)
+        bound = self._factory.identities.set_active_session(
+            project.id,
+            AUDITOR_IDENTITY_UUID,
+            conv.id,
+            expected=identity.active_session_id,
+        )
+        if bound:
+            return conv
+        # Another concurrent wake bound a live session first; archive our duplicate and reuse it.
+        try:
+            conversation_store.update_conversation(conv.id, archived=True)
+        except Exception:
+            _logger.warning(
+                "Couldn't archive duplicate auditor session %s", conv.id, exc_info=True
+            )
+        fresh = self._factory.identities.get_identity(project.id, AUDITOR_IDENTITY_UUID)
+        if fresh is None:
             return None
-        identity = self._factory.identities.get_identity(project.id, AUDITOR_IDENTITY_UUID)
-        if identity is None:
-            return None
-        session = self._factory.live_identity_session(project, identity, read_only=True)
-        if session is None:
-            return None
-        return session.id, project.user_id, current_workspace_id()
+        return self._factory.live_identity_session(project, fresh, read_only=True)
 
 
 __all__ = [

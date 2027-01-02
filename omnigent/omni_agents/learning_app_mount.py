@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -394,6 +395,63 @@ def _default_omni_agent_sessions_gate(factory: Any) -> AgentSessionsGate:
     return _is_active_omni_agent
 
 
+def _default_omni_auditor_projects(app: FastAPI, factory: Any) -> AuditorProjectsFn:
+    """Default auditor project enumeration: active Omni Agents with non-retired auditors."""
+
+    def _active_auditor_projects() -> Sequence[str]:
+        import json
+
+        from sqlalchemy import select
+
+        from omnigent.db.db_models import SqlProject, current_workspace_id
+        from omnigent.factory.background import background_scope
+        from omnigent.omni_agents.auditor import auditor_retired
+
+        if not factory.may_be_enabled():
+            return ()
+        project_store = getattr(app.state, "project_store", None) or getattr(
+            factory, "_project_store", None
+        )
+        session_ctx = getattr(project_store, "_session", None)
+        if session_ctx is None:
+            return ()
+        ids: list[str] = []
+        try:
+            ws_id = current_workspace_id()
+            with background_scope(ws_id):
+                stmt = (
+                    select(SqlProject.id, SqlProject.config)
+                    .where(SqlProject.workspace_id == ws_id)
+                    .order_by(SqlProject.created_at, SqlProject.id)
+                )
+                with session_ctx("list_omni_auditor_projects") as session:
+                    for project_id, raw_config in session.execute(stmt):
+                        if not raw_config:
+                            continue
+                        try:
+                            parsed = json.loads(raw_config)
+                        except (TypeError, ValueError):
+                            continue
+                        if not isinstance(parsed, dict):
+                            continue
+                        omni_block = parsed.get("omni_agent")
+                        if not isinstance(omni_block, dict):
+                            continue
+                        if omni_block.get("deleted_at") is not None:
+                            continue
+                        if bool(omni_block.get("archived")):
+                            continue
+                        if auditor_retired(parsed):
+                            continue
+                        ids.append(str(project_id))
+        except Exception:
+            _logger.warning("Couldn't enumerate active Omni Agent auditor projects", exc_info=True)
+            return ()
+        return tuple(ids)
+
+    return _active_auditor_projects
+
+
 class _PassHost:
     """The server's side of auditor passes: which agents, and when each last ran.
 
@@ -411,7 +469,7 @@ class _PassHost:
         self._last: dict[str, float] = {}
 
     async def auditor_projects(self) -> Sequence[str]:
-        return list(self._projects())
+        return list(await asyncio.to_thread(self._projects))
 
     async def last_pass_at(self, project_id: str) -> float | None:
         return self._last.get(project_id)
@@ -468,7 +526,7 @@ def mount_omni_learning_app(
     if not hasattr(app.state, "omni_agent_sessions_gate"):
         app.state.omni_agent_sessions_gate = _default_omni_agent_sessions_gate(factory)
     if not hasattr(app.state, "omni_auditor_projects"):
-        app.state.omni_auditor_projects = tuple
+        app.state.omni_auditor_projects = _default_omni_auditor_projects(app, factory)
     sessions = _FactoryAgentSessions(
         factory, access, lambda agent_id: bool(app.state.omni_agent_sessions_gate(agent_id))
     )
@@ -630,6 +688,7 @@ def start_omni_learning(app: FastAPI) -> None:
                 goal_access_resolver=goal_resolver,
                 orchestration_store=getattr(omni_agents, "store", None),
                 state_machine=getattr(omni_agents, "state_machine", None),
+                agent_service=getattr(omni_agents, "agent_service", None),
                 session_owner=getattr(factory, "owner_of_session", None),
                 sessions=app.state.omni_learning_sessions,
             )

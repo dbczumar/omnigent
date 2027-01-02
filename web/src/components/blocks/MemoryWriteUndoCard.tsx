@@ -5,25 +5,45 @@ import { useEffect, useState } from "react";
 import { BookmarkCheckIcon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { authenticatedFetch } from "@/lib/identity";
+import {
+  dedupeMemoryWriteCards,
+  normalizeMemoryPath,
+  parseMemoryWriteResult,
+  type MemoryWriteUndoDetails,
+} from "@/lib/memoryWrite";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
-export interface MemoryWriteUndoDetails {
-  path: string;
-  content: string | null;
-  description: string | null;
-  existed: boolean;
-  previousContent: string | null;
-  previousDescription: string | null;
-}
+export { dedupeMemoryWriteCards, parseMemoryWriteResult, type MemoryWriteUndoDetails };
 
 type UndoStatus = "saved" | "pending" | "undone" | "error";
 
 const UNDONE_STORAGE_KEY = "omnigent:memory-write-undone:v1";
 const MAX_STORED_UNDO_KEYS = 200;
 
+interface MemoryWriteUndoEvent {
+  path: string;
+  content: string | null;
+  status: "pending" | "undone" | "saved";
+  deleted?: boolean;
+}
+
+const undoListeners = new Set<(event: MemoryWriteUndoEvent) => void>();
+const inFlightUndoKeys = new Set<string>();
+const inFlightUndoPaths = new Set<string>();
+
+function notifyMemoryWriteUndoState(event: MemoryWriteUndoEvent): void {
+  for (const listener of undoListeners) listener(event);
+}
+
 function makeUndoKey(callId: string | undefined, path: string): string {
-  return callId ? `call:${callId}` : `path:${path}`;
+  return callId ? `call:${callId}` : `path:${normalizeMemoryPath(path)}`;
+}
+
+function isUndoInFlight(undoKey: string | null, path: string): boolean {
+  if (undoKey && inFlightUndoKeys.has(undoKey)) return true;
+  const normalized = normalizeMemoryPath(path);
+  return Boolean(normalized) && inFlightUndoPaths.has(normalized);
 }
 
 function readUndoneKeys(): string[] {
@@ -69,34 +89,23 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-/** Extract path, summary, and prior snapshot from a completed `memory_write` call. */
-export function parseMemoryWriteResult(
-  args: unknown,
-  output: unknown,
-): MemoryWriteUndoDetails | null {
-  const out = asRecord(output);
-  if (out && typeof out.error === "string") return null;
-  const input = asRecord(args);
-  const path =
-    (typeof out?.path === "string" && out.path.trim()) ||
-    (typeof input?.path === "string" && input.path.trim()) ||
-    "";
-  if (!path) return null;
-  const content =
-    typeof out?.content === "string"
-      ? out.content
-      : typeof input?.content === "string"
-        ? input.content
-        : null;
-  const description =
-    (typeof out?.description === "string" && out.description.trim()) ||
-    (typeof input?.description === "string" && input.description.trim()) ||
-    null;
-  const existed = out?.existed === true;
-  const previousContent = typeof out?.previous_content === "string" ? out.previous_content : null;
-  const previousDescription =
-    typeof out?.previous_description === "string" ? out.previous_description : null;
-  return { path, content, description, existed, previousContent, previousDescription };
+/** Plain-language scope label for a private memory path, without exposing internal paths or IDs. */
+export function memoryScopeLabel(path: string): string {
+  const normalized = path.trim().replace(/^\/+/, "").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  const last = segments[segments.length - 1] ?? "";
+  if (
+    last === "preferences" ||
+    last === "preference" ||
+    segments.includes("preferences") ||
+    segments[0] === "user"
+  ) {
+    return "Private preference";
+  }
+  if (segments[0] === "feedback") return "Personal feedback";
+  if (segments[0] === "projects") return "Project note";
+  if (segments[0] === "reference") return "Saved reference";
+  return "Private note";
 }
 
 /** Phone buttons meet the 44px touch floor; desktop stays compact. */
@@ -113,18 +122,31 @@ export function MemoryWriteUndoCard({
 }) {
   const details = parseMemoryWriteResult(args, output);
   const hasDetails = details !== null;
-  const undoKey = details ? makeUndoKey(callId, details.path) : null;
-  const [status, setStatus] = useState<UndoStatus>(() =>
-    undoKey && hasPersistedUndo(undoKey) ? "undone" : "saved",
-  );
-
   const path = details?.path ?? "";
+  const undoKey = details ? makeUndoKey(callId, details.path) : null;
+  const [status, setStatus] = useState<UndoStatus>(() => {
+    if (undoKey && hasPersistedUndo(undoKey)) return "undone";
+    if (hasDetails && isUndoInFlight(undoKey, path)) return "pending";
+    return "saved";
+  });
+
   const content = details?.content ?? null;
   const description = details?.description ?? null;
   const existed = details?.existed ?? false;
   const previousContent = details?.previousContent ?? null;
   const previousDescription = details?.previousDescription ?? null;
   const restoresPrevious = existed && previousContent !== null;
+
+  useEffect(() => {
+    if (!hasDetails) return;
+    if (undoKey && hasPersistedUndo(undoKey)) {
+      setStatus("undone");
+      return;
+    }
+    if (isUndoInFlight(undoKey, path)) {
+      setStatus((prev) => (prev === "undone" ? "undone" : "pending"));
+    }
+  }, [hasDetails, path, undoKey]);
 
   useEffect(() => {
     if (!hasDetails || status !== "saved") return;
@@ -177,10 +199,40 @@ export function MemoryWriteUndoCard({
     undoKey,
   ]);
 
+  useEffect(() => {
+    if (!hasDetails) return;
+    const normalizedPath = normalizeMemoryPath(path);
+    const onUndoEvent = (event: MemoryWriteUndoEvent) => {
+      if (normalizeMemoryPath(event.path) !== normalizedPath) return;
+      const sameContent =
+        (event.content ?? "").trim() === (content ?? "").trim() || !event.content || !content;
+      if (!event.deleted && !sameContent) return;
+      if (event.status === "pending") {
+        setStatus((prev) => (prev === "undone" ? "undone" : "pending"));
+        return;
+      }
+      if (event.status === "undone") {
+        if (undoKey) persistUndo(undoKey);
+        setStatus("undone");
+        return;
+      }
+      setStatus((prev) => (prev === "pending" ? "saved" : prev));
+    };
+    undoListeners.add(onUndoEvent);
+    return () => {
+      undoListeners.delete(onUndoEvent);
+    };
+  }, [content, hasDetails, path, undoKey]);
+
   if (!details) return null;
 
   const handleUndo = async () => {
+    const deleted = !restoresPrevious;
+    const normalizedPath = normalizeMemoryPath(path);
+    if (undoKey) inFlightUndoKeys.add(undoKey);
+    if (normalizedPath) inFlightUndoPaths.add(normalizedPath);
     setStatus("pending");
+    notifyMemoryWriteUndoState({ path, content, status: "pending", deleted });
     try {
       const response = restoresPrevious
         ? await authenticatedFetch("/v1/memory/entry", {
@@ -197,14 +249,21 @@ export function MemoryWriteUndoCard({
             method: "DELETE",
             retryRateLimited: false,
           });
-      if (!response.ok) {
+      const alreadyDeleted = deleted && response.status === 404;
+      if (!response.ok && !alreadyDeleted) {
+        notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
         setStatus("error");
         return;
       }
       if (undoKey) persistUndo(undoKey);
       setStatus("undone");
+      notifyMemoryWriteUndoState({ path, content, status: "undone", deleted });
     } catch {
+      notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
       setStatus("error");
+    } finally {
+      if (undoKey) inFlightUndoKeys.delete(undoKey);
+      if (normalizedPath) inFlightUndoPaths.delete(normalizedPath);
     }
   };
 
@@ -224,7 +283,7 @@ export function MemoryWriteUndoCard({
             <span className="font-medium">
               {status === "undone" ? "Undone (private memory)" : "Saved privately (only you)"}
             </span>
-            <code className="text-xs break-all text-muted-foreground">{path}</code>
+            <span className="text-xs text-muted-foreground">{memoryScopeLabel(path)}</span>
           </div>
           {description && <p className="m-0 mt-0.5 text-xs text-muted-foreground">{description}</p>}
           {status === "undone" && (

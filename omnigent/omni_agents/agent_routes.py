@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import logging
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -25,6 +26,8 @@ from omnigent.omni_agents.agent_service import (
 from omnigent.omni_agents.agent_threads import OmniAgentThreads
 from omnigent.omni_agents.models import (
     ExecutionMode,
+    NoticeActionKind,
+    SystemNoticeKind,
     TaskFormFactor,
     TaskLifecycleState,
     TaskPriority,
@@ -33,11 +36,14 @@ from omnigent.omni_agents.models import (
 from omnigent.server.routes._auth_helpers import require_user
 
 if TYPE_CHECKING:
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
     from omnigent.omni_agents.state_machine import TaskStateMachine
     from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
     from omnigent.server.auth import AuthProvider
 
 __all__ = ["create_omni_agent_crud_router"]
+
+_logger = logging.getLogger(__name__)
 
 
 class OmniAgentOrderRequest(BaseModel):
@@ -145,6 +151,7 @@ def create_omni_agent_crud_router(
     auth_provider: AuthProvider | None,
     orchestration_store: SqlAlchemyOmniOrchestrationStore | None = None,
     state_machine: TaskStateMachine | None = None,
+    dispatcher: PlainTaskDispatcher | None = None,
 ) -> APIRouter:
     """Build the ``/v1/omni-agents`` CRUD and thread router."""
     router = APIRouter(include_in_schema=False)
@@ -249,8 +256,70 @@ def create_omni_agent_crud_router(
     ) -> dict[str, Any]:
         user_id = _caller(request)
         fields = body.model_dump(exclude_unset=True)
-        updated = await asyncio.to_thread(service.update_agent, agent_id, user_id, fields=fields)
-        return updated.to_dict()
+        request.app.state.omni_agents_loop = asyncio.get_running_loop()
+
+        def _update() -> dict[str, Any]:
+            updated = service.update_agent(agent_id, user_id, fields=fields)
+            payload = updated.to_dict()
+            if (
+                "monthly_limit_micros" in fields
+                and state_machine is not None
+                and threads is not None
+            ):
+                new_limit = payload.get("monthly_limit_micros")
+                still_over = (
+                    isinstance(new_limit, int)
+                    and new_limit > 0
+                    and bool(
+                        threads.monthly_spend(agent_id, limit_micros=new_limit).get("over_limit")
+                    )
+                )
+                if not still_over:
+                    owner_id = user_id or updated.project.user_id or ""
+                    result = state_machine.bulk_unblock(
+                        owner_id,
+                        f"budget:agent:{agent_id}",
+                        change_summary="Spend limit updated — re-queued for execution",
+                    )
+                    if dispatcher is not None and dispatcher.can_launch:
+                        failed_task_ids: list[str] = []
+                        last_error: str | None = None
+                        for task_id in result.resumed_task_ids:
+                            try:
+                                dispatcher.dispatch(
+                                    task_id,
+                                    owner_user_id=owner_id,
+                                    require_turn_delivery=True,
+                                )
+                            except Exception as exc:
+                                _logger.exception(
+                                    "Could not resume task %s after updating monthly spend limit",
+                                    task_id,
+                                )
+                                failed_task_ids.append(task_id)
+                                last_error = str(exc) or type(exc).__name__
+                        if failed_task_ids:
+                            detail = (
+                                "The spend limit was updated, but execution could not be started"
+                                f" ({last_error}). Bind a live host for this agent or retry."
+                                if last_error
+                                else "The spend limit was updated, but execution could not be "
+                                "started. Bind a live host for this agent or retry."
+                            )
+                            state_machine.record_systemic_blocker(
+                                owner_id,
+                                SystemNoticeKind.HARNESS_UNAVAILABLE,
+                                f"dispatch:agent:{agent_id}",
+                                "Could not start resumed task",
+                                detail,
+                                failed_task_ids,
+                                agent_id=agent_id,
+                                action_kind=NoticeActionKind.BULK_UNBLOCK,
+                                target_state=TaskLifecycleState.STUCK,
+                            )
+            return payload
+
+        return await asyncio.to_thread(_update)
 
     @router.delete("/omni-agents/{agent_id}")
     async def delete_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
@@ -424,6 +493,8 @@ def create_omni_agent_crud_router(
         user_id = _caller(request)
 
         def _run() -> dict[str, Any]:
+            # Opening task chat is strictly navigational: never mutate task lifecycle
+            # state or overwrite ``change_summary`` before a message is sent.
             _require_agent(agent_id, user_id)
             if threads is None:
                 return {
@@ -450,16 +521,22 @@ def create_omni_agent_crud_router(
                     "Task orchestration store is unavailable", code=ErrorCode.INTERNAL_ERROR
                 )
             priority = _TASK_PRIORITY_MAP.get(body.priority or "normal", TaskPriority.NORMAL)
+            requester_session_id = (
+                threads.get_thread(agent_id, user_id, peek=True) if threads is not None else None
+            )
+            description = body.description.strip() or None
             record = state_machine.create_task(
                 owner_user_id=user_id or "",
                 agent_id=agent_id,
                 project_id=agent_id,
                 title=body.title,
+                description=description,
                 change_summary=body.description[:500] if body.description else "",
                 priority=priority,
                 form_factor=TaskFormFactor.TASK,
                 execution_mode=ExecutionMode.DIRECT_WORKER,
                 source_kind=TaskSourceKind.USER,
+                requester_session_id=requester_session_id,
             )
             return {
                 "id": record.id,

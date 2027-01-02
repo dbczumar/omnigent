@@ -4883,3 +4883,90 @@ describe("buildBubbles — lastActivityAtS", () => {
     expect(asst.lastActivityAtS).toBeUndefined();
   });
 });
+
+describe("buildBubbles — cross-bubble memory_write deduplication", () => {
+  const memoryWriteBlocks = (responseId: string, callId: string, path: string): AnyBlock[] => [
+    {
+      type: "tool_group",
+      ctx: ctx({ itemId: `tg_${callId}`, responseId }),
+      executions: [
+        {
+          ...mkExec("mcp__omnigent__memory_write", callId),
+          arguments: { path, content: "Lead with the verdict.", description: "Verdict first" },
+        },
+      ],
+      iteration: 0,
+    },
+    {
+      type: "tool_result",
+      ctx: ctx({ itemId: `tr_${callId}`, responseId }),
+      name: "mcp__omnigent__memory_write",
+      callId,
+      agentName: "test",
+      output: JSON.stringify({
+        path,
+        content: "Lead with the verdict.",
+        description: "Verdict first",
+        existed: false,
+        previous_content: null,
+        previous_description: null,
+      }),
+    },
+  ];
+
+  it("drops duplicate completed memory_write cards across adjacent assistant bubbles in one turn", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "u1", responseId: "" }),
+        content: [{ type: "input_text", text: "Always lead with the verdict." }],
+      },
+      ...memoryWriteBlocks("resp_1", "call_1", "/agents/a/preferences"),
+      ...memoryWriteBlocks("resp_2", "call_2", "agents/a/preferences"),
+      {
+        type: "text_done",
+        ctx: ctx({ itemId: "m2", responseId: "resp_2" }),
+        fullText: "Got it — saved privately.",
+        hasCodeBlocks: false,
+      },
+    ];
+
+    const bubbles = buildBubbles(blocks, null);
+    const memoryCards = bubbles
+      .filter((b): b is Extract<Bubble, { kind: "assistant" }> => b.kind === "assistant")
+      .flatMap((b) => b.items)
+      .filter(
+        (item) => item.kind === "tool" && item.execution.name === "mcp__omnigent__memory_write",
+      );
+
+    expect(memoryCards).toHaveLength(1);
+    expect(memoryCards[0]!.kind === "tool" && memoryCards[0]!.execution.callId).toBe("call_1");
+  });
+
+  it("preserves a new memory_write card after a real user message starts a new turn", () => {
+    const blocks: AnyBlock[] = [
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "u1", responseId: "" }),
+        content: [{ type: "input_text", text: "Turn 1" }],
+      },
+      ...memoryWriteBlocks("resp_1", "call_1", "/agents/a/preferences"),
+      {
+        type: "user_message",
+        ctx: ctx({ itemId: "u2", responseId: "" }),
+        content: [{ type: "input_text", text: "Turn 2" }],
+      },
+      ...memoryWriteBlocks("resp_2", "call_2", "/agents/a/preferences"),
+    ];
+
+    const bubbles = buildBubbles(blocks, null);
+    const memoryCards = bubbles
+      .filter((b): b is Extract<Bubble, { kind: "assistant" }> => b.kind === "assistant")
+      .flatMap((b) => b.items)
+      .filter(
+        (item) => item.kind === "tool" && item.execution.name === "mcp__omnigent__memory_write",
+      );
+
+    expect(memoryCards).toHaveLength(2);
+  });
+});

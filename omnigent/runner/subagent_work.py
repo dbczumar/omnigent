@@ -1071,6 +1071,9 @@ def is_codex_native_subagent_wrapper(wrapper_label: str | None) -> bool:
     return agent is not None and wrapper_label == agent.subagent_wrapper_label
 
 
+TASK_WORKER_WRAPPER_VALUE = "task-worker"
+
+
 def subagent_needs_inbox_wake(entry: _SubagentWorkEntry) -> bool:
     """
     Decide whether the runner should wake the parent for an inbox result.
@@ -1078,6 +1081,10 @@ def subagent_needs_inbox_wake(entry: _SubagentWorkEntry) -> bool:
     :param entry: Child dispatch whose terminal result is in the parent inbox.
     :returns: Whether the parent needs a separate Omnigent wake.
     """
+    if entry.wrapper_label == TASK_WORKER_WRAPPER_VALUE:
+        # Orchestrated task workers deliver results directly via progress cards;
+        # waking the front-chat agent with sys_read_inbox makes it disown the work.
+        return False
     if entry.wrapper_label == ANTIGRAVITY_NATIVE_SUBAGENT_WRAPPER_VALUE:
         # agy resumes its own parent when a native child cascade completes.
         return entry.status != "completed"

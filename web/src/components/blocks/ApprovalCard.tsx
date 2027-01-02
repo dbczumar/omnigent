@@ -76,7 +76,7 @@ import { splitSentSessionMentions } from "@/lib/composerMentions";
 import { isNativePolicyName, nativePolicyDisplayName } from "@/lib/nativeCodingAgents";
 import { type BashCommandSubject, bashCommandOf } from "@/lib/approvalSubject";
 import { formatPreview } from "@/lib/previewFormat";
-import { scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
+import { SCHEDULED_TASK_REVIEW_POLICIES, scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
 import type { RenderItem } from "@/lib/renderItems";
 import { Link, useLocation } from "@/lib/routing";
 import { WORKFLOW_QUESTION_PHASE } from "@/lib/sessionJournal";
@@ -678,14 +678,32 @@ export function ApprovalCard({
   const isClaudeMcpUrl = isExternalUrl && isClaudeMcpUrlConsent(policyName, url);
   // What the header's "· <tag>" slot shows. Native bridges stamp a synthetic
   // `policy_name` (provenance, not a policy anyone wrote), so name the product
-  // that asked — and show nothing when the stamp names no vendor. A real policy
-  // name renders verbatim so users can tell which of their policies asked.
+  // that asked — and show nothing when the stamp names no vendor. Built-in
+  // internal policies (like `__ask_on_scheduled_task_change`) map to calm
+  // plain-language labels. A user-authored policy name renders verbatim so
+  // users can tell which of their policies asked.
   const isNativePolicy = isNativePolicyName(policyName);
-  const policyLabel = isNativePolicy ? (nativePolicyDisplayName(policyName) ?? "") : policyName;
-  // Native prompts also stamp a constant, internal-sounding phase
-  // ("pre_tool_use", "codex_command_approval", ...). It carries no
-  // information the card doesn't already show, so hide it for them.
-  const showPhase = phase !== "" && !isNativePolicy;
+  const isBuiltInInternalPolicy =
+    !isNativePolicy &&
+    (SCHEDULED_TASK_REVIEW_POLICIES.has(policyName) || policyName.startsWith("__"));
+  const builtInPolicyLabel = SCHEDULED_TASK_REVIEW_POLICIES.has(policyName)
+    ? "Schedule change"
+    : (() => {
+        const cleaned = policyName.replace(/^_+/, "").replace(/_/g, " ").trim();
+        return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : "";
+      })();
+  const policyLabel = isNativePolicy
+    ? (nativePolicyDisplayName(policyName) ?? "")
+    : isBuiltInInternalPolicy
+      ? builtInPolicyLabel
+      : policyName;
+  // Native prompts and built-in internal policies also stamp an internal phase
+  // ("pre_tool_use", "tool_call", "codex_command_approval", ...). Hide it for them.
+  const showPhase = phase !== "" && !isNativePolicy && !isBuiltInInternalPolicy;
+  const displayMessage =
+    isBuiltInInternalPolicy && message.startsWith(`${policyName}: `)
+      ? message.slice(policyName.length + 2)
+      : message;
   const askUserQuestionTitle = questionPromptTitle(policyName, phase, message);
 
   const fileEditDiff = useMemo(
@@ -1164,7 +1182,7 @@ export function ApprovalCard({
                 {scheduledTaskReview ? (
                   <ScheduledTaskChangeReview review={scheduledTaskReview} pending={false} />
                 ) : (
-                  <ElicitationMessage message={message} className="whitespace-pre-line" />
+                  <ElicitationMessage message={displayMessage} className="whitespace-pre-line" />
                 )}
                 {agyPermission?.actionDescription && (
                   <span
@@ -1293,7 +1311,7 @@ export function ApprovalCard({
             {scheduledTaskReview ? (
               <ScheduledTaskChangeReview review={scheduledTaskReview} pending />
             ) : (
-              <ElicitationMessage message={message} className="whitespace-pre-line" />
+              <ElicitationMessage message={displayMessage} className="whitespace-pre-line" />
             )}
             {agyPermission?.actionDescription && (
               <span className="text-sm text-muted-foreground" data-testid="agy-action-description">
