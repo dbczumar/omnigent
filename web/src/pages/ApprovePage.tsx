@@ -34,6 +34,8 @@ import { formatPreview } from "@/lib/previewFormat";
 import { readOnlyReasonForSessionLabels } from "@/lib/sessionCapabilities";
 import { ApiError, getSessionSlim } from "@/lib/sessionsApi";
 import { fileEditRequestFromWire } from "@/lib/toolEditDiff";
+import { scheduledTaskReviewFromWire } from "@/lib/scheduledTaskReview";
+import { shellActionCategoryFromWire } from "@/lib/shellActionCategory";
 
 interface ElicitationData {
   status: "pending" | "resolved";
@@ -45,6 +47,8 @@ interface ElicitationData {
   native_delivery?: NativePermissionDelivery;
   permission_directories?: string[];
   file_edit?: unknown;
+  review?: unknown;
+  action_category?: unknown;
 }
 
 type PageState =
@@ -371,6 +375,8 @@ export function ApprovePage() {
             nativeDelivery={state.data.native_delivery}
             permissionDirectories={state.data.permission_directories}
             fileEdit={fileEdit}
+            scheduledTaskReview={scheduledTaskReviewFromWire(state.data.review)}
+            actionCategory={shellActionCategoryFromWire(state.data.action_category)}
             readOnly={sessionCheck === "read-only"}
             onSubmit={(_id, action, content, meta) => void submit(action, content, meta)}
           />

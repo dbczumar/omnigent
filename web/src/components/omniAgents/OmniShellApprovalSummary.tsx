@@ -1,5 +1,6 @@
 import { ChevronRightIcon } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { type ShellActionCategory, shellActionLabel } from "@/lib/shellActionCategory";
 
 const RAW_SHELL_SYNTAX_RE = /(?:^|\s)(?:for\s+\w+\s+in\b|while\s+|rm\s+-|&&|\|\||;\s*do\b|\$\()/;
 const HOST_PATH_RE =
@@ -21,40 +22,27 @@ export function sanitizeOmniShellText(raw: string): string {
   return cleaned;
 }
 
-/** Plain-language summary of a shell command for non-engineer Omni Agent chats. */
-export function describeOmniShellAction(command: string, description?: string | null): string {
+/**
+ * Plain-language summary of a shell approval for non-engineer Omni Agent chats: the agent's own
+ * description when it reads as prose, else the server's category for the command.
+ */
+export function describeOmniShellAction(
+  actionCategory: ShellActionCategory | null | undefined,
+  description?: string | null,
+): string {
   if (description && !RAW_SHELL_SYNTAX_RE.test(description)) {
     const cleaned = sanitizeOmniShellText(description);
     if (cleaned.length >= 6) {
       return cleaned;
     }
   }
-
-  const normalized = command.trim();
-  const isDelete = /\b(?:rm|unlink|rmdir)\b/.test(normalized);
-  if (isDelete) {
-    if (/\b(?:cache|tmp|temp|scratch)\b|\.cache\b|\/tmp\b/i.test(normalized)) {
-      return "Remove temporary or cache files";
-    }
-    return "Remove files";
-  }
-  if (/\bgit\s+push\b/.test(normalized)) {
-    return "Push changes to Git";
-  }
-  if (/\bgit\b/.test(normalized)) {
-    return "Run a Git operation";
-  }
-  if (/\b(?:curl|wget)\b/.test(normalized)) {
-    return "Make a network request";
-  }
-  if (/\b(?:mv|cp)\b/.test(normalized)) {
-    return "Move or copy files";
-  }
-  return "Run a system command";
+  return shellActionLabel(actionCategory);
 }
 
 interface OmniShellApprovalSummaryProps {
   command: string;
+  /** The server's category for *command*; absent for a request that carried none. */
+  actionCategory?: ShellActionCategory | null;
   description?: string | null;
   cwd?: string | null;
   sandboxDisabled?: boolean;
@@ -69,13 +57,14 @@ interface OmniShellApprovalSummaryProps {
  */
 export function OmniShellApprovalSummary({
   command,
+  actionCategory,
   description,
   cwd,
   sandboxDisabled = false,
   commandTruncated = false,
   pending,
 }: OmniShellApprovalSummaryProps) {
-  const summary = describeOmniShellAction(command, description);
+  const summary = describeOmniShellAction(actionCategory, description);
 
   return (
     <div className="flex flex-col gap-1.5 text-sm">

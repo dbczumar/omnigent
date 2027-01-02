@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harnesses.codex_native.elicitation import is_codex_request_id
+from omnigent.policies.builtins.shell_action_category import shell_action_category
 from omnigent.server.schemas import ElicitationRequestParams, ElicitationResult
 
 _CODEX_MCP_ELICITATION_REQUEST_METHOD = "mcpServer/elicitation/request"
@@ -649,6 +650,7 @@ def _codex_command_approval_params(
     }
     if isinstance(command, str) and command:
         extras["command"] = command
+        extras["action_category"] = shell_action_category(command).value
     if isinstance(cwd, str) and cwd:
         extras["cwd"] = cwd
     if isinstance(reason, str) and reason:

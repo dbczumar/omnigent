@@ -344,6 +344,10 @@ class PolicyResult:
         agent-spec policies (not workspace-scoped) and on ALLOW.
         Surfaced so a denial can be attributed to the owning
         workspace in logs.
+    :param review: On ASK, the request as typed fields with a
+        ``kind`` (see :class:`~omnigent.policies.schema.PolicyResponse`).
+        The engine keeps it only when one policy asked, since its
+        fields describe that policy's reason alone.
     """
 
     action: PolicyAction
@@ -353,6 +357,7 @@ class PolicyResult:
     data: object | None = None
     state_updates: list[StateUpdate] | None = None
     deciding_policy_workspace_id: int | None = None
+    review: dict[str, object] | None = None
 
     @property
     def deciding_policy(self) -> str | None:
@@ -435,6 +440,8 @@ class ElicitationRequest:
         gated. Lets a human reviewer see what they're approving
         without overwhelming the UI on a 50 KB payload. Surfaces in
         the elicitation event's extras.
+    :param review: The asking policy's typed review
+        (:attr:`PolicyResult.review`), surfaced as the ``review`` extra.
     """
 
     message: str
@@ -442,6 +449,7 @@ class ElicitationRequest:
     policy_names: list[str]
     content_preview: str
     requested_schema: dict[str, object] = field(default_factory=dict)
+    review: dict[str, object] | None = None
 
     @property
     def policy_name(self) -> str:

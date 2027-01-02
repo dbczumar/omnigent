@@ -79,6 +79,8 @@ import type {
 } from "./events";
 import { NATIVE_TOOL_TYPES } from "./events";
 import { fileEditRequestFromWire } from "./toolEditDiff";
+import { scheduledTaskReviewFromWire } from "./scheduledTaskReview";
+import { shellActionCategoryFromWire } from "./shellActionCategory";
 import { routingExtrasFromWire } from "./routingDecision";
 import type {
   AgyPermission,
@@ -1190,6 +1192,8 @@ export function parseEvent(rawType: string, data: Record<string, unknown>): Stre
           ? (exitPlanModeRaw as Record<string, unknown>)
           : null,
       fileEdit: fileEditRequestFromWire(p.file_edit),
+      scheduledTaskReview: scheduledTaskReviewFromWire(p.review),
+      actionCategory: shellActionCategoryFromWire(p.action_category),
       ...(typeof cwd === "string" && cwd ? { cwd } : {}),
       codexCommand:
         phase === "codex_command_approval" && typeof command === "string" && command

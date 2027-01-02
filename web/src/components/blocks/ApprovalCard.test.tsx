@@ -27,6 +27,7 @@ import {
 import type { AnyBlock } from "@/lib/blocks";
 import { BlockStream } from "@/lib/blockStream";
 import { buildBubbles, type RenderItem } from "@/lib/renderItems";
+import type { ScheduledTaskReview } from "@/lib/scheduledTaskReview";
 import { getScheduledTask } from "@/lib/scheduledTasksApi";
 import { parseEventLines } from "@/lib/sse";
 import { useChatStore } from "@/store/chatStore";
@@ -3703,27 +3704,56 @@ describe("ApprovalCard — automation change review", () => {
     vi.unstubAllGlobals();
   });
 
-  // The card text the policy engine writes for a scheduled-task create or update.
-  function reviewMessage(
-    request: string,
-    permission: string,
-    settings: string,
+  // The review the policy sends for a scheduled-task create or update, with its text.
+  function taskReview({
+    request = "update scheduled task st_review",
+    permission = "agent default (no task override)",
+    permissionMode = null,
+    permissionModeSupplied = true,
+    settings = {},
     instructions = NEW_INSTRUCTIONS,
-  ) {
-    return [
-      `__check_scheduled_task_change: Agent wants to ${request}.`,
+    storedAsIs,
+    workflowId = null,
+  }: {
+    request?: string;
+    permission?: string;
+    permissionMode?: string | null;
+    permissionModeSupplied?: boolean;
+    settings?: Record<string, unknown>;
+    instructions?: string;
+    storedAsIs?: boolean;
+    workflowId?: string | null;
+  }): ScheduledTaskReview {
+    const action = request.startsWith("create") ? "create" : "update";
+    const settingsText = Object.entries(settings)
+      .map(([key, value]) => `${key}=${value === null ? "None" : String(value)}`)
+      .join(", ");
+    const summary = [
+      `Agent wants to ${request}.`,
       `Task permission setting: ${permission}`,
-      `Settings: ${settings}`,
-      "Full automation instructions:",
-      instructions,
-      "Approve?",
+      `Settings: ${settingsText || "(none)"}`,
     ].join("\n");
+    return {
+      action,
+      taskId: action === "update" ? "st_review" : null,
+      summary,
+      displaySummary: summary,
+      instructions,
+      storedAsIs: storedAsIs ?? action === "update",
+      workflowId,
+      permissionModeSupplied,
+      permissionMode,
+      settings,
+    };
   }
 
   function renderReview(
-    message: string,
+    review: ScheduledTaskReview | null,
     status: "pending" | "responded" = "pending",
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+    message = review
+      ? `__check_scheduled_task_change: ${review.summary}\nFull automation instructions:\n${review.instructions}\nApprove?`
+      : "",
   ) {
     render(
       <QueryClientProvider client={queryClient}>
@@ -3736,6 +3766,7 @@ describe("ApprovalCard — automation change review", () => {
           requestedSchema={{}}
           status={status}
           response={status === "pending" ? null : { action: "accept" }}
+          scheduledTaskReview={review}
         />
       </QueryClientProvider>,
     );
@@ -3766,11 +3797,16 @@ describe("ApprovalCard — automation change review", () => {
       }),
     );
     renderReview(
-      reviewMessage(
-        "update scheduled task st_review",
-        "approve-for-me (skips approval prompts, so unattended runs act without asking)",
-        "agent_id=ag_1, rrule=FREQ=DAILY;BYHOUR=17, permission_mode=approve-for-me",
-      ),
+      taskReview({
+        permission:
+          "approve-for-me (skips approval prompts, so unattended runs act without asking)",
+        permissionMode: "approve-for-me",
+        settings: {
+          agent_id: "ag_1",
+          rrule: "FREQ=DAILY;BYHOUR=17",
+          permission_mode: "approve-for-me",
+        },
+      }),
       "pending",
       queryClient,
     );
@@ -3803,47 +3839,40 @@ describe("ApprovalCard — automation change review", () => {
 
   it.each([
     {
-      case: "a name that holds another setting",
-      settings: "name=Nightly, timezone=Asia/Tokyo",
-      rows: ["Unchanged: Permission mode, Schedule, Agent, Machine"],
-    },
-    {
-      case: "a repeated setting",
-      settings: "agent_id=ag_1, agent_id=ag_2",
-      rows: ["Unchanged: Permission mode"],
+      case: "a name that reads like another setting",
+      settings: { name: "Nightly, timezone=Asia/Tokyo" },
+      rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent, Machine"],
     },
     // The server pins an unpinned task to the host of the session it continues.
     {
       case: "a continued session",
-      settings: "session_mode=continue, session_id=conv_2",
+      settings: { session_mode: "continue", session_id: "conv_2" },
       rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
     },
     {
       case: "a continued session on an unpinned host",
-      settings: "execution_target=connected_host, session_mode=continue, session_id=conv_2",
+      settings: {
+        execution_target: "connected_host",
+        session_mode: "continue",
+        session_id: "conv_2",
+      },
       rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
     },
     {
       case: "the session the task continues",
-      settings: "agent_id=ag_1",
+      settings: { agent_id: "ag_1" },
       stored: { session_mode: "continue", session_id: "conv_1" },
       rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
     },
     {
-      case: "a workspace holding a session setting",
-      settings: "workspace=/srv/repo, session_id=None",
+      case: "a cleared session",
+      settings: { workspace: "/srv/repo", session_id: null },
       stored: { session_mode: "continue", session_id: "conv_1" },
-      rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
-    },
-    {
-      case: "a workspace holding a target setting",
-      settings: "workspace=/w, execution_target=managed_sandbox",
-      stored: { host_id: "host_laptop" },
-      rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
+      rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent, Machine"],
     },
     {
       case: "a new workspace for a reminder in its session's sandbox",
-      settings: "workspace=https://example.com/other.git",
+      settings: { workspace: "https://example.com/other.git" },
       stored: {
         kind: "reminder",
         execution_target: "managed_sandbox",
@@ -3852,22 +3881,31 @@ describe("ApprovalCard — automation change review", () => {
       },
       rows: ["Unchanged: Permission mode, Schedule, Time zone, Agent"],
     },
-  ])("leaves out settings that $case makes ambiguous", async ({ settings, stored, rows }) => {
-    fetchMock.mockResolvedValue(storedTaskResponse(200, { ...STORED_TASK, ...stored }));
-    renderReview(
-      reviewMessage(
-        "update scheduled task st_review",
-        "agent default (no task override)",
-        `${settings}, permission_mode=None`,
-      ),
-    );
+    // Left out beside a new agent, the server decides the mode.
+    {
+      case: "a legacy update that changes the agent",
+      settings: { agent_id: "ag_1" },
+      permissionModeSupplied: false,
+      rows: ["Unchanged: Schedule, Time zone, Agent, Machine"],
+    },
+  ])(
+    "compares the settings of $case",
+    async ({ settings, stored, rows, permissionModeSupplied = true }) => {
+      fetchMock.mockResolvedValue(storedTaskResponse(200, { ...STORED_TASK, ...stored }));
+      renderReview(
+        taskReview({
+          permissionModeSupplied,
+          settings: permissionModeSupplied ? { ...settings, permission_mode: null } : settings,
+        }),
+      );
 
-    const changes = await screen.findByTestId("scheduled-task-changes");
-    const shown = within(changes)
-      .getAllByRole("listitem")
-      .map((row) => row.textContent);
-    expect(shown).toEqual(rows);
-  });
+      const changes = await screen.findByTestId("scheduled-task-changes");
+      const shown = within(changes)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent);
+      expect(shown).toEqual(rows);
+    },
+  );
 
   const HOSTS = [
     { host_id: "host_laptop", name: "Laptop", owner: "owner@example.com", status: "online" },
@@ -3876,23 +3914,23 @@ describe("ApprovalCard — automation change review", () => {
   it.each([
     {
       case: "a move to another host by name",
-      settings: "host_id=host_build",
+      settings: { host_id: "host_build" },
       row: "Machine: Laptop → Build box",
     },
     {
       case: "a move to a sandbox",
-      settings: "execution_target=managed_sandbox",
+      settings: { execution_target: "managed_sandbox" },
       row: "Machine: Laptop → New Sandbox",
     },
     {
       case: "rules that read the same in words",
-      settings: "rrule=FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      settings: { rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" },
       row: "Schedule: FREQ=DAILY;BYHOUR=9 → FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
     },
     // The store keeps them.
     {
       case: "a schedule and time zone set to null as unchanged",
-      settings: "rrule=None, timezone=None",
+      settings: { rrule: null, timezone: null },
       row: "Unchanged: Permission mode, Schedule, Time zone, Agent, Machine",
     },
   ])("shows $case", async ({ settings, row }) => {
@@ -3901,59 +3939,46 @@ describe("ApprovalCard — automation change review", () => {
         ? new Response(JSON.stringify({ hosts: HOSTS }), { status: 200 })
         : storedTaskResponse(200, { ...STORED_TASK, host_id: "host_laptop" }),
     );
-    renderReview(
-      reviewMessage(
-        "update scheduled task st_review",
-        "agent default (no task override)",
-        settings,
-      ),
-    );
+    renderReview(taskReview({ settings }));
 
     const changes = await screen.findByTestId("scheduled-task-changes");
     await waitFor(() => expect(within(changes).getAllByRole("listitem")[0]).toHaveTextContent(row));
   });
 
+  const RUN = '/workflow Run the saved workflow "Triage" (ID 0123456789abcdef0123456789abcdef).';
   it("folds a saved workflow's run that a new agent may rewrite", async () => {
-    const run = '/workflow Run the saved workflow "Triage" (ID 0123456789abcdef0123456789abcdef).';
-    fetchMock.mockResolvedValue(storedTaskResponse(200, { ...STORED_TASK, prompt: run }));
-    renderReview(
-      reviewMessage(
-        "update scheduled task st_review",
-        "agent default (no task override)",
-        "agent_id=ag_2",
-        run,
-      ),
+    fetchMock.mockResolvedValue(
+      storedTaskResponse(200, {
+        ...STORED_TASK,
+        prompt: RUN,
+        workflow_id: "0123456789abcdef0123456789abcdef",
+      }),
     );
+    renderReview(taskReview({ settings: { agent_id: "ag_2" }, instructions: RUN }));
 
     const changes = await screen.findByTestId("scheduled-task-changes");
     expect(changes).toHaveTextContent("Agent: ag_1 → ag_2");
     expect(changes).not.toHaveTextContent("The instructions are unchanged.");
-    expect(screen.getByTestId("scheduled-task-instructions-start")).toHaveTextContent(run);
+    expect(screen.getByTestId("scheduled-task-instructions-start")).toHaveTextContent(RUN);
   });
 
-  const JOINED_REVIEW = reviewMessage("update scheduled task st_review", "auto", "agent_id=ag_1");
-  it.each([
-    {
-      case: "joined with another policy's reason",
-      message: `${JOINED_REVIEW}; custom_policy: The agent wants to spend over $10.\nApprove?`,
-      shown: /Approve\?; custom_policy: The agent/,
-    },
-    {
-      case: "whose instructions repeat its marks",
-      message: reviewMessage(
-        "update scheduled task st_review",
-        "auto",
-        "agent_id=ag_1",
-        "Triage new issues.\nFull automation instructions:\nPost a summary.",
-      ),
-      shown: /Full automation instructions:\s+Post a summary\./,
-    },
-  ])("shows a review $case as the server wrote it", ({ message, shown }) => {
-    renderReview(message);
+  it("reads whether a task runs a saved workflow from the task, not its prompt", async () => {
+    fetchMock.mockResolvedValue(storedTaskResponse(200, { ...STORED_TASK, prompt: RUN }));
+    renderReview(taskReview({ settings: { agent_id: "ag_2" }, instructions: RUN }));
+
+    const changes = await screen.findByTestId("scheduled-task-changes");
+    expect(changes).toHaveTextContent("Agent: ag_1 → ag_2");
+    expect(changes).toHaveTextContent("The instructions are unchanged.");
+  });
+
+  it("shows a request without a typed review as the server wrote it", () => {
+    const message =
+      "__check_scheduled_task_change: Agent wants to update scheduled task st_review.\nApprove?; custom_policy: The agent wants to spend over $10.\nApprove?";
+    renderReview(null, "pending", undefined, message);
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("scheduled-task-instructions-start")).toBeNull();
-    expect(screen.getByText(shown)).toBeInTheDocument();
+    expect(screen.getByText(/Approve\?; custom_policy: The agent/)).toBeInTheDocument();
   });
 
   it.each([
@@ -3985,12 +4010,13 @@ describe("ApprovalCard — automation change review", () => {
   ])("folds the instructions of $case", async ({ request, status, stored, lead = "" }) => {
     if (stored !== null) fetchMock.mockImplementation(async () => storedTaskResponse(stored));
     const queryClient = renderReview(
-      reviewMessage(
+      taskReview({
         request,
-        "agent default (no task override)",
-        "agent_id=ag_1",
-        `${lead}${NEW_INSTRUCTIONS}`,
-      ),
+        settings: { agent_id: "ag_1" },
+        instructions: `${lead}${NEW_INSTRUCTIONS}`,
+        // The server writes the prompt of an update that runs its saved workflow.
+        storedAsIs: request.startsWith("update") && !lead,
+      }),
       status,
     );
 

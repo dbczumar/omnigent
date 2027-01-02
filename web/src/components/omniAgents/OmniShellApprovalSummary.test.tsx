@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useChatStore } from "@/store/chatStore";
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard } from "@/components/blocks/ApprovalCard";
 import { describeOmniShellAction, sanitizeOmniShellText } from "./OmniShellApprovalSummary";
 
 const RAW_DELETE_LOOP =
@@ -46,10 +46,41 @@ describe("OmniShellApprovalSummary", () => {
     ).toBe("Clean up");
   });
 
-  it("classifies raw cache delete loops into plain-language copy", () => {
-    expect(describeOmniShellAction(RAW_DELETE_LOOP, null)).toBe("Remove temporary or cache files");
-    expect(describeOmniShellAction("rm -f report.csv", null)).toBe("Remove files");
-    expect(describeOmniShellAction("git push origin main", null)).toBe("Push changes to Git");
+  it("names the server's action category in plain language", () => {
+    expect(describeOmniShellAction("remove_temporary_files", null)).toBe(
+      "Remove temporary or cache files",
+    );
+    expect(describeOmniShellAction("remove_files", null)).toBe("Remove files");
+    expect(describeOmniShellAction("git_push", null)).toBe("Push changes to Git");
+    // A request without a category, as from an older server, runs a system command.
+    expect(describeOmniShellAction(null, null)).toBe("Run a system command");
+  });
+
+  it("prefers the agent's prose description over the category", () => {
+    expect(describeOmniShellAction("remove_files", "Clean up old build output")).toBe(
+      "Clean up old build output",
+    );
+    // A description that is itself shell syntax falls back to the category.
+    expect(describeOmniShellAction("remove_files", "rm -rf build && ls")).toBe("Remove files");
+  });
+
+  it("reads the category rather than the command's words", () => {
+    renderInOmniChat(
+      <ApprovalCard
+        elicitationId="elic-echo"
+        message="Claude wants to call **Bash**"
+        phase="permission_request"
+        policyName="claude_permission"
+        contentPreview={`Bash(${JSON.stringify({ command: 'echo "rm"' })})`}
+        requestedSchema={{}}
+        status="pending"
+        response={null}
+        actionCategory="system_command"
+      />,
+    );
+    expect(screen.getByTestId("omni-shell-approval-summary")).toHaveTextContent(
+      "The agent wants to: Run a system command.",
+    );
   });
 
   it("hides raw delete loop, host cwd, opaque filenames, and broad Bash remember in normal Omni chat", () => {
@@ -67,6 +98,7 @@ describe("OmniShellApprovalSummary", () => {
         status="pending"
         response={null}
         cwd="/home/dev/workspace"
+        actionCategory="remove_temporary_files"
         rememberScope={{ tool: "Bash" }}
         allowAutoMode
       />,
@@ -127,6 +159,7 @@ describe("OmniShellApprovalSummary", () => {
         requestedSchema={{}}
         status="pending"
         response={null}
+        actionCategory="remove_temporary_files"
         codexCommand={{
           command: RAW_DELETE_LOOP,
           cwd: "/home/dev/workspace",

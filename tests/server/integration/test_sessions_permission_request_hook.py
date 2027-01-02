@@ -218,6 +218,7 @@ async def test_permission_request_hook_allow_round_trip(
     event = await drain_task
     assert event["params"]["message"] == "Claude wants to call **Bash**"
     assert event["params"]["policy_name"] == "claude_native_permission"
+    assert event["params"]["action_category"] == "system_command"
     verdict = await _post_approval(client, session_id, event["elicitation_id"], "accept")
     assert verdict.status_code == 202, verdict.text
 

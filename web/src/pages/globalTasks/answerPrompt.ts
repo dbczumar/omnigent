@@ -11,7 +11,7 @@ import { schemaFields } from "@/components/blocks/ElicitationSchemaForm";
  * The answer-option labels of an AskUserQuestion-shaped `requestedSchema`, or none for any other
  * schema. Kept beside the binary check so a single-choice prompt is not mistaken for Approve/Reject.
  */
-function extractOptionLabels(schema: Record<string, unknown>, phase: string): string[] {
+export function extractOptionLabels(schema: Record<string, unknown>, phase: string): string[] {
   const properties = schema.properties;
   if (!properties || typeof properties !== "object") return [];
   // Only when ``answer`` is the whole question. A schema pairing it with, say,

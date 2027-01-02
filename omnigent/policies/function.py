@@ -614,6 +614,7 @@ def _policy_result_from_dict(
         ) from exc
     raw_state_updates = raw.get("state_updates")
     raw_set_labels = raw.get("set_labels")
+    raw_review = raw.get("review")
     reason = raw.get("reason")
     return PolicyResult(
         action=action,
@@ -621,6 +622,7 @@ def _policy_result_from_dict(
         data=raw.get("data"),
         state_updates=_coerce_state_updates(raw_state_updates, spec_name=spec_name),
         set_labels=dict(raw_set_labels) if isinstance(raw_set_labels, dict) else None,
+        review=dict(raw_review) if isinstance(raw_review, dict) else None,
     )
 
 

@@ -546,7 +546,7 @@ class PolicyEngine:
         paths_line = PATHS_NEEDING_APPROVAL_PREFIX + ", ".join(path for path, _ in asking)
         if call_result.action == PolicyAction.ASK:
             reason = "\n".join(part for part in (call_result.reason, paths_line) if part)
-            return replace(call_result, reason=reason)
+            return replace(call_result, reason=reason, review=None)
         # The call itself was allowed, so the card names the asking paths once each,
         # without repeating each path's own reason text.
         return replace(
@@ -662,6 +662,7 @@ class PolicyEngine:
         accumulated: dict[str, str] = {}
         accumulated_state: list[StateUpdate] = []
         ask_reasons: list[str] = []
+        ask_reviews: list[dict[str, object] | None] = []
         deciding_ask_policies: list[str] = []
         # Owning workspace of the first ASKing policy, mirroring
         # ``deciding_ask_policies[0]`` (None for non-workspace-scoped specs).
@@ -716,6 +717,7 @@ class PolicyEngine:
                 ask_reasons.append(
                     f"{policy.spec.name}: {result.reason or 'approval required'}",
                 )
+                ask_reviews.append(result.review)
                 if not deciding_ask_policies:
                     first_ask_workspace_id = getattr(policy.spec, "workspace_id", None)
                 deciding_ask_policies.append(policy.spec.name)
@@ -734,6 +736,8 @@ class PolicyEngine:
                 deciding_policies=deciding_ask_policies,
                 deciding_policy_workspace_id=first_ask_workspace_id,
                 data=composed_data,
+                # Joined reasons describe more than any one policy's review.
+                review=ask_reviews[0] if len(ask_reviews) == 1 else None,
             )
         if not read_only and (accumulated or accumulated_state):
 

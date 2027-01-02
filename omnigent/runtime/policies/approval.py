@@ -134,6 +134,7 @@ async def _await_elicitation(
         phase=phase.value,
         policy_names=result.deciding_policies or [""],
         content_preview=_truncate(content_preview, limit=1024),
+        review=result.review,
     )
     params_json = build_elicitation_params_json(elicitation)
     register(elicitation_id, task_id, params_json)
@@ -234,6 +235,8 @@ def build_elicitation_request_event(
     }
     if len(elicitation.policy_names) > 1:
         params["policy_names"] = elicitation.policy_names
+    if elicitation.review is not None:
+        params["review"] = elicitation.review
     if url is not None:
         params["url"] = url
 
@@ -259,16 +262,17 @@ def build_elicitation_params_json(elicitation: ElicitationRequest) -> str:
     :returns: JSON string suitable for the
         ``pending_tool_calls.arguments`` column.
     """
-    return json.dumps(
-        {
-            "mode": "form",
-            "message": elicitation.message,
-            "requestedSchema": elicitation.requested_schema,
-            "phase": elicitation.phase,
-            "policy_name": elicitation.policy_name,
-            "content_preview": elicitation.content_preview,
-        }
-    )
+    params: dict[str, object] = {
+        "mode": "form",
+        "message": elicitation.message,
+        "requestedSchema": elicitation.requested_schema,
+        "phase": elicitation.phase,
+        "policy_name": elicitation.policy_name,
+        "content_preview": elicitation.content_preview,
+    }
+    if elicitation.review is not None:
+        params["review"] = elicitation.review
+    return json.dumps(params)
 
 
 def resolve_ask_timeout(

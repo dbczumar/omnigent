@@ -772,3 +772,55 @@ describe("parseEvent — response.elicitation_resolved", () => {
     } satisfies ElicitationResolved);
   });
 });
+
+describe("parseEvent — response.elicitation_request (typed approval fields)", () => {
+  const request = (params: Record<string, unknown>) =>
+    parseEvent("response.elicitation_request", {
+      elicitation_id: "elic_typed",
+      params: { mode: "form", message: "m", requestedSchema: {}, phase: "tool_call", ...params },
+    });
+
+  it("reads an automation change's typed review", () => {
+    const ev = request({
+      policy_name: "__check_scheduled_task_change",
+      review: {
+        kind: "scheduled_task_change",
+        action: "update",
+        task_id: "st_1",
+        summary: "Agent wants to update scheduled task st_1.",
+        display_summary: "Agent wants to update a scheduled task.",
+        instructions: "Triage.",
+        stored_as_is: true,
+        workflow_id: null,
+        permission_mode_supplied: true,
+        permission_mode: null,
+        settings: { rrule: "FREQ=DAILY" },
+      },
+    });
+    expect(ev).toMatchObject({
+      scheduledTaskReview: {
+        action: "update",
+        taskId: "st_1",
+        displaySummary: "Agent wants to update a scheduled task.",
+        storedAsIs: true,
+        workflowId: null,
+        permissionModeSupplied: true,
+        permissionMode: null,
+        settings: { rrule: "FREQ=DAILY" },
+      },
+    });
+  });
+
+  it("drops a review of another kind or shape", () => {
+    expect(request({ review: { kind: "other" } })).toMatchObject({ scheduledTaskReview: null });
+    expect(request({ review: "text" })).toMatchObject({ scheduledTaskReview: null });
+    expect(request({})).toMatchObject({ scheduledTaskReview: null });
+  });
+
+  it("reads a shell approval's action category, and drops one it doesn't know", () => {
+    expect(request({ action_category: "git_push" })).toMatchObject({ actionCategory: "git_push" });
+    expect(request({ action_category: "launch_rockets" })).toMatchObject({
+      actionCategory: null,
+    });
+  });
+});
