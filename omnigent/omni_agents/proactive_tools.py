@@ -8,6 +8,7 @@ scheduled sweeps automatically receive the 7 proactive tools without requiring p
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
@@ -123,30 +124,43 @@ class OmniProactiveTools:
         if not conversation.project_id:
             return _err(_NO_AGENT)
         try:
-            # Run on the event loop so LiveWatchManager.start_watch can arm
-            # loop.call_later timers via asyncio.get_running_loop().
-            return self._dispatch_sync(conversation, name, arguments or {}, actor)
+            agent_id, caller_user_id = await asyncio.to_thread(
+                self._resolve_context, conversation, name, actor
+            )
+            dispatcher = ProactiveToolDispatcher(
+                store=self._store,
+                discovery_engine=self._discovery,
+                notice_sink=self._sink,
+                watch_manager=self._watches,
+                owner_user_id=caller_user_id,
+                active_goal_titles=self._active_goal_titles,
+            )
+            result = await dispatcher.dispatch_async(
+                name, arguments or {}, caller_agent_id=agent_id
+            )
+            if "error" in result:
+                return {"result": {"output": json.dumps(result, default=str)}, "isError": True}
+            return _ok(result)
         except (OmnigentError, ValueError) as exc:
             return _err(str(exc))
 
-    def _dispatch_sync(
+    def _resolve_context(
         self,
         conversation: Conversation,
         name: str,
-        arguments: dict[str, Any],
         actor: dict[str, str] | None,
-    ) -> dict[str, Any]:
+    ) -> tuple[str, str | None]:
         agent_id: str | None = None
         is_role_side_chat = False
         if self._sessions is not None:
             resolved = self._sessions.agent(conversation)
             if resolved is None:
-                return _err(_NO_AGENT)
+                raise ValueError(_NO_AGENT)
             agent_id, is_role_side_chat, _ = resolved
         else:
             agent_id = conversation.project_id
         if not agent_id:
-            return _err(_NO_AGENT)
+            raise ValueError(_NO_AGENT)
 
         caller_user_id: str | None = None
         if self._session_owner is not None:
@@ -162,16 +176,4 @@ class OmniProactiveTools:
                 raise ValueError(
                     "This session's authority cap does not allow mutating proactive state."
                 )
-
-        dispatcher = ProactiveToolDispatcher(
-            store=self._store,
-            discovery_engine=self._discovery,
-            notice_sink=self._sink,
-            watch_manager=self._watches,
-            owner_user_id=caller_user_id,
-            active_goal_titles=self._active_goal_titles,
-        )
-        result = dispatcher.dispatch(name, arguments, caller_agent_id=agent_id)
-        if "error" in result:
-            return {"result": {"output": json.dumps(result, default=str)}, "isError": True}
-        return _ok(result)
+        return agent_id, caller_user_id

@@ -82,6 +82,12 @@ class LiveWatchManager:
         self._arm(record.id, record.check_interval_seconds)
         return record
 
+    async def start_watch_async(self, record: LiveWatchRecord) -> LiveWatchRecord:
+        """Persist *record* off the event loop and arm its first check on the loop."""
+        await asyncio.to_thread(self._store.create_live_watch, record)
+        self._arm(record.id, record.check_interval_seconds)
+        return record
+
     def resolve_watch(self, watch_id: str, summary: str) -> bool:
         """Stop the watch's timer and mark it resolved. Returns False if it was not active."""
         self._disarm(watch_id)
@@ -89,11 +95,31 @@ class LiveWatchManager:
             watch_id, LiveWatchState.RESOLVED, resolution_summary=summary
         )
 
+    async def resolve_watch_async(self, watch_id: str, summary: str) -> bool:
+        """Disarm the timer on the event loop and persist resolution off the loop."""
+        self._disarm(watch_id)
+        return await asyncio.to_thread(
+            self._store.transition_live_watch,
+            watch_id,
+            LiveWatchState.RESOLVED,
+            resolution_summary=summary,
+        )
+
     def cancel_watch(self, watch_id: str, reason: str = "") -> bool:
         """Stop the watch's timer and mark it canceled. Returns False if it was not active."""
         self._disarm(watch_id)
         return self._store.transition_live_watch(
             watch_id, LiveWatchState.CANCELED, resolution_summary=reason or None
+        )
+
+    async def cancel_watch_async(self, watch_id: str, reason: str = "") -> bool:
+        """Disarm the timer on the event loop and persist cancellation off the loop."""
+        self._disarm(watch_id)
+        return await asyncio.to_thread(
+            self._store.transition_live_watch,
+            watch_id,
+            LiveWatchState.CANCELED,
+            resolution_summary=reason or None,
         )
 
     def rehydrate_active_watches(self, agent_id: str | None = None) -> int:

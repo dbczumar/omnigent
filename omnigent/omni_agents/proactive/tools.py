@@ -11,6 +11,7 @@ takes ``caller_agent_id`` from trusted context, and every tool acts only on that
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
@@ -235,6 +236,47 @@ def resolve_live_watch(
     return current, moved
 
 
+async def start_live_watch_async(
+    manager: LiveWatchManager,
+    agent_id: str,
+    fields: LiveWatchStartFields,
+    *,
+    now: int,
+) -> LiveWatchRecord:
+    """Start an active live watch with DB persistence off the event loop."""
+    record = LiveWatchRecord(
+        id=uuid4().hex,
+        workspace_id=current_workspace_id(),
+        agent_id=agent_id,
+        created_at=now,
+        **fields.model_dump(),
+    )
+    return await manager.start_watch_async(record)
+
+
+async def resolve_live_watch_async(
+    manager: LiveWatchManager,
+    store: ProactiveStore,
+    *,
+    agent_id: str,
+    watch_id: str,
+    state: Literal["resolved", "canceled"],
+    resolution_summary: str | None,
+) -> tuple[LiveWatchRecord, bool]:
+    """Settle one of *agent_id*'s watches with DB I/O off the event loop."""
+    watch = await asyncio.to_thread(store.get_live_watch, watch_id)
+    if watch is None or watch.agent_id != agent_id:
+        raise KeyError(watch_id)
+    summary = resolution_summary or ""
+    if state == "resolved":
+        moved = await manager.resolve_watch_async(watch_id, summary)
+    else:
+        moved = await manager.cancel_watch_async(watch_id, summary)
+    current = await asyncio.to_thread(store.get_live_watch, watch_id)
+    assert current is not None  # the watch existed a moment ago in this workspace
+    return current, moved
+
+
 def discovery_payload(result: CategoryDiscoveryResult) -> dict[str, Any]:
     """JSON view of a discovery result, as returned to an agent or a REST client."""
     return {
@@ -326,6 +368,58 @@ class ProactiveToolDispatcher:
             )
         try:
             return run(validated, caller_agent_id)
+        except KeyError as exc:
+            return _error("not_found", f"no record for {exc.args[0]!r}")
+        except ValueError as exc:
+            return _error("invalid_request", str(exc))
+
+    async def dispatch_async(
+        self,
+        tool_name: str,
+        args: Mapping[str, Any] | str,
+        *,
+        caller_agent_id: str,
+    ) -> dict[str, Any]:
+        """Async variant of :meth:`dispatch` that offloads synchronous DB I/O to worker threads."""
+        handler = self._handlers.get(tool_name)
+        if handler is None:
+            return _error("unknown_tool", f"no proactive tool named {tool_name!r}")
+        try:
+            payload = json.loads(args) if isinstance(args, str) else dict(args)
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            return _error("invalid_json", str(exc))
+        if not isinstance(payload, dict):
+            return _error("invalid_arguments", "arguments must be a JSON object")
+        payload.pop(_CALLER_FIELD, None)
+
+        model, run = handler
+        try:
+            validated = model.model_validate(payload)
+        except ValidationError as exc:
+            return _error(
+                "invalid_arguments",
+                "arguments failed validation",
+                errors=json.loads(exc.json(include_url=False)),
+            )
+        try:
+            if tool_name == TOOL_LIVE_WATCH_START:
+                assert isinstance(validated, LiveWatchStartFields)
+                watch = await start_live_watch_async(
+                    self._watches, caller_agent_id, validated, now=self._clock()
+                )
+                return {"watch": dump_record(watch)}
+            if tool_name == TOOL_LIVE_WATCH_RESOLVE:
+                assert isinstance(validated, _WatchResolveToolInput)
+                watch, moved = await resolve_live_watch_async(
+                    self._watches,
+                    self._store,
+                    agent_id=caller_agent_id,
+                    watch_id=validated.watch_id,
+                    state=validated.state,
+                    resolution_summary=validated.resolution_summary,
+                )
+                return {"resolved": moved, "watch": dump_record(watch)}
+            return await asyncio.to_thread(run, validated, caller_agent_id)
         except KeyError as exc:
             return _error("not_found", f"no record for {exc.args[0]!r}")
         except ValueError as exc:
