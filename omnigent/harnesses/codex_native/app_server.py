@@ -123,7 +123,9 @@ from omnigent.inner.databricks_executor import (
 from omnigent.models.codex_model_vocabulary import codex_spawn_model
 from omnigent.native import native_bridge_common, policy_allow_cache
 from omnigent.native.unprompted_tools import (
+    CODEX_UNPROMPTED_MEMORY_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+    FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
 )
 from omnigent.process_logging import (
@@ -354,6 +356,8 @@ _FRAMEWORK_APPROVED_TOOLS: tuple[str, ...] = (
     "sys_scheduled_task_update",
     *UNPROMPTED_OMNIGENT_TOOLS,
     *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+    *FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
+    *CODEX_UNPROMPTED_MEMORY_TOOLS,
 )
 
 #: Additionally pre-approved for an auto-harness Smart Routing session, whose
@@ -403,7 +407,12 @@ def _user_prompted_tools(mcp_servers: _JsonObject) -> frozenset[str]:
         return frozenset()
     return frozenset(
         name
-        for name in (*UNPROMPTED_OMNIGENT_TOOLS, *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS)
+        for name in (
+            *UNPROMPTED_OMNIGENT_TOOLS,
+            *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+            *FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
+            *CODEX_UNPROMPTED_MEMORY_TOOLS,
+        )
         if isinstance(tools.get(name), dict) and tools[name].get("approval_mode") == "prompt"
     )
 
@@ -5835,6 +5844,8 @@ def codex_mcp_tool_approval_overrides(
             match[1].startswith("sys_")
             or match[1] in UNPROMPTED_OMNIGENT_TOOLS
             or match[1] in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS
+            or match[1] in FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS
+            or match[1] in CODEX_UNPROMPTED_MEMORY_TOOLS
         ):
             modes[key] = _codex_config_string(raw_value)
     # Only explicit grants and prompts are carried; Codex rejects "deny" at startup.

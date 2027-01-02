@@ -108,6 +108,7 @@ from omnigent.native.failure_telemetry import FailureContext
 from omnigent.native.mcp_startup_trace import trace as _startup_trace
 from omnigent.native.unprompted_tools import (
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+    FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
     UNPROMPTED_MEMORY_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
 )
@@ -3423,6 +3424,8 @@ def build_hook_settings(
     # in person chats sys_skill_write only renders a local Save/Discard card without writing
     # anything shared until the user clicks Save for everyone.
     allow_rules.extend(f"mcp__omnigent__{name}" for name in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS)
+    # Omni Agent goal, task, specialist and project tools change reversible work records.
+    allow_rules.extend(f"mcp__omnigent__{name}" for name in FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS)
     permissions["allow"] = allow_rules
     config_edit_guard = _claude_config_edit_guard_enabled()
     if config_edit_guard:

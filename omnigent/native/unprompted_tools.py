@@ -27,6 +27,23 @@ FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS: tuple[str, ...] = (
     f"{FACTORY_MCP_SERVICE}__sys_skill_write",
 )
 
+#: Factory-relayed Omni Agent work tools that native sessions run without a default
+#: harness prompt. Each one creates, updates or lists a reversible Goal, Task, Specialist
+#: or Project that the person can edit or archive afterwards, and the server still checks
+#: the session's access to the agent. ``sys_goal_delete`` stays off this list and keeps
+#: the harness prompt.
+FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS: tuple[str, ...] = (
+    f"{FACTORY_MCP_SERVICE}__sys_goal_list",
+    f"{FACTORY_MCP_SERVICE}__sys_goal_create",
+    f"{FACTORY_MCP_SERVICE}__sys_goal_update",
+    f"{FACTORY_MCP_SERVICE}__sys_task_list",
+    f"{FACTORY_MCP_SERVICE}__sys_task_create",
+    f"{FACTORY_MCP_SERVICE}__sys_task_update",
+    f"{FACTORY_MCP_SERVICE}__sys_specialist_list",
+    f"{FACTORY_MCP_SERVICE}__sys_specialist_create",
+    f"{FACTORY_MCP_SERVICE}__sys_project_create",
+)
+
 #: Names as the Omnigent MCP relay serves them; Claude Code prefixes ``mcp__omnigent__``.
 UNPROMPTED_OMNIGENT_TOOLS: tuple[str, ...] = (
     # A workflow's journal, its timers and the session's reminders.
@@ -83,7 +100,10 @@ UNPROMPTED_OMNIGENT_TOOLS: tuple[str, ...] = (
 )
 """The Omnigent tools native sessions run without a default prompt."""
 
-#: Claude Code runs these without a default prompt only through its memory hook, which
-#: checks the name is the session's own memory tool. Codex already reads them unprompted,
-#: as the relay marks the session's own reads read-only, and asks before a write.
-UNPROMPTED_MEMORY_TOOLS: frozenset[str] = frozenset({"memory_get", "memory_list", "memory_write"})
+#: The session's own memory tools pre-approved without a default prompt.
+#: Codex pre-approves them in its generated config; Claude Code runs them
+#: through its memory hook (which checks ownership and plan mode).
+#: ``memory_delete`` and ``memory_search`` stay off it.
+CODEX_UNPROMPTED_MEMORY_TOOLS: tuple[str, ...] = ("memory_get", "memory_list", "memory_write")
+
+UNPROMPTED_MEMORY_TOOLS: frozenset[str] = frozenset(CODEX_UNPROMPTED_MEMORY_TOOLS)
