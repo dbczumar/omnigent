@@ -58,6 +58,68 @@ describe("SkillSaveCard", () => {
     expect(api.answer).toHaveBeenCalledWith("agent_1", "save_1", "everyone");
   });
 
+  it("keeps Discard persisted across chat switches (unmount/remount on the same QueryClient)", async () => {
+    let serverState: SkillSaveDetail = SAVE;
+    const api: SkillSaveApi = {
+      load: vi.fn(async () => serverState),
+      answer: vi.fn(async () => {
+        serverState = { ...SAVE, status: "discarded" };
+        return { status: "discarded" as const };
+      }),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={FENCE} api={api} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.getByText("Skill not saved")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Save for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+
+    // Switch to another agent chat and return: the discarded card must stay discarded.
+    unmount();
+    render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={FENCE} api={api} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Skill not saved")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    // Answered state is cached with Infinity staleTime, so returning doesn't refetch unnecessarily.
+    expect(api.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles an unanswered cached card with the server on remount", async () => {
+    let serverState: SkillSaveDetail = SAVE;
+    const api: SkillSaveApi = {
+      load: vi.fn(async () => serverState),
+      answer: vi.fn(),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={FENCE} api={api} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
+
+    // Answered elsewhere before the user returns to this chat.
+    serverState = { ...SAVE, status: "discarded" };
+    unmount();
+    render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={FENCE} api={api} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Skill not saved")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Save for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    expect(api.load).toHaveBeenCalledTimes(2);
+  });
+
   it("says why when the change is refused", async () => {
     const api: SkillSaveApi = {
       load: vi.fn(async () => SAVE),

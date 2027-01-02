@@ -1,7 +1,7 @@
 // A skill write an agent's chat is waiting on: the change, and the person's two choices. The card
 // loads the change by id and never trusts text in the reply. The data calls come in as props, so
 // the card stays independent of the agent API module.
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WandSparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/apiError";
@@ -116,13 +116,28 @@ function sameText(description: string, instructions: string | null | undefined):
 
 export function SkillSaveCard({ fence, api }: { fence: SkillSaveFence; api: SkillSaveApi }) {
   const { agentId, saveId } = fence;
+  const queryClient = useQueryClient();
+  const queryKey = ["omni-agents", agentId, "skill-saves", saveId] as const;
   const save = useQuery({
-    queryKey: ["omni-agents", agentId, "skill-saves", saveId],
+    queryKey,
     queryFn: () => api.load(agentId, saveId),
-    staleTime: Infinity,
+    // Keep unanswered saves fresh on remount (e.g. answered in another tab); lock once answered.
+    staleTime: (query) => (query.state.data?.status ? Infinity : 0),
   });
   const answer = useMutation({
     mutationFn: (choice: SkillSaveChoice) => api.answer(agentId, saveId, choice),
+    onSuccess: (result) => {
+      // Persist the outcome in the shared query cache so switching chats and returning
+      // never replays the stale pending card with active Save/Discard controls.
+      queryClient.setQueryData<SkillSaveDetail>(queryKey, (prev) =>
+        prev ? { ...prev, status: result.status } : prev,
+      );
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 404) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    },
   });
   // Answered here, or before a reload.
   const done = answer.data?.status ?? save.data?.status;
