@@ -12,7 +12,9 @@ by a key the server derives, and there is no global-key path.
 
 A deployment selects the key with ``OMNIGENT_CREDENTIAL_KMS_KEY_ID``; unset ⇒
 the credential store, and every integration built on it, is disabled. There is
-no non-KMS fallback. See ``designs/CREDENTIAL_STORE.md``.
+no silent fallback: Vault Transit and the opt-in static key
+(:mod:`~omnigent.stores.credential_store.static_key_cipher`) are other backends a
+deployment configures explicitly. See ``designs/CREDENTIAL_STORE.md``.
 """
 
 from __future__ import annotations
@@ -36,9 +38,10 @@ SecretContext = Mapping[str, str]
 CREDENTIAL_KMS_KEY_ENV_VAR = "OMNIGENT_CREDENTIAL_KMS_KEY_ID"
 
 #: Optional explicit backend selector for the credential store's cipher
-#: (``kms`` | ``vault``). Set it to pick a backend per server; its key env var is
-#: then required. Unset ⇒ the single configured backend is auto-detected, and
-#: configuring more than one without this selector is an error.
+#: (``kms`` | ``vault`` | ``static_key``; the last is only ever selected here).
+#: Set it to pick a backend per server; its key env var is then required. Unset
+#: ⇒ the single configured backend is auto-detected, and configuring more than
+#: one without this selector is an error.
 CREDENTIAL_CIPHER_ENV_VAR = "OMNIGENT_CREDENTIAL_CIPHER"
 
 #: KMS error codes that mean "this ciphertext can't be read under this identity"
@@ -110,12 +113,14 @@ def build_secret_cipher() -> SecretCipher | None:
     """Construct the credential store's cipher from deployment config, or ``None``.
 
     The backend is configurable per server. Set ``OMNIGENT_CREDENTIAL_CIPHER`` to
-    choose one explicitly (``kms`` or ``vault``); its key env var
-    (``OMNIGENT_CREDENTIAL_KMS_KEY_ID`` / ``OMNIGENT_CREDENTIAL_VAULT_KEY``) is then
-    required, and a mismatch raises rather than silently disabling the store. When
+    choose one explicitly (``kms``, ``vault`` or ``static_key``); its key env var
+    (``OMNIGENT_CREDENTIAL_KMS_KEY_ID`` / ``OMNIGENT_CREDENTIAL_VAULT_KEY`` /
+    ``OMNIGENT_CREDENTIAL_STATIC_KEY``) is then required, and a mismatch raises
+    rather than silently disabling the store. When
     the selector is unset, the single configured backend is auto-detected as a
     zero-config convenience; configuring more than one without a selector is an
-    error (no silent precedence), and configuring none disables the store
+    error (no silent precedence), ``static_key`` is never auto-detected, and
+    configuring none disables the store
     (``None`` — the caller decides how to surface that). Adding a backend is a new
     registry entry, not a new branch. See ``designs/CREDENTIAL_STORE.md``.
 
@@ -123,20 +128,30 @@ def build_secret_cipher() -> SecretCipher | None:
     """
     # hvac / boto3 stay optional: each builder only reads env and constructs, so
     # importing and calling them here pulls no SDK and makes no network call.
+    from omnigent.stores.credential_store.static_key_cipher import (
+        CREDENTIAL_STATIC_KEY_ENV_VAR,
+        STATIC_KEY_BACKEND_NAME,
+        build_static_key_secret_cipher,
+    )
     from omnigent.stores.credential_store.vault_cipher import build_vault_secret_cipher
 
     builders: dict[str, Callable[[], SecretCipher | None]] = {
         "kms": build_kms_secret_cipher,
         "vault": build_vault_secret_cipher,
     }
+    # The static key keeps the master key in-process, so it is never auto-detected:
+    # only an explicit selector picks it, and its key alone enables nothing.
+    explicit_only: dict[str, Callable[[], SecretCipher | None]] = {
+        STATIC_KEY_BACKEND_NAME: build_static_key_secret_cipher,
+    }
 
     selected = os.environ.get(CREDENTIAL_CIPHER_ENV_VAR, "").strip().lower()
     if selected:
-        builder = builders.get(selected)
+        builder = builders.get(selected) or explicit_only.get(selected)
         if builder is None:
             raise ValueError(
                 f"{CREDENTIAL_CIPHER_ENV_VAR}={selected!r} is not a known credential "
-                f"backend; expected one of {sorted(builders)}."
+                f"backend; expected one of {sorted(builders | explicit_only)}."
             )
         cipher = builder()
         if cipher is None:
@@ -152,6 +167,15 @@ def build_secret_cipher() -> SecretCipher | None:
         raise ValueError(
             f"multiple credential backends are configured ({sorted(configured)}); "
             f"set {CREDENTIAL_CIPHER_ENV_VAR} to choose one."
+        )
+    if not configured and os.environ.get(CREDENTIAL_STATIC_KEY_ENV_VAR, "").strip():
+        _logger.warning(
+            "%s is set but %s is not; the static key is never auto-detected, so the "
+            "credential store stays disabled. Set %s=%s to use it.",
+            CREDENTIAL_STATIC_KEY_ENV_VAR,
+            CREDENTIAL_CIPHER_ENV_VAR,
+            CREDENTIAL_CIPHER_ENV_VAR,
+            STATIC_KEY_BACKEND_NAME,
         )
     return next(iter(configured.values()), None)
 
