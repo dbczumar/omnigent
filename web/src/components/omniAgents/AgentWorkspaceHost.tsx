@@ -7,11 +7,12 @@
 // so routed pages (including ChatPage) never remount when session labels arrive.
 
 import { useQuery } from "@tanstack/react-query";
-import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
+import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon, SettingsIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
 import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
+import { AgentSettingsDialog } from "@/components/omniAgents/AgentSettingsDialog";
 import { FocusedTaskDetailView } from "@/components/omniAgents/FocusedTaskDetailView";
 import { NewAgentLandingView } from "@/components/omniAgents/NewAgentLandingView";
 import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
@@ -115,12 +116,14 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
 
   const [desktopPanelOpen, setDesktopPanelOpen] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showInternals, setShowInternals] = useState(false);
   const navigatingBackRef = useRef(false);
 
   // Always return to the strict Omni-chat render allowlist when switching chats or agents.
   useEffect(() => {
     setShowInternals(false);
+    setSettingsOpen(false);
   }, [serverConversationId, agentId]);
 
   const omniChatView = useMemo(
@@ -219,6 +222,20 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 showTaskTray ? "pt-2" : "pt-20",
               )}
             >
+              {agent ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Agent settings"
+                  data-testid="agent-settings-mobile-trigger"
+                  className="mobile-touch-target min-h-[44px] min-w-[44px] gap-1.5"
+                >
+                  <SettingsIcon aria-hidden="true" className="size-4" />
+                  <span>Settings</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -260,16 +277,31 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 <span className="truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {showingTaskDetail ? "Task details" : "Goals & Tasks"}
                 </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Hide Goals & Tasks panel"
-                  data-testid="agent-tasks-collapse"
-                  onClick={() => setDesktopPanelOpen(false)}
-                >
-                  <PanelRightCloseIcon aria-hidden="true" className="size-4" />
-                </Button>
+                <div className="flex items-center gap-1">
+                  {agent ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Agent settings"
+                      title="Agent settings"
+                      data-testid="agent-settings-trigger"
+                      onClick={() => setSettingsOpen(true)}
+                    >
+                      <SettingsIcon aria-hidden="true" className="size-4" />
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Hide Goals & Tasks panel"
+                    data-testid="agent-tasks-collapse"
+                    onClick={() => setDesktopPanelOpen(false)}
+                  >
+                    <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+                  </Button>
+                </div>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto">
                 {showingTaskDetail && focusedTask ? (
@@ -359,6 +391,8 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
             ) : null}
           </MobilePanelDrawer>
         ) : null}
+
+        <AgentSettingsDialog agent={agent} open={settingsOpen} onOpenChange={setSettingsOpen} />
       </div>
     </OmniChatViewContext.Provider>
   );

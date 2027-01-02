@@ -25,6 +25,19 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
 
 const extrasMocks = vi.hoisted(() => ({
   deleteOmniAgent: vi.fn(),
+  getOmniAgentSpend: vi.fn().mockResolvedValue({
+    object: "omni_agent.spend",
+    agent_id: "agent-custom",
+    unit: "micro_usd",
+    month: "2027-01",
+    tracked: true,
+    spent_micros: 0,
+    approximation_reasons: [],
+    limit_micros: null,
+    remaining_micros: null,
+    over_limit: false,
+    tasks: { status: "ready", days: 1, by_task: {} },
+  }),
 }));
 vi.mock("@/lib/omniAgentExtrasApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -240,6 +253,34 @@ describe("SidebarAgentsSection", () => {
     await waitFor(() => {
       expect(extrasMocks.deleteOmniAgent).toHaveBeenCalledWith("agent-custom");
       expect(screen.getByTestId("location-probe").textContent).toBe("/");
+    });
+  });
+
+  it("opens Agent settings from the sidebar actions menu and updates monthly_limit_micros", async () => {
+    const customAgent = makeAgent({
+      id: "agent-custom",
+      name: "Release Bot",
+      builtin: null,
+      monthly_limit_micros: null,
+    });
+    apiMocks.listOmniAgents.mockResolvedValue([customAgent]);
+    apiMocks.updateOmniAgent.mockResolvedValue({ ...customAgent, monthly_limit_micros: 5_000_000 });
+
+    renderSection({ initialEntry: "/?agent=agent-custom&project=Release%20Bot" });
+    const actionsTrigger = await screen.findByTestId("sidebar-agent-actions-agent-custom");
+
+    fireEvent.pointerDown(actionsTrigger);
+    fireEvent.click(actionsTrigger);
+    fireEvent.click(await screen.findByTestId("sidebar-agent-settings-agent-custom"));
+
+    const input = await screen.findByTestId("agent-monthly-limit-input");
+    fireEvent.change(input, { target: { value: "5" } });
+    fireEvent.click(screen.getByTestId("agent-settings-save"));
+
+    await waitFor(() => {
+      expect(apiMocks.updateOmniAgent).toHaveBeenCalledWith("agent-custom", {
+        monthly_limit_micros: 5_000_000,
+      });
     });
   });
 });
