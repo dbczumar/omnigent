@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GOAL_TOOL_NAMES",
+    "PROJECT_TOOL_NAMES",
     "SPECIALIST_TOOL_NAMES",
     "TASK_TOOL_NAMES",
     "OmniWorkTools",
@@ -60,6 +62,7 @@ TASK_TOOL_NAMES: frozenset[str] = frozenset(
 )
 TASK_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"sys_task_create", "sys_task_update"})
 SPECIALIST_TOOL_NAMES: frozenset[str] = frozenset({"sys_specialist_list", "sys_specialist_create"})
+PROJECT_TOOL_NAMES: frozenset[str] = frozenset({"sys_project_create"})
 
 _NO_AGENT = "This session does not belong to an Omni Agent."
 
@@ -174,6 +177,53 @@ class OmniSpecialistCreateInput(BaseModel):
     )
 
 
+class OmniProjectCreateInput(BaseModel):
+    """Input schema for ``sys_project_create``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=120,
+        description="Clear user-facing Project name shown under Projects in the sidebar.",
+    )
+    description: str = Field(
+        default="",
+        max_length=500,
+        description="Concise summary of the multi-workstream feature or initiative.",
+    )
+    goal_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional existing Goal id this Project serves.",
+    )
+    goal_title: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Optional outcome Goal title to create if goal_id is not supplied.",
+    )
+    initial_tasks: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=10,
+        description=(
+            "Concrete planned workstream tasks (at least 1; never create an empty Project)."
+        ),
+    )
+
+
+_PROJECT_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
+    (
+        "sys_project_create",
+        "Create a separate first-class Project (visible under Projects in the sidebar) for "
+        "large multi-workstream feature work or longer-horizon initiatives, seeded with "
+        "planned workstream tasks and an outcome Goal.",
+        OmniProjectCreateInput,
+    ),
+)
+
+
 _SPECIALIST_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     (
         "sys_specialist_list",
@@ -247,6 +297,8 @@ class OmniWorkTools:
         orchestration_store: SqlAlchemyOmniOrchestrationStore | None = None,
         state_machine: TaskStateMachine | None = None,
         agent_service: Any | None = None,
+        project_store: Any | None = None,
+        announce_projects_changed: Callable[[str | None], None] | None = None,
         session_owner: Callable[[Conversation], str | None] | None = None,
         sessions: WorkSessionContexts | None = None,
     ) -> None:
@@ -259,6 +311,8 @@ class OmniWorkTools:
         self._store = orchestration_store
         self._state_machine = state_machine
         self._agent_service = agent_service
+        self._project_store = project_store
+        self._announce_projects_changed = announce_projects_changed
         self._session_owner = session_owner
         self._sessions = sessions
         self._schemas = self._build_schemas()
@@ -286,6 +340,19 @@ class OmniWorkTools:
                 )
         if self._agent_service is not None:
             for name, description, model in _SPECIALIST_TOOL_SPECS:
+                schemas.append(
+                    {
+                        "name": name,
+                        "description": description,
+                        "inputSchema": model.model_json_schema(),
+                    }
+                )
+        if (
+            self._project_store is not None
+            and self._store is not None
+            and self._state_machine is not None
+        ):
+            for name, description, model in _PROJECT_TOOL_SPECS:
                 schemas.append(
                     {
                         "name": name,
@@ -444,6 +511,84 @@ class OmniWorkTools:
                     )
                     payload["initial_goal"] = {"id": goal.id, "title": goal.title}
                 return _ok(payload)
+
+        if name in PROJECT_TOOL_NAMES:
+            if self._project_store is None or self._store is None or self._state_machine is None:
+                return _err("Project creation tools are not enabled on this server.")
+            if is_role_side_chat:
+                raise ValueError("A role's side chat cannot create Projects.")
+            if turn.level_cap is not None and turn.level_cap < LEVEL_MANAGE:
+                raise ValueError("This session's authority cap does not allow creating Projects.")
+            inp = OmniProjectCreateInput.model_validate(arguments)
+            proj_name = inp.name.strip()
+            cleaned_tasks = [t.strip() for t in inp.initial_tasks if t.strip()]
+            if not proj_name:
+                raise ValueError("Project name must be non-empty.")
+            if not cleaned_tasks:
+                raise ValueError("Provide at least one concrete task in initial_tasks.")
+            resolved_goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
+            created_goal: dict[str, str] | None = None
+            if resolved_goal_id is not None:
+                assert inp.goal_id is not None
+                self._validate_goal_link(inp.goal_id, resolved_goal_id, agent_id, caller_user_id)
+            elif inp.goal_title and inp.goal_title.strip() and self._goal_store is not None:
+                goal = self._goal_store.create_goal(
+                    title=inp.goal_title.strip(),
+                    description=inp.description.strip() or None,
+                    agent_id=agent_id,
+                    owner_user_id=caller_user_id,
+                    created_by="agent",
+                )
+                resolved_goal_id = goal.id
+                created_goal = {"id": goal.id, "title": goal.title}
+            proj_id = uuid.uuid4().hex
+            proj_config: dict[str, Any] = {
+                "created_by_agent_id": agent_id,
+            }
+            if inp.description.strip():
+                proj_config["description"] = inp.description.strip()
+            created_proj = self._project_store.create(
+                proj_id,
+                proj_name,
+                user_id=caller_user_id,
+                config=proj_config,
+            )
+            if self._announce_projects_changed is not None:
+                self._announce_projects_changed(caller_user_id)
+            owner = caller_user_id or "local"
+            requester_session = (
+                conversation.id
+                if (conv_owner is None or caller_user_id is None or conv_owner == caller_user_id)
+                else None
+            )
+            source_url = _chat_source_url(conversation) if requester_session else None
+            created_tasks = []
+            for task_title in cleaned_tasks:
+                task = self._state_machine.create_task(
+                    owner_user_id=owner,
+                    agent_id=agent_id,
+                    project_id=created_proj.id,
+                    title=task_title,
+                    goal_id=resolved_goal_id,
+                    change_summary=f"Planned workstream for project {proj_name}",
+                    form_factor=TaskFormFactor.PROJECT,
+                    source_kind=TaskSourceKind.USER,
+                    source_url=source_url,
+                    requester_session_id=requester_session,
+                )
+                created_tasks.append(_serialize_task(task))
+            payload = {
+                "project": {
+                    "id": created_proj.id,
+                    "name": created_proj.name,
+                    "description": inp.description.strip(),
+                    "sidebar_visible": True,
+                },
+                "tasks": created_tasks,
+            }
+            if created_goal is not None:
+                payload["goal"] = created_goal
+            return _ok(payload)
 
         if name in TASK_WRITE_TOOL_NAMES:
             if is_role_side_chat:

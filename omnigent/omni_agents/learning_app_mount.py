@@ -683,12 +683,20 @@ def start_omni_learning(app: FastAPI) -> None:
         goal_resolver = getattr(app.state, "goal_access_resolver", None)
         omni_agents = getattr(app.state, "omni_agents", None)
         if goal_store is not None or omni_agents is not None:
+            from omnigent.server.routes.sessions import announce_projects_changed
+
+            agent_service = getattr(omni_agents, "agent_service", None)
+            project_store = getattr(factory, "project_store", None) or getattr(
+                agent_service, "_projects", None
+            )
             work_tools = OmniWorkTools(
                 goal_store=goal_store,
                 goal_access_resolver=goal_resolver,
                 orchestration_store=getattr(omni_agents, "store", None),
                 state_machine=getattr(omni_agents, "state_machine", None),
-                agent_service=getattr(omni_agents, "agent_service", None),
+                agent_service=agent_service,
+                project_store=project_store,
+                announce_projects_changed=announce_projects_changed,
                 session_owner=getattr(factory, "owner_of_session", None),
                 sessions=app.state.omni_learning_sessions,
             )

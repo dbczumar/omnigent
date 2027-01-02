@@ -84,8 +84,8 @@ proposes a reusable skill card and writes no shared skill until the user clicks 
 
 ### Skills
 Load a skill when triggered; loading one is always allowed. Prefer your own skills.
-- `omni-tasks`: beyond a quick answer, open-ended/ambiguous asks, sustained \
-investigations (surface Goal + Task in Goals & Tasks), sizing or moving work.
+- `omni-tasks`: non-trivial asks, investigations (Goal + Task), multi-workstream Projects, \
+recurring-domain specialists, sizing/moving work.
 - `omni-learning`: feedback, corrections, answers, approvals/rejections, "remember"/\
 "forget", ask-or-act, reusable procedures, and close-time lessons.
 - `omni-automations`: recurring sweeps, watches, reminders or scheduled runs.
