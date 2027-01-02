@@ -1095,7 +1095,14 @@ class FactoryRuntime:
         parsed = parse_id(project_id)
         if parsed is None:
             return False
-        turned_on = project is not None and self.project_active(project)
+        omni_block = project.config.get("omni_agent") if project is not None else None
+        omni_active = (
+            project is not None
+            and isinstance(omni_block, dict)
+            and omni_block.get("deleted_at") is None
+            and self._enabled_for(project.user_id)
+        )
+        turned_on = project is not None and (self.project_active(project) or omni_active)
         owner_id = project.user_id if project is not None else None
         key = (current_workspace_id(), parsed)
         with self._lock:
