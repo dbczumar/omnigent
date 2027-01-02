@@ -152,7 +152,16 @@ async def test_owner_writes_reads_lists_and_deletes(auth_client: httpx.AsyncClie
         headers=ALICE,
     )
     assert written.status_code == 200, written.text
-    assert set(written.json()) == {"path", "content", "description", "created_at", "updated_at"}
+    assert set(written.json()) == {
+        "path",
+        "content",
+        "description",
+        "created_at",
+        "updated_at",
+        "existed",
+        "previous_content",
+        "previous_description",
+    }
 
     got = await auth_client.get(
         "/v1/memory/entry", params={"path": "/user/preferences/style"}, headers=ALICE
@@ -581,3 +590,69 @@ async def test_bundle_download_offers_search_for_a_backend_that_can_search(
     assert opted_out.headers[MEMORY_HEADER] == "0"
     assert opted_out.headers[MEMORY_SEARCH_HEADER] == "1"
     assert disabled.headers[MEMORY_SEARCH_HEADER] == "0"
+
+
+async def test_memory_write_returns_prior_snapshot_for_one_click_undo(
+    auth_client: httpx.AsyncClient,
+):
+    """PUT /v1/memory/entry returns prior state so chat Undo can delete or restore."""
+    first = await auth_client.put(
+        "/v1/memory/entry",
+        headers=ALICE,
+        json={
+            "path": "/user/update-style",
+            "content": "Formal 3-bullet memo",
+            "description": "Initial style",
+        },
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["existed"] is False
+    assert first_body["previous_content"] is None
+    assert first_body["previous_description"] is None
+
+    # Persistence check across an independent GET.
+    read1 = await auth_client.get(
+        "/v1/memory/entry", headers=ALICE, params={"path": "/user/update-style"}
+    )
+    assert read1.status_code == 200
+    assert read1.json()["content"] == "Formal 3-bullet memo"
+
+    # Overwriting returns the prior snapshot so one-click Undo can restore it.
+    second = await auth_client.put(
+        "/v1/memory/entry",
+        headers=ALICE,
+        json={
+            "path": "/user/update-style",
+            "content": "Casual 2 bullets, blockers first",
+            "description": "Revised style",
+        },
+    )
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body["existed"] is True
+    assert second_body["previous_content"] == "Formal 3-bullet memo"
+    assert second_body["previous_description"] == "Initial style"
+
+    # Restore via PUT using the returned snapshot, then delete to test first-save Undo.
+    restored = await auth_client.put(
+        "/v1/memory/entry",
+        headers=ALICE,
+        json={
+            "path": "/user/update-style",
+            "content": second_body["previous_content"],
+            "description": second_body["previous_description"],
+        },
+    )
+    assert restored.status_code == 200
+    assert restored.json()["content"] == "Formal 3-bullet memo"
+
+    deleted = await auth_client.delete(
+        "/v1/memory/entry", headers=ALICE, params={"path": "/user/update-style"}
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    missing = await auth_client.get(
+        "/v1/memory/entry", headers=ALICE, params={"path": "/user/update-style"}
+    )
+    assert missing.status_code == 404
