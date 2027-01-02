@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { SystemicBlockerGroup } from "@/lib/needsYouApi";
+import { normalizeSystemicBanner, type SystemicBlockerGroup } from "@/lib/needsYouApi";
 import { SystemicBlockersBanner } from "./SystemicBlockersBanner";
 
 const budget: SystemicBlockerGroup = {
@@ -66,16 +66,45 @@ describe("SystemicBlockersBanner", () => {
       ...budget,
       id: "blk-signin",
       kind: "broken_connector",
-      title: "Connector signed out",
-      action_label: "Sign in again",
-      action_url: "/settings/connectors",
+      title: "Sign-in required to continue",
+      action_label: "Sign in",
+      action_url: "/settings/integrations",
       can_bulk_unblock: false,
     };
     render(<SystemicBlockersBanner blockers={[signIn]} />);
-    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
       "href",
-      "/settings/connectors",
+      "/settings/integrations",
     );
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("prefixes relative in-app action URLs with the deployment base path", () => {
+    const previous = window.__OMNIGENT_BASE_PATH__;
+    window.__OMNIGENT_BASE_PATH__ = "/omni";
+    try {
+      const signIn = normalizeSystemicBanner({
+        group_key: "auth:alice",
+        title: "Sign-in required to continue",
+        message: "Sign-in or service access expired. Sign in through Settings.",
+        affected_task_ids: ["t1", "t2"],
+        affected_count: 2,
+        action_kind: "reauthenticate",
+        notice_kind: "auth_expired",
+        action_label: "Sign in",
+        action_url: "/settings/integrations",
+      });
+      render(<SystemicBlockersBanner blockers={[signIn]} />);
+      expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+        "href",
+        "/omni/settings/integrations",
+      );
+      expect(
+        screen.getByText("Sign-in or service access expired. Sign in through Settings."),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Unblock & resume all (2)" })).toBeInTheDocument();
+    } finally {
+      window.__OMNIGENT_BASE_PATH__ = previous;
+    }
   });
 });
