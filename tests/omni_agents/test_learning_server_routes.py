@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from omnigent.errors import OmnigentError
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import learning_server_wiring
 from omnigent.omni_agents.auditor import (
     AuditActionRecord,
@@ -444,7 +444,10 @@ def test_a_layer_without_a_handler_is_a_clear_error_and_nothing_changes() -> Non
         before_snapshot="before",
         after_snapshot="after",
     )
-    with pytest.raises(ValueError, match="skill layer"):
+    with pytest.raises(OmnigentError, match="skill layer") as refused:
+        revert.check(record)
+    assert refused.value.code == ErrorCode.INVALID_INPUT
+    with pytest.raises(OmnigentError, match="skill layer"):
         store.undo_action(AGENT, record.id, actor_user_id=MANAGER, revert_fn=revert)
     assert store.get_action(AGENT, record.id).status is AuditActionStatus.APPLIED
 

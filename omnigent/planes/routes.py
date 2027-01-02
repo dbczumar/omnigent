@@ -1,6 +1,6 @@
 """Record target ownership by URL, the contract shared by plane implementations.
 
-/v1/projects and /v1/factory belong to project on complete path segments. Only
+/v1/projects, /v1/factory, and /v1/omni-agents belong to project on complete path segments. Only
 /health is shared; all other URLs, including docs and the SPA, belong to session.
 These rules record ownership without changing which routes each process serves.
 """
@@ -46,6 +46,7 @@ PROJECT_SERVED_NOW = frozenset(PROJECT_ROUTE_HANDLERS.values())
 TARGET_ROUTE_RULES: tuple[tuple[str, Plane], ...] = (
     ("/v1/projects", "project"),
     ("/v1/factory", "project"),
+    ("/v1/omni-agents", "project"),
 )
 
 
