@@ -177,7 +177,11 @@ class FactoryAgentAccess:
         if not factory.may_be_enabled() or not factory.beta_ready():
             return None
         project = factory.project(agent_id)
-        if project is None or not factory.project_active(project):
+        if project is None:
+            return None
+        omni_block = project.config.get("omni_agent")
+        omni_active = isinstance(omni_block, dict) and omni_block.get("deleted_at") is None
+        if not factory.project_active(project) and not omni_active:
             return None
         return project if factory.beta_open(agent_id) else None
 
