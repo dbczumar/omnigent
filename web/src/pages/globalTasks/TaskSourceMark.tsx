@@ -147,9 +147,13 @@ function sourceWhen(source: GlobalTaskSource): string | null {
 /** A GitHub pull request's page, or one of its tabs, rather than an issue's. */
 const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#]|$)/i;
 
+/** Safe in-app chat link (e.g. `/c/<session_id>`). */
+const IN_APP_CHAT_PATH = /^\/c\/[a-zA-Z0-9_-]+$/;
+
 /** "Open in Slack", "Open issue", "Open PR": what the source's button opens at *url*. */
 export function sourceOpenLabel(kind: string, url?: string | null): string {
   if (kind === "github" && url && GITHUB_PULL_REQUEST_URL.test(url)) return "Open PR";
+  if (kind === "chat" && url && IN_APP_CHAT_PATH.test(url.trim())) return "Open chat";
   switch (kind) {
     case "slack":
       return "Open in Slack";
@@ -163,15 +167,10 @@ export function sourceOpenLabel(kind: string, url?: string | null): string {
       return "Open issue";
     case "google_calendar":
       return "Open event";
-    case "chat":
-      return "Open chat";
     default:
       return "Open message";
   }
 }
-
-/** Safe in-app chat link (e.g. `/c/<session_id>`). */
-const IN_APP_CHAT_PATH = /^\/c\/[a-zA-Z0-9_-]+$/;
 
 function inAppChatPath(source: GlobalTaskSource): string | null {
   if (!source.url) return null;

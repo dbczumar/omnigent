@@ -292,6 +292,14 @@ async def test_factory_tasks_route_enriches_goal_and_chat_source(tmp_path: Path)
         row = tasks[0]
         assert row["id"] == task_id
         assert row["lifecycle_state"] == "queued"
+        assert row["stage"] == {
+            "id": "queued",
+            "name": "Queued",
+            "is_complete": False,
+            "outcome": None,
+        }
+        assert row["canceled"] is False
+        assert row["needs_you"] is False
         assert row["latest_update"] == "Checking broker consumer lag metrics"
         assert row["goal"] == {
             "id": goal_id,

@@ -116,10 +116,40 @@ def _task_source(task: TaskLifecycle) -> dict[str, Any] | None:
     }
 
 
+_STAGE_NAMES: dict[TaskLifecycleState, str] = {
+    TaskLifecycleState.QUEUED: "Queued",
+    TaskLifecycleState.RUNNING: "In progress",
+    TaskLifecycleState.WAITING_ON_USER: "Needs you",
+    TaskLifecycleState.WAITING_ON_DEPENDENCY: "Waiting",
+    TaskLifecycleState.PAUSED_BUDGET: "Paused",
+    TaskLifecycleState.STUCK: "Stuck",
+    TaskLifecycleState.DONE: "Done",
+    TaskLifecycleState.CANCELED: "Canceled",
+}
+
+
+def _task_stage(state: TaskLifecycleState) -> dict[str, Any]:
+    """Build the ``GlobalTask.stage`` shape expected by the Tasks/Inbox UI."""
+    is_done = state == TaskLifecycleState.DONE
+    is_canceled = state == TaskLifecycleState.CANCELED
+    return {
+        "id": state.value,
+        "name": _STAGE_NAMES.get(state, state.value.replace("_", " ").capitalize()),
+        "is_complete": is_done or is_canceled,
+        "outcome": "done" if is_done else ("cancelled" if is_canceled else None),
+    }
+
+
 def _dump_task(task: TaskLifecycle, goals_by_id: dict[str, Any] | None = None) -> dict[str, Any]:
     """Serialize a task with frontend-facing lifecycle, goal summary, and source metadata."""
     data = dataclasses.asdict(task)
     data["lifecycle_state"] = task.state.value
+    data["stage"] = _task_stage(task.state)
+    data["canceled"] = task.state == TaskLifecycleState.CANCELED
+    data["needs_you"] = task.state in (
+        TaskLifecycleState.WAITING_ON_USER,
+        TaskLifecycleState.STUCK,
+    )
     data["latest_update"] = task.change_summary
     goal_obj = (goals_by_id or {}).get(task.goal_id) if task.goal_id else None
     if goal_obj is not None:
