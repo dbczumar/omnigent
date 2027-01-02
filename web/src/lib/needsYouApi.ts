@@ -53,6 +53,56 @@ export interface NeedsYouTaskLike {
 export const NEEDS_YOU_QUERY_KEY = ["omni-needs-you"] as const;
 export const DERIVED_SPEND_LIMIT_BLOCKER_ID = "derived:spend_limit";
 
+interface RawSystemicBanner {
+  id?: string;
+  group_key?: string;
+  kind?: SystemicBlockerKind;
+  notice_kind?: string | null;
+  action_kind?: string | null;
+  title?: string;
+  detail?: string | null;
+  message?: string | null;
+  affected_task_ids?: string[];
+  affected_count?: number;
+  action_label?: string | null;
+  action_url?: string | null;
+  can_bulk_unblock?: boolean;
+}
+
+const NOTICE_KIND_MAP: Record<string, SystemicBlockerKind> = {
+  budget_exhausted: "spend_limit",
+  auth_expired: "broken_connector",
+  host_offline: "offline_host",
+  rate_limited: "model_budget",
+};
+
+export function normalizeSystemicBanner(raw: RawSystemicBanner): SystemicBlockerGroup {
+  const affectedTaskIds = Array.isArray(raw.affected_task_ids) ? raw.affected_task_ids : [];
+  const affectedCount =
+    typeof raw.affected_count === "number" ? raw.affected_count : affectedTaskIds.length;
+  const id = raw.id ?? raw.group_key ?? raw.title ?? "systemic-blocker";
+  const canBulkUnblock =
+    typeof raw.can_bulk_unblock === "boolean"
+      ? raw.can_bulk_unblock
+      : raw.action_kind === "bulk_unblock" || raw.action_kind === "reauthenticate";
+  const kind: SystemicBlockerKind =
+    raw.kind ?? (raw.notice_kind ? (NOTICE_KIND_MAP[raw.notice_kind] ?? "other") : "other");
+  return {
+    id,
+    group_key: raw.group_key ?? id,
+    kind,
+    title: raw.title ?? "Action needed",
+    detail: raw.detail ?? raw.message ?? null,
+    affected_task_ids: affectedTaskIds,
+    affected_count: affectedCount,
+    action_label:
+      raw.action_label ??
+      (canBulkUnblock ? `Unblock & resume all (${affectedCount})` : "Open settings"),
+    action_url: raw.action_url ?? null,
+    can_bulk_unblock: canBulkUnblock,
+  };
+}
+
 export async function getNeedsYouFeed(signal?: AbortSignal): Promise<NeedsYouFeed> {
   const res = await authenticatedFetch("/v1/needs-you", {
     signal,
@@ -62,9 +112,15 @@ export async function getNeedsYouFeed(signal?: AbortSignal): Promise<NeedsYouFee
     return { items: [], systemic_banners: [], open_count: 0 };
   }
   if (!res.ok) throw await apiErrorFromResponse(res);
-  const body = (await res.json()) as Partial<NeedsYouFeed> | null;
+  const body = (await res.json()) as {
+    items?: NeedsYouFeedItem[];
+    systemic_banners?: RawSystemicBanner[];
+    open_count?: number;
+  } | null;
   const items = Array.isArray(body?.items) ? body.items : [];
-  const systemic_banners = Array.isArray(body?.systemic_banners) ? body.systemic_banners : [];
+  const systemic_banners = Array.isArray(body?.systemic_banners)
+    ? body.systemic_banners.map(normalizeSystemicBanner)
+    : [];
   const open_count = typeof body?.open_count === "number" ? body.open_count : items.length;
   return { items, systemic_banners, open_count };
 }

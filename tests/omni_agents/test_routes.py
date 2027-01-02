@@ -27,6 +27,7 @@ from omnigent.omni_agents.models import (
     NeedsYouItem,
     NeedsYouItemKind,
     NeedsYouStatus,
+    NoticeActionKind,
     SystemNoticeKind,
     TaskLifecycleState,
 )
@@ -456,6 +457,33 @@ def test_budget_pause_collapses_into_one_banner_and_bulk_unblock_resumes_all(
     assert len(queued["tasks"]) == 57
     assert client.get("/v1/needs-you", headers=ALICE).json()["systemic_banners"] == []
     assert client.get("/v1/system-notices", headers=ALICE).json()["notices"] == []
+
+
+def test_auth_expired_banner_exposes_in_app_sign_in_action_on_needs_you_route(
+    client: TestClient, machine: TaskStateMachine
+) -> None:
+    task = _create(client, "Refresh report")
+    machine.record_systemic_blocker(
+        "alice@example.com",
+        SystemNoticeKind.AUTH_EXPIRED,
+        "auth:alice",
+        "Sign-in required to continue",
+        (
+            "Sign-in or service access expired. Sign in through Settings "
+            "(/settings/integrations or /settings/mcp), then retry these tasks."
+        ),
+        [task["id"]],
+        action_kind=NoticeActionKind.REAUTHENTICATE,
+    )
+    feed = client.get("/v1/needs-you", headers=ALICE).json()
+    assert len(feed["systemic_banners"]) == 1
+    banner = feed["systemic_banners"][0]
+    assert banner["group_key"] == "auth:alice"
+    assert banner["notice_kind"] == "auth_expired"
+    assert banner["action_kind"] == "reauthenticate"
+    assert banner["action_label"] == "Sign in"
+    assert banner["action_url"] == "/settings/integrations"
+    assert "/settings/integrations" in banner["message"]
 
 
 def test_task_list_reads_stay_under_one_second_at_scale(

@@ -95,6 +95,21 @@ class NoticeActionKind(StrEnum):
     OPEN_SETTINGS = "open_settings"
 
 
+#: In-app route where users sign in to or configure external service integrations.
+IN_APP_SIGN_IN_PATH = "/settings/integrations"
+
+
+def banner_action_link(
+    action_kind: NoticeActionKind | None,
+) -> tuple[str | None, str | None]:
+    """Return ``(action_label, action_url)`` for in-app navigation notice actions."""
+    if action_kind is NoticeActionKind.REAUTHENTICATE:
+        return "Sign in", IN_APP_SIGN_IN_PATH
+    if action_kind is NoticeActionKind.OPEN_SETTINGS:
+        return "Open settings", IN_APP_SIGN_IN_PATH
+    return None, None
+
+
 class NeedsYouItemKind(StrEnum):
     QUESTION = "question"
     APPROVAL = "approval"
@@ -220,6 +235,8 @@ class SystemicBanner:
     item_ids: list[str]
     action_kind: NoticeActionKind | None = None
     notice_kind: SystemNoticeKind | None = None
+    action_label: str | None = None
+    action_url: str | None = None
 
 
 @dataclass(frozen=True)
