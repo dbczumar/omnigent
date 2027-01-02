@@ -1498,3 +1498,29 @@ def test_queued_plain_prompt_recorded_after_a_later_one_is_still_lost(
     [skipped] = match.skipped
     assert skipped.content == [_text_block(older)]
     assert match.uncertain == []
+
+
+def test_claim_host_restart_replay_claims_fifo_once_and_skips_ineligible() -> None:
+    """Host-restart replay claims each eligible queued follow-up at most once in FIFO order."""
+    p1 = pending_inputs.record("conv", [_text_block("first follow-up")], stable_id="1" * 32)
+    p2 = pending_inputs.record("conv", [_text_block("cancelled follow-up")], stable_id="2" * 32)
+    p3 = pending_inputs.record("conv", [_text_block("second follow-up")], stable_id="3" * 32)
+    pending_inputs.mark_interrupted("conv", [p2])
+
+    claimed = pending_inputs.claim_host_restart_replay("conv", [p1, p2, p3])
+    assert [entry.pending_id for entry in claimed] == [p1, p3]
+    assert all(entry.host_restart_replayed for entry in claimed)
+    assert all(entry.last_delivery_stage == "host_restart_replaying" for entry in claimed)
+
+    # A second claim (e.g. from a retried or second restart notice) must not replay again.
+    assert pending_inputs.claim_host_restart_replay("conv", [p1, p2, p3]) == []
+    assert pending_inputs.claim_host_restart_replay("conv") == []
+
+    # Entries stay queued so their transcript mirrors drain the original pending_ids cleanly.
+    m1 = pending_inputs.resolve_matching_text("conv", "first follow-up")
+    assert m1.matched is not None and m1.matched.pending_id == p1
+    assert m1.skipped == []
+
+    m3 = pending_inputs.resolve_matching_text("conv", "second follow-up")
+    assert m3.matched is not None and m3.matched.pending_id == p3
+    assert m3.skipped == []

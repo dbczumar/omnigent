@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -4764,6 +4765,115 @@ def _drains_pending_inputs(item: NewConversationItem) -> bool:
     )
 
 
+_HOST_NOTE_PREFIX = "[Host note:"
+
+
+def _is_host_restart_notice_text(text: str) -> bool:
+    """Return True when *text* is an automatic host-restart or session-recovery notice."""
+    from omnigent.session_recovery import RECOVERY_NOTICE
+
+    stripped = text.lstrip()
+    return stripped.startswith((_HOST_NOTE_PREFIX, RECOVERY_NOTICE))
+
+
+async def _reconcile_failed_host_restart_replay(
+    session_id: str,
+    conv: Conversation,
+    entry: pending_inputs.DrainedInput,
+    conversation_store: ConversationStore,
+) -> None:
+    """Surface an undelivered record when a post-restart replay cannot be forwarded."""
+    removed = pending_inputs.resolve(session_id, entry.pending_id)
+    if removed is None:
+        return
+    classified = pending_inputs.classify_missing_native_record(removed)
+    pair = _build_skipped_native_items(session_id, conv, [classified])
+    if not pair:
+        return
+    persisted = await asyncio.to_thread(conversation_store.append, session_id, pair)
+    persisted_user, persisted_error = persisted[0], persisted[1]
+    if not persisted_user.deduplicated:
+        _publish_input_consumed(
+            session_id, persisted_user, cleared_pending_id=classified.pending_id
+        )
+        _publish_external_conversation_item(session_id, persisted_error)
+
+
+async def _replay_pending_inputs_after_host_restart(
+    session_id: str,
+    conv: Conversation,
+    entries: list[pending_inputs.DrainedInput],
+    *,
+    runner_router: RunnerRouter | None,
+    conversation_store: ConversationStore,
+    file_store: FileStore | None = None,
+    artifact_store: ArtifactStore | None = None,
+) -> None:
+    """Replay queued follow-ups once in FIFO order after a host-restart notice lands."""
+    for entry in entries:
+        fresh_conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        target_conv = fresh_conv if fresh_conv is not None else conv
+        body = SessionEventInput(
+            type="message",
+            data={
+                "role": "user",
+                "content": copy.deepcopy(entry.content),
+                **({"origin": entry.origin} if entry.origin is not None else {}),
+                **({"stable_id": entry.stable_id} if entry.stable_id is not None else {}),
+            },
+        )
+        input_delivery: dict[str, object] = {
+            "pending_id": entry.pending_id,
+            "stable_id": entry.stable_id,
+            "input_enqueued_at_ms": entry.input_enqueued_at_ms,
+            "delivery_attempt_id": entry.delivery_attempt_id,
+        }
+        routed = (
+            await asyncio.to_thread(
+                runner_router.client_for_existing_conversation,
+                session_id,
+                conversation=target_conv,
+            )
+            if runner_router is not None
+            else None
+        )
+        if routed is None:
+            _logger.warning(
+                "Host-restart replay skipped for session=%s pending_id=%s: runner unavailable",
+                session_id,
+                entry.pending_id,
+                extra={"session_id": session_id, "pending_id": entry.pending_id},
+            )
+            await _reconcile_failed_host_restart_replay(
+                session_id, target_conv, entry, conversation_store
+            )
+            continue
+        try:
+            await _forward_native_terminal_message(
+                routed.client,
+                session_id,
+                target_conv,
+                body,
+                file_store=file_store,
+                artifact_store=artifact_store,
+                input_delivery=input_delivery,
+                sender=entry.created_by,
+            )
+        except Exception:  # noqa: BLE001 — reconcile failed replay cleanly
+            _logger.warning(
+                "Host-restart replay failed for session=%s pending_id=%s",
+                session_id,
+                entry.pending_id,
+                exc_info=True,
+                extra={"session_id": session_id, "pending_id": entry.pending_id},
+            )
+            await _reconcile_failed_host_restart_replay(
+                session_id, target_conv, entry, conversation_store
+            )
+            continue
+        pending_inputs.mark_delivery_stage(session_id, entry.pending_id, "forward_accepted")
+
+
 async def _persist_external_conversation_item(
     session_id: str,
     conv: Conversation,
@@ -4774,6 +4884,8 @@ async def _persist_external_conversation_item(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_host_restart_replay: Callable[[list[pending_inputs.DrainedInput]], Awaitable[None]]
+    | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4801,6 +4913,7 @@ async def _persist_external_conversation_item(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_host_restart_replay=on_host_restart_replay,
             saved_echo_waits=saved_echo_waits,
         )
     )
@@ -4841,6 +4954,8 @@ async def _persist_external_conversation_item_serialized(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_host_restart_replay: Callable[[list[pending_inputs.DrainedInput]], Awaitable[None]]
+    | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4859,6 +4974,7 @@ async def _persist_external_conversation_item_serialized(
             enabled=enabled,
             on_direct_input=on_direct_input,
             on_input_receipt=on_input_receipt,
+            on_host_restart_replay=on_host_restart_replay,
             saved_echo_waits=saved_echo_waits,
         )
 
@@ -4873,6 +4989,8 @@ async def _persist_external_conversation_item_unlocked(
     enabled: bool = True,
     on_direct_input: Callable[[], Awaitable[None]] | None = None,
     on_input_receipt: Callable[[str], Awaitable[None]] | None = None,
+    on_host_restart_replay: Callable[[list[pending_inputs.DrainedInput]], Awaitable[None]]
+    | None = None,
     saved_echo_waits: bool = False,
 ) -> str:
     """
@@ -4950,6 +5068,7 @@ async def _persist_external_conversation_item_unlocked(
     skipped_pending: list[pending_inputs.DrainedInput] = []
     uncertain_pending: list[pending_inputs.DrainedInput] = []
     held_older: list[pending_inputs.DrainedInput] = []
+    is_host_restart_note = False
     if drains_pending_inputs and item.type == "message" and isinstance(item.data, MessageData):
         # Match the mirror to its entry by text: a pasted message the TUI never
         # recorded leaves a stale head entry, and draining by position would
@@ -4958,6 +5077,7 @@ async def _persist_external_conversation_item_unlocked(
         # to the oldest entry, except for Kiro, whose prompt text is exact.
         text = _message_text(item.data.content) or ""
         agent_message_candidate = body.data.get("agent_message_candidate") is True
+        is_host_restart_note = _is_host_restart_notice_text(text)
         native_agent = _native_coding_agent_for_session(conv)
         matched = pending_inputs.resolve_matching_text(
             session_id,
@@ -4968,9 +5088,11 @@ async def _persist_external_conversation_item_unlocked(
         )
         drained = matched.matched
         match_method = matched.match_method
-        if agent_message_candidate:
-            # Ambiguous markup can be direct terminal input. Only its exact
-            # pending match is evidence of a web submission; preserve others.
+        if agent_message_candidate or is_host_restart_note:
+            # Ambiguous markup can be direct terminal input; host-restart notices
+            # land in a restarted terminal whose pre-restart in-memory queue was
+            # wiped, so preserve older queued follow-ups for replay rather than
+            # branding them undelivered.
             held_older = [*matched.skipped, *matched.uncertain]
         elif item.stable_id is not None or _is_kiro_native_session(conv):
             # With saved-message delivery, a saved input still awaiting its own echo stays queued.
@@ -4992,7 +5114,12 @@ async def _persist_external_conversation_item_unlocked(
             # message would brand everything queued in between undelivered.
             # Leave the older entries queued for a later mirror instead.
             held_older = [*matched.skipped, *matched.uncertain]
-        if drained is None and not agent_message_candidate and not _is_kiro_native_session(conv):
+        if (
+            drained is None
+            and not agent_message_candidate
+            and not is_host_restart_note
+            and not _is_kiro_native_session(conv)
+        ):
             drained = pending_inputs.resolve_oldest(session_id, hold=True)
             if drained is not None:
                 match_method = "fifo_fallback"
@@ -5116,11 +5243,30 @@ async def _persist_external_conversation_item_unlocked(
     # go back into play.
     _release_drained_inputs(session_id, [*skipped_pending, *uncertain_pending, drained])
     _restore_drained_inputs(session_id, held_older, None)
+    if is_host_restart_note and on_host_restart_replay is not None:
+        candidate_ids = (
+            [
+                entry.pending_id
+                for entry in held_older
+                if not entry.interrupted and not entry.uncertain
+            ]
+            if drained is not None
+            else None
+        )
+        replay_entries = pending_inputs.claim_host_restart_replay(session_id, candidate_ids)
+        if replay_entries:
+            replay_task = conversation_store.create_background_task(
+                on_host_restart_replay(replay_entries)
+            )
+            replay_task.add_done_callback(
+                lambda done: _log_detached_mirror_persist(session_id, done)
+            )
     # Typed in the terminal: no queued message, not even by position, matched it.
     if (
         on_direct_input is not None
         and drains_pending_inputs
         and drained is None
+        and not is_host_restart_note
         and body.data.get("agent_message_candidate") is not True
     ):
         try:

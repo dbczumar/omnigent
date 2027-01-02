@@ -7891,6 +7891,183 @@ async def test_claude_native_mirror_matches_pending_text_and_reports_lost_input(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("note_text", "record_note_in_pending"),
+    [
+        (
+            "[Host note: cut by a restart. A host update restarted this session's host at 04:40Z "
+            "while your previous turn was still running.]",
+            True,
+        ),
+        (
+            "[Host note: cut by a restart. A host update restarted this session's host at 04:40Z "
+            "while your previous turn was still running.]",
+            False,
+        ),
+        (
+            "[System: session resumed]\nContinue from the interrupted work.",
+            False,
+        ),
+    ],
+)
+async def test_host_restart_notice_preserves_and_replays_queued_followups_once(
+    note_text: str, record_note_in_pending: bool
+) -> None:
+    """Queued follow-ups survive a host restart notice and replay once without false errors."""
+    import asyncio
+
+    from omnigent.runtime import pending_inputs
+    from omnigent.server.routes.sessions import _persist_external_conversation_item
+
+    pending_inputs.reset_for_tests()
+    store = _ConversationStore()
+    sid = "64a784c3aa907d1774f44313546947c6"
+    conv = store.get_conversation(sid)
+    assert conv is not None
+    p1 = pending_inputs.record(
+        sid,
+        [{"type": "input_text", "text": "first queued follow-up"}],
+        created_by="a@example.com",
+        stable_id="1" * 32,
+    )
+    p2 = pending_inputs.record(
+        sid,
+        [{"type": "input_text", "text": "second queued follow-up"}],
+        created_by="a@example.com",
+        stable_id="2" * 32,
+    )
+    if record_note_in_pending:
+        pending_inputs.record(
+            sid,
+            [{"type": "input_text", "text": note_text}],
+            created_by="a@example.com",
+        )
+    replayed: list[list[str]] = []
+    replay_done = asyncio.Event()
+
+    async def _on_replay(entries: list[pending_inputs.DrainedInput]) -> None:
+        replayed.append([entry.pending_id for entry in entries])
+        replay_done.set()
+
+    body = SessionEventInput(
+        type="external_conversation_item",
+        data={
+            "item_type": "message",
+            "item_data": {
+                "role": "user",
+                "content": [{"type": "input_text", "text": note_text}],
+            },
+            "response_id": "resp_host_note",
+            "source_id": "claude:host-note:0",
+        },
+    )
+
+    try:
+        await _persist_external_conversation_item(
+            sid,
+            conv,
+            body,
+            store,  # type: ignore[arg-type]
+            on_host_restart_replay=_on_replay,
+        )
+        await asyncio.wait_for(replay_done.wait(), timeout=2.0)
+
+        # No false native_prompt_not_recorded errors were emitted.
+        assert [item.type for item in store.appended_items] == ["message"]
+        assert replayed == [[p1, p2]]
+
+        # A second host-restart notice does not replay the same follow-ups a second time.
+        second_note = SessionEventInput(
+            type="external_conversation_item",
+            data={
+                "item_type": "message",
+                "item_data": {
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": note_text}],
+                },
+                "response_id": "resp_host_note_2",
+                "source_id": "claude:host-note:1",
+            },
+        )
+        await _persist_external_conversation_item(
+            sid,
+            conv,
+            second_note,
+            store,  # type: ignore[arg-type]
+            on_host_restart_replay=_on_replay,
+        )
+        await asyncio.sleep(0)
+        assert replayed == [[p1, p2]]
+
+        # When the replayed follow-ups mirror back, they drain cleanly with zero errors.
+        for idx, text in enumerate(("first queued follow-up", "second queued follow-up")):
+            mirror = SessionEventInput(
+                type="external_conversation_item",
+                data={
+                    "item_type": "message",
+                    "item_data": {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": text}],
+                    },
+                    "response_id": f"resp_replay_{idx}",
+                    "source_id": f"claude:replay:{idx}",
+                },
+            )
+            await _persist_external_conversation_item(
+                sid,
+                conv,
+                mirror,
+                store,  # type: ignore[arg-type]
+                on_host_restart_replay=_on_replay,
+            )
+
+        assert all(item.type == "message" for item in store.appended_items)
+        assert pending_inputs.snapshot_for(sid) == []
+    finally:
+        pending_inputs.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_failed_host_restart_replay_reconciles_undelivered_status() -> None:
+    """When post-restart replay cannot reach a runner, visible status reconciles cleanly."""
+    from omnigent.runtime import pending_inputs
+    from omnigent.server.routes._sessions.orchestration import (
+        _replay_pending_inputs_after_host_restart,
+    )
+
+    pending_inputs.reset_for_tests()
+    store = _ConversationStore()
+    sid = "64a784c3aa907d1774f44313546947c6"
+    conv = store.get_conversation(sid)
+    assert conv is not None
+    p1 = pending_inputs.record(
+        sid,
+        [{"type": "input_text", "text": "queued during outage"}],
+        created_by="a@example.com",
+        stable_id="9" * 32,
+    )
+    claimed = pending_inputs.claim_host_restart_replay(sid, [p1])
+    assert len(claimed) == 1
+
+    try:
+        await _replay_pending_inputs_after_host_restart(
+            sid,
+            conv,
+            claimed,
+            runner_router=None,
+            conversation_store=store,  # type: ignore[arg-type]
+        )
+
+        assert [item.type for item in store.appended_items] == ["message", "error"]
+        lost_user, lost_error = store.appended_items
+        assert lost_user.data.content == [{"type": "input_text", "text": "queued during outage"}]
+        assert lost_error.data.code == "native_prompt_not_recorded"
+        assert pending_inputs.snapshot_for(sid) == []
+    finally:
+        pending_inputs.reset_for_tests()
+
+
+@pytest.mark.asyncio
 async def test_claude_native_mirror_without_text_match_drains_the_oldest_entry() -> None:
     """A mirror whose text the transcript reformatted still drains by position.
 
