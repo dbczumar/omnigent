@@ -349,38 +349,43 @@ def test_another_person_cannot_read_or_answer_a_skill_confirmation(
 def test_listing_many_open_confirmations_reconciles_in_bulk(tmp_path: Path) -> None:
     world = _GoalWorld(tmp_path)
     docs = FakeDocs()
-    skill_tools = OmniSkillTools(
-        _Contexts(
-            SkillSessionContext(world.agent_id, SkillWriteMode.PERSON_CHAT, ALICE, LEVEL_MANAGE)
-        ),
-        docs,
-        confirmations=lambda: world.store,
+    contexts = _Contexts(
+        SkillSessionContext(world.agent_id, SkillWriteMode.PERSON_CHAT, ALICE, LEVEL_MANAGE)
     )
+    skill_tools = OmniSkillTools(contexts, docs, confirmations=lambda: world.store)
     confirmations = DeleteConfirmations(
         world.store,
         goals=StoreGoalDeletes(world.goals, None),
         skills=DocSkillDeletes(docs, lambda _a, _u: LEVEL_MANAGE),
     )
+    agent_ids = [world.agent_id, nonsecret_uuid4_hex(), nonsecret_uuid4_hex()]
 
-    def skill_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def skill_call(name: str, arguments: dict[str, Any], agent_id: str) -> dict[str, Any]:
+        contexts.context = SkillSessionContext(
+            agent_id, SkillWriteMode.PERSON_CHAT, ALICE, LEVEL_MANAGE
+        )
         return _output(asyncio.run(skill_tools.call(world.conversation, name, arguments, None)))
 
     goal_ids = [world.goal(f"Goal {index}") for index in range(3)]
     asked_goals = [world.call("sys_goal_delete", {"goal_id": gid}) for gid in goal_ids]
     skill_names = ["skill-a", "skill-b", "skill-c"]
     asked_skills = []
-    for skill_name in skill_names:
-        skill_call(WRITE_TOOL, {**SKILL, "name": skill_name})
-        asked_skills.append(skill_call(DELETE_TOOL, {"name": skill_name}))
+    # Each skill lives on a different agent, so the open deletions span three agents.
+    for skill_name, agent_id in zip(skill_names, agent_ids, strict=True):
+        skill_call(WRITE_TOOL, {**SKILL, "name": skill_name}, agent_id)
+        asked_skills.append(skill_call(DELETE_TOOL, {"name": skill_name}, agent_id))
     # One goal was deleted elsewhere, one held save was answered elsewhere.
     world.goals.delete_goal(goal_ids[0])
     decide_save(
-        docs, world.agent_id, asked_skills[0]["save"], person=ALICE, choice="discard", level=None
+        docs, agent_ids[0], asked_skills[0]["save"], person=ALICE, choice="discard", level=None
     )
 
     single_reads = 0
+    bulk_reads = 0
     original_get_goal = world.goals.get_goal
     original_get_doc = docs.get_doc
+    original_list_docs = docs.list_docs
+    original_across = docs.get_docs_across_projects
 
     def counting_get_goal(*args: Any, **kwargs: Any) -> Any:
         nonlocal single_reads
@@ -392,15 +397,32 @@ def test_listing_many_open_confirmations_reconciles_in_bulk(tmp_path: Path) -> N
         single_reads += 1
         return original_get_doc(*args, **kwargs)
 
+    def counting_list_docs(*args: Any, **kwargs: Any) -> Any:
+        nonlocal single_reads
+        single_reads += 1
+        return original_list_docs(*args, **kwargs)
+
+    def counting_across(*args: Any, **kwargs: Any) -> Any:
+        nonlocal bulk_reads
+        bulk_reads += 1
+        return original_across(*args, **kwargs)
+
     world.goals.get_goal = counting_get_goal  # type: ignore[method-assign]
     docs.get_doc = counting_get_doc  # type: ignore[method-assign]
+    docs.list_docs = counting_list_docs  # type: ignore[method-assign]
+    docs.get_docs_across_projects = counting_across  # type: ignore[method-assign]
     try:
         open_ids = {item.id for item in confirmations.list_open(ALICE)}
     finally:
         world.goals.get_goal = original_get_goal  # type: ignore[method-assign]
         docs.get_doc = original_get_doc  # type: ignore[method-assign]
+        docs.list_docs = original_list_docs  # type: ignore[method-assign]
+        docs.get_docs_across_projects = original_across  # type: ignore[method-assign]
 
     assert single_reads == 0
+    # One read for the held saves and one for the skills of the unanswered deletions,
+    # however many agents they span.
+    assert bulk_reads == 2
     assert open_ids == {
         asked_goals[1]["confirmation_id"],
         asked_goals[2]["confirmation_id"],

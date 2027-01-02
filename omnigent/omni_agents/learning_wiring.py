@@ -10,7 +10,7 @@ reverse dependencies from ``omnigent.factory`` into ``omnigent.omni_agents``.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from omnigent.omni_agents.guidance import GuidanceAudience, guidance_for
@@ -67,6 +67,11 @@ class FactoryBetaDocStore(DocStore):
 
     def get_doc(self, project_id: str, kind: str, key: str) -> StoredDoc | None:
         return self._beta.get_doc(project_id, kind, key)
+
+    def get_docs_across_projects(
+        self, kind: str, refs: Sequence[tuple[str, str]]
+    ) -> Mapping[tuple[str, str], StoredDoc]:
+        return self._beta.get_docs_across_projects(kind, refs)
 
     def list_docs(
         self,

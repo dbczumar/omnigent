@@ -23,7 +23,7 @@ beta store satisfies it.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -80,6 +80,15 @@ class DocStore(Protocol):
     """
 
     def get_doc(self, project_id: str, kind: str, key: str) -> StoredDoc | None: ...
+
+    def get_docs_across_projects(
+        self, kind: str, refs: Sequence[tuple[str, str]]
+    ) -> Mapping[tuple[str, str], StoredDoc]:
+        """The documents among the ``(project_id, key)`` *refs*, read in one query.
+
+        At most 100 refs. Missing, damaged and gated-off documents are left out.
+        """
+        ...
 
     def list_docs(
         self,

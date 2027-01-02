@@ -108,6 +108,9 @@ class LazyBetaStoreProxy:
     def get_doc(self, project_id: str, kind: str, key: str) -> Any:
         return self.store.get_doc(project_id, kind, key)
 
+    def get_docs_across_projects(self, kind: str, refs: Sequence[tuple[str, str]]) -> Any:
+        return self.store.get_docs_across_projects(kind, refs)
+
     def list_docs(
         self,
         project_id: str,

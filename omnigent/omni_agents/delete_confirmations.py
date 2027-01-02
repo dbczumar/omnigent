@@ -350,18 +350,17 @@ class DocSkillDeletes:
         return "undone" if pending is None else pending.answered
 
     def answers(self, saves: Collection[tuple[str, str]]) -> dict[tuple[str, str], str | None]:
-        from omnigent.omni_agents.skills import read_saves
+        from omnigent.omni_agents.skills import read_saves_across_agents
 
-        by_agent: dict[str, set[str]] = {}
-        for agent_id, save_id in saves:
-            by_agent.setdefault(agent_id, set()).add(save_id)
-        found: dict[tuple[str, str], str | None] = {}
-        for agent_id, save_ids in by_agent.items():
-            held = read_saves(self._docs, agent_id, save_ids)
-            for save_id in save_ids:
-                pending = held.get(save_id)
-                found[(agent_id, save_id)] = "undone" if pending is None else pending.answered
-        return found
+        held = read_saves_across_agents(self._docs, saves)
+        return {
+            (agent_id, save_id): (
+                "undone"
+                if (pending := held.get((agent_id, save_id))) is None
+                else pending.answered
+            )
+            for agent_id, save_id in saves
+        }
 
     def decide(self, user_id: str | None, agent_id: str, save_id: str, *, approve: bool) -> str:
         from omnigent.omni_agents.skills import decide_save

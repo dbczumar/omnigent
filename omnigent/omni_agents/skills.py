@@ -562,47 +562,56 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     )
 
 
-def read_saves(docs: DocStore, agent_id: str, save_ids: Collection[str]) -> dict[str, PendingSave]:
-    """The held saves among *save_ids*, read with one paged scan instead of a read per id.
+#: Most documents one cross-agent read asks for, within the store's page limit.
+_ACROSS_READ = 100
 
-    Ids that are missing or damaged are left out, as :func:`read_save` returns ``None``.
-    The skill documents are scanned once, and only when a still-open deletion needs to know
-    whether its skill is already gone.
+
+def read_saves_across_agents(
+    docs: DocStore, saves: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], PendingSave]:
+    """The held saves among the ``(agent_id, save_id)`` pairs, however many agents they span.
+
+    The saves take one read per hundred pairs, and the skills of still-open deletions take
+    one more. Missing and damaged saves are left out.
     """
-    wanted = {save_id for save_id in save_ids if _SAVE_ID.fullmatch(save_id or "")}
-    found: dict[str, StoredDoc] = {}
-    after: str | None = None
-    while wanted - found.keys():
-        page = docs.list_docs(agent_id, SAVE_KIND, after=after, limit=_PAGE)
-        found.update({doc.key: doc for doc in page.items if doc.key in wanted})
-        if page.next_cursor is None:
-            break
-        after = page.next_cursor
-    skill_names: set[str] | None = None
-
-    def skill_exists(name: str) -> bool:
-        nonlocal skill_names
-        if skill_names is None:
-            skill_names = _skill_names(docs, agent_id)
-        return skill_name(name) in skill_names
-
-    saves = {save_id: _pending_save(doc, skill_exists) for save_id, doc in found.items()}
-    return {save_id: save for save_id, save in saves.items() if save is not None}
-
-
-def _skill_names(docs: DocStore, agent_id: str) -> set[str]:
-    names: set[str] = set()
-    after: str | None = None
-    while True:
-        page = docs.list_docs(agent_id, SKILL_KIND, after=after, limit=_PAGE)
-        names.update(
-            skill.name
-            for doc in page.items
-            if (skill := _skill(doc.payload, doc.updated_at)) is not None
+    wanted = list(
+        dict.fromkeys(
+            (agent_id, save_id) for agent_id, save_id in saves if _SAVE_ID.fullmatch(save_id or "")
         )
-        if page.next_cursor is None:
-            return names
-        after = page.next_cursor
+    )
+    found = _read_across(docs, SAVE_KIND, wanted)
+    needed: list[tuple[str, str]] = []
+
+    def record_need(agent_id: str) -> Callable[[str], bool]:
+        def record(name: str) -> bool:
+            needed.append((agent_id, skill_name(name)))
+            return True
+
+        return record
+
+    for (agent_id, _save_id), doc in found.items():
+        _pending_save(doc, record_need(agent_id))
+    names = {(agent_id, _key(name)): name for agent_id, name in dict.fromkeys(needed)}
+    present = {
+        ref
+        for ref, doc in _read_across(docs, SKILL_KIND, list(names)).items()
+        if doc.payload.get("name") == names[ref] and _skill(doc.payload, doc.updated_at)
+    }
+
+    def skill_exists_for(agent_id: str) -> Callable[[str], bool]:
+        return lambda name: (agent_id, _key(skill_name(name))) in present
+
+    pending = {ref: _pending_save(doc, skill_exists_for(ref[0])) for ref, doc in found.items()}
+    return {ref: save for ref, save in pending.items() if save is not None}
+
+
+def _read_across(
+    docs: DocStore, kind: str, refs: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], StoredDoc]:
+    found: dict[tuple[str, str], StoredDoc] = {}
+    for start in range(0, len(refs), _ACROSS_READ):
+        found.update(docs.get_docs_across_projects(kind, refs[start : start + _ACROSS_READ]))
+    return found
 
 
 def _pending_save(doc: StoredDoc, skill_exists: Callable[[str], bool]) -> PendingSave | None:
