@@ -125,6 +125,17 @@ def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete
     assert "mktemp -d" in lower
     assert "never recursively delete unchecked paths" in lower
     assert "clean up only what this run created" in lower
+    assert "read-only" in lower
+    assert "no local exports" in lower
+    assert "ask consent before leaving persistent files" in lower
+
+
+def test_work_habits_skill_forbids_leaving_temp_exports_on_readonly_reviews() -> None:
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "read-only" in body
+    assert "rendered page images" in body
+    assert "remove only what this run created" in body
+    assert "never touch or delete unrelated files" in body
 
 
 def test_over_budget_guidance_raises_when_enforced() -> None:
