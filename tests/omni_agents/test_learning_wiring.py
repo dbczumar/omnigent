@@ -70,11 +70,12 @@ def test_audit_history_and_do_not_redo_blocks_are_separate_kinds() -> None:
     # A person's Undo never expires and never competes with the history's cap.
     assert (blocks.code, blocks.cap, blocks.ttl_days) == (162, 10_000, None)
     fingerprint = compute_edit_fingerprint(LearningLayer.MANDATE, "mandate", "after")
-    action_key, blocked_key = f"action:{'c' * 32}", f"blocked:{fingerprint}"
-    assert history.key.matches(action_key) and not history.key.matches(blocked_key)
-    assert blocks.key.matches(blocked_key) and not blocks.key.matches(action_key)
-    assert blocks.key.matches(f"blocked:{'d' * 32}")
-    assert not blocks.key.matches("blocked:fp-error-triage-step2")
+    # Keys are bare ids: the kind alone says which document family a key belongs to.
+    assert history.key.matches("c" * 32) and not history.key.matches(fingerprint)
+    assert blocks.key.matches(fingerprint) and blocks.key.matches("d" * 32)
+    assert not history.key.matches(f"action:{'c' * 32}")
+    assert not blocks.key.matches(f"blocked:{fingerprint}")
+    assert not blocks.key.matches("fp-error-triage-step2")
 
 
 def test_beta_kinds_never_import_omni_agents() -> None:

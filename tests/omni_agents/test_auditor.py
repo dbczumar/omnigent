@@ -349,7 +349,7 @@ def test_version_mismatched_record_is_skipped_with_a_warning(
     backend = InMemoryAuditDocBackend()
     store = DocAuditActionStore(backend)
     record = _record(store)  # type: ignore[arg-type]
-    backend.put(AGENT, AuditDocKind.ACTION, f"action:{'f' * 32}", {"v": 99, "id": "f" * 32})
+    backend.put(AGENT, AuditDocKind.ACTION, "f" * 32, {"v": 99, "id": "f" * 32})
     with caplog.at_level(logging.WARNING, logger="omnigent.omni_agents.auditor"):
         assert [r.id for r in store.list_actions(AGENT)] == [record.id]
     assert any("payload version" in message for message in caplog.messages)
@@ -359,8 +359,8 @@ def test_documents_are_dispatched_by_their_kind_not_their_key() -> None:
     backend = InMemoryAuditDocBackend()
     store = DocAuditActionStore(backend)
     record = _record(store)  # type: ignore[arg-type]
-    # A do-not-redo document whose key merely looks like a history key.
-    lookalike = f"action:{'e' * 32}"
+    # A do-not-redo document under the same bare key a history document could have.
+    lookalike = "e" * 32
     backend.put(AGENT, AuditDocKind.DO_NOT_REDO, lookalike, {"v": 1, "id": "e" * 32})
     assert backend.get(AGENT, AuditDocKind.ACTION, lookalike) is None
     assert backend.get(AGENT, AuditDocKind.DO_NOT_REDO, lookalike) is not None

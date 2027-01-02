@@ -204,21 +204,13 @@ class AuditActionStore(Protocol):
 class AuditDocKind(StrEnum):
     """The beta document kind each auditor document is stored and read under.
 
-    Every read and write names its kind, so a document's kind never depends on its key.
+    Every read and write names its kind; the key is only the bare id within it.
     """
 
-    #: The self-edit history, keyed ``action:<id>`` and kept 90 days.
+    #: The self-edit history, keyed by action id and kept 90 days.
     ACTION = "audit_action"
-    #: Do-not-redo blocks, keyed ``blocked:<fingerprint>``; they never expire.
+    #: Do-not-redo blocks, keyed by edit fingerprint; they never expire.
     DO_NOT_REDO = "audit_do_not_redo"
-
-
-def _action_key(action_id: str) -> str:
-    return f"action:{action_id}"
-
-
-def _block_key(fingerprint: str) -> str:
-    return f"blocked:{fingerprint}"
 
 
 class AuditDocBackend(Protocol):
@@ -298,19 +290,18 @@ class DocAuditActionStore:
 
     def _save(self, record: AuditActionRecord) -> None:
         payload = {"v": _PAYLOAD_VERSION, **record.model_dump(mode="json")}
-        self._backend.put(record.agent_id, AuditDocKind.ACTION, _action_key(record.id), payload)
+        self._backend.put(record.agent_id, AuditDocKind.ACTION, record.id, payload)
 
     def _block(self, record: AuditActionRecord, actor_user_id: str) -> None:
         self._backend.put(
             record.agent_id,
             AuditDocKind.DO_NOT_REDO,
-            _block_key(record.edit_fingerprint),
+            record.edit_fingerprint,
             {"v": _PAYLOAD_VERSION, "action_id": record.id, "by": actor_user_id},
         )
 
     def _blocked(self, agent_id: str, fingerprint: str) -> bool:
-        block = self._backend.get(agent_id, AuditDocKind.DO_NOT_REDO, _block_key(fingerprint))
-        return block is not None
+        return self._backend.get(agent_id, AuditDocKind.DO_NOT_REDO, fingerprint) is not None
 
     @staticmethod
     def _load(doc: Mapping[str, Any] | None) -> AuditActionRecord | None:
@@ -369,7 +360,7 @@ class DocAuditActionStore:
     def get_action(self, agent_id: str, action_id: str) -> AuditActionRecord | None:
         if not HEX_ID_PATTERN.fullmatch(action_id):
             return None
-        return self._load(self._backend.get(agent_id, AuditDocKind.ACTION, _action_key(action_id)))
+        return self._load(self._backend.get(agent_id, AuditDocKind.ACTION, action_id))
 
     def list_actions(self, agent_id: str, *, limit: int = 50) -> list[AuditActionRecord]:
         """The agent's self-edits, newest first."""

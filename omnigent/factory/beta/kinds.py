@@ -434,7 +434,7 @@ DOC_KINDS: dict[str, DocKind] = {
     "audit_action": DocKind(
         code=161,
         cap=2_000,
-        key=key_format(literal("action"), external_id("action_id", r"[0-9a-f]{32}", "0" * 32)),
+        key=key_format(external_id("action_id", r"[0-9a-f]{32}", "0" * 32)),
         ttl_days=90,
     ),
     # A person's Undo must hold forever, so blocks neither expire with the 90-day
@@ -442,9 +442,7 @@ DOC_KINDS: dict[str, DocKind] = {
     "audit_do_not_redo": DocKind(
         code=162,
         cap=10_000,
-        key=key_format(
-            literal("blocked"), external_id("fingerprint", r"[0-9a-f]{32,64}", "0" * 64)
-        ),
+        key=key_format(external_id("fingerprint", r"[0-9a-f]{32,64}", "0" * 64)),
         ttl_days=None,
     ),
 }
