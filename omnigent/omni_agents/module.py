@@ -105,11 +105,45 @@ def register(
 
     store = SqlAlchemyOmniOrchestrationStore(resolved_engine)
     state_machine = TaskStateMachine(store)
+    factory_runtime = getattr(app.state, "factory", None)
+
+    agent_service = (
+        OmniAgentService(project_store, factory=factory_runtime)
+        if project_store is not None
+        else None
+    )
+    agent_threads = (
+        OmniAgentThreads(
+            conversation_store,
+            permission_store=permission_store,
+            agent_store=agent_store,
+        )
+        if project_store is not None and conversation_store is not None
+        else None
+    )
+
+    def _budget_guard(task) -> tuple[int, int] | None:
+        if agent_service is None or agent_threads is None:
+            return None
+        record = agent_service.get_agent(task.agent_id, task.owner_user_id or None)
+        if record is None:
+            return None
+        limit_micros = record.to_dict().get("monthly_limit_micros")
+        if not isinstance(limit_micros, int) or limit_micros <= 0:
+            return None
+        spend = agent_threads.monthly_spend(task.agent_id, limit_micros=limit_micros)
+        if spend.get("over_limit"):
+            return int(spend["spent_micros"]), limit_micros
+        return None
+
     dispatcher = PlainTaskDispatcher(
         state_machine,
         store=store,
         worker_launcher=worker_launcher,
         card_sink=card_sink,
+        budget_guard=(
+            _budget_guard if agent_service is not None and agent_threads is not None else None
+        ),
     )
     reconciler = OmniOrchestrationReconciler(
         store,
@@ -118,7 +152,6 @@ def register(
         card_sink=card_sink,
     )
 
-    factory_runtime = getattr(app.state, "factory", None)
     if factory_runtime is not None and hasattr(factory_runtime, "register_extension"):
         factory_runtime.register_extension(reconciler, join_session_hooks=False)
 
@@ -136,17 +169,7 @@ def register(
         tags=["omni-agents"],
     )
 
-    if project_store is not None:
-        agent_service = OmniAgentService(project_store, factory=factory_runtime)
-        agent_threads = (
-            OmniAgentThreads(
-                conversation_store,
-                permission_store=permission_store,
-                agent_store=agent_store,
-            )
-            if conversation_store is not None
-            else None
-        )
+    if agent_service is not None:
         app.include_router(
             create_omni_agent_crud_router(
                 service=agent_service,
