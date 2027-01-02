@@ -119,7 +119,7 @@ async def test_report_outcome_posts_the_outcome_then_each_discovered_category() 
         _Resp({"is_new": True, "investigation_started": True}, 200),
     )
 
-    out = json.loads(await _run("omni_sweep_report_outcome", outcome, client))
+    out = json.loads(await _run("sys_sweep_report_outcome", outcome, client))
 
     assert out["outcome"] == {"id": "o1"}
     assert out["discoveries"] == [{"is_new": True, "investigation_started": True}]
@@ -140,7 +140,7 @@ async def test_a_model_supplied_agent_id_never_changes_the_caller() -> None:
     client = _RecordingClient(_Resp({"watch": {"id": "w1"}}, 201))
 
     await _run(
-        "omni_live_watch_start",
+        "sys_live_watch_start",
         {
             "agent_id": "someone-else",
             "kind": "incident",
@@ -161,7 +161,7 @@ async def test_watch_resolve_takes_the_watch_id_into_the_path() -> None:
     client = _RecordingClient(_Resp({"resolved": True, "watch": {"id": "w/1"}}, 200))
 
     await _run(
-        "omni_live_watch_resolve",
+        "sys_live_watch_resolve",
         {"watch_id": "w/1", "state": "resolved", "resolution_summary": "done"},
         client,
     )
@@ -175,8 +175,8 @@ async def test_watch_resolve_takes_the_watch_id_into_the_path() -> None:
 async def test_list_tools_send_only_the_filters_that_are_set() -> None:
     client = _RecordingClient(_Resp({"watches": [], "count": 0}), _Resp({"count": 0}))
 
-    await _run("omni_live_watch_list", {"goal_id": None, "state": None, "limit": 5}, client)
-    await _run("omni_category_list", {"state": None}, client)
+    await _run("sys_live_watch_list", {"goal_id": None, "state": None, "limit": 5}, client)
+    await _run("sys_category_list", {"state": None}, client)
 
     watches_call, discoveries_call = client.calls
     assert (watches_call["verb"], watches_call["url"]) == ("GET", f"{BASE}/watches")
@@ -190,7 +190,7 @@ async def test_category_resolve_takes_the_discovery_id_into_the_path() -> None:
     client = _RecordingClient(_Resp({"discovery": {"state": "declined"}}, 200))
 
     await _run(
-        "omni_category_resolve",
+        "sys_category_resolve",
         {"discovery_id": "d1", "decision": "decline"},
         client,
     )
@@ -207,7 +207,7 @@ async def test_a_server_refusal_comes_back_as_an_error_with_its_message() -> Non
     )
 
     out = json.loads(
-        await _run("omni_category_discover", {"category_name": "x", "source": "s"}, client)
+        await _run("sys_category_discover", {"category_name": "x", "source": "s"}, client)
     )
 
     assert out["error"] == "server returned 503"
@@ -218,11 +218,11 @@ async def test_a_server_refusal_comes_back_as_an_error_with_its_message() -> Non
 @pytest.mark.parametrize(
     ("tool_name", "args", "agent_id", "expected"),
     [
-        ("omni_category_discover", {"category_name": "x", "source": "s"}, None, "runs only"),
-        ("omni_live_watch_list", "{not json", AGENT, "malformed JSON"),
-        ("omni_live_watch_list", "[1, 2]", AGENT, "must be a JSON object"),
-        ("omni_live_watch_resolve", {"state": "resolved"}, AGENT, "watch_id is required"),
-        ("omni_category_resolve", {"decision": "dismiss"}, AGENT, "discovery_id is required"),
+        ("sys_category_discover", {"category_name": "x", "source": "s"}, None, "runs only"),
+        ("sys_live_watch_list", "{not json", AGENT, "malformed JSON"),
+        ("sys_live_watch_list", "[1, 2]", AGENT, "must be a JSON object"),
+        ("sys_live_watch_resolve", {"state": "resolved"}, AGENT, "watch_id is required"),
+        ("sys_category_resolve", {"decision": "dismiss"}, AGENT, "discovery_id is required"),
     ],
 )
 async def test_invalid_calls_fail_before_any_request(
@@ -240,7 +240,7 @@ async def test_invalid_calls_fail_before_any_request(
 async def test_no_server_client_is_an_error_not_a_crash() -> None:
     out = json.loads(
         await execute_tool(
-            tool_name="omni_live_watch_list",
+            tool_name="sys_live_watch_list",
             arguments="{}",
             server_client=None,
             conversation_id="conv_source",
@@ -264,7 +264,7 @@ async def test_a_call_without_the_proactive_group_is_refused_before_any_request(
     client = _RecordingClient()
 
     out = json.loads(
-        await _run("omni_live_watch_start", _watch_args(), client, agent_spec=agent_spec)
+        await _run("sys_live_watch_start", _watch_args(), client, agent_spec=agent_spec)
     )
 
     assert "not enabled" in out["error"]
@@ -284,7 +284,7 @@ def _watch_args() -> dict[str, str]:
 async def test_the_session_project_id_names_the_omni_agent_over_the_agent_id() -> None:
     client = _RecordingClient(_Resp({"watch": {"id": "w1"}}, 201))
 
-    await _run("omni_live_watch_start", _watch_args(), client, project_id="proj-42")
+    await _run("sys_live_watch_start", _watch_args(), client, project_id="proj-42")
 
     (call,) = client.calls
     assert call["url"] == "/v1/omni-agents/proj-42/proactive/watches"
@@ -294,7 +294,7 @@ async def test_the_session_project_id_names_the_omni_agent_over_the_agent_id() -
 async def test_the_agent_id_names_the_omni_agent_when_the_session_has_no_project() -> None:
     client = _RecordingClient(_Resp({"watch": {"id": "w1"}}, 201))
 
-    await _run("omni_live_watch_start", _watch_args(), client, project_id=None)
+    await _run("sys_live_watch_start", _watch_args(), client, project_id=None)
 
     (call,) = client.calls
     assert call["url"] == f"{BASE}/watches"
@@ -304,7 +304,7 @@ async def test_the_agent_id_names_the_omni_agent_when_the_session_has_no_project
 async def test_a_non_json_success_body_comes_back_as_an_error_not_an_exception() -> None:
     client = _RecordingClient(_NonJsonResp())
 
-    out = json.loads(await _run("omni_live_watch_list", {}, client))
+    out = json.loads(await _run("sys_live_watch_list", {}, client))
 
     assert out["error"] == "invalid_response"
 
@@ -318,7 +318,7 @@ async def test_a_non_json_outcome_body_sends_no_categories() -> None:
     }
     client = _RecordingClient(_NonJsonResp(status_code=201))
 
-    out = json.loads(await _run("omni_sweep_report_outcome", outcome, client))
+    out = json.loads(await _run("sys_sweep_report_outcome", outcome, client))
 
     assert out["error"] == "invalid_response"
     assert [call["url"] for call in client.calls] == [f"{BASE}/outcomes"]

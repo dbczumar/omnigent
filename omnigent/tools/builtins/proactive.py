@@ -37,7 +37,7 @@ class _ProactiveTool(Tool):
 
     @classmethod
     def name(cls) -> str:
-        """:returns: The tool's name, e.g. ``"omni_sweep_report_outcome"``."""
+        """:returns: The tool's name, e.g. ``"sys_sweep_report_outcome"``."""
         return cls._tool_name
 
     @classmethod

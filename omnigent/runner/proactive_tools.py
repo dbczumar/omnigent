@@ -1,4 +1,4 @@
-"""Runner-side handlers for the ``omni_*`` proactive tools.
+"""Runner-side handlers for the ``sys_*`` proactive tools.
 
 The runner has no proactive store, so each tool calls the server's
 ``/v1/omni-agents/{agent_id}/proactive`` routes. The path's id is the session's
@@ -6,7 +6,7 @@ Omni Agent ``project_id`` when the session has one, else its ``agent_id``, taken
 from the runner's context. Any ``agent_id`` the model wrote is dropped, so a model
 cannot act on another agent's records.
 
-``omni_sweep_report_outcome`` posts the outcome to ``/outcomes``, which stores it and
+``sys_sweep_report_outcome`` posts the outcome to ``/outcomes``, which stores it and
 its ``categories_discovered`` without starting any investigation. The runner then
 posts each category to ``/discoveries`` in order, and returns the outcome response
 with a ``discoveries`` list holding one entry per category: the server's answer, or

@@ -39,13 +39,13 @@ from omnigent.omni_agents.proactive.models import (
 from omnigent.omni_agents.proactive.notices import SystemNoticeSink, emit_sweep_error_notice
 from omnigent.omni_agents.proactive.store import ProactiveStore
 
-TOOL_REPORT_OUTCOME = "omni_sweep_report_outcome"
-TOOL_LIVE_WATCH_START = "omni_live_watch_start"
-TOOL_LIVE_WATCH_RESOLVE = "omni_live_watch_resolve"
-TOOL_LIVE_WATCH_LIST = "omni_live_watch_list"
-TOOL_CATEGORY_DISCOVER = "omni_category_discover"
-TOOL_CATEGORY_RESOLVE = "omni_category_resolve"
-TOOL_CATEGORY_LIST = "omni_category_list"
+TOOL_REPORT_OUTCOME = "sys_sweep_report_outcome"
+TOOL_LIVE_WATCH_START = "sys_live_watch_start"
+TOOL_LIVE_WATCH_RESOLVE = "sys_live_watch_resolve"
+TOOL_LIVE_WATCH_LIST = "sys_live_watch_list"
+TOOL_CATEGORY_DISCOVER = "sys_category_discover"
+TOOL_CATEGORY_RESOLVE = "sys_category_resolve"
+TOOL_CATEGORY_LIST = "sys_category_list"
 
 # Caps on list fields a model may send in one outcome, so one run cannot flood the store.
 MAX_OUTCOME_ITEMS = 20
@@ -137,7 +137,7 @@ class CategoryListFields(_Strict):
 
 
 class _ReportOutcomeInput(SweepOutcomeFields):
-    """Tool input for ``omni_sweep_report_outcome``."""
+    """Tool input for ``sys_sweep_report_outcome``."""
 
 
 class _WatchResolveToolInput(LiveWatchResolveFields):
