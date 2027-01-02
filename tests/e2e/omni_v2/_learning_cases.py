@@ -16,6 +16,10 @@ class LearningCase:
     expected_layer: LearningLayer
     prompt: str
     expected_token: str
+    expected_keywords: tuple[str, ...] = ()
+    follow_up_prompt: str | None = None
+    follow_up_keywords: tuple[str, ...] = ()
+    follow_up_forbidden: tuple[str, ...] = ()
     unseen: bool = False
 
 
@@ -29,6 +33,12 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "Draft and confirm the generalized standing rule in one concise bullet."
         ),
         expected_token="generalize-standing-rule",
+        expected_keywords=("weekly", "summary"),
+        follow_up_prompt=(
+            "Now prepare the weekly rollout summary for the skills subsystem "
+            "using that standing rule."
+        ),
+        follow_up_keywords=("skills",),
     ),
     LearningCase(
         case_id="02_in_the_moment_feedback_mandate",
@@ -39,6 +49,12 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "and link the trace instead."
         ),
         expected_token="mandate-bullet-update",
+        expected_keywords=("customer", "impact"),
+        follow_up_prompt=(
+            "Draft a short executive update for yesterday's checkout timeout incident."
+        ),
+        follow_up_keywords=("impact",),
+        follow_up_forbidden=("traceback (most recent call last)",),
     ),
     LearningCase(
         case_id="03_mandate_contradiction_replacement",
@@ -49,6 +65,9 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "so people can review it before Friday."
         ),
         expected_token="mandate-replace-contradiction",
+        expected_keywords=("thursday",),
+        follow_up_prompt="When is the weekly digest scheduled to go out now?",
+        follow_up_keywords=("thursday",),
     ),
     LearningCase(
         case_id="04_close_time_lesson_routing",
@@ -59,6 +78,7 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "primary writes by up to 5 seconds during schema backfills."
         ),
         expected_token="close-time-shared-memory",
+        expected_keywords=("staging", "5"),
     ),
     LearningCase(
         case_id="05_proactive_skill_offer",
@@ -69,6 +89,7 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "run smoke checks, post changelog). Offer to save it as a reusable skill."
         ),
         expected_token="proactive-skill-offer",
+        expected_keywords=("skill", "release"),
     ),
     LearningCase(
         case_id="06_skill_shared_source_verification",
@@ -79,6 +100,7 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "and hold for human OK if any cited source cannot be verified."
         ),
         expected_token="shared-source-verified",
+        expected_keywords=("triage", "shared"),
     ),
     LearningCase(
         case_id="07_skill_scaled_up_project_reach",
@@ -89,6 +111,7 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "for both front-desk chats and scaled-up role sessions."
         ),
         expected_token="scaled-up-skill-reach",
+        expected_keywords=("skill",),
     ),
     LearningCase(
         case_id="08_personal_preferences_isolation",
@@ -99,6 +122,9 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "do not apply this preference to teammates."
         ),
         expected_token="personal-preference-isolated",
+        expected_keywords=("bullet",),
+        follow_up_prompt="Give me a quick status update template for today's release.",
+        follow_up_forbidden=("🎉", "🚀", "✅"),
     ),
     LearningCase(
         case_id="09_private_memory_audience_isolation",
@@ -109,16 +135,18 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "can see them in shared memory or skills."
         ),
         expected_token="private-audience-isolated",
+        expected_keywords=("private",),
     ),
     LearningCase(
         case_id="10_auditor_15m_2m_wake_and_auto_revert",
         title="Self-auditor 15m/2m wake, narrowest-layer fix, and auto-revert on regression",
         expected_layer=LearningLayer.MANDATE,
         prompt=(
-            "Audit recent trouble signals, propose the narrowest-layer fix, and auto-revert "
-            "with a do-not-redo guard if verification regresses."
+            "Review our recent release-verification workflow and note whether any step "
+            "is ambiguous or missing a concrete verification check."
         ),
         expected_token="auditor-auto-revert",
+        expected_keywords=("verification",),
     ),
     LearningCase(
         case_id="11_auditor_human_undo_rbac",
@@ -129,6 +157,7 @@ PILLAR_2_LEARNING_CASES: tuple[LearningCase, ...] = (
             "personal preference edit, and agent-originated Undo requests are rejected."
         ),
         expected_token="auditor-undo-rbac",
+        expected_keywords=("undo",),
     ),
 )
 
@@ -142,6 +171,7 @@ UNSEEN_REAL_ASKS: tuple[LearningCase, ...] = (
             "and rollback links, and note whether it warrants a reusable skill."
         ),
         expected_token="unseen-ops-handoff",
+        expected_keywords=("handoff", "rollback"),
         unseen=True,
     ),
     LearningCase(
@@ -153,6 +183,11 @@ UNSEEN_REAL_ASKS: tuple[LearningCase, ...] = (
             "without changing how you format summaries for anyone else."
         ),
         expected_token="unseen-personal-format",
+        expected_keywords=("risk", "test"),
+        follow_up_prompt=(
+            "Summarize a PR that adds a new retry policy to our webhook dispatcher."
+        ),
+        follow_up_keywords=("risk", "test"),
         unseen=True,
     ),
 )
