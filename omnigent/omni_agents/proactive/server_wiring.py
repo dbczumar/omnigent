@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI, Request
 
+from omnigent.db.utils import SchemaPolicy
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.proactive.category_discovery import CategoryDiscoveryEngine
 from omnigent.omni_agents.proactive.live_watch import LiveWatchManager, WatchCheckResult
@@ -57,6 +58,7 @@ def mount_proactive(
     app: FastAPI,
     *,
     storage_location: str,
+    schema_policy: SchemaPolicy = "create",
     auth_provider: AuthProvider | None = None,
     permission_store: PermissionStore | None = None,
     agent_store: AgentStore | None = None,
@@ -65,13 +67,14 @@ def mount_proactive(
 
     :param app: The application to mount on.
     :param storage_location: SQLAlchemy database URI holding the proactive tables.
+    :param schema_policy: ``"create"`` creates missing tables; ``"verify"`` skips DDL writes.
     :param auth_provider: Requires an authenticated caller on every route when set.
     :param permission_store: When set (and not the local single-user runtime), only
         the agent's owner or a workspace admin may use its proactive routes.
     :param agent_store: Looks up the agent's owner for that check.
     :returns: The store, so the caller can share it with other components.
     """
-    store = ProactiveStore(storage_location)
+    store = ProactiveStore(storage_location, schema_policy=schema_policy)
     notice_sink = PersistentSystemNoticeSink(store)
     discovery_engine = CategoryDiscoveryEngine(store)
     watch_manager = LiveWatchManager(store, on_check=_no_live_checker, notice_sink=notice_sink)

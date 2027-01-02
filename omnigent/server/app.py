@@ -4181,6 +4181,7 @@ def create_app(
         mount_proactive(
             app,
             storage_location=project_store.storage_location,
+            schema_policy="verify" if plane == "project" else "create",
             auth_provider=auth_provider,
             permission_store=permission_store,
             agent_store=agent_store,
