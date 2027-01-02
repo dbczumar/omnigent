@@ -686,6 +686,10 @@ def start_omni_learning(app: FastAPI) -> None:
             from omnigent.server.routes.sessions import announce_projects_changed
 
             agent_service = getattr(omni_agents, "agent_service", None)
+            agent_threads = getattr(omni_agents, "agent_threads", None)
+            conversation_store = getattr(agent_threads, "_conversations", None) or getattr(
+                app.state, "conversation_store", None
+            )
             project_store = getattr(factory, "project_store", None) or getattr(
                 agent_service, "_projects", None
             )
@@ -695,6 +699,12 @@ def start_omni_learning(app: FastAPI) -> None:
                 orchestration_store=getattr(omni_agents, "store", None),
                 state_machine=getattr(omni_agents, "state_machine", None),
                 agent_service=agent_service,
+                agent_threads=agent_threads,
+                conversation_store=conversation_store,
+                permission_store=getattr(app.state, "permission_store", None),
+                host_registry=getattr(app.state, "host_registry", None),
+                host_store=getattr(app.state, "host_store", None),
+                turn_delivery=getattr(app.state, "turn_delivery", None),
                 project_store=project_store,
                 announce_projects_changed=announce_projects_changed,
                 session_owner=getattr(factory, "owner_of_session", None),
