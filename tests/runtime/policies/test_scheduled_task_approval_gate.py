@@ -359,6 +359,31 @@ async def test_scheduled_task_mutation_asks_without_guardrails(
         assert bad.action == PolicyAction.DENY
 
 
+@pytest.mark.asyncio
+async def test_a_scheduled_task_ask_carries_its_typed_review(
+    tmp_path: Path,
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    spec, conv = _no_guardrails_spec(tmp_path, conversation_store)
+    engine = build_policy_engine(
+        spec=spec,
+        conversation_id=conv.id,
+        conversation_store=conversation_store,
+    )
+    result = await engine.evaluate(
+        EvaluationContext(
+            phase=Phase.TOOL_CALL,
+            content={"name": "sys_scheduled_task_create", "arguments": _CREATE_ARGS},
+            tool_name="sys_scheduled_task_create",
+        )
+    )
+    assert result.action == PolicyAction.ASK, result.reason
+    assert result.review is not None
+    assert result.review["kind"] == "scheduled_task_change"
+    assert result.review["instructions"] == "Triage new issues."
+    assert result.review["settings"]["rrule"] == _CREATE_ARGS["rrule"]
+
+
 @pytest.mark.parametrize(
     "tool_name",
     [

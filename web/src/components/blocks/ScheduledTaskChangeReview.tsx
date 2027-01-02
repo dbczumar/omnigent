@@ -1,5 +1,5 @@
 // An automation change's review on its approval card. A pending update shows what it changes
-// in the task as stored now; anything else shows a concise sanitized preview with full text on demand.
+// in the task as stored now; anything else shows a concise preview with full text on demand.
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon } from "lucide-react";
@@ -12,7 +12,6 @@ import { retryRunStats, scheduledTaskKey } from "@/hooks/useScheduledTasks";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { sandboxOptionLabel } from "@/lib/capabilities";
 import { isRetryableRequestError } from "@/lib/queryRetry";
-import { parseSavedWorkflowRun } from "@/lib/savedWorkflowRun";
 import { describeSchedule } from "@/lib/scheduleText";
 import {
   compareScheduledTaskSettings,
@@ -96,53 +95,18 @@ export function summarizeScheduledInstructions(
   return preview;
 }
 
-/** Strip internal routing IDs and raw recurrence syntax (rrule/FREQ/cron) from summary lines. */
-export function sanitizeScheduledSummary(summary: string): string {
-  const rawLines = summary.split(/\r?\n/);
-  const lowerSummaryWithoutSettings = rawLines
-    .filter((line) => !line.startsWith("Settings: "))
-    .join("\n")
-    .toLowerCase();
-
-  const lines: string[] = [];
-  for (const line of rawLines) {
-    if (line.startsWith("Settings: ")) {
-      const rawEntries = line.slice("Settings: ".length).split(", ");
-      const tzEntry = rawEntries.find((entry) => entry.startsWith("timezone="));
-      const timezone = tzEntry ? tzEntry.slice("timezone=".length).trim() : undefined;
-
-      const entries: string[] = [];
-      for (const entry of rawEntries) {
-        if (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry)) continue;
-        if (/^rrule=/i.test(entry)) {
-          const rawRule = entry.slice("rrule=".length).trim();
-          const described = describeSchedule(rawRule, timezone).trim();
-          if (
-            described &&
-            !RAW_SCHEDULE_SYNTAX_PATTERN.test(described) &&
-            !lowerSummaryWithoutSettings.includes(described.toLowerCase())
-          ) {
-            entries.push(`Schedule: ${described}`);
-          }
-          continue;
-        }
-        if (/^cron=/i.test(entry) || RAW_SCHEDULE_SYNTAX_PATTERN.test(entry)) continue;
-        entries.push(entry);
-      }
-      if (entries.length > 0) {
-        lines.push(`Settings: ${entries.join(", ")}`);
-      }
-      continue;
-    }
-    const cleaned = line
-      .replace(/\b(?:rrule|cron)\s*=\s*[^\s,)]+/gi, "")
-      .replace(/\bFREQ=[A-Z0-9;=,.\-…]+/gi, "")
-      .replace(/\b[0-9a-f]{32}\b/gi, "")
-      .replace(/\s{2,}/g, " ")
-      .trimEnd();
-    lines.push(cleaned);
-  }
-  return lines.join("\n");
+/** The review's plain-language summary, with its schedule in words when it sets one. */
+function plainSummary(review: ScheduledTaskReview): string {
+  const { rrule, timezone } = review.settings;
+  if (typeof rrule !== "string" || !rrule) return review.displaySummary;
+  const described = describeSchedule(
+    rrule,
+    typeof timezone === "string" ? timezone : undefined,
+  ).trim();
+  // An unparseable rule comes back as written.
+  return described && described !== rrule
+    ? `${review.displaySummary}\nSchedule: ${described}`
+    : review.displaySummary;
 }
 
 export function ScheduledTaskChangeReview({
@@ -173,7 +137,7 @@ export function ScheduledTaskChangeReview({
     open: showFull,
     onOpenChange: setShowFull,
   };
-  const displaySummary = hideInternals ? sanitizeScheduledSummary(review.summary) : review.summary;
+  const displaySummary = hideInternals ? plainSummary(review) : review.summary;
   return (
     <>
       <ElicitationMessage message={displaySummary} className="whitespace-pre-line" />
@@ -212,7 +176,7 @@ function StoredTaskChanges({
   });
   // A copy cached before this card may predate an earlier change, so compare a fresh read only.
   const current = task.isFetchedAfterMount && task.status === "success" ? task.data : null;
-  const compared = current && compareScheduledTaskSettings(review.summary, current);
+  const compared = current && compareScheduledTaskSettings(review, current);
   const machine = compared?.machine;
   // Host names only for a move to or from a pinned host; the chat page usually has the list.
   const { data: hosts } = useHosts({
@@ -235,7 +199,6 @@ function StoredTaskChanges({
       </>
     );
   }
-  const { unchanged } = compared;
   const sandboxLabel = sandboxOptionLabel(info !== "loading" ? info.sandbox_provider : null);
   const machineLabel = (placement: ScheduledTaskPlacement) =>
     taskMachineLabel({ ...placement, viewerRole: current.viewerRole }, hosts, sandboxLabel);
@@ -247,11 +210,10 @@ function StoredTaskChanges({
     : compared.changed;
   const sameText = current.prompt === review.instructions;
   // A new agent may start a saved workflow another way, so the server can rewrite its run.
-  const rewritable =
-    sameText && parseSavedWorkflowRun(current.prompt) !== null && !unchanged.includes("Agent");
+  const rewritable = sameText && Boolean(current.workflowId) && compared.agentChanges;
   return (
     <div className="flex flex-col gap-2 text-sm" data-testid="scheduled-task-changes">
-      {(changed.length > 0 || unchanged.length > 0) && (
+      {(changed.length > 0 || compared.unchanged.length > 0) && (
         <ul className="flex flex-col gap-0.5">
           {changed.map(({ label, from, to }) => (
             <li key={label}>
@@ -259,8 +221,8 @@ function StoredTaskChanges({
               <code className="font-mono">{to}</code>
             </li>
           ))}
-          {unchanged.length > 0 && (
-            <li className="text-muted-foreground">Unchanged: {unchanged.join(", ")}</li>
+          {compared.unchanged.length > 0 && (
+            <li className="text-muted-foreground">Unchanged: {compared.unchanged.join(", ")}</li>
           )}
         </ul>
       )}

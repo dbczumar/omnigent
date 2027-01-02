@@ -1,6 +1,8 @@
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
+import type { ScheduledTaskReview } from "./scheduledTaskReview";
+import type { ShellActionCategory } from "./shellActionCategory";
 // Mirrors sdks/python-client/omnigent_client/_blocks.py.
 //
 // Hand-ported. When _blocks.py changes, update this file and the
@@ -732,6 +734,10 @@ export interface ElicitationBlock {
   exitPlanMode?: Record<string, unknown> | null;
   /** Claude-native file-edit prompts only: the full tool call, so the card can show a diff. */
   fileEdit?: FileEditRequest | null;
+  /** An automation change's review, when the asking policy sent one. */
+  scheduledTaskReview?: ScheduledTaskReview | null;
+  /** The server's category for a shell approval's command. */
+  actionCategory?: ShellActionCategory | null;
   /**
    * Structured Codex command-approval payload. Present for
    * codex-native command approvals so the card can show command,

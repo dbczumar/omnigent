@@ -6,7 +6,6 @@ import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext
 import type { ScheduledTaskReview } from "@/lib/scheduledTaskReview";
 import {
   sanitizeScheduledInstructions,
-  sanitizeScheduledSummary,
   ScheduledTaskChangeReview,
   summarizeScheduledInstructions,
 } from "./ScheduledTaskChangeReview";
@@ -29,17 +28,38 @@ const LONG_INTERNAL_INSTRUCTIONS = [
   ),
 ].join("\n");
 
-function makeReview(overrides: Partial<ScheduledTaskReview> = {}): ScheduledTaskReview {
+// A create review as the server sends it: the text's summary, and the same without IDs or rules.
+function makeReview(
+  name = "Weekday Release Check",
+  rrule = "FREQ=DAILY;BYHOUR=9",
+  overrides: Partial<ScheduledTaskReview> = {},
+): ScheduledTaskReview {
+  const permission = "Task permission setting: agent default (no task override)";
   return {
     action: "create",
     taskId: null,
     summary: [
-      "Agent wants to create scheduled task 'Weekday Release Check'.",
-      "Task permission setting: agent default (no task override)",
-      `Settings: name=Weekday Release Check, rrule=FREQ=DAILY;BYHOUR=9, project_id=${ROUTING_ID}, timezone=America/Los_Angeles`,
+      `Agent wants to create scheduled task '${name}'.`,
+      permission,
+      `Settings: name=${name}, rrule=${rrule}, project_id=${ROUTING_ID}, timezone=America/Los_Angeles`,
+    ].join("\n"),
+    displaySummary: [
+      `Agent wants to create scheduled task '${name}'.`,
+      permission,
+      `Settings: name=${name}, timezone=America/Los_Angeles`,
     ].join("\n"),
     instructions: LONG_INTERNAL_INSTRUCTIONS,
     storedAsIs: false,
+    workflowId: null,
+    permissionModeSupplied: true,
+    permissionMode: null,
+    settings: {
+      name,
+      rrule,
+      project_id: ROUTING_ID,
+      timezone: "America/Los_Angeles",
+      permission_mode: null,
+    },
     ...overrides,
   };
 }
@@ -101,45 +121,38 @@ describe("ScheduledTaskChangeReview sanitization helpers", () => {
       "Automated task instructions (expand to view details).",
     );
   });
+});
 
-  it("strips 32-char hex routing IDs and replaces raw rrule syntax with plain-language cadence", () => {
-    const sanitized = sanitizeScheduledSummary(makeReview().summary);
-    expect(sanitized).toContain("Weekday Release Check");
-    expect(sanitized).toContain("Schedule: Every day at 9:00 AM");
-    expect(sanitized).toContain("timezone=America/Los_Angeles");
-    expect(sanitized).not.toContain("rrule=");
-    expect(sanitized).not.toContain("FREQ=");
-    expect(sanitized).not.toContain("BYHOUR=");
-    expect(sanitized).not.toContain(ROUTING_ID);
-    expect(sanitized).not.toContain("project_id=");
+describe("ScheduledTaskChangeReview summary", () => {
+  it("shows the server's plain summary with the schedule in words", () => {
+    const { container } = renderCard();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Weekday Release Check");
+    expect(text).toContain("Schedule: Every day at 9:00 AM");
+    expect(text).toContain("timezone=America/Los_Angeles");
+    expect(text).not.toContain("rrule=");
+    expect(text).not.toContain("FREQ=");
+    expect(text).not.toContain(ROUTING_ID);
+    expect(text).not.toContain("project_id=");
   });
 
-  it("drops truncated or unparseable rrule/cron syntax completely from summary", () => {
-    const truncatedSummary = [
-      "Agent wants to create scheduled task 'Hourly Check' (Every 2 hours).",
-      "Task permission setting: agent default (no task override)",
-      "Settings: name=Hourly Check, rrule=FREQ=HOURLY;INTERVAL=2;BYMINUTE=…, cron=0 */2 * * *, timezone=UTC",
-    ].join("\n");
-    const sanitized = sanitizeScheduledSummary(truncatedSummary);
-    expect(sanitized).toContain("Hourly Check");
-    expect(sanitized).toContain("Every 2 hours");
-    expect(sanitized).not.toContain("rrule=");
-    expect(sanitized).not.toContain("FREQ=");
-    expect(sanitized).not.toContain("INTERVAL=");
-    expect(sanitized).not.toContain("BYMINUTE=");
-    expect(sanitized).not.toContain("cron=");
+  it("leaves out a rule it can't put in words", () => {
+    const { container } = renderCard({ review: makeReview("Odd Check", "NOT A RULE") });
+    expect(container.textContent).toContain("Odd Check");
+    expect(container.textContent).not.toContain("Schedule:");
+    expect(container.textContent).not.toContain("NOT A RULE");
+  });
+
+  it("shows the whole summary when internals are open", () => {
+    const { container } = renderCard({ showInternals: true });
+    expect(container.textContent).toContain("rrule=FREQ=DAILY;BYHOUR=9");
+    expect(container.textContent).toContain(`project_id=${ROUTING_ID}`);
   });
 });
 
 describe("ScheduledTaskChangeReview accessibility & collapse behavior", () => {
   it("does not expose raw 2,500+ char instructions, tool names, placeholders, 32-char IDs, or rrule syntax when collapsed", () => {
-    const review = makeReview({
-      summary: [
-        "Agent wants to create scheduled task 'Hourly Release Check'.",
-        "Task permission setting: agent default (no task override)",
-        `Settings: name=Hourly Release Check, rrule=FREQ=HOURLY;INTERVAL=2;BYMINUTE=0, project_id=${ROUTING_ID}, timezone=America/Los_Angeles`,
-      ].join("\n"),
-    });
+    const review = makeReview("Hourly Release Check", "FREQ=HOURLY;INTERVAL=2;BYMINUTE=0");
     const { container } = renderCard({
       review,
       pending: true,

@@ -1,5 +1,7 @@
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
+import type { ScheduledTaskReview } from "./scheduledTaskReview";
+import type { ShellActionCategory } from "./shellActionCategory";
 // Block walker — converts a flat `AnyBlock[]` into a list of bubble
 // groups for the JSX layer to map over.
 //
@@ -180,6 +182,8 @@ export type RenderItem =
       exitPlanMode?: Record<string, unknown> | null;
       fileEdit?: FileEditRequest | null;
       cwd?: string | null;
+      scheduledTaskReview?: ScheduledTaskReview | null;
+      actionCategory?: ShellActionCategory | null;
       codexCommand?: {
         command: string;
         cwd: string | null;
@@ -1982,6 +1986,8 @@ function buildAssistantItems(
         exitPlanMode: b.exitPlanMode,
         fileEdit: b.fileEdit,
         cwd: b.cwd,
+        scheduledTaskReview: b.scheduledTaskReview,
+        actionCategory: b.actionCategory,
         codexCommand: b.codexCommand,
         allowAllEdits: b.allowAllEdits,
         allowAutoMode: b.allowAutoMode,

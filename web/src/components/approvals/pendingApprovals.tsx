@@ -326,6 +326,8 @@ export function PendingApprovalCard({
       exitPlanMode={item.elicitation.exitPlanMode}
       fileEdit={item.elicitation.fileEdit}
       cwd={item.elicitation.cwd}
+      scheduledTaskReview={item.elicitation.scheduledTaskReview}
+      actionCategory={item.elicitation.actionCategory}
       codexCommand={item.elicitation.codexCommand}
       allowAllEdits={item.elicitation.allowAllEdits}
       allowAutoMode={item.elicitation.allowAutoMode}

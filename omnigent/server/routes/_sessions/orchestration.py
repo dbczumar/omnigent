@@ -14997,6 +14997,7 @@ async def _register_policy_elicitation(
         phase=Phase.TOOL_CALL.value,
         policy_names=result.deciding_policies or ["unknown"],
         content_preview=arguments_preview[:1024],
+        review=result.review,
     )
     # Approval state lives on the runner (in-memory
     # _pending_approvals dict of elicitation_id → Future).

@@ -76,8 +76,13 @@ import { splitSentSessionMentions } from "@/lib/composerMentions";
 import { isNativePolicyName, nativePolicyDisplayName } from "@/lib/nativeCodingAgents";
 import { type BashCommandSubject, bashCommandOf } from "@/lib/approvalSubject";
 import { formatPreview } from "@/lib/previewFormat";
-import { SCHEDULED_TASK_REVIEW_POLICIES, scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
+import {
+  SCHEDULED_TASK_REVIEW_POLICIES,
+  type ScheduledTaskReview,
+} from "@/lib/scheduledTaskReview";
+import type { ShellActionCategory } from "@/lib/shellActionCategory";
 import { parseWatchApproval } from "@/lib/watchApprovalReview";
+import { extractOptionLabels } from "@/pages/globalTasks/answerPrompt";
 import type { RenderItem } from "@/lib/renderItems";
 import { Link, useLocation } from "@/lib/routing";
 import { WORKFLOW_QUESTION_PHASE } from "@/lib/sessionJournal";
@@ -101,12 +106,11 @@ import {
   schemaFields,
 } from "./ElicitationSchemaForm";
 import { ExitPlanModeReview } from "./ExitPlanModeReview";
-import { OmniShellApprovalSummary } from "./OmniShellApprovalSummary";
 import { ScheduledTaskChangeReview } from "./ScheduledTaskChangeReview";
 import { FileEditDiffView } from "./FileEditBody";
 import { ToolValueView } from "./ToolValueView";
 import { FilePathAwareMessageResponse, SessionMentionPill } from "./ChatMarkdown";
-import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
+import { OmniApprovalCardBody, useOmniApproval } from "@/components/omniAgents/OmniApprovalCard";
 
 const AUTO_RESOLVED_DETAIL =
   "This request was answered outside this view, for example in the " +
@@ -153,38 +157,6 @@ function questionPromptTitle(policyName: string, phase: string, message: string)
     ([prefix]) => policyName.startsWith(prefix) || phase.startsWith(prefix),
   );
   return match?.[1] ?? "Claude has questions";
-}
-
-/**
- * Extract the answer-option labels from an AskUserQuestion-shaped
- * ``requestedSchema``. Returns an empty array for any other schema.
- *
- * Currently unused for built-in AskUserQuestion (which routes
- * through PermissionRequest with a content_preview rather than a
- * structured schema), but kept for MCP-elicitation paths that may
- * emit this shape.
- */
-function extractOptionLabels(schema: Record<string, unknown>, phase: string): string[] {
-  const properties = schema.properties;
-  if (!properties || typeof properties !== "object") return [];
-  // Only when ``answer`` is the whole question. A schema pairing it with, say,
-  // a required ``reason`` renders as buttons that submit the answer and drop
-  // the reason the server said it needed; that shape belongs to the form.
-  if (Object.keys(properties as Record<string, unknown>).length !== 1) return [];
-  const answer = (properties as Record<string, unknown>).answer;
-  if (!answer || typeof answer !== "object") return [];
-  const required = schema.required;
-  if (
-    phase !== "ask_user_question" &&
-    (!Array.isArray(required) || !required.includes("answer") || Object.hasOwn(answer, "default"))
-  )
-    return [];
-  // Preserve server-supplied display labels in the schema form.
-  if (Array.isArray((answer as Record<string, unknown>).enumNames)) return [];
-  const enumValues = (answer as Record<string, unknown>).enum;
-  if (!Array.isArray(enumValues)) return [];
-  if (enumValues.some((value) => typeof value !== "string" || value.length === 0)) return [];
-  return enumValues.filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
 /**
@@ -461,6 +433,10 @@ interface ApprovalCardProps {
   fileEdit?: FileEditRequest | null;
   /** Working directory the gated tool runs in, when the producer sent one. */
   cwd?: string | null;
+  /** An automation change's review, when the asking policy sent one. */
+  scheduledTaskReview?: ScheduledTaskReview | null;
+  /** The server's category for a shell approval's command. */
+  actionCategory?: ShellActionCategory | null;
   /**
    * Structured Codex command approval details. When present, the
    * card renders command metadata instead of the raw JSON preview.
@@ -544,6 +520,8 @@ export function ApprovalCard({
   exitPlanMode,
   fileEdit,
   cwd,
+  scheduledTaskReview = null,
+  actionCategory = null,
   codexCommand,
   allowAllEdits,
   allowAutoMode,
@@ -714,10 +692,6 @@ export function ApprovalCard({
     () => (fileEdit ? getFileEditDiff(fileEdit.toolName, fileEdit.toolInput) : null),
     [fileEdit],
   );
-  const scheduledTaskReview = useMemo(
-    () => scheduledTaskReviewOf(policyName, message),
-    [policyName, message],
-  );
   const watchApproval = useMemo(
     () => (scheduledTaskReview ? null : parseWatchApproval(displayMessage, contentPreview)),
     [scheduledTaskReview, displayMessage, contentPreview],
@@ -728,12 +702,13 @@ export function ApprovalCard({
   // approvals get a dedicated command render below, so showing the
   // transport JSON would expose unrelated ids and duplicate details.
   // A Bash prompt shows its command as text with real line breaks, not as the JSON preview.
-  const strictOmniChat = useOmniChatStrictAllowlist();
   const shellCommand = useMemo(() => bashCommandOf(contentPreview), [contentPreview]);
-  const isOmniShellApproval =
-    strictOmniChat && watchApproval === null && (shellCommand !== null || isCodexCommandApproval);
-  const shellDescription =
-    shellCommand?.fields.find((field) => field.name === "description")?.value ?? null;
+  const omniApproval = useOmniApproval(
+    { hasOwnReview: watchApproval !== null, shellCommand, codexCommand, cwd, actionCategory },
+    rememberScope,
+  );
+  const omniView = omniApproval.view;
+  const offersStandingGrants = omniApproval.offersStandingGrants;
   const formattedPreview =
     isAskUserQuestion ||
     isExitPlanMode ||
@@ -772,10 +747,7 @@ export function ApprovalCard({
   ) : null;
   const acceptedRemember = response?.content?.remember === true;
   const acceptedPersist = response?.["_meta"]?.persist;
-  // In normal Omni Agent chats, suppress broad tool-wide "don't ask again"
-  // grants (such as for all Bash calls); keep host-scoped grants (e.g. WebFetch host).
-  const effectiveRememberScope =
-    strictOmniChat && rememberScope && !rememberScope.host ? null : rememberScope;
+  const effectiveRememberScope = omniApproval.rememberScope;
   const rememberTarget = effectiveRememberScope
     ? (effectiveRememberScope.host ?? effectiveRememberScope.tool)
     : null;
@@ -800,7 +772,7 @@ export function ApprovalCard({
           Approve
         </Button>
       </KeyboardShortcutTooltip>
-      {!strictOmniChat && agyPermission?.alwaysAllowPattern && (
+      {offersStandingGrants && agyPermission?.alwaysAllowPattern && (
         <>
           <CommandPrefixButton
             lead="Allow commands starting with"
@@ -821,7 +793,7 @@ export function ApprovalCard({
           />
         </>
       )}
-      {!strictOmniChat && codexPersistModes.includes("session") && (
+      {offersStandingGrants && codexPersistModes.includes("session") && (
         <Button
           size="sm"
           variant="outline"
@@ -833,7 +805,7 @@ export function ApprovalCard({
           Approve for this session
         </Button>
       )}
-      {!strictOmniChat && codexPersistModes.includes("always") && (
+      {offersStandingGrants && codexPersistModes.includes("always") && (
         <Button
           size="sm"
           variant="outline"
@@ -857,7 +829,7 @@ export function ApprovalCard({
           Approve &amp; allow directories for this session
         </Button>
       )}
-      {!strictOmniChat && !hasPermissionDirectories && allowAutoMode && (
+      {offersStandingGrants && !hasPermissionDirectories && allowAutoMode && (
         <Button
           size="sm"
           variant="outline"
@@ -926,7 +898,7 @@ export function ApprovalCard({
           Approve
         </Button>
       </KeyboardShortcutTooltip>
-      {!strictOmniChat && execPolicyPrefix && codexCommand?.requestFingerprint && (
+      {offersStandingGrants && execPolicyPrefix && codexCommand?.requestFingerprint && (
         <CommandPrefixButton
           lead="Approve and remember commands starting with"
           prefix={execPolicyPrefix}
@@ -1165,7 +1137,7 @@ export function ApprovalCard({
         <AlertTitle className="flex items-center gap-2 text-ui">
           {icon}
           {label}
-          {policyLabel && !isOmniShellApproval && !watchApproval && (
+          {policyLabel && !omniView && !watchApproval && (
             <span className="text-muted-foreground text-sm">· {policyLabel}</span>
           )}
         </AlertTitle>
@@ -1174,12 +1146,8 @@ export function ApprovalCard({
             {requesterLine}
             {watchApproval ? (
               <WatchApprovalReview review={watchApproval} pending={false} />
-            ) : isOmniShellApproval ? (
-              <OmniShellApprovalSummary
-                command={isCodexCommandApproval ? codexCommand.command : shellCommand!.command}
-                description={isCodexCommandApproval ? codexCommand.reason : shellDescription}
-                pending={false}
-              />
+            ) : omniView ? (
+              <OmniApprovalCardBody view={omniView} pending={false} />
             ) : isCodexCommandApproval ? (
               <>
                 {codexCommand.reason && <span>{codexCommand.reason}</span>}
@@ -1266,8 +1234,8 @@ export function ApprovalCard({
         )}
         {watchApproval
           ? "Approve recurring check"
-          : isOmniShellApproval
-            ? "Approve action"
+          : omniView
+            ? omniApproval.pendingTitle
             : isCodexCommandApproval
               ? "Command approval"
               : isExitPlanMode
@@ -1277,16 +1245,14 @@ export function ApprovalCard({
                   : isMultiChoice
                     ? "Choose an option"
                     : "Approval required"}
-        {policyLabel &&
-          !isAskUserQuestion &&
-          !isExitPlanMode &&
-          !isOmniShellApproval &&
-          !watchApproval && <span className="text-muted-foreground text-sm">· {policyLabel}</span>}
+        {policyLabel && !isAskUserQuestion && !isExitPlanMode && !omniView && !watchApproval && (
+          <span className="text-muted-foreground text-sm">· {policyLabel}</span>
+        )}
         {showPhase &&
           !isMultiChoice &&
           !isAskUserQuestion &&
           !isExitPlanMode &&
-          !isOmniShellApproval &&
+          !omniView &&
           !watchApproval && <span className="text-muted-foreground text-sm">({phase})</span>}
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
@@ -1328,13 +1294,8 @@ export function ApprovalCard({
           )
         ) : isCodexCommandApproval ? (
           <>
-            {isOmniShellApproval ? (
-              <OmniShellApprovalSummary
-                command={codexCommand.command}
-                description={codexCommand.reason}
-                cwd={codexCommand.cwd}
-                pending
-              />
+            {omniView ? (
+              <OmniApprovalCardBody view={omniView} pending />
             ) : (
               <>
                 <span>{`${nativePolicyDisplayName(policyName) ?? "Codex"} wants to run this command.`}</span>
@@ -1360,15 +1321,8 @@ export function ApprovalCard({
           <>
             {watchApproval ? (
               <WatchApprovalReview review={watchApproval} rawPreview={formattedPreview} pending />
-            ) : isOmniShellApproval ? (
-              <OmniShellApprovalSummary
-                command={shellCommand!.command}
-                description={shellDescription}
-                cwd={cwd}
-                sandboxDisabled={shellCommand!.sandboxDisabled}
-                commandTruncated={shellCommand!.commandTruncated}
-                pending
-              />
+            ) : omniView ? (
+              <OmniApprovalCardBody view={omniView} pending />
             ) : (
               <>
                 {scheduledTaskReview ? (
@@ -1525,6 +1479,8 @@ export function ElicitationCard({
       exitPlanMode={item.exitPlanMode}
       fileEdit={item.fileEdit}
       cwd={item.cwd}
+      scheduledTaskReview={item.scheduledTaskReview}
+      actionCategory={item.actionCategory}
       codexCommand={item.codexCommand}
       allowAllEdits={item.allowAllEdits}
       allowAutoMode={item.allowAutoMode}

@@ -374,6 +374,9 @@ class PolicyResponse(TypedDict, total=False):
         ``DENY``; withheld on ``ASK`` pending approval.
     :param set_labels: Label key-value writes. Filtered through
         the policy's ``set_labels`` whitelist (if declared).
+    :param review: On ``ASK``, the request as typed fields with a
+        ``kind``, e.g. ``{"kind": "scheduled_task_change", ...}``, so
+        an approval card can render it without parsing ``reason``.
     """
 
     result: Literal["ALLOW", "DENY", "ASK"]
@@ -381,6 +384,7 @@ class PolicyResponse(TypedDict, total=False):
     data: object
     state_updates: list[StateUpdateEntry]
     set_labels: dict[str, str]
+    review: dict[str, object]
 
 
 # ── Callable protocol ────────────────────────────────────────────────────────

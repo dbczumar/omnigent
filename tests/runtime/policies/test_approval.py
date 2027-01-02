@@ -319,6 +319,19 @@ def test_elicitation_request_event_shape() -> None:
     assert params["content_preview"] == "ls -la"
 
 
+def test_a_typed_review_rides_on_the_elicitation_params() -> None:
+    review = {"kind": "scheduled_task_change", "action": "create"}
+    req = ElicitationRequest(
+        message="needs review",
+        phase="tool_call",
+        policy_names=["confirm_shell"],
+        content_preview="",
+        review=review,
+    )
+    assert json.loads(_params_json(req))["review"] == review
+    assert _elicitation_request_event("elicit_xyz", req)["params"]["review"] == review
+
+
 def test_elicitation_request_event_url_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """When ``_ELICITATION_MODE`` is ``"url"`` (the default) and a
     ``session_id`` is provided, the event carries ``mode: "url"`` and

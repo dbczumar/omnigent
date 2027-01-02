@@ -1,5 +1,7 @@
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
+import type { ScheduledTaskReview } from "./scheduledTaskReview";
+import type { ShellActionCategory } from "./shellActionCategory";
 import type { JournalEntry } from "./sessionJournal";
 // Mirrors sdks/python-client/omnigent_client/_events.py.
 //
@@ -250,6 +252,10 @@ export interface ElicitationRequest {
    */
   /** Working directory the gated tool runs in, when the producer sent one (Claude prompts). */
   cwd?: string | null;
+  /** An automation change's review, when the asking policy sent one. */
+  scheduledTaskReview?: ScheduledTaskReview | null;
+  /** The server's category for a shell approval's command. */
+  actionCategory?: ShellActionCategory | null;
   codexCommand?: {
     command: string;
     cwd: string | null;

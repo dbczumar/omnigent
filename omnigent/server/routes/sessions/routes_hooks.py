@@ -37,6 +37,7 @@ from omnigent.native.native_coding_agents import (
 )
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
 from omnigent.pi_extension_ui import timeout_seconds, to_elicitation_params, to_ui_response
+from omnigent.policies.builtins.shell_action_category import shell_action_category
 from omnigent.policies.types import EvaluationContext, PolicyResult
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RunnerRouter, routing_host_session
 from omnigent.runtime import (
@@ -776,6 +777,9 @@ def register_hooks_routes(
         # permission card with the gated tool name and distinguish
         # simultaneous prompts from different tools.
         extras: dict[str, Any] = {"tool_name": tool_name}
+        shell_command = (tool_input or {}).get("command") if tool_name == "Bash" else None
+        if isinstance(shell_command, str) and shell_command:
+            extras["action_category"] = shell_action_category(shell_command).value
         permission_directories = (
             _claude_native_permission_directories(payload.get("permission_suggestions"))
             if is_claude

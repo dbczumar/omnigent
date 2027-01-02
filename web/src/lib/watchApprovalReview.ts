@@ -2,7 +2,7 @@
 // Keeps raw shell commands, serialized JSON parameters, and internal execution
 // flags out of the default collapsed view while preserving them for opt-in inspection.
 
-import { sanitizeOmniShellText } from "@/components/blocks/OmniShellApprovalSummary";
+import { sanitizeOmniShellText } from "@/components/omniAgents/OmniShellApprovalSummary";
 
 const WATCH_HEADER_RE =
   /^Agent wants to attach a background watcher to this session\s*\(([^)]+)\)\.?/i;

@@ -963,6 +963,8 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         ...(event.journalStep ? { journalStep: event.journalStep } : {}),
         exitPlanMode: event.exitPlanMode,
         fileEdit: event.fileEdit,
+        scheduledTaskReview: event.scheduledTaskReview,
+        actionCategory: event.actionCategory,
         ...(event.cwd ? { cwd: event.cwd } : {}),
         codexCommand: event.codexCommand,
         allowAllEdits: event.allowAllEdits,

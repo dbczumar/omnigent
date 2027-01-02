@@ -1212,6 +1212,130 @@ def test_a_details_only_update_says_what_replaces_the_current_specifics(
     assert "Only the upload tests" in instructions
 
 
+def _task_change_review(tool: str, arguments: dict[str, object]) -> dict[str, object]:
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        {"type": "tool_call", "target": tool, "data": {"name": tool, "arguments": arguments}}
+    )
+    assert result["result"] == "ASK", result
+    return result["review"]
+
+
+_LONG_TASK_ID = "st_" + "a" * 80
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected"),
+    [
+        (
+            "sys_scheduled_task_create",
+            {"name": "Nightly", "prompt": "Triage.", "permission_mode": None},
+            {"action": "create", "task_id": None, "stored_as_is": False, "workflow_id": None},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": _LONG_TASK_ID, "prompt": "Triage.", "permission_mode": "auto"},
+            {"action": "update", "task_id": _LONG_TASK_ID, "stored_as_is": True},
+        ),
+        # The server writes the prompt of a task that runs a saved workflow.
+        (
+            "sys_scheduled_task_update",
+            {
+                "scheduled_task_id": "st_1",
+                "prompt": _RUN,
+                "permission_mode": None,
+                "workflow_id": "0123456789abcdef0123456789abcdef",
+            },
+            {"stored_as_is": False, "workflow_id": "0123456789abcdef0123456789abcdef"},
+        ),
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "prompt": _RUN, "workflow_details": "Only uploads"},
+            {"stored_as_is": False, "permission_mode_supplied": False},
+        ),
+        # A legacy caller leaves the prompt as stored.
+        (
+            "sys_scheduled_task_update",
+            {"scheduled_task_id": "st_1", "state": "paused"},
+            {"stored_as_is": False, "instructions": "(unchanged; not supplied by legacy caller)"},
+        ),
+    ],
+    ids=["create", "update", "workflow-update", "details-update", "legacy-update"],
+)
+def test_a_task_change_review_carries_typed_fields(
+    tool: str, arguments: dict[str, object], expected: dict[str, object]
+) -> None:
+    """The card reads the review's fields instead of splitting the review text."""
+    review = _task_change_review(tool, arguments)
+    assert review["kind"] == "scheduled_task_change"
+    assert {key: review[key] for key in expected} == expected
+
+
+def test_a_task_change_review_matches_its_text() -> None:
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    arguments = {
+        "scheduled_task_id": "st_1",
+        "prompt": "Triage new issues.\nPost a summary.",
+        "permission_mode": None,
+        "rrule": "FREQ=DAILY;BYHOUR=9",
+        "agent_id": "ag_2",
+        "base_branch": "main",
+    }
+    result = ask_on_scheduled_task_change(
+        {
+            "type": "tool_call",
+            "target": "sys_scheduled_task_update",
+            "data": {"name": "sys_scheduled_task_update", "arguments": arguments},
+        }
+    )
+    review = result["review"]
+    assert result["reason"] == (
+        f"{review['summary']}\nFull automation instructions:\n{review['instructions']}\nApprove?"
+    )
+    assert review["instructions"] == arguments["prompt"]
+    assert review["permission_mode_supplied"] is True
+    assert review["permission_mode"] is None
+    # Every setting but the free text, unclipped, so none has to be read back from text.
+    assert review["settings"] == {
+        "permission_mode": None,
+        "rrule": "FREQ=DAILY;BYHOUR=9",
+        "agent_id": "ag_2",
+        "base_branch": "main",
+    }
+
+
+def test_a_task_change_review_display_summary_leaves_out_ids_and_rules() -> None:
+    review = _task_change_review(
+        "sys_scheduled_task_create",
+        {
+            "name": "Nightly",
+            "prompt": "Triage.",
+            "permission_mode": None,
+            "rrule": "FREQ=DAILY;BYHOUR=9",
+            "timezone": "UTC",
+            "project_id": "0123456789abcdef0123456789abcdef",
+            "agent_id": "ag_2",
+        },
+    )
+    display = review["display_summary"]
+    assert display.splitlines()[0] == "Agent wants to create scheduled task 'Nightly'."
+    assert "timezone=UTC" in display
+    for hidden in ("rrule=", "FREQ=", "project_id=", "0123456789abcdef", "agent_id="):
+        assert hidden not in display
+        assert hidden in review["summary"]
+
+
+def test_an_update_review_display_summary_names_no_task_id() -> None:
+    review = _task_change_review(
+        "sys_scheduled_task_update",
+        {"scheduled_task_id": "0123456789abcdef0123456789abcdef", "prompt": "Triage."},
+    )
+    assert review["display_summary"].startswith("Agent wants to update a scheduled task.\n")
+    assert "0123456789abcdef" not in review["display_summary"]
+
+
 def test_an_update_that_leaves_the_prompt_out_claims_no_outcome() -> None:
     from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
 

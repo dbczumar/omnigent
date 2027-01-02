@@ -40,6 +40,15 @@ def _displayed_fingerprint(params: dict[str, Any]) -> str:
     return value
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [('echo "rm"', "system_command"), ("rm -rf build", "remove_files")],
+)
+def test_a_command_approval_names_its_action_category(command: str, expected: str) -> None:
+    params = _codex_command_approval_params(1, _METHOD, _command_params(command, []))
+    assert params.model_dump()["action_category"] == expected
+
+
 async def test_reused_elicitation_id_does_not_resolve_waiter_for_stale_remember() -> None:
     session_id = "codex-approval-reuse-test"
     elicitation_id = "reused-codex-id"

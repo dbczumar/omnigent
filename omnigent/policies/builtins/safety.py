@@ -724,6 +724,22 @@ _PREVIEW_EXTRA_CHARS = 200
 _SCHEDULED_TASK_REVIEW_FIELDS = frozenset({"prompt", "permission_mode"})
 # Free text the review renders in full rather than among the bounded settings.
 _SCHEDULED_TASK_FULL_TEXT_FIELDS = frozenset({"prompt", "workflow_details"})
+# Settings that name records by ID or hold raw schedule rules, which mean nothing
+# to a reader who is not the automation's developer.
+_SCHEDULED_TASK_INTERNAL_SETTINGS = frozenset(
+    {
+        "agent_id",
+        "host_id",
+        "project_id",
+        "scheduled_task_id",
+        "session_id",
+        "workflow_id",
+        "rrule",
+        "trigger_config",
+    }
+)
+# The ``kind`` of the typed review an automation change's ASK carries.
+SCHEDULED_TASK_REVIEW_KIND = "scheduled_task_change"
 _PERMISSION_MODE_VALUES = f"a mode name, or {AGENT_DEFAULT_PERMISSION_MODE_HINT}"
 
 
@@ -808,8 +824,15 @@ def scheduled_task_review_error(
     return None
 
 
-def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str) -> str:
-    """Render supplied instructions in full and identify legacy omissions."""
+def _scheduled_task_review(
+    args: dict[str, object], *, action: str, subject: str
+) -> tuple[str, dict[str, object]]:
+    """Render supplied instructions in full and identify legacy omissions.
+
+    :returns: The review text the approval card shows, and the same review as
+        typed fields (see :func:`_scheduled_task_review_fields`) so a card can
+        render it without reading the text back.
+    """
     workflow_id = args.get("workflow_id")
     supplied = args.get("prompt", "(unchanged; not supplied by legacy caller)")
     if action == "create" and "prompt" not in args and workflow_id is not None:
@@ -889,16 +912,70 @@ def _scheduled_task_review(args: dict[str, object], *, action: str, subject: str
             f"Project: {DEFAULT_AUTOMATION_PROJECT_NAME} (default if the server supports "
             "automation projects; ask the agent for another project or none)\n"
         )
-    return (
-        f"Agent wants to {action} {subject}.\n"
-        f"{legacy_notice}"
-        f"Task permission setting: {permission_mode}\n"
-        f"{project_notice}"
-        f"Settings: {settings or '(none)'}\n"
-        "Full automation instructions:\n"
-        f"{prompt}\n"
-        "Approve?"
+    details = f"{legacy_notice}Task permission setting: {permission_mode}\n{project_notice}"
+    summary = f"Agent wants to {action} {subject}.\n{details}Settings: {settings or '(none)'}"
+    display_settings = _scheduled_task_settings(
+        args, skip=_SCHEDULED_TASK_FULL_TEXT_FIELDS | _SCHEDULED_TASK_INTERNAL_SETTINGS
     )
+    display_request = (
+        f"Agent wants to create scheduled task {_clip(str(args.get('name') or '(unnamed)'))!r}."
+        if action == "create"
+        else "Agent wants to update a scheduled task."
+    )
+    display_summary = f"{display_request}\n{details}Settings: {display_settings or '(none)'}"
+    text = f"{summary}\nFull automation instructions:\n{prompt}\nApprove?"
+    return text, _scheduled_task_review_fields(
+        args,
+        action=action,
+        summary=summary,
+        display_summary=display_summary,
+        instructions=str(prompt),
+    )
+
+
+def _scheduled_task_review_fields(
+    args: dict[str, object],
+    *,
+    action: str,
+    summary: str,
+    display_summary: str,
+    instructions: str,
+) -> dict[str, object]:
+    """The typed review an automation change's approval card renders.
+
+    :param args: The create or update call's arguments.
+    :param action: ``"create"`` or ``"update"``.
+    :param summary: The lines above the instructions, as the review text writes them.
+    :param display_summary: *summary* without internal IDs or raw schedule rules,
+        for a reader who is not the automation's developer.
+    :param instructions: The instructions as the review text writes them.
+    :returns: e.g. ``{"kind": "scheduled_task_change", "action": "update",
+        "task_id": "st_1", "stored_as_is": True, "settings": {"rrule": "FREQ=DAILY"}, ...}``.
+        ``stored_as_is`` says whether an update stores *instructions* as the task's
+        prompt. ``settings`` holds every argument but the free text, unclipped.
+    """
+    workflow_id = args.get("workflow_id")
+    task_id = args.get("scheduled_task_id")
+    permission_mode = args.get("permission_mode")
+    return {
+        "kind": SCHEDULED_TASK_REVIEW_KIND,
+        "action": action,
+        "task_id": str(task_id) if action == "update" and task_id else None,
+        "summary": summary,
+        "display_summary": display_summary,
+        "instructions": instructions,
+        "stored_as_is": action == "update"
+        and "prompt" in args
+        and not (workflow_id or "workflow_details" in args),
+        "workflow_id": workflow_id if isinstance(workflow_id, str) and workflow_id else None,
+        "permission_mode_supplied": "permission_mode" in args,
+        "permission_mode": permission_mode if isinstance(permission_mode, str) else None,
+        "settings": {
+            key: value
+            for key, value in args.items()
+            if key not in _SCHEDULED_TASK_FULL_TEXT_FIELDS and key != "scheduled_task_id"
+        },
+    }
 
 
 def _reminder_review(args: dict[str, object], *, ask: bool) -> PolicyResponse:
@@ -1429,21 +1506,22 @@ def _scheduled_task_change_verdict(
         return _ALLOW
     if action == "create":
         name = _clip(str(args.get("name") or "(unnamed)"))
-        review = _scheduled_task_review(
+        reason, review = _scheduled_task_review(
             args,
             action="create",
             subject=f"scheduled task {name!r}",
         )
     else:
         task_id = _clip(str(args.get("scheduled_task_id") or "(no id)"))
-        review = _scheduled_task_review(
+        reason, review = _scheduled_task_review(
             args,
             action="update",
             subject=f"scheduled task {task_id}",
         )
     return {
         "result": "ASK",
-        "reason": review,
+        "reason": reason,
+        "review": review,
     }
 
 
