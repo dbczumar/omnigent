@@ -6,7 +6,6 @@ import { MoreHorizontalIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-rea
 import { type FormEvent, useMemo, useState } from "react";
 
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
-import { useSessionStart } from "@/components/sessionStart/SessionStartFields";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,7 +27,6 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { deleteOmniAgent } from "@/lib/omniAgentExtrasApi";
 import {
   agentOfChat,
-  claimOmniAgentThread,
   getOmniAgentThread,
   listOmniAgents,
   NEW_AGENT_CHAT_PATH,
@@ -64,7 +62,6 @@ export function SidebarAgentsSection({
   const factoryAvailable = serverInfo !== "loading" && serverInfo.factory_available === true;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const sessionStart = useSessionStart("omni-agent");
   const { conversationId } = useParams<{ conversationId?: string }>();
   const [searchParams] = useSearchParams();
   const [openingAgentId, setOpeningAgentId] = useState<string | null>(null);
@@ -121,20 +118,6 @@ export function SidebarAgentsSection({
       const thread = await getOmniAgentThread(agent.id);
       if (thread.conversation_id) {
         navigate(`/c/${encodeURIComponent(thread.conversation_id)}`);
-      } else if (sessionStart.ready) {
-        const { session } = await sessionStart.create({
-          projectId: agent.id,
-          title: agent.name,
-          text: "",
-        });
-        let targetConversationId = session.id;
-        try {
-          const claimed = await claimOmniAgentThread(agent.id, session.id);
-          if (claimed.conversation_id) targetConversationId = claimed.conversation_id;
-        } catch {
-          // The session already lives in the agent's project and will be adopted on reselect.
-        }
-        navigate(`/c/${encodeURIComponent(targetConversationId)}`);
       } else {
         navigate(fallbackUrl);
       }

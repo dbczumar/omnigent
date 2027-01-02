@@ -32,11 +32,9 @@ export function NewAgentLandingView() {
 
   const sessionStartLoading =
     !sessionStart.ready &&
-    Boolean(
-      sessionStart.hosts?.isPending ||
-      sessionStart.agents?.isPending ||
-      (sessionStart.hostOnline && sessionStart.workspacePath === null),
-    );
+    (sessionStart.hosts === undefined ||
+      sessionStart.agents === undefined ||
+      (sessionStart.hostOnline && sessionStart.workspacePath === null));
   const interactionDisabled = creating || sessionStartLoading;
 
   const handleStart = useCallback(

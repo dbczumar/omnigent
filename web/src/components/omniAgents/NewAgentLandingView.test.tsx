@@ -16,9 +16,9 @@ const {
   mockSessionStart: {
     ready: true,
     hostOnline: true,
-    workspacePath: "/home/user",
-    hosts: { isPending: false },
-    agents: { isPending: false },
+    workspacePath: "/home/user" as string | null,
+    hosts: [] as unknown[] | undefined,
+    agents: [] as unknown[] | undefined,
     create: vi.fn(),
   },
 }));
@@ -58,8 +58,8 @@ describe("NewAgentLandingView", () => {
     mockSessionStart.ready = true;
     mockSessionStart.hostOnline = true;
     mockSessionStart.workspacePath = "/home/user";
-    mockSessionStart.hosts = { isPending: false };
-    mockSessionStart.agents = { isPending: false };
+    mockSessionStart.hosts = [];
+    mockSessionStart.agents = [];
     mockSessionStart.create.mockReset();
   });
 
@@ -128,7 +128,7 @@ describe("NewAgentLandingView", () => {
 
   it("disables submit while hosts or agents are still loading", () => {
     mockSessionStart.ready = false;
-    mockSessionStart.hosts = { isPending: true };
+    mockSessionStart.hosts = undefined;
 
     renderView();
     fireEvent.change(screen.getByTestId("new-agent-prompt-input"), {
