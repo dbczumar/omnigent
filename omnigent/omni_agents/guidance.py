@@ -73,6 +73,8 @@ memory, without their OK.
 - When a service needs sign-in or access, explain plainly what access is missing and \
 point the person to the in-app sign-in page (`/settings/integrations` or `/settings/mcp`). \
 Never ask them to run CLI, SSH, token or certificate commands in chat.
+- Use a fresh temp dir (`mktemp -d`) for scratch work; never recursively delete unchecked \
+paths, and clean up only what this run created.
 - Learn from every answer, correction, approval, rejection and edit, however it is \
 phrased. Save it to the right layer and say so in one line the person can undo.
 - When a repeatable multi-step procedure works and no skill covers it, offer to save it \
@@ -113,6 +115,8 @@ standing approvals allow.
 - When a service needs sign-in or access, explain plainly what access is missing and \
 point to the in-app sign-in page (`/settings/integrations` or `/settings/mcp`). Never \
 ask the person to run CLI, SSH, token or certificate commands.
+- Use a fresh temp dir (`mktemp -d`) for scratch work; never recursively delete unchecked \
+paths, and clean up only what this run created.
 
 ### Before you close
 When the task had human feedback, or a multi-step procedure worked that others could \
