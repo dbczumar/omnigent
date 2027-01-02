@@ -12,6 +12,7 @@ import {
 import { PageScroll } from "@/components/PageScroll";
 import { GoalChip } from "@/components/omniAgents/GoalChip";
 import { GlobalGoalsTab } from "@/components/omniAgents/GlobalGoalsTab";
+import { PendingDeletionsSection } from "@/components/omniAgents/PendingDeletionsSection";
 import { SystemicBlockersBanner } from "@/components/omniAgents/SystemicBlockersBanner";
 import { Button } from "@/components/ui/button";
 import {
@@ -278,6 +279,7 @@ export function GlobalTasksPage() {
         />
       ) : (
         <>
+          <PendingDeletionsSection className="mb-4" />
           {systemicBlockers.length > 0 ? (
             <div className="mb-4">
               <SystemicBlockersBanner

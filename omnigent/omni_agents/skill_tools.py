@@ -31,6 +31,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from omnigent.errors import OmnigentError
 from omnigent.factory.instructions import fenced_data
+from omnigent.omni_agents.delete_confirmations import (
+    ConfirmationStore,
+    DeleteTarget,
+    pending_result,
+    request_delete_confirmation,
+)
 from omnigent.omni_agents.skill_delivery import NoSystemSkills, SessionSkillResolver, SystemSkills
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
@@ -207,7 +213,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": DELETE_TOOL,
-        "description": "Delete a skill; there's no history. Tell the person with `reply`.",
+        "description": (
+            "Ask the person to confirm deleting a shared skill; there's no history. Never "
+            "blocks and deletes nothing itself: it returns at once with status "
+            "'pending_user_confirmation' while the person approves or keeps it from Needs "
+            "you or the chat card, so finish the rest of the request in the same turn. Tell "
+            "the person with `reply`."
+        ),
         "inputSchema": _NAME_ONLY,
     },
 ]
@@ -269,12 +281,16 @@ class OmniSkillTools:
         *,
         system: SystemSkills | None = None,
         verify_shared_source: SharedSourceVerifier | None = None,
+        confirmations: Callable[[], ConfirmationStore | None] | None = None,
     ) -> None:
-        """:param verify_shared_source: Without one, every cited source is held for an OK."""
+        """:param verify_shared_source: Without one, every cited source is held for an OK.
+        :param confirmations: Where a held deletion is listed under the person's Needs you.
+        """
         self._contexts = contexts
         self._docs = docs
         self._system = system or NoSystemSkills()
         self._verify_shared_source = verify_shared_source or _unverified
+        self._confirmations = confirmations or (lambda: None)
 
     def applies(self, conversation: Conversation) -> bool:
         """Advertise skill tools only in sessions that belong to an active Omni Agent."""
@@ -349,16 +365,7 @@ class OmniSkillTools:
                 conversation, context, change, delete, proactive, existing, arguments
             )
         if delete:
-            pending = ask_person(
-                docs,
-                agent_id,
-                change,
-                person=context.person,
-                session_id=conversation.id,
-                delete=True,
-            )
-            reply = f"Here's the {change.name} skill:"
-            return _result(_needs_ok(agent_id, pending.id, change.name, reply))
+            return _result(self._ask_delete(conversation, agent_id, change, context.person))
         if context.level is None or context.level < LEVEL_EDIT:
             return _error(f"Nothing was changed: {NOT_AN_EDITOR_SKILL}.")
         if proactive:
@@ -445,6 +452,10 @@ class OmniSkillTools:
             return _result(
                 {"status": status, "cites": f"{cited.kind} {cited.ref}", **skill_view(skill)}
             )
+        if delete:
+            return _result(
+                self._ask_delete(conversation, agent_id, change, person, from_task=True)
+            )
         if proactive:
             offer = build_proactive_skill_offer(
                 self._docs,
@@ -462,14 +473,63 @@ class OmniSkillTools:
             change,
             person=person,
             session_id=conversation.id,
-            delete=delete,
             from_task=True,
         )
         reply = (
             f"The skill `{change.name}` is shared with everyone who uses this agent, so it's "
-            f"{'deleted' if delete else 'saved'} once the person this task is for OKs it."
+            "saved once the person this task is for OKs it."
         )
         return _result(_needs_ok(agent_id, pending.id, change.name, reply))
+
+    def _ask_delete(
+        self,
+        conversation: Conversation,
+        agent_id: str,
+        change: SkillChange,
+        person: str,
+        *,
+        from_task: bool = False,
+    ) -> dict[str, Any]:
+        """Hold the deletion for *person* and return at once; it's deleted once they approve."""
+        pending = ask_person(
+            self._docs,
+            agent_id,
+            change,
+            person=person,
+            session_id=conversation.id,
+            delete=True,
+            from_task=from_task,
+        )
+        store = self._confirmations()
+        if store is not None:
+            try:
+                request_delete_confirmation(
+                    store,
+                    owner=person,
+                    target=DeleteTarget.SKILL,
+                    target_id=pending.id,
+                    name=change.name,
+                    agent_id=agent_id,
+                    session_id=conversation.id,
+                    item_id=pending.id,
+                )
+            except Exception:  # The chat card still holds the deletion for an answer.
+                _logger.warning("Couldn't list a skill deletion under Needs you", exc_info=True)
+        reply = (
+            f"The skill `{change.name}` is deleted for everyone once the person this task is "
+            "for confirms it."
+            if from_task
+            else f"I've asked you to confirm deleting the `{change.name}` skill for everyone; "
+            "it stays until you do."
+        )
+        return pending_result(
+            confirmation_id=pending.id,
+            target=DeleteTarget.SKILL,
+            target_id=pending.id,
+            name=change.name,
+            card=save_card(agent_id, pending.id),
+            reply=reply,
+        ) | {"save": pending.id}
 
     def _source_is_shared(
         self, conversation: Conversation, agent_id: str, source: SkillSource

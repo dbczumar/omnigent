@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,26 @@ def _pages(fetch: Any) -> list[list[Any]]:
         if page.next_cursor is None:
             return pages
         cursor = page.next_cursor
+
+
+def test_documents_of_several_projects_read_in_one_query(
+    store: SqlAlchemyBetaFactoryStore, project: str, db_uri: str
+) -> None:
+    other, third = uuid.uuid4().hex, uuid.uuid4().hex
+    store.put_doc(project, "note", "a", {"v": 1, "text": "one"})
+    store.put_doc(project, "note", "b", {"v": 1, "text": "two"})
+    store.put_doc(other, "note", "a", {"v": 1, "text": "three"})
+    with recorded_statements(engines=[store._engine, get_or_create_engine(db_uri)]) as statements:
+        found = store.get_docs_across_projects(
+            "note",
+            [(project, "a"), (other, "a"), (third, "a"), (other, "missing"), (project, "a")],
+        )
+    assert {ref: doc.payload["text"] for ref, doc in found.items()} == {
+        (project, "a"): "one",
+        (other, "a"): "three",
+    }
+    assert sum("beta_factory_docs" in str(statement) for statement in statements) == 1
+    assert store.get_docs_across_projects("note", []) == {}
 
 
 def test_documents_replace_by_key_and_list_in_key_order(

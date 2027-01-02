@@ -21,6 +21,12 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation
 from omnigent.errors import OmnigentError
 from omnigent.factory.notifications import tool_turn
+from omnigent.omni_agents.delete_confirmations import (
+    DeleteTarget,
+    confirmation_card,
+    pending_result,
+    request_delete_confirmation,
+)
 from omnigent.omni_agents.goal_tools import (
     GoalNotFoundError,
     GoalPermissionError,
@@ -38,7 +44,7 @@ from omnigent.omni_agents.models import (
 from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.planes.api import TurnDeliveryRequest
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, RESERVED_USER_LOCAL
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.util.uuid import parse_uuid
 
@@ -522,6 +528,16 @@ class OmniWorkTools:
             can_manage = not is_role_side_chat and (
                 turn.level_cap is None or turn.level_cap >= LEVEL_MANAGE
             )
+            if name == "sys_goal_delete":
+                return _ok(
+                    self._ask_goal_delete(
+                        conversation,
+                        arguments,
+                        agent_id=agent_id,
+                        caller_user_id=caller_user_id,
+                        can_manage=can_manage,
+                    )
+                )
             result = self._goal_tools.call(
                 name,
                 arguments,
@@ -685,6 +701,47 @@ class OmniWorkTools:
             caller_user_id=caller_user_id,
             session_owner_id=conv_owner,
             agent_id=agent_id,
+        )
+
+    def _ask_goal_delete(
+        self,
+        conversation: Conversation,
+        arguments: Mapping[str, Any],
+        *,
+        agent_id: str,
+        caller_user_id: str | None,
+        can_manage: bool,
+    ) -> dict[str, Any]:
+        """Record the person's confirmation for a goal deletion and return at once."""
+        assert self._goal_tools is not None
+        goal_id, goal = self._goal_tools.authorize_delete(
+            arguments,
+            caller_user_id=caller_user_id,
+            current_agent_id=agent_id,
+            can_manage_agent=can_manage,
+        )
+        if self._store is None:
+            raise ValueError(
+                "Nothing was deleted: deleting a Goal needs the person's confirmation, which "
+                "this server can't record."
+            )
+        title = str(getattr(goal, "title", None) or goal_id)
+        confirmation = request_delete_confirmation(
+            self._store,
+            owner=caller_user_id or RESERVED_USER_LOCAL,
+            target=DeleteTarget.GOAL,
+            target_id=goal_id,
+            name=title,
+            agent_id=agent_id,
+            session_id=conversation.id,
+        )
+        return pending_result(
+            confirmation_id=confirmation.id,
+            target=DeleteTarget.GOAL,
+            target_id=goal_id,
+            name=title,
+            card=confirmation_card(confirmation),
+            reply=f"I've asked you to confirm deleting the goal “{title}”; it stays until you do.",
         )
 
     def _dispatch_task_tool(

@@ -1939,6 +1939,51 @@ class SqlAlchemyBetaFactoryStore:
             raw_keys=tuple(row.doc_key for row in rows),
         )
 
+    def get_docs_across_projects(
+        self, kind: str, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], Doc]:
+        """Read exact ``(project_id, key)`` documents of one kind in one query.
+
+        Documents of a project whose gate is closed, missing ones and permanently damaged
+        ones are omitted. A temporary cipher outage raises, just as it does for :meth:`get_doc`.
+        """
+        unique = list(dict.fromkeys(refs))
+        if len(unique) > PAGE_MAX:
+            raise BetaStoreError(f"At most {PAGE_MAX} documents may be read together")
+        asked: dict[tuple[str, bytes], tuple[str, str]] = {}
+        spec: DocKind | None = None
+        for project_id, key in unique:
+            project = _project(project_id)
+            spec = _doc_kind(kind, project)
+            if self._gate(project):
+                asked[(project, _key(spec, key))] = (project_id, key)
+        if not asked or spec is None:
+            return {}
+        workspace = current_workspace_id()
+        stmt = (
+            select(SqlBetaFactoryDoc.project_id, *_DOC_COLUMNS)
+            .prefix_with(_HINT, dialect="mysql")
+            .where(
+                SqlBetaFactoryDoc.workspace_id == workspace,
+                SqlBetaFactoryDoc.kind == spec.code,
+                tuple_(SqlBetaFactoryDoc.project_id, SqlBetaFactoryDoc.doc_key).in_(list(asked)),
+            )
+            .limit(len(asked))
+        )
+        with self._session("get_docs_across_projects") as session:
+            rows = list(session.execute(stmt))
+        payloads = _open_page(
+            workspace,
+            [row[2] for row in rows],
+            max_decoded_bytes=spec.max_decoded_bytes,
+        )
+        found: dict[tuple[str, str], Doc] = {}
+        for row, payload in zip(rows, payloads, strict=True):
+            doc = self._doc(row.project_id, kind, row, payload)
+            if doc is not None:
+                found[asked[(row.project_id, row.doc_key)]] = doc
+        return found
+
     def list_docs(
         self,
         project_id: str,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,6 +55,15 @@ class FakeDocs:
     def get_doc(self, project_id: str, kind: str, key: str) -> FakeDoc | None:
         doc = self.docs.get((project_id, kind, key))
         return copy.deepcopy(doc)
+
+    def get_docs_across_projects(
+        self, kind: str, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], FakeDoc]:
+        return {
+            (project_id, key): copy.deepcopy(doc)
+            for project_id, key in refs
+            if (doc := self.docs.get((project_id, kind, key))) is not None
+        }
 
     def list_docs(
         self,

@@ -24,6 +24,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.db.omni_agents_models import SqlOmniSystemNotice
 from omnigent.omni_agents.models import (
     HandoffRecord,
+    NeedsYouItemKind,
     NeedsYouStatus,
     ProgressCardPayload,
     SystemNotice,
@@ -511,6 +512,11 @@ def create_omni_agents_router(
         existing = await _call(store.get_needs_you_item, item_id)
         if existing is None or existing.owner_user_id != owner:
             raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        if existing.item_kind is NeedsYouItemKind.DELETE_CONFIRMATION:
+            # Marking it answered here would leave the deletion neither done nor kept.
+            raise HTTPException(
+                status_code=409, detail="Answer a deletion at /v1/delete-confirmations/{id}"
+            )
         item = await _call(store.answer_needs_you_item, item_id, answer)
         if prompt_answer_sink is not None and existing.session_id is not None:
             # Deliver the answer to the waiting session before the task resumes.

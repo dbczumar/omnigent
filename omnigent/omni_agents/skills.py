@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.omni_agents.memory import DocStore
+from omnigent.omni_agents.memory import DocStore, StoredDoc
 from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
@@ -222,6 +222,37 @@ def _changed(agent_id: str) -> None:
             callback(agent_id)
         except Exception:  # The change is saved; a failed push waits for the next launch.
             _logger.warning("A skills listener failed", exc_info=True)
+
+
+_held_delete_listeners: list[Callable[[str, str, str, str], None]] = []
+
+
+def add_held_delete_listener(
+    callback: Callable[[str, str, str, str], None],
+) -> Callable[[], None]:
+    """Call *callback* with ``(agent_id, save_id, person, answer)`` once a held skill
+    deletion is answered or reconciled, so copies of its confirmation elsewhere settle too."""
+    with _listeners_lock:
+        _held_delete_listeners.append(callback)
+
+    def remove() -> None:
+        with _listeners_lock:
+            if callback in _held_delete_listeners:
+                _held_delete_listeners.remove(callback)
+
+    return remove
+
+
+def _held_delete_resolved(agent_id: str, save_id: str, person: object, answer: str) -> None:
+    if not isinstance(person, str):
+        return
+    with _listeners_lock:
+        listeners = tuple(_held_delete_listeners)
+    for callback in listeners:
+        try:
+            callback(agent_id, save_id, person, answer)
+        except Exception:  # The answer is saved; readers reconcile a stale copy on read.
+            _logger.warning("A held skill deletion listener failed", exc_info=True)
 
 
 class ProjectRef(Protocol):
@@ -525,6 +556,67 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     doc = docs.get_doc(agent_id, SAVE_KIND, save_id)
     if doc is None:
         return None
+    return _pending_save(
+        doc,
+        lambda name: read_skill(docs, agent_id, name) is not None,
+    )
+
+
+#: Most documents one cross-agent read asks for, within the store's page limit.
+_ACROSS_READ = 100
+
+
+def read_saves_across_agents(
+    docs: DocStore, saves: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], PendingSave]:
+    """The held saves among the ``(agent_id, save_id)`` pairs, however many agents they span.
+
+    The saves take one read per hundred pairs, and the skills of still-open deletions take
+    one more. Missing and damaged saves are left out.
+    """
+    wanted = list(
+        dict.fromkeys(
+            (agent_id, save_id)
+            for agent_id, save_id in saves
+            if HEX_ID_PATTERN.fullmatch(save_id or "")
+        )
+    )
+    found = _read_across(docs, SAVE_KIND, wanted)
+    needed: list[tuple[str, str]] = []
+
+    def record_need(agent_id: str) -> Callable[[str], bool]:
+        def record(name: str) -> bool:
+            needed.append((agent_id, skill_name(name)))
+            return True
+
+        return record
+
+    for (agent_id, _save_id), doc in found.items():
+        _pending_save(doc, record_need(agent_id))
+    names = {(agent_id, _key(name)): name for agent_id, name in dict.fromkeys(needed)}
+    present = {
+        ref
+        for ref, doc in _read_across(docs, SKILL_KIND, list(names)).items()
+        if doc.payload.get("name") == names[ref] and _skill(doc.payload, doc.updated_at)
+    }
+
+    def skill_exists_for(agent_id: str) -> Callable[[str], bool]:
+        return lambda name: (agent_id, _key(skill_name(name))) in present
+
+    pending = {ref: _pending_save(doc, skill_exists_for(ref[0])) for ref, doc in found.items()}
+    return {ref: save for ref, save in pending.items() if save is not None}
+
+
+def _read_across(
+    docs: DocStore, kind: str, refs: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], StoredDoc]:
+    found: dict[tuple[str, str], StoredDoc] = {}
+    for start in range(0, len(refs), _ACROSS_READ):
+        found.update(docs.get_docs_across_projects(kind, refs[start : start + _ACROSS_READ]))
+    return found
+
+
+def _pending_save(doc: StoredDoc, skill_exists: Callable[[str], bool]) -> PendingSave | None:
     payload = doc.payload
     flags = {
         flag: bool(payload.get(flag)) for flag in ("delete", "from_task", "proactive", "applied")
@@ -538,14 +630,10 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     except (KeyError, TypeError, OmnigentError):
         return None
     resolved_answer = answered if answered in _ANSWERS else None
-    if (
-        flags["delete"]
-        and resolved_answer is None
-        and read_skill(docs, agent_id, change.name) is None
-    ):
+    if flags["delete"] and resolved_answer is None and not skill_exists(change.name):
         resolved_answer = "undone"
     return PendingSave(
-        save_id,
+        doc.key,
         person,
         session_id,
         change,
@@ -599,6 +687,7 @@ def _reconcile_pending_deletes(
                 take_quota=False,
             ):
                 reconciled += 1
+                _held_delete_resolved(agent_id, doc.key, payload.get("person"), reason)
         if page.next_cursor is None:
             break
         after = page.next_cursor
@@ -695,6 +784,8 @@ def decide_save(
     )
     if not marked and choice == "discard":
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    if pending.delete and marked:
+        _held_delete_resolved(agent_id, save_id, pending.person, status)
     return status, skill
 
 

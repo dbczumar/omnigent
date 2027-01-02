@@ -12,6 +12,10 @@
 // is hidden by default.
 
 import { parseMemoryWriteResult } from "@/components/blocks/MemoryWriteUndoCard";
+import {
+  isDeleteConfirmationToolName,
+  parseDeleteConfirmationCard,
+} from "@/components/blocks/DeleteConfirmationCard";
 import { isSkillSaveToolName, parseSkillSaveCard } from "@/components/blocks/SkillSaveCard";
 import { isTextBlock, type MessageContentBlock } from "@/lib/blocks";
 import type { Bubble, RenderItem } from "@/lib/renderItems";
@@ -83,6 +87,13 @@ export function isAllowlistedOmniRenderItem(item: RenderItem): boolean {
         isSkillSaveToolName(item.execution.name) &&
         item.state === "output-available" &&
         parseSkillSaveCard(item.output) !== null
+      ) {
+        return true;
+      }
+      if (
+        isDeleteConfirmationToolName(item.execution.name) &&
+        item.state === "output-available" &&
+        parseDeleteConfirmationCard(item.output) !== null
       ) {
         return true;
       }

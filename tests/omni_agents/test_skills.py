@@ -563,7 +563,8 @@ def test_a_persons_chat_saves_immediately_with_undo_and_keeps_delete_held() -> N
 
     # Deletion remains protected behind explicit human confirmation.
     deleted, del_err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
-    assert not del_err and deleted["status"] == "needs_ok"
+    assert not del_err and deleted["status"] == "pending_user_confirmation"
+    assert deleted["blocking"] is False and deleted["deleted"] is False
     assert read_skill(docs, AGENT, NEW["name"]) is not None
     del_record = read_save(docs, AGENT, deleted["save"])
     assert del_record is not None and del_record.delete and not del_record.applied
@@ -617,7 +618,7 @@ def test_undoing_saved_skill_reconciles_pending_delete_requests() -> None:
     saved, err = _call(tools, WRITE_TOOL, NEW)
     assert not err
     pending_del, err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
-    assert not err and pending_del["status"] == "needs_ok"
+    assert not err and pending_del["status"] == "pending_user_confirmation"
 
     # An unrelated skill's pending delete must remain unaffected.
     other = {"name": "other-skill", "description": "Other", "instructions": "Do other."}

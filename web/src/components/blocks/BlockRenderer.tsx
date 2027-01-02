@@ -49,6 +49,11 @@ import {
   type SkillSaveApi,
   SkillSaveCard,
 } from "./SkillSaveCard";
+import {
+  DeleteConfirmationCard,
+  isDeleteConfirmationToolName,
+  parseDeleteConfirmationCard,
+} from "./DeleteConfirmationCard";
 import { SlashCommandCard } from "./SlashCommandCard";
 import { SmartRoutingCard } from "./SmartRoutingCard";
 import { renderFactoryFenceCard } from "./factoryFenceCards";
@@ -852,6 +857,15 @@ function isSkillSaveCard(item: RenderItem): boolean {
   );
 }
 
+function isDeleteConfirmationCard(item: RenderItem): boolean {
+  return (
+    item.kind === "tool" &&
+    isDeleteConfirmationToolName(item.execution.name) &&
+    item.state === "output-available" &&
+    parseDeleteConfirmationCard(item.output) !== null
+  );
+}
+
 function isPersistentToolCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
@@ -859,6 +873,7 @@ function isPersistentToolCard(item: RenderItem): boolean {
       SESSION_SEND_NAMES.has(item.execution.name) ||
       isMemoryWriteUndoCard(item) ||
       isSkillSaveCard(item) ||
+      isDeleteConfirmationCard(item) ||
       outboundSessionMessage(item) !== null)
   );
 }
@@ -977,6 +992,13 @@ function renderItem(
         const skillSaveFence = parseSkillSaveCard(item.output);
         if (skillSaveFence !== null) {
           return <SkillSaveCard key={key} fence={skillSaveFence} api={SKILL_SAVE_API} />;
+        }
+      }
+      // A deletion the agent asked about renders Delete / Keep it; the tool deleted nothing.
+      if (isDeleteConfirmationCard(item)) {
+        const deleteFence = parseDeleteConfirmationCard(item.output);
+        if (deleteFence !== null) {
+          return <DeleteConfirmationCard key={key} fence={deleteFence} />;
         }
       }
       // A message to another session reads "To @recipient", once, in place of its call.
