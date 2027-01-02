@@ -31,6 +31,7 @@ import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFi
 import { SIDEBAR_HIDDEN_NAV_ITEMS_STORAGE_KEY } from "@/lib/sidebarHiddenNavItems";
 import { sidebarConfig, type SidebarConfig } from "@/lib/sidebarConfig";
 import { CREATED_BY_SESSION_LABEL_KEY } from "./CreatedBySession";
+import * as omniAgentsApi from "@/lib/omniAgentsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 // Integration tests for the Sidebar's session list. The search box no
 // longer carries a filter funnel (agent-type filter + "Show archived"
@@ -7806,4 +7807,58 @@ it("excludes Omni Agent primary threads from sidebar Sessions", () => {
   const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
   expect(within(sessions).getByText("Regular chat")).toBeInTheDocument();
   expect(within(sessions).queryByText("Omni")).toBeNull();
+});
+
+it("excludes active and deleted Omni Agent backing projects from sidebar Projects", async () => {
+  vi.spyOn(omniAgentsApi, "listOmniAgents").mockResolvedValue([
+    {
+      object: "omni_agent",
+      id: "agent-active",
+      project_id: "agent-active",
+      name: "Omni",
+      description: "",
+      instructions: "",
+      builtin: "omni",
+      owner: null,
+      icon: "starfish",
+      worker_harness: null,
+      created_at: 1,
+      updated_at: 1,
+    },
+  ]);
+  vi.spyOn(omniAgentsApi, "listDeletedOmniAgents").mockResolvedValue([
+    {
+      object: "omni_agent",
+      id: "agent-deleted",
+      project_id: "agent-deleted",
+      name: "New agent 2",
+      description: "",
+      instructions: "",
+      builtin: null,
+      owner: null,
+      icon: "bot",
+      worker_harness: null,
+      deleted_at: 2,
+      created_at: 1,
+      updated_at: 2,
+    },
+  ]);
+  projectRowsRef.current = [
+    { id: "agent-active", name: "Omni" },
+    { id: "agent-deleted", name: "New agent 2" },
+    { id: "proj-real", name: "Real Project" },
+  ];
+  mockConversations([]);
+  renderSidebar(true, "/", undefined, {
+    ...FALLBACK_SERVER_INFO,
+    factory_available: true,
+    features: { ...FALLBACK_SERVER_INFO.features, sidebar_grouping_ui: true },
+  });
+
+  await waitFor(() => {
+    const projectsSection = screen.getByRole("button", { name: "Projects" }).closest("section")!;
+    expect(within(projectsSection).getByText("Real Project")).toBeInTheDocument();
+    expect(within(projectsSection).queryByText("Omni")).toBeNull();
+    expect(within(projectsSection).queryByText("New agent 2")).toBeNull();
+  });
 });
