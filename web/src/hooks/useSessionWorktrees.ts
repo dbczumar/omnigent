@@ -20,6 +20,7 @@ export type SessionWorktreesResult =
 interface HostWorktreesResponse {
   object: string;
   data: HostWorktree[];
+  is_git_repo?: boolean;
 }
 
 async function fetchSessionWorktrees(
@@ -32,6 +33,7 @@ async function fetchSessionWorktrees(
   );
   if (res.ok) {
     const body = (await res.json()) as HostWorktreesResponse;
+    if (body.is_git_repo === false) return { status: "not_git" };
     return { status: "ok", worktrees: body.data };
   }
   if (res.status === 400) {
