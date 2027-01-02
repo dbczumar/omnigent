@@ -3,8 +3,10 @@ import { BotIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 import { RunningDot } from "@/components/RunningDot";
 import { useChildSessions, type ChildSessionInfo } from "@/hooks/useChildSessions";
+import { claudeNativeSubagentLabel, codexNativeSubagentLabel } from "@/lib/nativeCodingAgents";
 import { Link, useLocation } from "@/lib/routing";
 import { sessionNavigationSearch } from "@/lib/sessionNavigation";
 import { cn } from "@/lib/utils";
@@ -27,14 +29,62 @@ interface IndicatorChild {
   statusLabel: string;
 }
 
-function subagentLabel(child: ChildSessionInfo): string {
-  const summary = child.task_summary?.trim();
+const OPAQUE_WORKER_ID_PATTERN =
+  /^(?:[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:conv|sess|task|subagent)_[0-9a-z_-]{8,})$/i;
+
+const LEADING_OPAQUE_WORKER_ID_PATTERN =
+  /^(?:[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:conv|sess|task|subagent)_[0-9a-z_-]{8,})(?:\s*[:\-—·/|]\s*|\s+)/i;
+
+const NATIVE_WRAPPER_SENTINEL_PATTERN = /^[a-z0-9-]+-native-ui-subagent$/i;
+
+function isOpaqueWorkerId(value: string): boolean {
+  return OPAQUE_WORKER_ID_PATTERN.test(value) || NATIVE_WRAPPER_SENTINEL_PATTERN.test(value);
+}
+
+function sanitizeWorkerText(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (isOpaqueWorkerId(trimmed)) return null;
+  const withoutLeadingId = trimmed.replace(LEADING_OPAQUE_WORKER_ID_PATTERN, "").trim();
+  if (!withoutLeadingId || isOpaqueWorkerId(withoutLeadingId)) return null;
+  return withoutLeadingId;
+}
+
+function sanitizeWorkerTitle(raw: string | null | undefined): string | null {
+  let trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("ui:")) trimmed = trimmed.slice(3).trim();
+  if (trimmed.includes(":")) {
+    const colonIndex = trimmed.indexOf(":");
+    const prefix = trimmed.slice(0, colonIndex).trim();
+    const suffix = trimmed.slice(colonIndex + 1).trim();
+    const cleanSuffix = sanitizeWorkerText(suffix);
+    if (cleanSuffix) return cleanSuffix;
+    const cleanPrefix = sanitizeWorkerText(prefix);
+    if (cleanPrefix) return cleanPrefix;
+    return null;
+  }
+  return sanitizeWorkerText(trimmed);
+}
+
+function sanitizeWorkerTool(raw: string | null | undefined): string | null {
+  return sanitizeWorkerText(raw);
+}
+
+export function subagentLabel(child: ChildSessionInfo, fallbackLabel = "Sub-agent"): string {
+  const summary = sanitizeWorkerText(child.task_summary);
   if (summary) return summary;
-  const name = child.session_name?.trim();
+  const claudeLabel = sanitizeWorkerText(claudeNativeSubagentLabel(child.labels, child.tool));
+  if (claudeLabel) return claudeLabel;
+  const codexLabel = sanitizeWorkerText(codexNativeSubagentLabel(child.labels));
+  if (codexLabel) return codexLabel;
+  const name = sanitizeWorkerText(child.session_name);
   if (name) return name;
-  const title = child.title?.trim();
+  const title = sanitizeWorkerTitle(child.title);
   if (title) return title;
-  return "Sub-agent";
+  const tool = sanitizeWorkerTool(child.tool);
+  if (tool) return tool;
+  return fallbackLabel;
 }
 
 function latestRecoveryCreatedAt(children: readonly ChildSessionInfo[]): number | null {
@@ -146,8 +196,9 @@ function SubagentNavigationRow({
 }) {
   const search = sessionNavigationSearch(useLocation().search);
   const openInPanel = useOpenSubagentInPanel();
-  const label = subagentLabel(child);
-  const tool = child.tool?.trim();
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
+  const label = subagentLabel(child, strictOmniAllowlist ? "Background worker" : "Sub-agent");
+  const tool = sanitizeWorkerTool(child.tool);
   const showTool = !!tool && tool !== label;
 
   return (

@@ -617,12 +617,12 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
 
     # 1) Main chat send is refused before reaching a runner.
     with pytest.raises(OmnigentError) as exc_info:
-        runtime.enforce_session_budget(thread_conv, user_id=None, message_text="Hello?")
+        runtime.enforce_session_budget(thread_conv, user_id=None)
     assert exc_info.value.code == ErrorCode.CONFLICT
     assert "$4.28 / $0.01" in exc_info.value.message
 
-    # 2) "Chat about this task" on the main thread (via [Focused task: ... ticket=<id>; ...])
-    #    refuses the turn AND pauses the queued task into PAUSED_BUDGET.
+    # 2) "Chat about this task" on the main thread refuses the turn AND pauses the agent's
+    #    queued task into PAUSED_BUDGET via structured store state (no message-prose regex).
     filed = client.post(
         f"/v1/omni-agents/{agent_id}/tasks",
         json={"title": "Review handoff", "description": "Read-only review"},
@@ -630,13 +630,8 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     assert filed.status_code == 200
     task_id = filed.json()["id"]
 
-    focused_msg = (
-        f"Start if permitted.\n\n"
-        f'[Focused task: T-1 "Review handoff" project={agent_id} ticket={task_id}; '
-        f"this message is about this task, read it with the factory ticket tools]"
-    )
     with pytest.raises(OmnigentError) as task_exc:
-        runtime.enforce_session_budget(thread_conv, user_id=None, message_text=focused_msg)
+        runtime.enforce_session_budget(thread_conv, user_id=None)
     assert task_exc.value.code == ErrorCode.CONFLICT
     paused_task = runtime.store.get_task(task_id)
     assert paused_task is not None and paused_task.state == TaskLifecycleState.PAUSED_BUDGET
@@ -658,7 +653,7 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     assert task_chat_conv is not None
 
     with pytest.raises(OmnigentError) as chat_exc:
-        runtime.enforce_session_budget(task_chat_conv, user_id=None, message_text="Please run")
+        runtime.enforce_session_budget(task_chat_conv, user_id=None)
     assert chat_exc.value.code == ErrorCode.CONFLICT
     paused_two = runtime.store.get_task(task_two_id)
     assert paused_two is not None and paused_two.state == TaskLifecycleState.PAUSED_BUDGET
@@ -682,7 +677,7 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     assert resumed_two is not None and resumed_two.state == TaskLifecycleState.QUEUED
 
     # Chat is now permitted again.
-    runtime.enforce_session_budget(thread_conv, user_id=None, message_text="Retry now")
+    runtime.enforce_session_budget(thread_conv, user_id=None)
 
     # 5) Opening "Chat about this task" advances the unblocked queued task to running.
     chat_open = client.post(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat")
