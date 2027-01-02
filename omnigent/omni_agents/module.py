@@ -50,6 +50,7 @@ class OmniAgentsRuntime:
     state_machine: TaskStateMachine
     dispatcher: PlainTaskDispatcher
     reconciler: OmniOrchestrationReconciler
+    agent_service: OmniAgentService | None = None
 
     def start_reconciler_loop(
         self,
@@ -187,6 +188,7 @@ def register(
         state_machine=state_machine,
         dispatcher=dispatcher,
         reconciler=reconciler,
+        agent_service=agent_service,
     )
     app.state.omni_agents = runtime
     return runtime

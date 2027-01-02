@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GOAL_TOOL_NAMES",
+    "SPECIALIST_TOOL_NAMES",
     "TASK_TOOL_NAMES",
     "OmniWorkTools",
 ]
@@ -58,6 +59,7 @@ TASK_TOOL_NAMES: frozenset[str] = frozenset(
     {"sys_task_list", "sys_task_create", "sys_task_update"}
 )
 TASK_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"sys_task_create", "sys_task_update"})
+SPECIALIST_TOOL_NAMES: frozenset[str] = frozenset({"sys_specialist_list", "sys_specialist_create"})
 
 _NO_AGENT = "This session does not belong to an Omni Agent."
 
@@ -127,6 +129,68 @@ class OmniTaskUpdateInput(BaseModel):
     )
 
 
+class OmniSpecialistListInput(BaseModel):
+    """Input schema for ``sys_specialist_list``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class OmniSpecialistCreateInput(BaseModel):
+    """Input schema for ``sys_specialist_create``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        ...,
+        min_length=1,
+        max_length=120,
+        description="Clear user-facing sidebar name for the specialist Omni Agent.",
+    )
+    domain: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="Distinct recurring domain this specialist owns.",
+    )
+    description: str = Field(
+        default="",
+        max_length=500,
+        description="Short summary of the specialist's recurring responsibilities.",
+    )
+    instructions: str = Field(
+        default="",
+        max_length=2000,
+        description="Optional standing instructions for the specialist Omni Agent.",
+    )
+    initial_goal_title: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Optional initial outcome Goal title to create on the new specialist.",
+    )
+    initial_goal_success_criteria: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional success criteria for initial_goal_title.",
+    )
+
+
+_SPECIALIST_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
+    (
+        "sys_specialist_list",
+        "List existing user-facing Omni Agents in the Agents sidebar so you can check for "
+        "duplicates before creating a new specialist.",
+        OmniSpecialistListInput,
+    ),
+    (
+        "sys_specialist_create",
+        "Create a persistent, user-facing specialist Omni Agent in the Agents sidebar to own "
+        "a distinct recurring domain (2-primitive specialization; never create hidden internal "
+        "roles). Optionally seeds its initial outcome Goal.",
+        OmniSpecialistCreateInput,
+    ),
+)
+
+
 _TASK_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     (
         "sys_task_list",
@@ -182,6 +246,7 @@ class OmniWorkTools:
         goal_access_resolver: GoalAccessResolver | None = None,
         orchestration_store: SqlAlchemyOmniOrchestrationStore | None = None,
         state_machine: TaskStateMachine | None = None,
+        agent_service: Any | None = None,
         session_owner: Callable[[Conversation], str | None] | None = None,
         sessions: WorkSessionContexts | None = None,
     ) -> None:
@@ -193,6 +258,7 @@ class OmniWorkTools:
         )
         self._store = orchestration_store
         self._state_machine = state_machine
+        self._agent_service = agent_service
         self._session_owner = session_owner
         self._sessions = sessions
         self._schemas = self._build_schemas()
@@ -211,6 +277,15 @@ class OmniWorkTools:
                 )
         if self._store is not None and self._state_machine is not None:
             for name, description, model in _TASK_TOOL_SPECS:
+                schemas.append(
+                    {
+                        "name": name,
+                        "description": description,
+                        "inputSchema": model.model_json_schema(),
+                    }
+                )
+        if self._agent_service is not None:
+            for name, description, model in _SPECIALIST_TOOL_SPECS:
                 schemas.append(
                     {
                         "name": name,
@@ -308,6 +383,67 @@ class OmniWorkTools:
                 can_manage_agent=can_manage,
             )
             return _ok(result)
+
+        if name in SPECIALIST_TOOL_NAMES:
+            if self._agent_service is None:
+                return _err("Specialist tools are not enabled on this server.")
+            if name == "sys_specialist_list":
+                OmniSpecialistListInput.model_validate(arguments)
+                records = self._agent_service.list_agents(caller_user_id)
+                specialists = []
+                for r in records:
+                    d = r.to_dict()
+                    specialists.append(
+                        {
+                            "id": d["id"],
+                            "name": d["name"],
+                            "description": d.get("description", ""),
+                            "parent_id": d.get("parent_id"),
+                            "created_by": d.get("created_by"),
+                        }
+                    )
+                return _ok({"specialists": specialists})
+            if name == "sys_specialist_create":
+                if is_role_side_chat:
+                    raise ValueError("A role's side chat cannot create specialist Omni Agents.")
+                if turn.level_cap is not None and turn.level_cap < LEVEL_MANAGE:
+                    raise ValueError(
+                        "This session's authority cap does not allow creating specialist agents."
+                    )
+                inp = OmniSpecialistCreateInput.model_validate(arguments)
+                spec_name = inp.name.strip()
+                spec_domain = inp.domain.strip()
+                if not spec_name or not spec_domain:
+                    raise ValueError("name and domain must be non-empty.")
+                spec_desc = inp.description.strip() or spec_domain
+                created = self._agent_service.create_agent(
+                    caller_user_id,
+                    name=spec_name,
+                    description=spec_desc,
+                    instructions=inp.instructions.strip() or None,
+                    created_by=agent_id,
+                )
+                created_dict = created.to_dict()
+                payload: dict[str, Any] = {
+                    "specialist": {
+                        "id": created_dict["id"],
+                        "name": created_dict["name"],
+                        "domain": spec_domain,
+                        "description": spec_desc,
+                        "parent_id": agent_id,
+                        "sidebar_visible": True,
+                    }
+                }
+                if inp.initial_goal_title and inp.initial_goal_title.strip() and self._goal_store:
+                    goal = self._goal_store.create_goal(
+                        title=inp.initial_goal_title.strip(),
+                        description=(inp.initial_goal_success_criteria or "").strip() or None,
+                        agent_id=created_dict["id"],
+                        owner_user_id=caller_user_id,
+                        created_by="agent",
+                    )
+                    payload["initial_goal"] = {"id": goal.id, "title": goal.title}
+                return _ok(payload)
 
         if name in TASK_WRITE_TOOL_NAMES:
             if is_role_side_chat:

@@ -604,3 +604,59 @@ async def test_unmapped_task_returns_goal_hint_and_supports_retroactive_goal_lin
             actor={"run_as": ALICE},
         )
         assert empty_update["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_specialist_create_and_list_tools(tmp_path: Path) -> None:
+    from omnigent.omni_agents.agent_service import OmniAgentService
+    from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    db_uri = f"sqlite:///{tmp_path / 'projects.db'}"
+    project_store = SqlAlchemyProjectStore(db_uri)
+    agent_service = OmniAgentService(project_store)
+
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        agent_service=agent_service,
+        session_owner=lambda _c: ALICE,
+    )
+    tool_names = {t["name"] for t in provider.tools()}
+    assert {"sys_specialist_list", "sys_specialist_create"}.issubset(tool_names)
+
+    parent_id = nonsecret_uuid4_hex()
+    conv = _conversation(project_id=parent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        created = await provider.call(
+            conv,
+            "sys_specialist_create",
+            {
+                "name": "Security Audit Specialist",
+                "domain": "Weekly dependency and auth security audits",
+                "description": "Owns recurring dependency and auth endpoint reviews.",
+                "initial_goal_title": "Weekly security audit completes cleanly",
+                "initial_goal_success_criteria": "Zero unowned critical findings.",
+            },
+            actor={"run_as": ALICE},
+        )
+        assert created["isError"] is False, created
+        payload = json.loads(created["result"]["output"])
+        spec = payload["specialist"]
+        assert spec["name"] == "Security Audit Specialist"
+        assert spec["parent_id"] == parent_id
+        assert spec["sidebar_visible"] is True
+        assert payload["initial_goal"]["title"] == "Weekly security audit completes cleanly"
+
+        listed = await provider.call(conv, "sys_specialist_list", {}, actor={"run_as": ALICE})
+        assert listed["isError"] is False, listed
+        specialists = json.loads(listed["result"]["output"])["specialists"]
+        assert any(
+            s["id"] == spec["id"] and s["name"] == "Security Audit Specialist" for s in specialists
+        )
+
+        # Verify the seeded goal belongs to the new specialist agent.
+        seeded = goal_store.list_agent_goals_page(spec["id"], status="active", limit=5)
+        assert [g.title for g in seeded.goals] == ["Weekly security audit completes cleanly"]

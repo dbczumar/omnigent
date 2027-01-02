@@ -220,6 +220,16 @@ export function FocusedTaskDetailView({
             >
               {detail.goalTitle}
             </Badge>
+          ) : detail && !detailQuery.isLoading ? (
+            <button
+              type="button"
+              onClick={onBackToList}
+              data-testid="focused-task-unmapped-goal"
+              className="inline-flex items-center rounded-md border border-dashed border-border px-2 py-0.5 text-[11px] font-normal text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+              title="Link this task to a Goal in Goals & Tasks"
+            >
+              No goal linked · Link in Goals &amp; Tasks
+            </button>
           ) : null}
         </div>
 
