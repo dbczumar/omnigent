@@ -39,9 +39,10 @@ shell command text, ticket descriptions/comments, or error/close-reason prose to
 - extract structured IDs, commands, or verdicts from natural-language text; or
 - branch UI state or approval presentation.
 
-**When not to report:** Pure display formatting, Markdown rendering, or strict
-parsing of machine-generated protocol headers, structured JSON schemas, RFC
-timestamps, UUIDs, or URLs.
+**When not to report:** Pure display formatting, Markdown rendering, exact
+literal secret-value exfiltration checks before publishing (matching upstream
+`polly-review.yml`), or strict parsing of machine-generated protocol headers,
+structured JSON schemas, RFC timestamps, UUIDs, or URLs.
 
 **Fix:** Pass structured tool parameters, typed enums, explicit error codes,
 capability flags, message `kind`/`origin`, or schema-validated JSON outputs.

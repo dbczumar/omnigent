@@ -100,18 +100,36 @@ def test_merge_results_fails_closed_when_empty_or_either_reviewer_blocks() -> No
     assert merged.reviewers == ("claude:test", "codex:test")
 
 
-def test_has_reviewed_sha_dedupes_exact_header_only() -> None:
-    sha = "abcdef1234567890"
-    quoted = {
-        "html_url": "https://example.com/1",
-        "body": f"Someone quoted:\n{safeguard.BOT_MARKER}\n{safeguard.sha_marker(sha)}\n",
+def test_has_completed_status_checks_structured_terminal_states() -> None:
+    unrelated = {
+        "context": "Other Check",
+        "state": "success",
+        "target_url": "https://example.com/other",
     }
-    real = {
-        "html_url": "https://example.com/2",
-        "body": f"{safeguard.BOT_MARKER}\n{safeguard.sha_marker(sha)}\n## Review\n",
+    pending = {
+        "context": safeguard.STATUS_CONTEXT,
+        "state": "pending",
+        "target_url": "",
     }
-    assert safeguard.has_reviewed_sha([quoted], sha) is None
-    assert safeguard.has_reviewed_sha([quoted, real], sha) == "https://example.com/2"
+    passed = {
+        "context": safeguard.STATUS_CONTEXT,
+        "state": "success",
+        "target_url": "https://example.com/comment/2",
+    }
+    failed = {
+        "context": safeguard.STATUS_CONTEXT,
+        "state": "failure",
+        "target_url": "https://example.com/comment/3",
+    }
+    assert safeguard.has_completed_status([unrelated, pending]) is None
+    assert safeguard.has_completed_status([unrelated, pending, passed]) == {
+        "state": "success",
+        "target_url": "https://example.com/comment/2",
+    }
+    assert safeguard.has_completed_status([failed, passed]) == {
+        "state": "failure",
+        "target_url": "https://example.com/comment/3",
+    }
 
 
 def test_render_comment_and_status_payload() -> None:
@@ -130,9 +148,8 @@ def test_render_comment_and_status_payload() -> None:
         reviewers=("claude:test",),
     )
     comment = safeguard.render_pr_comment(res, head_sha="1234567890abcdef")
-    assert comment.startswith(
-        f"{safeguard.BOT_MARKER}\n{safeguard.sha_marker('1234567890abcdef')}"
-    )
+    assert comment.startswith("## Omni v2 Polly Safeguard: BLOCKED (`1234567`)")
+    assert "<!--" not in comment
     assert "## Blocking issues" in comment
     assert "R1-no-prose-matching" in comment
 
@@ -148,39 +165,27 @@ def test_render_comment_and_status_payload() -> None:
     assert clean_payload["context"] == "Omni v2 Polly Safeguard"
 
 
-def test_gateway_surface_url_and_harness_config() -> None:
-    assert (
-        safeguard.gateway_surface_url("https://gateway.example.com", "anthropic")
-        == "https://gateway.example.com/ai-gateway/anthropic"
+def test_gateway_harness_config_uses_ci_gateway_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "omnigent.databricks_ai_gateway.DATABRICKS_TRUSTED_HOST_SUFFIXES", (".example.test",)
     )
-    assert (
-        safeguard.gateway_surface_url("https://gateway.example.com/serving-endpoints", "anthropic")
-        == "https://gateway.example.com/ai-gateway/anthropic"
-    )
-    assert (
-        safeguard.gateway_surface_url("https://ai-gateway.example.com", "codex/v1")
-        == "https://ai-gateway.example.com/codex/v1"
-    )
-    assert (
-        safeguard.gateway_surface_url(
-            "https://gateway.example.com/ai-gateway/anthropic", "anthropic"
-        )
-        == "https://gateway.example.com/ai-gateway/anthropic"
-    )
-    with pytest.raises(ValueError):
-        safeguard.gateway_surface_url("http://insecure.example.com", "anthropic")
-    with pytest.raises(ValueError):
-        safeguard.gateway_surface_url("https://user:pass@gateway.example.com", "anthropic")
-
     claude_env = safeguard.build_claude_env(
-        {"GATEWAY_BASE_URL": "https://gateway.example.com", "LLM_API_KEY": "sk-test-12345678"}
+        {
+            "GATEWAY_BASE_URL": "https://wkspc.example.test/serving-endpoints",
+            "LLM_API_KEY": "sk-test-12345678",
+        }
     )
-    assert claude_env["ANTHROPIC_BASE_URL"] == "https://gateway.example.com/ai-gateway/anthropic"
+    assert claude_env["ANTHROPIC_BASE_URL"] == "https://wkspc.example.test/ai-gateway/anthropic"
     assert claude_env["ANTHROPIC_AUTH_TOKEN"] == "sk-test-12345678"
 
-    codex_toml = safeguard.build_codex_config_toml("https://gateway.example.com")
-    assert 'base_url = "https://gateway.example.com/ai-gateway/codex/v1"' in codex_toml
+    codex_toml = safeguard.build_codex_config_toml("https://wkspc.example.test/serving-endpoints")
+    assert 'base_url = "https://wkspc.example.test/ai-gateway/codex/v1"' in codex_toml
     assert 'approval_policy = "never"' in codex_toml
+
+    with pytest.raises(ValueError):
+        safeguard.build_codex_config_toml("http://wkspc.example.test")
 
 
 def test_assert_no_secret_leak_blocks_secret_in_output() -> None:
@@ -207,6 +212,11 @@ def test_workflow_targets_omni_agents_v2_and_checks_out_trusted_base() -> None:
     checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses", "")))
     assert "head" not in str(checkout["with"]["ref"])
     assert "omni-agents-v2" in str(checkout["with"]["ref"])
+
+    review_step = next(
+        s for s in job["steps"] if s.get("name") == "Run Omni v2 Polly Safeguard review"
+    )
+    assert review_step["env"]["PYTHONPATH"] == "${{ github.workspace }}"
 
 
 def test_reviewer_timeout_omits_command_argv(

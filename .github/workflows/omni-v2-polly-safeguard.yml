@@ -96,6 +96,7 @@ jobs:
 
       - name: Run Omni v2 Polly Safeguard review
         env:
+          PYTHONPATH: ${{ github.workspace }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}

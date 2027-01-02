@@ -6,7 +6,7 @@ Mirrors the Polly review contract:
 - Reads safeguard rules and reference policy from the trusted base checkout.
 - Runs independent cross-model semantic review (Claude + Codex) with strict
   JSON-schema output (fail-closed, zero prose parsing).
-- Enforces per-SHA dedupe via PR comment markers.
+- Enforces per-SHA dedupe via GitHub Commit Statuses for ``Omni v2 Polly Safeguard``.
 - Publishes a structured Blocking vs. Non-blocking PR comment and a GitHub
   Commit Status (``Omni v2 Polly Safeguard``) so branch protection physically
   blocks merging on any blocking safeguard finding.
@@ -25,12 +25,15 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from omnigent.databricks_ai_gateway import ci_gateway_base_url  # noqa: E402
 
 STATUS_CONTEXT = "Omni v2 Polly Safeguard"
-BOT_MARKER = "<!-- omni-v2-polly-safeguard-bot -->"
-SHA_MARKER_PREFIX = "<!-- omni-v2-polly-safeguard-sha: "
-SHA_MARKER_SUFFIX = " -->"
+TERMINAL_STATUS_STATES: frozenset[str] = frozenset({"success", "failure"})
 
 DEFAULT_CLAUDE_MODEL = os.environ.get("OMNI_SAFEGUARD_CLAUDE_MODEL", "")
 DEFAULT_CODEX_MODEL = os.environ.get("OMNI_SAFEGUARD_CODEX_MODEL", "")
@@ -229,28 +232,25 @@ def merge_results(results: list[SafeguardResult]) -> SafeguardResult:
     )
 
 
-def sha_marker(head_sha: str) -> str:
-    return f"{SHA_MARKER_PREFIX}{head_sha}{SHA_MARKER_SUFFIX}"
-
-
-def has_reviewed_sha(comments: list[dict[str, Any]], head_sha: str) -> str | None:
-    """Return existing comment URL if this exact head SHA was already reviewed."""
-    expected = sha_marker(head_sha)
-    for comment in comments:
-        body = comment.get("body") or ""
-        lines = body.splitlines()
-        if len(lines) >= 2 and lines[0].strip() == BOT_MARKER and lines[1].strip() == expected:
-            return str(comment.get("html_url") or "")
+def has_completed_status(statuses: list[dict[str, Any]]) -> dict[str, str] | None:
+    """Return the latest terminal safeguard commit status for this SHA, if any."""
+    for entry in statuses:
+        if entry.get("context") != STATUS_CONTEXT:
+            continue
+        state = str(entry.get("state") or "")
+        if state in TERMINAL_STATUS_STATES:
+            return {
+                "state": state,
+                "target_url": str(entry.get("target_url") or ""),
+            }
     return None
 
 
 def render_pr_comment(result: SafeguardResult, *, head_sha: str) -> str:
-    """Render the structured PR comment with dedupe markers."""
+    """Render the structured Blocking vs. Non-blocking PR comment."""
     status_badge = "PASS" if result.passed else "BLOCKED"
     reviewers_text = ", ".join(result.reviewers) if result.reviewers else "none"
     lines = [
-        BOT_MARKER,
-        sha_marker(head_sha),
         f"## {STATUS_CONTEXT}: {status_badge} (`{head_sha[:7]}`)",
         "",
         f"Reviewers: {reviewers_text}",
@@ -351,32 +351,13 @@ def build_review_prompt(
 """
 
 
-def gateway_surface_url(base_url: str, protocol: str) -> str:
-    """Resolve an HTTPS gateway base URL to the requested protocol surface."""
-    parsed = urlparse(base_url.strip())
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError("GATEWAY_BASE_URL must be an HTTPS URL")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("GATEWAY_BASE_URL must not contain credentials, query, or fragment")
-    if protocol not in {"anthropic", "codex/v1"}:
-        raise ValueError(f"Unsupported gateway protocol: {protocol}")
-    path = parsed.path.rstrip("/")
-    if path.endswith("/serving-endpoints"):
-        path = path.removesuffix("/serving-endpoints")
-    if path.endswith(f"/{protocol}"):
-        return f"https://{parsed.netloc}{path}"
-    if "ai-gateway" in parsed.hostname.split(".") or path.endswith("/ai-gateway"):
-        return f"https://{parsed.netloc}{path}/{protocol}"
-    return f"https://{parsed.netloc}{path}/ai-gateway/{protocol}"
-
-
 def build_claude_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Configure Claude CLI environment when GATEWAY_BASE_URL + LLM_API_KEY are set."""
     env = dict(os.environ if base_env is None else base_env)
     gateway = env.get("GATEWAY_BASE_URL", "").strip()
     api_key = env.get("LLM_API_KEY", "").strip()
     if gateway and api_key:
-        env.setdefault("ANTHROPIC_BASE_URL", gateway_surface_url(gateway, "anthropic"))
+        env.setdefault("ANTHROPIC_BASE_URL", ci_gateway_base_url(gateway, "anthropic"))
         env.setdefault("ANTHROPIC_AUTH_TOKEN", api_key)
         env.setdefault("ANTHROPIC_API_KEY", api_key)
     return env
@@ -384,7 +365,7 @@ def build_claude_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
 
 def build_codex_config_toml(gateway_base_url: str) -> str:
     """Render a minimal Codex config.toml targeting the configured LLM gateway."""
-    codex_url = gateway_surface_url(gateway_base_url, "codex/v1")
+    codex_url = ci_gateway_base_url(gateway_base_url.strip(), "codex/v1")
     return (
         'model_provider = "gateway"\n'
         'approval_policy = "never"\n'
@@ -674,13 +655,15 @@ def review_pr(
     body = str(pr.get("body") or "")
 
     if not force:
-        comments = _gh_api(f"repos/{repo}/issues/{pr_number}/comments?per_page=100")
-        prior_url = has_reviewed_sha(comments or [], head_sha)
-        if prior_url:
+        statuses = _gh_api(f"repos/{repo}/commits/{head_sha}/statuses?per_page=100")
+        existing = has_completed_status(statuses or [])
+        if existing is not None:
+            target = existing["target_url"] or "existing commit status"
             sys.stdout.write(
-                f"Skipping PR #{pr_number} ({head_sha[:7]}): already reviewed at {prior_url}\n"
+                f"Skipping PR #{pr_number} ({head_sha[:7]}): "
+                f"already reviewed with state={existing['state']} ({target})\n"
             )
-            return 0
+            return 0 if existing["state"] == "success" else 1
 
     if not dry_run:
         post_commit_status(
@@ -742,7 +725,11 @@ def review_pr(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", default="dbczumar/omnigent")
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("GITHUB_REPOSITORY", ""),
+        help="GitHub repository slug (owner/name); defaults to GITHUB_REPOSITORY.",
+    )
     parser.add_argument("--pr", type=int, help="PR number to review.")
     parser.add_argument("--diff-file", type=Path, help="Local diff file for dry-run evaluation.")
     parser.add_argument(
@@ -757,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = _REPO_ROOT
     reviewers = [r.strip() for r in args.reviewers.split(",") if r.strip()]
 
     if args.diff_file is not None:
@@ -777,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.passed else 1
 
     if args.pr is not None:
+        if not args.repo:
+            parser.error("--repo is required (or set GITHUB_REPOSITORY)")
         return review_pr(
             repo=args.repo,
             pr_number=args.pr,
@@ -790,6 +779,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.watch_open_prs:
+        if not args.repo:
+            parser.error("--repo is required (or set GITHUB_REPOSITORY)")
         pulls = _gh_api(f"repos/{args.repo}/pulls?state=open&base={args.base_branch}&per_page=50")
         exit_code = 0
         for pr in pulls or []:
