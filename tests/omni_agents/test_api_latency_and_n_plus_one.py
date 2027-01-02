@@ -248,6 +248,4 @@ def test_scheduled_tasks_are_fast_and_constant_query(board: Board) -> None:
 
 
 def test_goals_are_fast_and_constant_query(board: Board) -> None:
-    if board.client.get("/v1/goals", headers=AS_ALICE).status_code == 404:
-        pytest.skip("GET /v1/goals not yet mounted on this branch")
     _check(board.measure("/v1/goals"), max_queries=8)
