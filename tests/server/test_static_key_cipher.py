@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import os
 
 import pytest
 import sqlalchemy as sa
@@ -118,9 +117,10 @@ def test_builder_reads_standard_and_url_safe_base64(monkeypatch: pytest.MonkeyPa
     "value",
     [
         "not base64 at all!",
-        base64.b64encode(os.urandom(16)).decode(),
+        base64.b64encode(b"\x01" * 16).decode(),
         base64.b64encode(b"").decode() + "A",
     ],
+    ids=["not-base64", "too-short", "invalid-length"],
 )
 def test_builder_rejects_a_malformed_key(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     _clear_backend_env(monkeypatch)
