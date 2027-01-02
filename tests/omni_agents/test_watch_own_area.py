@@ -112,3 +112,13 @@ def test_a_one_off_review_given_to_a_specialist_sets_up_no_automation() -> None:
         "Create one only when a person, or your requester, asked for a schedule, a watch or a "
         "reminder: a one-off task is not that ask.",
     )
+
+
+def test_an_automation_run_now_goes_through_the_run_tool_not_the_chat() -> None:
+    assert_lives_in(
+        "skill:omni-automations",
+        "When the person asks to run an existing automation now",
+        "Find its `scheduled_task_id` with `sys_scheduled_task_list`",
+        "call `sys_scheduled_task_run` with that id",
+        "don't do its work inline in the chat",
+    )
