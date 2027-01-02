@@ -31,4 +31,4 @@ description: "Load when you start running a task: how to work it to done on your
 ## Finish
 
 - Close with the outcome in a few lines and the deliverables list.
-- If the task had human feedback, or a multi-step procedure worked that others could reuse, run the close-time lessons step in `omni-learning` before you close.
+- If the task had human feedback, or a multi-step procedure worked that others could reuse, run the close-time lessons step in `omni-learning` before you close (and propose any uncovered repeatable procedure via `sys_skill_write` with `proactive: true`, which is proposal-only in chat).

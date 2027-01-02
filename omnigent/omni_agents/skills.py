@@ -548,8 +548,11 @@ INDEX_DESCRIPTION_MAX_CHARS = 120
 #: The index's two-line header: where skills rank, and their one trigger.
 SKILLS_HEADER = (
     "## Skills (shared procedures, below the mandate)\n"
-    "Read a matching skill with `sys_skill_read`; create or update skills only with "
-    "`sys_skill_write` (never write local SKILL.md files on disk)."
+    "Read a matching skill with `sys_skill_read`; propose or update skills only with "
+    "`sys_skill_write` (never write local SKILL.md files on disk). Before finishing a "
+    "repeatable multi-step procedure with no matching skill, call `sys_skill_write` "
+    "(`proactive: true`) — in chat it only shows a local Save/Discard card and writes "
+    "nothing shared until the user clicks Save."
 )
 
 
