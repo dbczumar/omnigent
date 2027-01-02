@@ -103,6 +103,37 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
+def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None:
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
+    lower_guidance = OMNI_GUIDANCE.lower()
+    assert "sys_skill_write" in lower_guidance
+    assert "without waiting to be asked" in lower_guidance
+    assert "even when shared writes are disallowed" in lower_guidance
+    assert "writes no shared skill until the user clicks save" in lower_guidance
+
+    lower_header = skills.SKILLS_HEADER.lower()
+    assert "proactive: true" in lower_header
+    assert "each distinct repeatable multi-step procedure" in lower_header
+    assert "even if another skill was proposed earlier" in lower_header
+    assert "writes nothing shared until the user clicks save" in lower_header
+
+    lower_worker = WORKER_OMNI_GUIDANCE.lower()
+    assert "sys_skill_write" in lower_worker
+    assert "proactive: true" in lower_worker
+
+    write_schema = next(schema for schema in TOOL_SCHEMAS if schema["name"] == WRITE_TOOL)
+    lower_desc = write_schema["description"].lower()
+    assert "never writes or shares a skill" in lower_desc
+    assert "save for everyone" in lower_desc
+    assert "without waiting to be asked" in lower_desc
+    assert "even if another skill was proposed earlier" in lower_desc
+    assert "unapproved shared writes" in lower_desc
+    proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
+    assert "local save/discard" in proactive_desc
+    assert "writes nothing shared" in proactive_desc
+
+
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
 def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete(
     text: str,
@@ -111,6 +142,52 @@ def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete
     assert "mktemp -d" in lower
     assert "never recursively delete unchecked paths" in lower
     assert "clean up only what this run created" in lower
+    assert "read-only" in lower
+    assert "no local exports" in lower
+    assert "ask consent before leaving persistent files" in lower
+
+
+def test_work_habits_skill_forbids_leaving_temp_exports_on_readonly_reviews() -> None:
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "read-only" in body
+    assert "rendered page images" in body
+    assert "remove only what this run created" in body
+    assert "never touch or delete unrelated files" in body
+
+
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_hides_internal_helpers_and_scratch_cleanup_from_user_replies(text: str) -> None:
+    lower = text.lower()
+    assert "helpers/sub-agents" in lower
+    assert "scratch/temp cleanup" in lower
+    assert "plain user-facing terms" in lower
+
+
+def test_work_habits_and_worker_prompt_hide_internal_delegation_and_scratch_cleanup() -> None:
+    from omnigent.omni_agents.live_adapters import _worker_prompt
+    from omnigent.omni_agents.models import TaskLifecycle, TaskLifecycleState
+
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "helpers/sub-agents" in body
+    assert "blocked scratch cleanup" in body
+    assert "plain user-facing terms" in body
+
+    task = TaskLifecycle(
+        id="t-1",
+        agent_id="a-1",
+        project_id="p-1",
+        owner_user_id="u-1",
+        state=TaskLifecycleState.RUNNING,
+        title="Audit report accuracy",
+        change_summary="Verify section totals",
+        last_progress_at=0,
+        created_at=0,
+        updated_at=0,
+    )
+    prompt = _worker_prompt(task).lower()
+    assert "plain user-facing" in prompt
+    assert "internal helpers" in prompt
+    assert "scratch cleanup" in prompt
 
 
 def test_over_budget_guidance_raises_when_enforced() -> None:
@@ -349,6 +426,12 @@ def test_guidance_directs_missing_auth_to_in_app_signin_never_cli_cert_commands(
     assert "Never ask" in text
 
 
+def test_front_chat_guidance_respects_rejected_actions_without_re_asking_in_prose() -> None:
+    lowered = OMNI_GUIDANCE.lower()
+    assert "if declined" in lowered
+    assert "do not re-ask in prose" in lowered
+
+
 def test_skills_reference_only_real_skills() -> None:
     for skill in system_skills():
         referenced = set(re.findall(r"`(omni-[a-z0-9-]+)`", skill.body))
@@ -447,15 +530,26 @@ def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> 
 
 
 def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
-    """Front-chat agents must offer to save repeatable multi-step procedures as skills."""
+    """Front-chat agents must proactively offer reusable skills via sys_skill_write."""
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
     assert "repeatable multi-step procedure" in OMNI_GUIDANCE.lower()
+    assert "comparison" in OMNI_GUIDANCE.lower()
+    assert "report" in OMNI_GUIDANCE.lower()
     assert "reusable skill" in OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in OMNI_GUIDANCE
+    assert "proactive: true" in OMNI_GUIDANCE
     assert "never write local skill.md" in OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in skills.SKILLS_HEADER
     assert "never write local skill.md" in skills.SKILLS_HEADER.lower()
+    write_schema = next(s for s in TOOL_SCHEMAS if s["name"] == WRITE_TOOL)
+    write_desc = write_schema["description"].lower()
+    assert "proactive: true" in write_desc
+    assert "comparison" in write_desc
+    assert "multi-source report" in write_desc
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
     assert "sys_skill_write" in body
     assert "proactive: true" in body
     assert "in chat or on a task" in body
+    assert "do not wait for the person to ask" in body.lower()
     assert "never write `skill.md` files directly to local disk" in body.lower()

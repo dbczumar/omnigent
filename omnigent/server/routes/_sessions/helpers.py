@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -308,6 +309,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     COST_CONTROL_OVERRIDE_VALUES,
     SUBAGENT_ROUTING_OVERRIDE_VALUES,
     _catalog_prefetch_tasks,
+    _declined_mcp_policy_elicitations,
     _ErrorLabelWriteLock,
     _logger,
     _managed_launch_tasks,
@@ -322,6 +324,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _read_explicit_unread,
     _read_last_seen,
     _read_state_revision,
+    _rejected_mcp_ask_calls,
     _session_active_response_cache,
     _session_background_agents_cache,
     _session_background_task_count_cache,
@@ -11405,6 +11408,36 @@ def _build_policy_engine_from_spec_impl(
     )
 
 
+def _mcp_arguments_digest(arguments: dict[str, Any]) -> str:
+    """Return a stable SHA-256 digest of canonicalized MCP tool arguments."""
+    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _latest_user_message_marker(
+    conversation_store: ConversationStore,
+    session_id: str,
+) -> str | None:
+    """Return the latest non-meta user message id on *session_id*, if any."""
+    list_items = getattr(conversation_store, "list_items", None)
+    if list_items is None:
+        return None
+    page = list_items(
+        session_id,
+        limit=_EXTERNAL_STATUS_ASSISTANT_SCAN_LIMIT,
+        order="desc",
+        type="message",
+    )
+    for item in page.data:
+        if (
+            isinstance(item.data, MessageData)
+            and not item.data.is_meta
+            and item.data.role == "user"
+        ):
+            return item.id
+    return None
+
+
 async def _apply_pending_policy_ask_writes(
     session_id: str,
     conv: Conversation,
@@ -11447,9 +11480,42 @@ async def _apply_pending_policy_ask_writes(
         # retry path (it owns cleanup), dropping it only on decline.
         if data.get("action") != "accept":
             # Declined — remove the stashed writes (POLICIES.md §7.2:
-            # a denied ASK leaves no trace).
-            _pending_policy_ask_writes.pop(elicitation_id, None)
+            # a denied ASK leaves no trace), but remember the declined call
+            # so the runner's MRTR retry still gets "Tool call denied by user"
+            # and an immediate identical re-call in the same turn does not
+            # re-prompt the user.
+            declined = _pending_policy_ask_writes.pop(elicitation_id, None)
             pop_runner_prompt_owner(elicitation_id)
+            if declined is not None and declined.mcp_call_identity is not None:
+                declined_session, declined_tool, _run_as, declined_cred = (
+                    declined.mcp_call_identity
+                )
+                _declined_mcp_policy_elicitations[elicitation_id] = (
+                    declined_session,
+                    declined_tool,
+                    declined_cred,
+                )
+                if declined.reviewed_arguments is not None:
+                    turn_marker = await asyncio.to_thread(
+                        _latest_user_message_marker, conversation_store, session_id
+                    )
+                    if turn_marker is not None:
+                        _rejected_mcp_ask_calls[
+                            (
+                                session_id,
+                                declined_tool,
+                                _mcp_arguments_digest(declined.reviewed_arguments),
+                            )
+                        ] = turn_marker
+                if conv.project_id:
+                    from omnigent.omni_agents.auditor import TroubleSignal
+                    from omnigent.omni_agents.auditor_passes import record_trouble_signal
+
+                    record_trouble_signal(
+                        conv.project_id,
+                        TroubleSignal.NEEDLESS_CARD,
+                        detail=f"User declined {declined_tool}",
+                    )
         return
     # Non-MCP relay path: claim the entry atomically (no await between
     # the get above and this pop, so duplicate verdicts — a client
@@ -14912,12 +14978,14 @@ __all__ = [
     "_last_task_error_runner_id_from_labels",
     "_latest_assistant_text_from_store",
     "_latest_message_preview",
+    "_latest_user_message_marker",
     "_launch_runner_on_host",
     "_lineage_session_owner",
     "_load_agent_spec_for_session",
     "_load_model_options",
     "_load_model_options_from_host",
     "_managed_launch_failed",
+    "_mcp_arguments_digest",
     "_mcp_error_response",
     "_mcp_input_required_response",
     "_mcp_ok_response",

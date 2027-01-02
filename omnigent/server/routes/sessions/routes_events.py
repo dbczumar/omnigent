@@ -2234,6 +2234,19 @@ def register_events_routes(
                 watcher_records_a_team, request.app.state, conv, ancestry, missing_task=False
             ):
                 raise OmnigentError(TEAM_EXECUTION_UNAVAILABLE, code=ErrorCode.CONFLICT)
+        if (body.type == "message" and body.data.get("role", "user") == "user") or peer_message:
+            app_obj = getattr(request, "app", None)
+            omni_agents_runtime = (
+                getattr(app_obj.state, "omni_agents", None) if app_obj is not None else None
+            )
+            if omni_agents_runtime is not None and hasattr(
+                omni_agents_runtime, "enforce_session_budget"
+            ):
+                await asyncio.to_thread(
+                    omni_agents_runtime.enforce_session_budget,
+                    conv,
+                    user_id=user_id,
+                )
         interactive_run_id = (
             conv.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
             if human_input and not conv.labels.get(SCHEDULED_TASK_ORIGIN_LABEL_KEY)

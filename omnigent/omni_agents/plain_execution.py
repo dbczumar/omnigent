@@ -8,6 +8,7 @@ progress card per visible change and nothing else.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -44,6 +45,9 @@ class WorkerLaunchResult:
 
     worker_session_id: str
     host_id: str | None = None
+    requester_session_id: str | None = None
+    turn_delivered: bool = True
+    start_turn: Callable[[], bool | None] | None = None
 
 
 class WorkerLauncher(Protocol):
@@ -91,6 +95,7 @@ class PlainTaskDispatcher:
         host_id: str | None = None,
         allow_restart: bool = False,
         count_stall_restart: bool = False,
+        require_turn_delivery: bool = False,
     ) -> tuple[TaskLifecycle, ProgressCardPayload | None]:
         """Start *task_id* on one worker and mark it running.
 
@@ -150,19 +155,34 @@ class PlainTaskDispatcher:
                 if self._card_sink is not None:
                     self._card_sink(paused, card)
                 return paused, card
+        launched: WorkerLaunchResult | None = None
+        requester_session_id: str | None = None
         if worker_session_id is None:
             if self._worker_launcher is None:
                 raise ValueError("a worker_session_id or a worker launcher is required")
             launched = self._worker_launcher(task)
-            worker_session_id, host_id = launched.worker_session_id, launched.host_id
+            if require_turn_delivery and not launched.turn_delivered:
+                raise RuntimeError(f"No live host is bound to run task {task.id} automatically")
+            worker_session_id = launched.worker_session_id
+            host_id = launched.host_id
+            requester_session_id = launched.requester_session_id
         updated, card = self._state_machine.transition_task(
             task.id,
             TaskLifecycleState.RUNNING,
             change_summary=f"Started: {task.title}",
+            requester_session_id=requester_session_id,
             worker_session_id=worker_session_id,
             host_id=host_id,
             count_stall_restart=count_stall_restart,
         )
+        # Deliver the initial turn only after worker_session_id is committed so a fast
+        # SessionTurnEnd can never race ahead of the store row.
+        if launched is not None and launched.start_turn is not None:
+            delivered = launched.start_turn()
+            if delivered is False:
+                raise RuntimeError(
+                    f"Turn delivery was refused for worker session {worker_session_id}"
+                )
         self._emit(updated, card)
         return updated, card
 

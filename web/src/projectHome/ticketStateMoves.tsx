@@ -5,7 +5,7 @@ import { RotateCcwIcon } from "lucide-react";
 import type { FactoryStage } from "@/lib/factoryApi";
 import { commentOnTicket, factoryKeys, updateTicket } from "@/lib/factoryApi";
 import { activeStages, endStages, stageOutcome } from "@/lib/factoryStages";
-import { globalTaskKeys } from "@/lib/globalTasksApi";
+import { globalTaskKeys, transitionGlobalTask } from "@/lib/globalTasksApi";
 import { TaskStateIcon } from "@/pages/globalTasks/TaskStateIcon";
 
 export type TicketStateMoveKind = "done" | "cancel" | "reopen";
@@ -67,21 +67,47 @@ export function ticketStateMutationKey(projectId: string, ticketId: string) {
 }
 
 /** The one write behind every state move. A cancel's comment is the caller's to word. */
-export function useTicketStateMove(projectId: string, ticketId: string) {
+export function useTicketStateMove(
+  projectId: string,
+  ticketId: string,
+  options?: { isLifecycleTask?: boolean },
+) {
+  const isLifecycleTask = Boolean(options?.isLifecycleTask);
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: ticketStateMutationKey(projectId, ticketId),
-    // The comment is its own write: a ticket edit carries no comment.
-    mutationFn: async ({ stageId, comment }: { stageId: string; comment?: string }) => {
+    // The comment is its own write on Factory board tickets; lifecycle tasks carry it in PATCH.
+    mutationFn: async ({
+      stageId,
+      comment,
+      moveKind,
+    }: {
+      stageId: string;
+      comment?: string;
+      moveKind?: TicketStateMoveKind;
+    }) => {
+      if (isLifecycleTask) {
+        const targetState =
+          moveKind === "cancel" || stageId === "canceled" || stageId === "cancelled"
+            ? "canceled"
+            : "done";
+        await transitionGlobalTask(ticketId, {
+          state: targetState,
+          change_summary: comment ?? (targetState === "done" ? "Marked done" : "Canceled"),
+        });
+        return;
+      }
       await updateTicket(projectId, ticketId, { stage_id: stageId });
       if (comment !== undefined) await commentOnTicket(projectId, ticketId, comment);
     },
-    // Resolves after the refetch, so the row's stage is fresh when the toast and Undo show.
+    // Resolves after the refetch, so the row's stage and detail view are fresh immediately.
     onSuccess: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: factoryKeys.ticket(projectId, ticketId) }),
         queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) }),
         queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+        queryClient.invalidateQueries({ queryKey: globalTaskKeys.detail(ticketId) }),
+        queryClient.invalidateQueries({ queryKey: ["needs-you"] }),
       ]),
   });
 }

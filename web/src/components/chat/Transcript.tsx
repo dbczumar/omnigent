@@ -126,20 +126,13 @@ export interface TranscriptProps {
 function isHiddenControlSystemBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
   const first = bubble.content[0];
-  if (
-    !first ||
-    !isTextBlock(first) ||
-    (!first.text.startsWith("[System: sub-agent ") &&
-      !first.text.startsWith("[System: background task ") &&
-      !first.text.startsWith("[System: Message from another session]"))
-  ) {
+  if (!first || !isTextBlock(first) || !first.text.startsWith("[System: sub-agent ")) {
     return false;
   }
   if (!bubble.content.every(isTextBlock)) return false;
   const parsed = parseSystemMessage(extractUserText(bubble.content));
   if (!parsed) return false;
-  if (parsed.kind === "subagent_wake") return parsed.body === "";
-  return parsed.kind === "background_task_completed" || parsed.kind === "peer_message_wake";
+  return parsed.kind === "subagent_wake" && parsed.body === "";
 }
 
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */

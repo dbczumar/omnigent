@@ -30,6 +30,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
 import { DatabricksIcon } from "@/components/icons/DatabricksIcon";
+import { useOmniChatBudgetPaused } from "@/components/omniAgents/omniChatViewContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -189,9 +190,25 @@ const UNAVAILABLE_OUTPUT =
   /^unavailable(?:[.!]|\. The process exited before Omnigent captured a pane snapshot\.)?$/i;
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
+const MONTHLY_SPEND_LIMIT_PATTERN = /monthly spend limit/i;
+
+/** True when an error represents an Omni Agent monthly spend cap refusal (HTTP 409). */
+export function isMonthlySpendLimitError(error: {
+  title?: string | null;
+  message?: string | null;
+  cause?: string | null;
+}): boolean {
+  return (
+    MONTHLY_SPEND_LIMIT_PATTERN.test(error.title ?? "") ||
+    MONTHLY_SPEND_LIMIT_PATTERN.test(error.message ?? "") ||
+    MONTHLY_SPEND_LIMIT_PATTERN.test(error.cause ?? "")
+  );
+}
+
 function errorHeadline(error: RenderErrorDetails): string {
   return (
     error.title ||
+    (isMonthlySpendLimitError(error) ? "Monthly spend limit reached" : undefined) ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
     (error.level === "info" ? "Notice" : "Something went wrong")
   );
@@ -359,12 +376,19 @@ export function ErrorBanner({
   onRetry,
   relatedErrors = EMPTY_RELATED_ERRORS,
 }: ErrorBannerProps) {
+  const budgetPaused = useOmniChatBudgetPaused();
+  const monthlySpendLimit =
+    isMonthlySpendLimitError({ title, message, cause }) &&
+    relatedErrors.every((error) => isMonthlySpendLimitError(error));
   const workspaceMissing =
     code === "workspace_missing" ||
     relatedErrors.some((error) => error.code === "workspace_missing");
   const notice = level === "info" && relatedErrors.every((error) => error.level === "info");
-  const neutral = [{ code, level }, ...relatedErrors].every(
-    (error) => error.level === "info" || NEUTRAL_TONE_CODES.has(error.code),
+  const neutral = [{ code, level, title, message, cause }, ...relatedErrors].every(
+    (error) =>
+      error.level === "info" ||
+      NEUTRAL_TONE_CODES.has(error.code) ||
+      isMonthlySpendLimitError(error),
   );
   const tone = neutral ? "var(--muted-foreground)" : "var(--destructive)";
   const headline = errorHeadline({ message, source: "", code, title, cause, remediation, level });
@@ -450,7 +474,7 @@ export function ErrorBanner({
     if (retryError && !retrying) dismissButtonRef.current?.focus();
   }, [retryError, retrying]);
 
-  if (dismissed) return null;
+  if (dismissed || (budgetPaused && monthlySpendLimit)) return null;
 
   if (retrying) {
     return (

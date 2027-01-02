@@ -318,6 +318,7 @@ export function TaskRow({
   // The step is the live worker's; a task that spins without one has none to show.
   const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
   const replyOpen = open && needsYou;
@@ -472,9 +473,28 @@ export function TaskRow({
             viewerId={viewerId}
             // The end of a narrow row's second line, however much of it the time takes.
             className="@max-[640px]:ml-auto"
+            onMoveError={setMoveError}
           />
         </span>
       </div>
+      {moveError != null && (
+        <div
+          role="alert"
+          data-testid={`task-row-move-error-${task.id}`}
+          onClick={stop}
+          onKeyDown={stop}
+          className="ml-[25px] flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <span className="min-w-0 wrap-anywhere">{moveError}</span>
+          <button
+            type="button"
+            onClick={() => setMoveError(null)}
+            className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {question != null && (
         <div
           // Under the start of the title: past the icon and the column gap. Reply sits on the

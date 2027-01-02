@@ -18,10 +18,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from omnigent.db.omni_agents_models import OMNI_GROUP_KEY_MAX_CHARS
 from omnigent.factory.extensions import FactoryExtension
+
+if TYPE_CHECKING:
+    from omnigent.stores.conversation_store import ConversationStore
 from omnigent.omni_agents.lifecycle_graph import (
     BLOCKED_TASK_STATES,
     InvalidTransitionError,
@@ -76,6 +79,35 @@ STALLED_NOTICE_KIND = SystemNoticeKind.HARNESS_UNAVAILABLE
 MAX_STALL_RESTARTS = 1
 # Tolerated failures while one backstop pass walks its tasks.
 _RECONCILE_ERRORS = (InvalidTransitionError, KeyError, CapacityExceededError)
+# Cap extracted worker answers so they stay comfortably within the enveloped result column.
+_MAX_RESULT_SUMMARY_CHARS = 2_000
+
+
+def _extract_message_text(data: Any) -> str:
+    content = getattr(data, "content", None)
+    if content is None and isinstance(data, Mapping):
+        content = data.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            text = block.strip()
+        elif isinstance(block, Mapping):
+            block_type = block.get("type")
+            if block_type in (None, "output_text", "text"):
+                raw = block.get("text")
+                text = raw.strip() if isinstance(raw, str) else ""
+            else:
+                text = ""
+        else:
+            raw = getattr(block, "text", None)
+            text = raw.strip() if isinstance(raw, str) else ""
+        if text:
+            parts.append(text)
+    return "\n\n".join(parts).strip()
 
 
 @dataclass(frozen=True)
@@ -105,7 +137,8 @@ class OmniOrchestrationReconciler(FactoryExtension):
         *,
         dispatcher: PlainTaskDispatcher | None = None,
         card_sink: ProgressCardSink | None = None,
-        stall_timeout_seconds: int = 600,
+        conversation_store: ConversationStore | None = None,
+        stall_timeout_seconds: int = 300,
         clock: Callable[[], int] | None = None,
     ) -> None:
         self._store = store
@@ -115,8 +148,39 @@ class OmniOrchestrationReconciler(FactoryExtension):
             state_machine, store=store, card_sink=card_sink
         )
         self._card_sink = card_sink
+        self._conversation_store = conversation_store
         self._stall_timeout_seconds = stall_timeout_seconds
         self._clock = clock or store.now
+
+    def _extract_worker_result_summary(self, session_id: str) -> str | None:
+        """Read the worker session's latest assistant message text as a fallback result summary."""
+        if self._conversation_store is None:
+            return None
+        try:
+            page = self._conversation_store.list_items(
+                session_id, limit=25, order="desc", type="message"
+            )
+        except Exception:
+            _logger.warning(
+                "Could not read worker session %s items for task result summary",
+                session_id,
+                exc_info=True,
+            )
+            return None
+        for item in page.data:
+            data = getattr(item, "data", None)
+            role = getattr(data, "role", None)
+            if role is None and isinstance(data, Mapping):
+                role = data.get("role")
+            if role != "assistant":
+                continue
+            text = _extract_message_text(data)
+            if not text:
+                continue
+            if len(text) > _MAX_RESULT_SUMMARY_CHARS:
+                return f"{text[: _MAX_RESULT_SUMMARY_CHARS - 1].rstrip()}…"
+            return text
+        return None
 
     # ── Factory hooks ──────────────────────────────────
 
@@ -132,10 +196,29 @@ class OmniOrchestrationReconciler(FactoryExtension):
             return
         failure_code = getattr(event, "failure_code", None)
         if status == TURN_COMPLETED:
-            result_summary = getattr(event, "result_summary", None)
+            raw_summary = getattr(event, "result_summary", None)
+            explicit_summary = (
+                raw_summary.strip()
+                if isinstance(raw_summary, str) and raw_summary.strip()
+                else None
+            )
+            if explicit_summary is not None:
+                result_summary: str | None = explicit_summary
+            elif self._conversation_store is not None:
+                result_summary = self._extract_worker_result_summary(session_id)
+                if result_summary is None:
+                    _logger.info(
+                        "Ignoring premature completed turn for worker %s (task %s): "
+                        "no assistant message persisted yet",
+                        session_id,
+                        task.id,
+                    )
+                    return
+            else:
+                result_summary = None
             self._dispatcher.complete_worker(
                 session_id,
-                result_summary=result_summary if isinstance(result_summary, str) else None,
+                result_summary=result_summary,
                 succeeded=True,
             )
         elif status == TURN_CANCELLED:
@@ -262,11 +345,19 @@ class OmniOrchestrationReconciler(FactoryExtension):
             retry = self._dispatcher.can_launch and task.stall_restart_count < MAX_STALL_RESTARTS
             try:
                 if retry:
-                    self._dispatcher.dispatch(
-                        task.id, allow_restart=True, count_stall_restart=True
-                    )
-                    restarted.append(task.id)
-                    continue
+                    try:
+                        self._dispatcher.dispatch(
+                            task.id, allow_restart=True, count_stall_restart=True
+                        )
+                    except (RuntimeError, ValueError):
+                        _logger.warning(
+                            "Could not restart stalled task %s; marking stuck",
+                            task.id,
+                            exc_info=True,
+                        )
+                    else:
+                        restarted.append(task.id)
+                        continue
                 held = self._hold(
                     task,
                     STALLED_NOTICE_KIND,

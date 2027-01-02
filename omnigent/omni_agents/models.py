@@ -138,6 +138,7 @@ class TaskLifecycle:
     last_progress_at: int
     created_at: int
     updated_at: int
+    description: str | None = None
     priority: TaskPriority = TaskPriority.NORMAL
     form_factor: TaskFormFactor = TaskFormFactor.TASK
     execution_mode: ExecutionMode = ExecutionMode.DIRECT_WORKER

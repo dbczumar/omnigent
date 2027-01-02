@@ -324,3 +324,285 @@ def test_a_card_for_a_missing_requester_session_is_dropped_without_raising(
     sink(task, card)  # Must not raise.
 
     assert world.conversations.get_conversation(ghost) is None
+
+
+def test_ephemeral_worker_launcher_inherits_thread_host_and_delivers_turn(
+    world: World,
+) -> None:
+    """Launcher inherits host/workspace/harness from the agent thread and delivers after save."""
+    from omnigent.factory.runtime import SessionTurnEnd
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+    from omnigent.omni_agents.agent_threads import OmniAgentThreads
+    from omnigent.omni_agents.live_adapters import build_ephemeral_worker_launcher
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
+
+    agent_project_id = nonsecret_uuid4_hex()
+    runtime_agent_id = nonsecret_uuid4_hex()
+    worker_host_id = nonsecret_uuid4_hex()
+    thread = world.conversations.create_conversation(
+        project_id=agent_project_id,
+        title="Agent main thread",
+        agent_id=runtime_agent_id,
+        host_id=worker_host_id,
+        workspace="/tmp/agent-ws",
+        git_branch="main",
+        harness_override="claude",
+        model_override="claude-sonnet",
+    )
+    world.conversations.set_labels(thread.id, {THREAD_LABEL_KEY: agent_project_id})
+    world.permissions.grant(ALICE, thread.id, LEVEL_OWNER)
+
+    created = world.omni.state_machine.create_task(
+        owner_user_id=ALICE,
+        agent_id=agent_project_id,
+        project_id=agent_project_id,
+        title="Ship worker turn",
+        change_summary="Verify live execution",
+    )
+
+    deliveries: list[tuple[str, str, str | None]] = []
+
+    def _deliver(task_rec: Any, worker_session_id: str, prompt: str) -> bool:
+        bound = world.omni.store.get_task_by_worker_session(worker_session_id)
+        deliveries.append((worker_session_id, prompt, bound.id if bound is not None else None))
+        return True
+
+    launcher = build_ephemeral_worker_launcher(
+        world.conversations,
+        world.permissions,
+        turn_deliverer=_deliver,
+        threads=OmniAgentThreads(world.conversations, world.permissions),
+    )
+    dispatcher = PlainTaskDispatcher(
+        world.omni.state_machine,
+        worker_launcher=launcher,
+    )
+
+    dispatched, _ = dispatcher.dispatch(
+        created.id,
+        owner_user_id=ALICE,
+        require_turn_delivery=True,
+    )
+    assert dispatched.state == S.RUNNING
+    assert dispatched.host_id == worker_host_id
+    assert dispatched.worker_session_id is not None
+    assert len(deliveries) == 1
+    worker_id, prompt, bound_task_id = deliveries[0]
+    assert worker_id == dispatched.worker_session_id
+    assert bound_task_id == created.id
+    assert "Ship worker turn" in prompt
+
+    worker_conv = world.conversations.get_conversation(worker_id)
+    assert worker_conv is not None
+    assert worker_conv.host_id == worker_host_id
+    assert worker_conv.workspace == "/tmp/agent-ws"
+    assert worker_conv.git_branch == "main"
+    assert worker_conv.agent_id == runtime_agent_id
+    assert worker_conv.harness_override == "claude"
+    assert worker_conv.model_override == "claude-sonnet"
+
+    world.omni.reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary="All done.",
+        )
+    )
+    finished = world.omni.store.get_task(created.id)
+    assert finished is not None
+    assert finished.state == S.DONE
+    assert finished.result_summary == "All done."
+
+
+def test_resumed_task_preserves_description_extracts_worker_answer_and_attributes_front_chat(
+    world: World,
+) -> None:
+    """Resumed task delivers full description, captures answer, and posts to agent chat."""
+    from types import SimpleNamespace
+
+    from omnigent.entities.conversation import MessageData, NewConversationItem
+    from omnigent.factory.runtime import SessionTurnEnd
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+    from omnigent.omni_agents.agent_threads import OmniAgentThreads
+    from omnigent.omni_agents.live_adapters import (
+        build_ephemeral_worker_launcher,
+        build_progress_card_sink,
+    )
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
+    from omnigent.omni_agents.reconciler import OmniOrchestrationReconciler
+
+    agent_project_id = nonsecret_uuid4_hex()
+    runtime_agent_id = nonsecret_uuid4_hex()
+    worker_host_id = nonsecret_uuid4_hex()
+    thread = world.conversations.create_conversation(
+        project_id=agent_project_id,
+        title="Release QA main chat",
+        agent_id=runtime_agent_id,
+        host_id=worker_host_id,
+        workspace="/tmp/agent-ws",
+        git_branch="main",
+        harness_override="claude",
+        model_override="claude-sonnet",
+    )
+    world.conversations.set_labels(thread.id, {THREAD_LABEL_KEY: agent_project_id})
+    world.permissions.grant(ALICE, thread.id, LEVEL_OWNER)
+
+    description = (
+        "Count the open pull requests in the repo and report the latest PR number. "
+        "Done looks like a concise one-sentence answer with both facts."
+    )
+    created = world.omni.state_machine.create_task(
+        owner_user_id=ALICE,
+        agent_id=agent_project_id,
+        project_id=agent_project_id,
+        title="Report open PR count",
+        description=description,
+        change_summary=description[:500],
+    )
+
+    # Simulate budget pause + unblock overwriting change_summary before dispatch.
+    group_key = f"budget:agent:{agent_project_id}"
+    world.omni.state_machine.record_systemic_blocker(
+        ALICE,
+        SystemNoticeKind.BUDGET_EXHAUSTED,
+        group_key,
+        "Monthly spend limit reached",
+        "Paused for budget.",
+        [created.id],
+        agent_id=agent_project_id,
+        target_state=S.PAUSED_BUDGET,
+    )
+    world.omni.state_machine.bulk_unblock(
+        ALICE,
+        group_key,
+        change_summary="Spend limit updated — re-queued for execution",
+    )
+
+    deliveries: list[tuple[str, str]] = []
+
+    def _deliver(_task_rec: Any, worker_session_id: str, prompt: str) -> bool:
+        deliveries.append((worker_session_id, prompt))
+        return True
+
+    fake_project_store = SimpleNamespace(
+        get=lambda pid, *, user_id=None: (
+            SimpleNamespace(name="Release QA") if pid == agent_project_id else None
+        )
+    )
+    card_sink = build_progress_card_sink(world.conversations)
+    launcher = build_ephemeral_worker_launcher(
+        world.conversations,
+        world.permissions,
+        turn_deliverer=_deliver,
+        threads=OmniAgentThreads(world.conversations, world.permissions),
+        project_store=fake_project_store,  # type: ignore[arg-type]
+    )
+    dispatcher = PlainTaskDispatcher(
+        world.omni.state_machine,
+        worker_launcher=launcher,
+        card_sink=card_sink,
+    )
+    reconciler = OmniOrchestrationReconciler(
+        world.omni.store,
+        world.omni.state_machine,
+        dispatcher=dispatcher,
+        card_sink=card_sink,
+        conversation_store=world.conversations,
+    )
+
+    dispatched, _ = dispatcher.dispatch(
+        created.id,
+        owner_user_id=ALICE,
+        require_turn_delivery=True,
+    )
+    assert dispatched.requester_session_id == thread.id
+    assert len(deliveries) == 1
+    worker_id, prompt = deliveries[0]
+    assert "Release QA" in prompt
+    assert agent_project_id in prompt
+    assert created.id in prompt
+    assert "Report open PR count" in prompt
+    assert description in prompt
+    assert "Spend limit updated" not in prompt
+
+    # Orchestrated task workers carry the task-worker wrapper label so the runner
+    # suppresses the generic sys_read_inbox parent wake that makes front chat disown work.
+    from omnigent.runner.subagent_work import (
+        TASK_WORKER_WRAPPER_VALUE,
+        _SubagentWorkEntry,
+        subagent_needs_inbox_wake,
+    )
+
+    worker_conv = world.conversations.get_conversation(worker_id)
+    assert worker_conv is not None
+    assert worker_conv.labels.get("omnigent.wrapper") == TASK_WORKER_WRAPPER_VALUE
+    assert not subagent_needs_inbox_wake(
+        _SubagentWorkEntry(
+            work_id="w1",
+            parent_session_id=thread.id,
+            child_session_id=worker_id,
+            agent="sub-agent",
+            title=created.title,
+            status="completed",
+            wrapper_label=TASK_WORKER_WRAPPER_VALUE,
+        )
+    )
+
+    # A premature SessionTurnEnd before any assistant message is persisted must not
+    # complete the task with an empty result_summary.
+    reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary=None,
+        )
+    )
+    still_running = world.omni.store.get_task(created.id)
+    assert still_running is not None
+    assert still_running.state == S.RUNNING
+
+    # Worker writes its answer, then SessionTurnEnd fires without result_summary.
+    worker_answer = "There are 4 open pull requests; the latest is #1391."
+    world.conversations.append(
+        worker_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=created.id,
+                data=MessageData(
+                    role="assistant",
+                    agent="worker",
+                    content=[{"type": "output_text", "text": worker_answer}],
+                ),
+            )
+        ],
+    )
+    reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary=None,
+        )
+    )
+
+    detail = world.client.get(f"/v1/factory/tasks/{created.id}", headers=AS_ALICE).json()["task"]
+    assert detail["state"] == S.DONE.value
+    assert detail["description"] == description
+    assert detail["result_summary"] == worker_answer
+    assert detail["requester_session_id"] == thread.id
+
+    # Front chat thread received both the running and done progress cards with the worker's answer.
+    thread_texts = [
+        item.data.content[0]["text"]
+        for item in world.conversations.list_items(thread.id).data
+        if isinstance(item.data, MessageData)
+        and isinstance(item.data.content, list)
+        and item.data.content
+    ]
+    assert any("[running] Report open PR count" in text for text in thread_texts)
+    assert any(
+        "[done] Report open PR count" in text and worker_answer in text for text in thread_texts
+    )

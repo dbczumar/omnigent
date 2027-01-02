@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryWriteUndoCard, parseMemoryWriteResult } from "./MemoryWriteUndoCard";
+import {
+  dedupeMemoryWriteCards,
+  MemoryWriteUndoCard,
+  parseMemoryWriteResult,
+} from "./MemoryWriteUndoCard";
 
 const authenticatedFetchMock = vi.fn();
 vi.mock("@/lib/identity", () => ({
@@ -58,7 +62,8 @@ describe("MemoryWriteUndoCard", () => {
     );
 
     expect(screen.getByText("Saved privately (only you)")).toBeTruthy();
-    expect(screen.getByText("/user/updates")).toBeTruthy();
+    expect(screen.getByText("Private preference")).toBeTruthy();
+    expect(screen.queryByText("/user/updates")).toBeNull();
     expect(screen.getByText("Keep updates to 2 bullets")).toBeTruthy();
 
     const undoButton = screen.getByTestId("memory-write-undo-button");
@@ -242,5 +247,304 @@ describe("MemoryWriteUndoCard", () => {
       expect(screen.getByRole("status").textContent).toContain("restored previous private note");
     });
     expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+  });
+
+  it("replaces internal agent preference paths with plain-language scope in both saved and undone states", async () => {
+    const internalPath = "/agents/88c1e75e9f4a4c11b0d2/preferences";
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ deleted: true }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: internalPath,
+          content: "Use concise status bullets.",
+          description: "Concise status bullets",
+        }),
+      });
+    });
+
+    const { container } = render(
+      <MemoryWriteUndoCard
+        callId="call-agent-pref-1"
+        arguments={{ path: internalPath, content: "Use concise status bullets." }}
+        output={JSON.stringify({
+          path: internalPath,
+          content: "Use concise status bullets.",
+          description: "Concise status bullets",
+          existed: false,
+          previous_content: null,
+          previous_description: null,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Saved privately (only you)")).toBeTruthy();
+    expect(screen.getByText("Private preference")).toBeTruthy();
+    expect(container.innerHTML).not.toContain("/agents/");
+    expect(container.innerHTML).not.toContain("88c1e75e9f4a4c11b0d2");
+
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(container.innerHTML).not.toContain("/agents/");
+    expect(container.innerHTML).not.toContain("88c1e75e9f4a4c11b0d2");
+  });
+
+  it("deduplicates identical memory_write cards in a turn while preserving the first undo snapshot", () => {
+    const items = [
+      { id: "text-1", details: null },
+      {
+        id: "call-1",
+        details: {
+          path: "/agents/agent-1/preferences",
+          content: "Always lead with the verdict.",
+          description: "Lead with the verdict",
+          existed: false,
+          previousContent: null,
+          previousDescription: null,
+        },
+      },
+      {
+        id: "call-2",
+        details: {
+          path: "/agents/agent-1/preferences",
+          content: "Always lead with the verdict.",
+          description: "Lead with the verdict",
+          existed: true,
+          previousContent: "Always lead with the verdict.",
+          previousDescription: "Lead with the verdict",
+        },
+      },
+      {
+        id: "call-3",
+        details: {
+          path: "/agents/agent-1/preferences",
+          content: "Use 2 bullets max.",
+          description: "Use 2 bullets max",
+          existed: true,
+          previousContent: "Always lead with the verdict.",
+          previousDescription: "Lead with the verdict",
+        },
+      },
+    ];
+
+    const deduped = dedupeMemoryWriteCards(items, (item) => item.details);
+    expect(deduped.map((item) => item.id)).toEqual(["text-1", "call-1", "call-3"]);
+  });
+
+  it("dedupes cards when paths differ only by leading/trailing slashes or description is omitted", () => {
+    const items = [
+      {
+        id: "call-1",
+        details: {
+          path: "/agents/agent-1/preferences",
+          content: "Always lead with the verdict.",
+          description: "Lead with the verdict",
+          existed: false,
+          previousContent: null,
+          previousDescription: null,
+        },
+      },
+      {
+        id: "call-2",
+        details: {
+          path: "agents/agent-1/preferences/",
+          content: "Always lead with the verdict.",
+          description: null,
+          existed: true,
+          previousContent: "Always lead with the verdict.",
+          previousDescription: "Lead with the verdict",
+        },
+      },
+    ];
+
+    const deduped = dedupeMemoryWriteCards(items, (item) => item.details);
+    expect(deduped.map((item) => item.id)).toEqual(["call-1"]);
+  });
+
+  it("immediately disables sibling Undo buttons while Undo is in flight and reconciles on completion", async () => {
+    const prefPath = "/agents/agent-1/preferences";
+    let resolveDelete: ((value: unknown) => void) | null = null;
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return new Promise((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: prefPath,
+          content: "Keep updates concise.",
+          description: "Concise updates",
+        }),
+      });
+    });
+
+    const output1 = JSON.stringify({
+      path: prefPath,
+      content: "Keep updates concise.",
+      description: "Concise updates",
+      existed: false,
+      previous_content: null,
+      previous_description: null,
+    });
+    const output2 = JSON.stringify({
+      path: "agents/agent-1/preferences",
+      content: "Keep updates concise.",
+      description: "Concise updates",
+      existed: false,
+      previous_content: null,
+      previous_description: null,
+    });
+
+    render(
+      <div>
+        <MemoryWriteUndoCard
+          callId="call-dup-1"
+          arguments={{ path: prefPath, content: "Keep updates concise." }}
+          output={output1}
+        />
+        <MemoryWriteUndoCard
+          callId="call-dup-2"
+          arguments={{ path: "agents/agent-1/preferences", content: "Keep updates concise." }}
+          output={output2}
+        />
+      </div>,
+    );
+
+    const undoButtons = screen.getAllByTestId("memory-write-undo-button");
+    expect(undoButtons).toHaveLength(2);
+
+    fireEvent.click(undoButtons[0]!);
+    // Sibling card must immediately enter pending state so a second Undo cannot be clicked.
+    await waitFor(() => {
+      const pendingButtons = screen.getAllByTestId("memory-write-undo-button");
+      expect(pendingButtons).toHaveLength(2);
+      expect(pendingButtons.every((btn) => (btn as HTMLButtonElement).disabled)).toBe(true);
+    });
+
+    resolveDelete!({
+      ok: true,
+      status: 200,
+      json: async () => ({ deleted: true }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Undone (private memory)")).toHaveLength(2);
+    });
+    expect(screen.queryAllByTestId("memory-write-undo-button")).toHaveLength(0);
+  });
+
+  it("preserves in-flight Undo pending state and transitions to undone across streaming remounts", async () => {
+    const prefPath = "/agents/agent-1/preferences";
+    let resolveDelete: ((value: unknown) => void) | null = null;
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return new Promise((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: prefPath,
+          content: "Lead with the verdict.",
+          description: "Verdict first",
+        }),
+      });
+    });
+
+    const props = {
+      callId: "call-stream-undo-1",
+      arguments: { path: prefPath, content: "Lead with the verdict." },
+      output: JSON.stringify({
+        path: prefPath,
+        content: "Lead with the verdict.",
+        description: "Verdict first",
+        existed: false,
+        previous_content: null,
+        previous_description: null,
+      }),
+    };
+
+    const { unmount } = render(<MemoryWriteUndoCard {...props} />);
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    expect((screen.getByTestId("memory-write-undo-button") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    // Simulate a streaming partition transition remounting the card mid-flight.
+    unmount();
+    render(<MemoryWriteUndoCard {...props} />);
+
+    const remountedButton = screen.getByTestId("memory-write-undo-button") as HTMLButtonElement;
+    expect(remountedButton.disabled).toBe(true);
+    expect(remountedButton.textContent).toContain("Undoing");
+
+    resolveDelete!({
+      ok: true,
+      status: 200,
+      json: async () => ({ deleted: true }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+  });
+
+  it("treats a 404 on DELETE as already undone instead of showing an error", async () => {
+    const prefPath = "/agents/agent-1/preferences";
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          json: async () => ({ detail: "not found" }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: prefPath,
+          content: "Use short bullets.",
+          description: "Short bullets",
+        }),
+      });
+    });
+
+    render(
+      <MemoryWriteUndoCard
+        callId="call-404-undo-1"
+        arguments={{ path: prefPath, content: "Use short bullets." }}
+        output={JSON.stringify({
+          path: prefPath,
+          content: "Use short bullets.",
+          description: "Short bullets",
+          existed: false,
+          previous_content: null,
+          previous_description: null,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

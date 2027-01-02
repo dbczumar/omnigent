@@ -168,9 +168,18 @@ function isMobileBrowser(): boolean {
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 }
 
+/** Narrow/phone viewports shouldn't be interrupted by a desktop-app toast overlaying the header. */
+function isCompactViewport(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia("(max-width: 767.98px)").matches;
+  }
+  return window.innerWidth > 0 && window.innerWidth < 768;
+}
+
 /** Whether this page can hand over at all: an ordinary browser on a desktop. */
 export function desktopAppHandoffSupported(): boolean {
-  return !isNativeShell() && !isMobileBrowser();
+  return !isNativeShell() && !isMobileBrowser() && !isCompactViewport();
 }
 
 /** True while a hand-off is being decided, so a repeated call can't ask twice. */

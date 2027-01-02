@@ -45,6 +45,8 @@ describe("childSessionInfoFromWire", () => {
       ...SPARSE,
       task_summary: null,
       labels: {},
+      created_at: null,
+      updated_at: null,
       last_task_error: null,
       last_message_preview: null,
       pending_elicitations_count: 0,

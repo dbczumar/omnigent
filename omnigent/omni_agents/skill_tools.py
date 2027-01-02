@@ -145,12 +145,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": WRITE_TOOL,
         "description": (
-            "Create or change a skill shared with everyone who uses this agent. A new "
-            "skill needs a description and instructions; a change gives only what "
-            "changes. Fix the skill that caused a miss rather than adding one beside it. "
-            "Set `proactive` when offering a procedure that just worked; to refine a "
-            "different skill from the index, name it in `existing_skill_name`. Tell the "
-            "person with the result's `reply`."
+            "Propose or save a reusable skill for this agent. In a person's chat, "
+            "calling this NEVER writes or shares a skill — it only renders an inline "
+            "proposal card (`Save for everyone` / `Discard`) and performs no shared "
+            "write until the person explicitly clicks `Save for everyone`. Before "
+            "ending your reply after completing each distinct repeatable multi-step "
+            "procedure (such as a comparison, evidence check, analysis, multi-source "
+            "report, audit, or workflow) not already covered by a matching skill, "
+            "call this with `proactive: true` for that procedure without waiting to "
+            "be asked and without only offering in prose — even if another skill was "
+            "proposed earlier or the person disallows unapproved shared writes. A new "
+            "description and instructions; a change gives only what changes. Fix the "
+            "skill that caused a miss rather than adding one beside it. To refine an "
+            "indexed skill, name it in `existing_skill_name`. Tell the person with "
+            "the result's `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -167,7 +175,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     **SkillSource.model_json_schema(),
                     "description": "On a task: what everyone can check the skill against.",
                 },
-                "proactive": {"type": "boolean"},
+                "proactive": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true when proposing a reusable multi-step procedure before "
+                        "ending your reply; in chat this only shows a local Save/Discard "
+                        "proposal card and writes nothing shared until Save is clicked."
+                    ),
+                },
                 "existing_skill_name": {
                     **_NAME,
                     "description": "With `proactive`: the indexed skill this refines.",

@@ -37,7 +37,11 @@ import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { ElicitationCard } from "./ApprovalCard";
 import { ReasoningView } from "./ReasoningView";
 import { answerOmniSkillSave, getOmniSkillSave } from "@/lib/omniAgentExtrasApi";
-import { MemoryWriteUndoCard, parseMemoryWriteResult } from "./MemoryWriteUndoCard";
+import {
+  dedupeMemoryWriteCards,
+  MemoryWriteUndoCard,
+  parseMemoryWriteResult,
+} from "./MemoryWriteUndoCard";
 import { OutboundSessionMessageCard } from "./SessionMessageCard";
 import {
   isSkillSaveToolName,
@@ -242,10 +246,14 @@ export function BlockRenderer({
   onRetryError,
 }: BlockRendererProps) {
   const strictOmniAllowlist = useOmniChatStrictAllowlist();
-  const items = useMemo(
-    () => (strictOmniAllowlist ? rawItems.filter(isAllowlistedOmniRenderItem) : rawItems),
-    [rawItems, strictOmniAllowlist],
-  );
+  const items = useMemo(() => {
+    const filtered = strictOmniAllowlist ? rawItems.filter(isAllowlistedOmniRenderItem) : rawItems;
+    return dedupeMemoryWriteCards(filtered, (item) =>
+      isMemoryWriteUndoCard(item) && item.kind === "tool"
+        ? parseMemoryWriteResult(item.execution.arguments, item.output)
+        : null,
+    );
+  }, [rawItems, strictOmniAllowlist]);
   const { isOwnTurnLive, possiblyLive, isTurnLive } = turnLiveness({
     sessionStatus,
     turnLifecycle,

@@ -2,10 +2,11 @@
 // and live working indicator, plus "+ New agent" to start a zero-form agent.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontalIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { MoreHorizontalIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentSettingsDialog } from "@/components/omniAgents/AgentSettingsDialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -73,11 +74,13 @@ export function SidebarAgentsSection({
   const [deleteTarget, setDeleteTarget] = useState<OmniAgent | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [settingsAgentId, setSettingsAgentId] = useState<string | null>(null);
 
   const agentsQuery = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
     enabled: factoryAvailable,
+    refetchInterval: 3_000,
   });
 
   const loadedRows = useLoadedConversationsSelector((snapshot) => snapshot.rows);
@@ -111,6 +114,10 @@ export function SidebarAgentsSection({
   const agents = useMemo(
     () => (agentsQuery.data ?? []).filter((agent) => !agent.warm && !agent.deleted_at),
     [agentsQuery.data],
+  );
+  const settingsTarget = useMemo(
+    () => (settingsAgentId ? (agents.find((agent) => agent.id === settingsAgentId) ?? null) : null),
+    [agents, settingsAgentId],
   );
 
   if (!factoryAvailable) return null;
@@ -257,6 +264,13 @@ export function SidebarAgentsSection({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem
+                    data-testid={`sidebar-agent-settings-${agent.id}`}
+                    onSelect={() => setSettingsAgentId(agent.id)}
+                  >
+                    <SettingsIcon aria-hidden="true" className="size-4" />
+                    <span>Agent settings</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
                     data-testid={`sidebar-agent-rename-${agent.id}`}
                     onSelect={() => handleOpenRename(agent)}
                   >
@@ -393,6 +407,14 @@ export function SidebarAgentsSection({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AgentSettingsDialog
+        agent={settingsTarget}
+        open={settingsTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setSettingsAgentId(null);
+        }}
+      />
     </section>
   );
 }

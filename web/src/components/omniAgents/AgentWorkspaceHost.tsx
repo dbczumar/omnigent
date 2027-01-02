@@ -7,19 +7,30 @@
 // so routed pages (including ChatPage) never remount when session labels arrive.
 
 import { useQuery } from "@tanstack/react-query";
-import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ListTodoIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { SubagentTaskIndicator } from "@/components/composer/SubagentTaskIndicator";
 import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
 import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
+import { AgentSettingsDialog } from "@/components/omniAgents/AgentSettingsDialog";
+import { FocusedTaskDetailView } from "@/components/omniAgents/FocusedTaskDetailView";
 import { NewAgentLandingView } from "@/components/omniAgents/NewAgentLandingView";
 import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/useSession";
 import { useLoadedConversation } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
+import { getOmniAgentSpend, omniAgentSpendQueryKey, spendSummary } from "@/lib/omniAgentExtrasApi";
 import {
   agentOfChat,
+  canEditOmniAgent,
   getOmniAgentThread,
   listOmniAgents,
   NEW_AGENT_PARAM,
@@ -32,7 +43,13 @@ import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { AgentTasksPanel } from "@/shell/agentTasks/AgentTasksPanel";
 import { TaskFocusTray } from "@/shell/agentTasks/TaskFocusTray";
 import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
-import { clearTaskFocus, hostTaskDetailInPanel, useFocusedTask } from "@/store/taskFocus";
+import {
+  clearTaskFocus,
+  hideTaskDetail,
+  hostTaskDetailInPanel,
+  useFocusedTask,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 
 function AgentThreadRedirect({ agentId }: { agentId: string }) {
   const navigate = useNavigate();
@@ -108,22 +125,15 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
 
   const [desktopPanelOpen, setDesktopPanelOpen] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showInternals, setShowInternals] = useState(false);
   const navigatingBackRef = useRef(false);
 
   // Always return to the strict Omni-chat render allowlist when switching chats or agents.
   useEffect(() => {
     setShowInternals(false);
+    setSettingsOpen(false);
   }, [serverConversationId, agentId]);
-
-  const omniChatView = useMemo(
-    () => ({
-      isOmniAgentChat: agentId !== null,
-      showInternals,
-      setShowInternals,
-    }),
-    [agentId, showInternals],
-  );
 
   const agentsQuery = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
@@ -134,6 +144,26 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
   const agent = useMemo(
     () => (agentId ? ((agentsQuery.data ?? []).find((a) => a.id === agentId) ?? null) : null),
     [agentId, agentsQuery.data],
+  );
+
+  const spendQuery = useQuery({
+    queryKey: agentId ? omniAgentSpendQueryKey(agentId) : ["omni-agents", "spend", "none"],
+    queryFn: ({ signal }) => getOmniAgentSpend(agentId!, signal),
+    enabled: agentId !== null,
+    staleTime: 10_000,
+  });
+  const spend = spendQuery.data;
+  const budgetPaused = Boolean(spend?.over_limit);
+  const canEditBudget = Boolean(agent && canEditOmniAgent(agent));
+
+  const omniChatView = useMemo(
+    () => ({
+      isOmniAgentChat: agentId !== null,
+      showInternals,
+      setShowInternals,
+      budgetPaused,
+    }),
+    [agentId, showInternals, budgetPaused],
   );
 
   // Close the phone sheet when switching conversations.
@@ -170,8 +200,20 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
   const agentName = agent?.name ?? "Agent";
   const effectiveProjectId = projectId ?? agentId ?? "";
   const isOmni = agent?.builtin === "omni";
+  const taskDetailShown = useTaskDetailShown(serverConversationId);
+  const showingTaskDetail = focusedTask !== null && taskDetailShown;
   const showTaskTray = Boolean(agentId) && (isTaskChat || focusedTask !== null);
   const trayTitle = focusedTask?.title ?? activeSession?.title ?? activeConv?.title ?? "Task";
+
+  // If the desktop companion panel was collapsed when a task is opened, expand it
+  // so the selected task's detail is immediately visible beside the conversation.
+  useEffect(() => {
+    if (showingTaskDetail) setDesktopPanelOpen(true);
+  }, [showingTaskDetail]);
+
+  const handleHideTaskDetail = useCallback(() => {
+    if (serverConversationId) hideTaskDetail(serverConversationId);
+  }, [serverConversationId]);
 
   return (
     <OmniChatViewContext.Provider value={omniChatView}>
@@ -200,6 +242,29 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 showTaskTray ? "pt-2" : "pt-20",
               )}
             >
+              {serverConversationId ? (
+                <div className="mr-auto flex items-center empty:hidden">
+                  <SubagentTaskIndicator
+                    conversationId={serverConversationId}
+                    variant="mobile"
+                    triggerTestId="agent-subagent-mobile-trigger"
+                  />
+                </div>
+              ) : null}
+              {agent ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Agent settings"
+                  data-testid="agent-settings-mobile-trigger"
+                  className="mobile-touch-target min-h-[44px] min-w-[44px] gap-1.5"
+                >
+                  <SettingsIcon aria-hidden="true" className="size-4" />
+                  <span>Settings</span>
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
@@ -209,8 +274,46 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 className="mobile-touch-target min-h-[44px] gap-1.5"
               >
                 <ListTodoIcon aria-hidden="true" className="size-4" />
-                <span>Goals &amp; Tasks</span>
+                <span>{showingTaskDetail ? "Task details" : "Goals & Tasks"}</span>
               </Button>
+            </div>
+          ) : null}
+
+          {agentId && budgetPaused && spend ? (
+            <div
+              role="status"
+              data-testid="agent-budget-paused-banner"
+              className={cn("shrink-0 px-3", showTaskTray ? "pt-2" : "pt-2 md:pt-12")}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangleIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-medium">
+                      Monthly spend limit reached · {spendSummary(spend)}
+                    </div>
+                    <p className="m-0 text-muted-foreground">
+                      New chat messages and tasks for {agentName} are paused until you raise the
+                      limit or wait until next month.
+                    </p>
+                  </div>
+                </div>
+                {canEditBudget ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSettingsOpen(true)}
+                    data-testid="agent-budget-paused-raise-limit"
+                    className="min-h-[36px] shrink-0 text-xs"
+                  >
+                    Raise limit in Agent settings
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 
@@ -239,28 +342,53 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
             >
               <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
                 <span className="truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Goals &amp; Tasks
+                  {showingTaskDetail ? "Task details" : "Goals & Tasks"}
                 </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Hide Goals & Tasks panel"
-                  data-testid="agent-tasks-collapse"
-                  onClick={() => setDesktopPanelOpen(false)}
-                >
-                  <PanelRightCloseIcon aria-hidden="true" className="size-4" />
-                </Button>
+                <div className="flex items-center gap-1">
+                  {agent ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Agent settings"
+                      title="Agent settings"
+                      data-testid="agent-settings-trigger"
+                      onClick={() => setSettingsOpen(true)}
+                    >
+                      <SettingsIcon aria-hidden="true" className="size-4" />
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Hide Goals & Tasks panel"
+                    data-testid="agent-tasks-collapse"
+                    onClick={() => setDesktopPanelOpen(false)}
+                  >
+                    <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+                  </Button>
+                </div>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto">
-                <AgentTasksPanel
-                  agentId={agentId}
-                  projectId={effectiveProjectId}
-                  isOmni={isOmni}
-                  onOpenTask={(task) => {
-                    void openGlobalTask(task, navigate, serverConversationId);
-                  }}
-                />
+                {showingTaskDetail && focusedTask ? (
+                  <FocusedTaskDetailView
+                    task={focusedTask}
+                    agentId={agentId}
+                    agentName={agentName}
+                    conversationId={serverConversationId}
+                    onBackToList={handleHideTaskDetail}
+                  />
+                ) : (
+                  <AgentTasksPanel
+                    agentId={agentId}
+                    projectId={effectiveProjectId}
+                    isOmni={isOmni}
+                    onOpenTask={(task) => {
+                      void openGlobalTask(task, navigate, serverConversationId);
+                    }}
+                  />
+                )}
               </div>
               {agent ? (
                 <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
@@ -292,20 +420,32 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
         {agentId ? (
           <MobilePanelDrawer
             open={mobilePanelOpen}
-            title={`${agentName} — Goals & Tasks`}
+            title={
+              showingTaskDetail ? `${agentName} — Task details` : `${agentName} — Goals & Tasks`
+            }
             onClose={() => setMobilePanelOpen(false)}
             testId="agent-tasks-mobile-drawer"
           >
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <AgentTasksPanel
-                agentId={agentId}
-                projectId={effectiveProjectId}
-                isOmni={isOmni}
-                onOpenTask={(task) => {
-                  setMobilePanelOpen(false);
-                  void openGlobalTask(task, navigate, serverConversationId);
-                }}
-              />
+              {showingTaskDetail && focusedTask ? (
+                <FocusedTaskDetailView
+                  task={focusedTask}
+                  agentId={agentId}
+                  agentName={agentName}
+                  conversationId={serverConversationId}
+                  onBackToList={handleHideTaskDetail}
+                  onBackToChat={() => setMobilePanelOpen(false)}
+                />
+              ) : (
+                <AgentTasksPanel
+                  agentId={agentId}
+                  projectId={effectiveProjectId}
+                  isOmni={isOmni}
+                  onOpenTask={(task) => {
+                    void openGlobalTask(task, navigate, serverConversationId);
+                  }}
+                />
+              )}
             </div>
             {agent ? (
               <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
@@ -318,6 +458,8 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
             ) : null}
           </MobilePanelDrawer>
         ) : null}
+
+        <AgentSettingsDialog agent={agent} open={settingsOpen} onOpenChange={setSettingsOpen} />
       </div>
     </OmniChatViewContext.Provider>
   );
