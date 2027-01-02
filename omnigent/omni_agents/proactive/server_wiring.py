@@ -23,7 +23,11 @@ from omnigent.omni_agents.proactive.category_discovery import (
 from omnigent.omni_agents.proactive.live_watch import LiveWatchManager, WatchCheckResult
 from omnigent.omni_agents.proactive.models import LiveWatchRecord, SweepErrorCode
 from omnigent.omni_agents.proactive.notices import PersistentSystemNoticeSink
-from omnigent.omni_agents.proactive.routes import AgentAuthorizer, create_proactive_router
+from omnigent.omni_agents.proactive.routes import (
+    AgentAuthorizer,
+    create_proactive_router,
+    create_proactive_workspace_router,
+)
 from omnigent.omni_agents.proactive.store import ProactiveStore
 from omnigent.server.auth import AuthProvider, effective_admin, local_single_user_enabled
 from omnigent.server.routes._auth_helpers import require_agent_owner, require_user
@@ -118,6 +122,31 @@ def mount_proactive(
     app.state.omni_proactive_notice_sink = notice_sink
     app.state.omni_proactive_discovery_engine = discovery_engine
     app.state.omni_proactive_watch_manager = watch_manager
+
+    def authorized_agent_ids(request: Request) -> set[str] | None:
+        user_id = require_user(request, auth_provider)
+        if permission_store is None or local_single_user_enabled():
+            return None
+        if user_id is not None and effective_admin(permission_store.is_admin(user_id)):
+            return None
+        allowed: set[str] = set()
+        if project_store is not None and user_id is not None:
+            allowed.update(
+                agent.id for agent in OmniAgentService(project_store).list_agents(user_id)
+            )
+        if agent_store is not None and user_id is not None:
+            allowed.update(
+                agent.id for agent in agent_store.list_user_agents(user_id, limit=500).data
+            )
+        return allowed
+
+    app.include_router(
+        create_proactive_workspace_router(
+            store,
+            authorized_agent_ids=authorized_agent_ids,
+        ),
+        tags=["omni_proactive"],
+    )
     app.include_router(
         create_proactive_router(
             store,

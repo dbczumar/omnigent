@@ -35,6 +35,7 @@ from omnigent.omni_agents.proactive.tools import (
     CategoryResolveFields,
     LiveWatchResolveFields,
     LiveWatchStartFields,
+    LiveWatchUpdateFields,
     SweepOutcomeFields,
     discovery_payload,
     dump_record,
@@ -170,6 +171,26 @@ def create_proactive_router(
                 raise ValueError(f"watch is already {watch.state.value}")
         return {"resolved": True, "watch": dump_record(watch)}
 
+    @router.patch("/watches/{watch_id}")
+    async def update_watch(
+        agent_id: str, watch_id: str, body: LiveWatchUpdateFields
+    ) -> dict[str, Any]:
+        with _http_errors():
+            existing = store.get_live_watch(watch_id)
+            if existing is None or existing.agent_id != agent_id:
+                raise KeyError(f"unknown watch {watch_id!r}")
+            if existing.state is not LiveWatchState.ACTIVE:
+                raise ValueError(f"watch is already {existing.state.value}")
+            updated = watch_manager.update_watch(
+                watch_id,
+                title=body.title,
+                target_ref=body.target_ref,
+                check_interval_seconds=body.check_interval_seconds,
+            )
+            if updated is None:
+                raise ValueError("watch is no longer active")
+        return {"watch": dump_record(updated)}
+
     @router.get("/notices")
     def list_notices(
         agent_id: str,
@@ -257,6 +278,34 @@ def create_proactive_router(
             )
             store.upsert_domain_scope(config)
         return dump_record(config)
+
+    return router
+
+
+def create_proactive_workspace_router(
+    store: ProactiveStore,
+    *,
+    authorized_agent_ids: Callable[[Request], set[str] | None] | None = None,
+) -> APIRouter:
+    """Workspace-level proactive read routes under ``/v1/omni-agents/proactive``.
+
+    ``authorized_agent_ids`` returns the set of agent IDs the caller may view, or
+    ``None`` when the caller is authorized for every agent in the workspace (e.g.
+    an admin or local single-user runtime).
+    """
+    router = APIRouter(prefix="/v1/omni-agents/proactive", tags=["proactive"])
+
+    @router.get("/watches")
+    def list_workspace_watches(
+        request: Request,
+        state: LiveWatchState | None = LiveWatchState.ACTIVE,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        allowed = None if authorized_agent_ids is None else authorized_agent_ids(request)
+        watches = store.list_live_watches(state=state, limit=limit)
+        if allowed is not None:
+            watches = [w for w in watches if w.agent_id in allowed]
+        return {"watches": [dump_record(w) for w in watches], "count": len(watches)}
 
     return router
 

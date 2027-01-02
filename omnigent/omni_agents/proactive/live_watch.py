@@ -119,6 +119,25 @@ class LiveWatchManager:
         """Ids of the watches whose next check is currently armed."""
         return frozenset(self._handles)
 
+    def update_watch(
+        self,
+        watch_id: str,
+        *,
+        title: str | None = None,
+        target_ref: str | None = None,
+        check_interval_seconds: int | None = None,
+    ) -> LiveWatchRecord | None:
+        """Update editable scope/cadence fields on an active watch and re-arm if needed."""
+        updated = self._store.update_live_watch(
+            watch_id,
+            title=title,
+            target_ref=target_ref,
+            check_interval_seconds=check_interval_seconds,
+        )
+        if updated is not None and check_interval_seconds is not None:
+            self._arm(updated.id, updated.check_interval_seconds)
+        return updated
+
     def stop(self) -> None:
         """Cancel every armed timer. Watches stay active in the store."""
         for handle in self._handles.values():

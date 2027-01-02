@@ -825,6 +825,87 @@ def test_domain_scope_routes_get_put_and_validate(client) -> None:
     assert personal.status_code == 200
 
 
+def test_patch_watch_updates_scope_and_cadence_and_workspace_list_filters_by_acl(
+    store, engine, sink, watch_manager
+) -> None:
+    from omnigent.omni_agents.proactive.routes import create_proactive_workspace_router
+
+    app = FastAPI()
+    app.include_router(
+        create_proactive_workspace_router(store, authorized_agent_ids=lambda _req: {"agent-1"})
+    )
+    app.include_router(
+        create_proactive_router(
+            store, watch_manager=watch_manager, discovery_engine=engine, notice_sink=sink
+        )
+    )
+    c = TestClient(app)
+
+    created1 = c.post(
+        "/v1/omni-agents/agent-1/proactive/watches",
+        json={
+            "kind": "rollout",
+            "target_ref": "deploy/prod-us-east",
+            "source": "deploys",
+            "title": "Prod deploy watch",
+            "check_interval_seconds": 60,
+        },
+    )
+    assert created1.status_code == 201
+    watch1_id = created1.json()["watch"]["id"]
+
+    created2 = c.post(
+        "/v1/omni-agents/agent-2/proactive/watches",
+        json={
+            "kind": "rollout",
+            "target_ref": "deploy/other",
+            "source": "deploys",
+            "title": "Other agent watch",
+            "check_interval_seconds": 60,
+        },
+    )
+    assert created2.status_code == 201
+
+    patched = c.patch(
+        f"/v1/omni-agents/agent-1/proactive/watches/{watch1_id}",
+        json={"target_ref": "deploy/prod-global", "check_interval_seconds": 120},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["watch"]["target_ref"] == "deploy/prod-global"
+    assert patched.json()["watch"]["check_interval_seconds"] == 120
+
+    # Workspace-level listing returns only watches for authorized agents.
+    listed = c.get("/v1/omni-agents/proactive/watches")
+    assert listed.status_code == 200
+    assert listed.json()["count"] == 1
+    assert listed.json()["watches"][0]["id"] == watch1_id
+
+    # Wrong agent returns 404.
+    assert (
+        c.patch(
+            f"/v1/omni-agents/agent-2/proactive/watches/{watch1_id}",
+            json={"check_interval_seconds": 30},
+        ).status_code
+        == 404
+    )
+
+    # Resolved watch cannot be edited (422).
+    assert (
+        c.post(
+            f"/v1/omni-agents/agent-1/proactive/watches/{watch1_id}/resolve",
+            json={"state": "canceled", "resolution_summary": "done"},
+        ).status_code
+        == 200
+    )
+    assert (
+        c.patch(
+            f"/v1/omni-agents/agent-1/proactive/watches/{watch1_id}",
+            json={"check_interval_seconds": 30},
+        ).status_code
+        == 422
+    )
+
+
 # Skill text
 
 

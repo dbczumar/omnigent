@@ -40,6 +40,7 @@ import { showToast } from "@/components/ui/toast";
 import { useOmnigentAnalytics, useOmnigentPageView } from "@/lib/analytics";
 import { CreateScheduledTaskDialog } from "@/components/scheduled/CreateScheduledTaskDialog";
 import { AutomationListPaletteCommands } from "@/components/scheduled/automationListPaletteCommands";
+import { EditableWatchChip } from "@/components/omniAgents/ProactiveWatchesSection";
 import { AutomationsIntro } from "@/components/scheduled/AutomationsIntro";
 import { ScheduledTaskRow } from "@/components/scheduled/ScheduledTaskRow";
 import { AUTOMATION_TEMPLATES } from "@/components/scheduled/automationTemplates";
@@ -48,6 +49,12 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { isFeatureEnabled } from "@/lib/capabilities";
 import { useNavigate, useRebasePath, useReplaceSearchParams, useSearchParams } from "@/lib/routing";
 import { getShareableSessionLink } from "@/lib/shareLink";
+import {
+  listAllActiveWatches,
+  type LiveWatch,
+  resolveAgentWatch,
+  updateAgentWatch,
+} from "@/lib/proactiveApi";
 import {
   useCloneScheduledTask,
   useDeleteScheduledTask,
@@ -192,6 +199,25 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
     loadIfMissing: introOpens > 0,
   });
   const sharedQuery = useSharedScheduledTasks(sharedListAvailable && view === "shared");
+  const factoryAvailable = info !== "loading" && info.factory_available === true;
+  const [activeWatches, setActiveWatches] = useState<LiveWatch[]>([]);
+  const [watchBusy, setWatchBusy] = useState(false);
+
+  useEffect(() => {
+    if (!factoryAvailable || view !== "yours") {
+      setActiveWatches([]);
+      return;
+    }
+    const controller = new AbortController();
+    void listAllActiveWatches(controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setActiveWatches(rows);
+      })
+      .catch(() => {
+        // Ignore watch fetch errors so scheduled automations still load.
+      });
+    return () => controller.abort();
+  }, [factoryAvailable, view]);
   const requestedView = useRef<string>(view);
   useEffect(() => {
     requestedView.current = view;
@@ -492,27 +518,71 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
               <Loader2Icon className="size-4 animate-spin" />
               Loading automations…
             </div>
-          ) : filtered.length === 0 ? (
+          ) : filtered.length === 0 && activeWatches.length === 0 ? (
             <EmptyState hasAny={hasAnyTasks} />
           ) : (
-            <div className="flex flex-col gap-2" data-testid="tasks-list">
-              {filtered.map((task) => (
-                <ScheduledTaskRow
-                  key={task.id}
-                  task={task}
-                  now={now}
-                  busy={busyId === task.id}
-                  onEdit={handleEdit}
-                  onPauseToggle={handlePauseToggle}
-                  onRunNow={handleRunNow}
-                  onDelete={handleDelete}
-                  onShare={
-                    canShareAutomation(info, viewerId, task.ownerUserId) ? handleShare : undefined
-                  }
-                  shareDisabledReason={automationShareDisabledReason(info, task)}
-                  onClone={cloneAvailable ? handleClone : undefined}
-                />
-              ))}
+            <div className="flex flex-col gap-4">
+              {activeWatches.length > 0 && (
+                <section
+                  aria-label="Active watches"
+                  data-testid="tasks-active-watches"
+                  className="flex flex-col gap-2"
+                >
+                  <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                    Active watches ({activeWatches.length})
+                  </h2>
+                  {activeWatches.map((watch) => (
+                    <EditableWatchChip
+                      key={watch.id}
+                      watch={watch}
+                      busy={watchBusy}
+                      onSave={async (input) => {
+                        setWatchBusy(true);
+                        try {
+                          const updated = await updateAgentWatch(watch.agent_id, watch.id, input);
+                          setActiveWatches((prev) =>
+                            prev.map((w) => (w.id === updated.id ? updated : w)),
+                          );
+                        } finally {
+                          setWatchBusy(false);
+                        }
+                      }}
+                      onStop={async () => {
+                        setWatchBusy(true);
+                        try {
+                          await resolveAgentWatch(watch.agent_id, watch.id);
+                          setActiveWatches((prev) => prev.filter((w) => w.id !== watch.id));
+                        } finally {
+                          setWatchBusy(false);
+                        }
+                      }}
+                    />
+                  ))}
+                </section>
+              )}
+              {filtered.length > 0 && (
+                <div className="flex flex-col gap-2" data-testid="tasks-list">
+                  {filtered.map((task) => (
+                    <ScheduledTaskRow
+                      key={task.id}
+                      task={task}
+                      now={now}
+                      busy={busyId === task.id}
+                      onEdit={handleEdit}
+                      onPauseToggle={handlePauseToggle}
+                      onRunNow={handleRunNow}
+                      onDelete={handleDelete}
+                      onShare={
+                        canShareAutomation(info, viewerId, task.ownerUserId)
+                          ? handleShare
+                          : undefined
+                      }
+                      shareDisabledReason={automationShareDisabledReason(info, task)}
+                      onClone={cloneAvailable ? handleClone : undefined}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {!isError && !isLoading && filter === "all" && !search.trim() && triggersSupported && (
