@@ -7862,3 +7862,20 @@ it("excludes active and deleted Omni Agent backing projects from sidebar Project
     expect(within(projectsSection).queryByText("New agent 2")).toBeNull();
   });
 });
+
+it("clips the scrollable sidebar nav above the fixed profile footer with bottom scroll padding", () => {
+  mockConversations([]);
+  renderSidebar(true);
+
+  const nav = screen.getByRole("navigation");
+  const navWrapper = nav.parentElement!;
+  const footer = screen.getByTestId("sidebar-server-picker-row");
+
+  expect(navWrapper.className).toContain("overflow-hidden");
+  expect(navWrapper.className).toContain("min-h-0");
+  expect(nav.className).toContain("min-h-0");
+  expect(nav.className).toContain("overflow-y-auto");
+  expect(nav.className).toContain("scroll-pb-6");
+  expect(footer.className).toContain("shrink-0");
+  expect(footer.className).toContain("border-t");
+});

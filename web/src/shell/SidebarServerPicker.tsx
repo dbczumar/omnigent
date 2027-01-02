@@ -225,7 +225,7 @@ export const SidebarServerPicker = memo(function SidebarServerPicker() {
     // shrink-0 keeps the row at its natural height so the scrolling session
     // list above (flex-1) gives up space instead of squashing it.
     <div
-      className="flex shrink-0 items-stretch gap-1 px-2 pt-1 pb-2 max-md:items-center max-md:pr-4 max-md:pb-4"
+      className="relative z-10 flex shrink-0 items-stretch gap-1 border-t border-border/50 px-2 pt-1.5 pb-2 max-md:items-center max-md:pr-4 max-md:pb-4"
       data-testid="sidebar-server-picker-row"
     >
       <DropdownMenu
