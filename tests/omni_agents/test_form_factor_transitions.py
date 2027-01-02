@@ -5,17 +5,20 @@ from __future__ import annotations
 import pytest
 
 from omnigent.omni_agents.transitions import (
+    ArtifactKind,
     ConfirmationRequiredError,
     DeliverableItem,
     FormFactor,
     FormFactorTransitionService,
     InMemoryTransitionStore,
     RestatingSubtaskError,
+    SubtaskStepMetadata,
+    SubtaskStepRole,
     TaskSourceAttribution,
     TaskSourceKind,
     TransitionKind,
     curate_deliverables,
-    validate_subtask_not_restating_parent,
+    validate_subtask_structure,
 )
 
 
@@ -46,40 +49,42 @@ class TestTaskSourceAttribution:
 
 
 class TestCurateDeliverables:
-    def test_keeps_real_deliverables_and_filters_junk(self) -> None:
+    def test_filters_strictly_on_typed_artifact_kind_not_filenames(self) -> None:
         items = [
-            DeliverableItem(name="kpi_report.md", path_or_url="/out/kpi_report.md", kind="report"),
+            DeliverableItem(
+                name="kpi_report.md",
+                path_or_url="/out/kpi_report.md",
+                kind="report",
+                artifact_kind=ArtifactKind.DELIVERABLE,
+            ),
             DeliverableItem(
                 name="Fix retry loop",
                 path_or_url="https://github.com/org/repo/pull/42",
                 kind="pr",
             ),
-            DeliverableItem(name="design.md", path_or_url="docs/design.md", kind="doc"),
-            DeliverableItem(name="metrics.csv", path_or_url="exports/metrics.csv", kind="export"),
-            DeliverableItem(name="worker.log", path_or_url="/tmp/worker.log", kind="file"),
-            DeliverableItem(name="partial.tmp", path_or_url="/work/partial.tmp", kind="file"),
-            DeliverableItem(name="mod.pyc", path_or_url="pkg/mod.pyc", kind="file"),
-            DeliverableItem(name="config.bak", path_or_url="/work/config.bak", kind="file"),
             DeliverableItem(
-                name="debug_trace.json", path_or_url="/work/debug_trace.json", kind="file"
-            ),
-            DeliverableItem(
-                name="scratch_notes.md", path_or_url="/work/scratch_notes.md", kind="doc"
-            ),
-            DeliverableItem(
-                name="transitions.cpython-312.pyc",
-                path_or_url="omnigent/__pycache__/transitions.cpython-312.pyc",
+                name="debug_incident.log",
+                path_or_url="/out/debug_incident.log",
                 kind="file",
+                artifact_kind=ArtifactKind.DELIVERABLE,
             ),
             DeliverableItem(
-                name="lastfailed",
-                path_or_url=".pytest_cache/v/cache/lastfailed",
-                kind="file",
+                name="scratch_notes.md",
+                path_or_url="/work/scratch_notes.md",
+                kind="doc",
+                artifact_kind=ArtifactKind.SCRATCH,
             ),
             DeliverableItem(
-                name="index.js",
-                path_or_url="web/node_modules/pkg/index.js",
-                kind="file",
+                name="Final report",
+                path_or_url="artifacts/final.pdf",
+                kind="report",
+                artifact_kind=ArtifactKind.SCRATCH,
+            ),
+            DeliverableItem(
+                name="   ",
+                path_or_url="/out/unnamed.md",
+                kind="doc",
+                artifact_kind=ArtifactKind.DELIVERABLE,
             ),
         ]
 
@@ -87,66 +92,91 @@ class TestCurateDeliverables:
         assert [d.name for d in curated] == [
             "kpi_report.md",
             "Fix retry loop",
-            "design.md",
-            "metrics.csv",
+            "debug_incident.log",
         ]
-
-    def test_filters_junk_in_path_even_when_name_is_clean(self) -> None:
-        items = [
-            DeliverableItem(name="Summary", path_or_url="/work/debug_summary.txt", kind="report"),
-            DeliverableItem(name="Trace", path_or_url="artifacts/run.log", kind="file"),
-            DeliverableItem(name="Final report", path_or_url="artifacts/final.pdf", kind="report"),
-        ]
-        curated = curate_deliverables(items)
-        assert [d.name for d in curated] == ["Final report"]
 
 
 class TestSubtaskValidation:
-    def test_rejects_lone_restating_subtask_exact_spec_example(self) -> None:
+    def test_rejects_restating_role_and_missing_metadata(self) -> None:
         with pytest.raises(RestatingSubtaskError) as exc_info:
-            validate_subtask_not_restating_parent(
+            validate_subtask_structure(
+                "task_parent",
                 "Find KPI 3 violations and address them",
-                "Find and address KPI 3 violations",
-                existing_sibling_count=0,
+                "Step A",
+                SubtaskStepMetadata(step_key="step_a", role=SubtaskStepRole.RESTATES_PARENT),
             )
         assert exc_info.value.parent_title == "Find KPI 3 violations and address them"
-        assert exc_info.value.child_title == "Find and address KPI 3 violations"
         assert "2 distinct concrete steps" in exc_info.value.reason
 
-    def test_accepts_concrete_distinct_first_subtask(self) -> None:
-        validate_subtask_not_restating_parent(
-            "Find KPI 3 violations and address them",
-            "Query dashboard metrics to rank top 3 error classes",
-            existing_sibling_count=0,
-        )
-
-    def test_rejects_empty_or_stopword_only_subtask(self) -> None:
         with pytest.raises(RestatingSubtaskError):
-            validate_subtask_not_restating_parent(
-                "Investigate latency spike",
-                "the and for of",
-                existing_sibling_count=0,
-            )
-
-    def test_rejects_parent_subset_of_child_high_overlap(self) -> None:
-        with pytest.raises(RestatingSubtaskError):
-            validate_subtask_not_restating_parent(
-                "Fix checkout timeout bug",
-                "Fix checkout timeout bug quickly",
-                existing_sibling_count=0,
-            )
-
-    def test_accepts_distinct_child_when_siblings_exist_but_rejects_exact_duplicate(self) -> None:
-        validate_subtask_not_restating_parent(
-            "Find KPI 3 violations and address them",
-            "Address KPI 3 violations in runner",
-            existing_sibling_count=1,
-        )
-        with pytest.raises(RestatingSubtaskError):
-            validate_subtask_not_restating_parent(
+            validate_subtask_structure(
+                "task_parent",
                 "Find KPI 3 violations and address them",
-                "  find kpi 3 violations and address them  ",
-                existing_sibling_count=2,
+                "Query dashboard metrics",
+                None,
+            )
+
+    def test_accepts_distinct_step_and_delegated_owner_regardless_of_title_words(self) -> None:
+        validated = validate_subtask_structure(
+            "task_parent",
+            "Find KPI 3 violations and address them",
+            "Find KPI 3 violations in runner",
+            SubtaskStepMetadata(
+                step_key="rank_error_classes",
+                role=SubtaskStepRole.DISTINCT_STEP,
+                planned_step_count=2,
+            ),
+        )
+        assert validated.step_key == "rank_error_classes"
+
+        delegated = validate_subtask_structure(
+            "task_parent",
+            "Find KPI 3 violations and address them",
+            "Delegate KPI 3 audit",
+            SubtaskStepMetadata(
+                step_key="delegate_audit",
+                role=SubtaskStepRole.DELEGATED_OWNER,
+                planned_step_count=1,
+            ),
+        )
+        assert delegated.role is SubtaskStepRole.DELEGATED_OWNER
+
+    def test_rejects_lone_non_delegated_step_and_duplicate_step_keys(self) -> None:
+        with pytest.raises(RestatingSubtaskError):
+            validate_subtask_structure(
+                "task_parent",
+                "Fix checkout timeout bug",
+                "Single wrapper step",
+                SubtaskStepMetadata(
+                    step_key="only_step",
+                    role=SubtaskStepRole.DISTINCT_STEP,
+                    planned_step_count=1,
+                ),
+            )
+
+        with pytest.raises(RestatingSubtaskError):
+            validate_subtask_structure(
+                "task_parent",
+                "Fix checkout timeout bug",
+                "Re-run step 1",
+                SubtaskStepMetadata(step_key="step_1", role=SubtaskStepRole.DISTINCT_STEP),
+                existing_sibling_step_keys={"step_1"},
+            )
+
+        with pytest.raises(RestatingSubtaskError):
+            validate_subtask_structure(
+                "task_parent",
+                "Fix checkout timeout bug",
+                "Empty key",
+                SubtaskStepMetadata(step_key="   "),
+            )
+
+        with pytest.raises(RestatingSubtaskError):
+            validate_subtask_structure(
+                "task_parent",
+                "Fix checkout timeout bug",
+                "Same id as parent",
+                SubtaskStepMetadata(step_key="task_parent"),
             )
 
 
@@ -226,14 +256,24 @@ class TestFormFactorTransitions:
             service.create_subtask(
                 res.target_id,
                 title="Find and address KPI 3 violations",
+                step_metadata=SubtaskStepMetadata(
+                    step_key="restate",
+                    role=SubtaskStepRole.RESTATES_PARENT,
+                ),
             )
         assert store.list_child_tasks(res.target_id) == []
 
         child = service.create_subtask(
             res.target_id,
             title="Query dashboard metrics to rank top 3 error classes",
+            step_metadata=SubtaskStepMetadata(
+                step_key="rank_top_3_error_classes",
+                role=SubtaskStepRole.DISTINCT_STEP,
+                planned_step_count=2,
+            ),
         )
         assert child.parent_task_id == res.target_id
+        assert child.step_key == "rank_top_3_error_classes"
         assert child.goal_id == "goal_kpi3"
         assert child.target_date == "2027-02-01"
         assert len(store.list_child_tasks(res.target_id)) == 1
@@ -252,14 +292,17 @@ class TestFormFactorTransitions:
         open_child_1 = service.create_subtask(
             parent.target_id,
             title="Query dashboard metrics to rank top 3 error classes",
+            step_metadata=SubtaskStepMetadata(step_key="rank_errors", planned_step_count=3),
         )
         open_child_2 = service.create_subtask(
             parent.target_id,
             title="Patch runner disconnect recovery path",
+            step_metadata=SubtaskStepMetadata(step_key="patch_disconnect", planned_step_count=3),
         )
         done_child = service.create_subtask(
             parent.target_id,
             title="Confirm baseline error rate",
+            step_metadata=SubtaskStepMetadata(step_key="baseline_rate", planned_step_count=3),
         )
         store.update_task(done_child.id, status="done")
 
@@ -321,6 +364,7 @@ class TestFormFactorTransitions:
         child = service.create_subtask(
             parent.target_id,
             title="Add smoke check for package signing",
+            step_metadata=SubtaskStepMetadata(step_key="smoke_signing", planned_step_count=2),
         )
         scaled = service.scale_up_task_to_project(
             parent.target_id,
