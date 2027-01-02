@@ -8,16 +8,17 @@ pass returns the actions it took, so the outcome is easy to record and to test.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal
 
 from pydantic import BaseModel
 
-from omnigent.omni_agents.proactive.domain_scope import SWEEP_STATE_ACTIVE
 from omnigent.omni_agents.proactive.models import (
     ProactiveSystemNotice,
     SweepErrorCode,
+    SweepState,
     SystemNoticeKind,
 )
 from omnigent.omni_agents.proactive.notices import SystemNoticeSink
@@ -39,7 +40,7 @@ class SweepCandidate(BaseModel, frozen=True):
     host_id: str | None = None
     next_run_at: int
     interval_seconds: int
-    state: str = SWEEP_STATE_ACTIVE
+    state: SweepState = SweepState.ACTIVE
 
 
 class InterruptedRun(BaseModel, frozen=True):
@@ -136,7 +137,7 @@ class _Pass:
         if run.scheduled_task_id in self._retried_tasks:
             return
         if run.retry_count >= max_retries:
-            self._notify_once(
+            await self._notify_once(
                 dedupe_key=f"retry_cap:{run.workspace_id}:{run.scheduled_task_id}",
                 kind=SystemNoticeKind.AUTOMATION_ERROR,
                 error_code=SweepErrorCode.EXECUTION_FAILED,
@@ -157,7 +158,7 @@ class _Pass:
 
         target = _pick_host(run.host_id, self._online)
         if target is None:
-            self._no_host(run.workspace_id, run.agent_id, run.scheduled_task_id)
+            await self._no_host(run.workspace_id, run.agent_id, run.scheduled_task_id)
             return
         attempt = run.model_copy(update={"retry_count": run.retry_count + 1})
         if not await _dispatched(dispatch, attempt, target):
@@ -179,7 +180,7 @@ class _Pass:
         dispatch: DispatchCatchup,
         catchup_window_seconds: int,
     ) -> None:
-        if sweep.state != SWEEP_STATE_ACTIVE or sweep.next_run_at > self._now:
+        if sweep.state is not SweepState.ACTIVE or sweep.next_run_at > self._now:
             return
         if sweep.scheduled_task_id in self._retried_tasks | self._caught_up_tasks:
             return
@@ -197,7 +198,7 @@ class _Pass:
 
         target = _pick_host(sweep.host_id, self._online)
         if target is None:
-            self._no_host(sweep.workspace_id, sweep.agent_id, sweep.scheduled_task_id)
+            await self._no_host(sweep.workspace_id, sweep.agent_id, sweep.scheduled_task_id)
             return
         missed = max(1, (lateness // max(1, sweep.interval_seconds)) + 1)
         if not await _dispatched(dispatch, sweep.scheduled_task_id, target):
@@ -214,12 +215,12 @@ class _Pass:
             )
         )
 
-    def _no_host(self, workspace_id: int, agent_id: str, scheduled_task_id: str) -> None:
+    async def _no_host(self, workspace_id: int, agent_id: str, scheduled_task_id: str) -> None:
         """Record one host-offline notice per workspace and agent, however many were blocked."""
         key = f"host_offline:{workspace_id}:{agent_id}"
         if key in self._notified:
             return
-        self._notify_once(
+        await self._notify_once(
             dedupe_key=key,
             kind=SystemNoticeKind.HOST_OFFLINE,
             error_code=SweepErrorCode.HOST_OFFLINE,
@@ -236,7 +237,7 @@ class _Pass:
             )
         )
 
-    def _notify_once(
+    async def _notify_once(
         self,
         *,
         dedupe_key: str,
@@ -252,7 +253,9 @@ class _Pass:
         self._notified.add(dedupe_key)
         if self._sink is None:
             return
-        self._sink.emit(
+        # A persistent sink writes to the store, so emit off the event loop.
+        await asyncio.to_thread(
+            self._sink.emit,
             ProactiveSystemNotice(
                 dedupe_key=dedupe_key,
                 kind=kind,
@@ -262,7 +265,7 @@ class _Pass:
                 detail=detail,
                 error_code=error_code,
                 created_at=self._now,
-            )
+            ),
         )
 
 

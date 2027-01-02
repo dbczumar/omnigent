@@ -11,6 +11,7 @@ takes ``caller_agent_id`` from trusted context, and every tool acts only on that
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
@@ -188,6 +189,22 @@ def record_sweep_outcome(
     return stored, notice is not None
 
 
+def build_live_watch_record(
+    agent_id: str,
+    fields: LiveWatchStartFields,
+    *,
+    now: int,
+) -> LiveWatchRecord:
+    """Build a new active :class:`LiveWatchRecord` for *agent_id*."""
+    return LiveWatchRecord(
+        id=uuid4().hex,
+        workspace_id=current_workspace_id(),
+        agent_id=agent_id,
+        created_at=now,
+        **fields.model_dump(),
+    )
+
+
 def start_live_watch(
     manager: LiveWatchManager,
     agent_id: str,
@@ -196,14 +213,18 @@ def start_live_watch(
     now: int,
 ) -> LiveWatchRecord:
     """Start an active live watch for *agent_id* through the shared manager."""
-    record = LiveWatchRecord(
-        id=uuid4().hex,
-        workspace_id=current_workspace_id(),
-        agent_id=agent_id,
-        created_at=now,
-        **fields.model_dump(),
-    )
-    return manager.start_watch(record)
+    return manager.start_watch(build_live_watch_record(agent_id, fields, now=now))
+
+
+async def start_live_watch_async(
+    manager: LiveWatchManager,
+    agent_id: str,
+    fields: LiveWatchStartFields,
+    *,
+    now: int,
+) -> LiveWatchRecord:
+    """Start an active live watch with store writes off the async event loop."""
+    return await manager.start_watch_async(build_live_watch_record(agent_id, fields, now=now))
 
 
 def resolve_live_watch(
@@ -231,6 +252,29 @@ def resolve_live_watch(
     else:
         moved = manager.cancel_watch(watch_id, summary)
     current = store.get_live_watch(watch_id)
+    assert current is not None  # the watch existed a moment ago in this workspace
+    return current, moved
+
+
+async def resolve_live_watch_async(
+    manager: LiveWatchManager,
+    store: ProactiveStore,
+    *,
+    agent_id: str,
+    watch_id: str,
+    state: Literal["resolved", "canceled"],
+    resolution_summary: str | None,
+) -> tuple[LiveWatchRecord, bool]:
+    """Settle one of *agent_id*'s watches with store I/O off the async event loop."""
+    watch = await asyncio.to_thread(store.get_live_watch, watch_id)
+    if watch is None or watch.agent_id != agent_id:
+        raise KeyError(watch_id)
+    summary = resolution_summary or ""
+    if state == "resolved":
+        moved = await manager.resolve_watch_async(watch_id, summary)
+    else:
+        moved = await manager.cancel_watch_async(watch_id, summary)
+    current = await asyncio.to_thread(store.get_live_watch, watch_id)
     assert current is not None  # the watch existed a moment ago in this workspace
     return current, moved
 

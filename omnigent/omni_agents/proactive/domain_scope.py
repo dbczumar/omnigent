@@ -8,7 +8,7 @@ cannot carry a user's personal channels into a team agent.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Literal, Protocol
 
 from pydantic import BaseModel
@@ -19,6 +19,7 @@ from omnigent.omni_agents.proactive.models import (
     DomainScopeConfig,
     ProactiveSystemNotice,
     SweepErrorCode,
+    SweepState,
     SystemNoticeKind,
     normalize_source_id,
 )
@@ -29,11 +30,6 @@ MAX_EVENT_CADENCE_SECONDS = 120
 MAX_ACTIVE_SWEEP_CADENCE_SECONDS = 900
 DEFAULT_ACTIVE_SWEEP_RRULE = "FREQ=MINUTELY;INTERVAL=15"
 DEFAULT_EVENT_POLL_SECONDS = 60
-
-SWEEP_STATE_ACTIVE = "active"
-# Distinct from a user's own pause so that resuming a Goal never un-pauses a sweep
-# the user stopped on purpose.
-SWEEP_STATE_PAUSED_BY_GOAL = "paused_by_goal"
 
 DomainScopeErrorCode = Literal[
     "personal_source_disallowed",
@@ -66,12 +62,17 @@ class GoalSweepLinkStore(Protocol):
         """Return the scheduled-task ids of every sweep scoped to *goal_id*."""
         ...
 
-    def get_sweep_state(self, scheduled_task_id: str) -> str | None:
-        """Return the sweep's state, or None if it no longer exists."""
+    def get_sweep_states(
+        self, scheduled_task_ids: Sequence[str]
+    ) -> Mapping[str, SweepState | None]:
+        """Return states keyed by scheduled-task id in a single batch read.
+
+        Implementations parse each persisted value with ``parse_sweep_state``.
+        """
         ...
 
-    def set_sweep_state(self, scheduled_task_id: str, state: str) -> None:
-        """Set the sweep's state."""
+    def set_sweep_states(self, scheduled_task_ids: Sequence[str], state: SweepState) -> None:
+        """Set the state of every id in *scheduled_task_ids* in a single batch update."""
         ...
 
 
@@ -173,8 +174,8 @@ def pause_sweeps_for_goal(goal_id: str, *, links: GoalSweepLinkStore) -> tuple[s
     return _move_goal_sweeps(
         goal_id,
         links,
-        from_state=SWEEP_STATE_ACTIVE,
-        to_state=SWEEP_STATE_PAUSED_BY_GOAL,
+        from_state=SweepState.ACTIVE,
+        to_state=SweepState.PAUSED_BY_GOAL,
     )
 
 
@@ -183,20 +184,26 @@ def resume_sweeps_for_goal(goal_id: str, *, links: GoalSweepLinkStore) -> tuple[
     return _move_goal_sweeps(
         goal_id,
         links,
-        from_state=SWEEP_STATE_PAUSED_BY_GOAL,
-        to_state=SWEEP_STATE_ACTIVE,
+        from_state=SweepState.PAUSED_BY_GOAL,
+        to_state=SweepState.ACTIVE,
     )
 
 
 def _move_goal_sweeps(
-    goal_id: str, links: GoalSweepLinkStore, *, from_state: str, to_state: str
+    goal_id: str,
+    links: GoalSweepLinkStore,
+    *,
+    from_state: SweepState,
+    to_state: SweepState,
 ) -> tuple[str, ...]:
-    moved: list[str] = []
-    for task_id in _unique(links.list_sweep_task_ids_for_goal(goal_id)):
-        if links.get_sweep_state(task_id) == from_state:
-            links.set_sweep_state(task_id, to_state)
-            moved.append(task_id)
-    return tuple(moved)
+    task_ids = _unique(links.list_sweep_task_ids_for_goal(goal_id))
+    if not task_ids:
+        return ()
+    states = links.get_sweep_states(task_ids)
+    moved = tuple(task_id for task_id in task_ids if states.get(task_id) == from_state)
+    if moved:
+        links.set_sweep_states(moved, to_state)
+    return moved
 
 
 def _connector_notice(

@@ -24,22 +24,21 @@ from omnigent.db.utils import _build_alembic_config
 from omnigent.omni_agents import feed_store
 from omnigent.omni_agents import state_machine as state_machine_module
 from omnigent.omni_agents import store as store_module
+from omnigent.omni_agents.lifecycle_graph import RESTATEMENT_ERROR
 from omnigent.omni_agents.models import (
     HandoffState,
     NeedsYouItem,
     NeedsYouItemKind,
     NeedsYouStatus,
+    SubtaskRole,
+    SubtaskStep,
     SystemNoticeKind,
     SystemNoticeStatus,
     TaskLifecycle,
     TaskLifecycleState,
     TaskPriority,
 )
-from omnigent.omni_agents.state_machine import (
-    RESTATEMENT_ERROR,
-    InvalidTransitionError,
-    TaskStateMachine,
-)
+from omnigent.omni_agents.state_machine import InvalidTransitionError, TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.util.uuid import nonsecret_uuid4_hex
 
@@ -179,15 +178,87 @@ def test_ending_a_task_clears_its_items_and_cancels_open_handoffs(
     assert feed.items == [] and feed.systemic_banners == []
 
 
-def test_a_lone_step_that_restates_its_parent_is_rejected(machine: TaskStateMachine) -> None:
+def test_a_distinct_step_is_accepted_even_when_its_title_copies_the_parent(
+    machine: TaskStateMachine,
+) -> None:
     parent = _task(machine, "Add the login page")
-    for restatement in ("Add the login page", "add the LOGIN page!", "login page"):
-        with pytest.raises(ValueError, match=RESTATEMENT_ERROR):
-            _task(machine, restatement, parent_task_id=parent.id)
 
-    first = _task(machine, "Write the form validation", parent_task_id=parent.id)
-    second = _task(machine, "Add the login page route", parent_task_id=parent.id)
+    first = _task(
+        machine,
+        "Add the login page",
+        parent_task_id=parent.id,
+        step=SubtaskStep(step_key="form", planned_step_count=2),
+    )
+    second = _task(
+        machine, "add the LOGIN page!", parent_task_id=parent.id, step=SubtaskStep("route")
+    )
+
     assert first.parent_task_id == second.parent_task_id == parent.id
+    assert (first.step_key, second.step_key) == ("form", "route")
+    stored = machine.store.list_child_tasks(parent.id)
+    assert sorted(child.step_key or "" for child in stored) == ["form", "route"]
+
+
+def test_a_sub_task_is_rejected_on_its_declared_structure_not_its_title(
+    machine: TaskStateMachine,
+) -> None:
+    parent = _task(machine, "Add the login page")
+    distinct_title = "Write the password reset email template"
+
+    with pytest.raises(ValueError, match="step metadata"):
+        _task(machine, distinct_title, parent_task_id=parent.id)
+    with pytest.raises(ValueError, match=RESTATEMENT_ERROR):
+        _task(
+            machine,
+            distinct_title,
+            parent_task_id=parent.id,
+            step=SubtaskStep("reset_email", planned_step_count=1),
+        )
+    with pytest.raises(ValueError, match="different agent"):
+        _task(
+            machine,
+            distinct_title,
+            parent_task_id=parent.id,
+            step=SubtaskStep("reset_email", role=SubtaskRole.DELEGATED_OWNER),
+        )
+    assert machine.store.list_child_tasks(parent.id) == []
+
+    _task(machine, "Build the form", parent_task_id=parent.id, step=SubtaskStep("form"))
+    with pytest.raises(ValueError, match="Duplicate sub-task step_key 'form'"):
+        _task(machine, distinct_title, parent_task_id=parent.id, step=SubtaskStep("form"))
+
+
+def test_a_nested_step_cannot_reuse_its_parents_step_key(machine: TaskStateMachine) -> None:
+    root = _task(machine, "Ship the release")
+    step = _task(machine, "Cut the branch", parent_task_id=root.id, step=SubtaskStep("branch"))
+
+    with pytest.raises(ValueError, match="restates its parent's step"):
+        _task(machine, "Tag the commit", parent_task_id=step.id, step=SubtaskStep("branch"))
+
+
+def test_a_lone_step_may_delegate_the_parents_work_to_another_agent(
+    machine: TaskStateMachine,
+) -> None:
+    parent = _task(machine, "Review the security audit")
+    delegated = _task(
+        machine,
+        "Review the security audit",
+        agent_id=nonsecret_uuid4_hex(),
+        parent_task_id=parent.id,
+        step=SubtaskStep("audit_review", SubtaskRole.DELEGATED_OWNER, planned_step_count=1),
+    )
+
+    assert delegated.parent_task_id == parent.id and delegated.agent_id != parent.agent_id
+
+
+def test_step_metadata_requires_a_parent_and_a_well_formed_key(machine: TaskStateMachine) -> None:
+    with pytest.raises(ValueError, match="only to a sub-task"):
+        _task(machine, step=SubtaskStep("orphan"))
+    for bad_key in ("", "Has Caps", "x" * 65, "a/b"):
+        with pytest.raises(ValueError, match="step_key"):
+            SubtaskStep(bad_key)
+    with pytest.raises(ValueError, match="planned_step_count"):
+        SubtaskStep("ok", planned_step_count=0)
 
 
 def test_progress_cards_are_emitted_only_when_their_content_changes(
@@ -449,5 +520,28 @@ def test_the_migration_creates_the_tables_the_models_declare(tmp_path: Path) -> 
         assert not any(sa.inspect(engine).has_table(model.__tablename__) for model in _TABLES)
         command.upgrade(config, "head")
         assert all(sa.inspect(engine).has_table(model.__tablename__) for model in _TABLES)
+    finally:
+        engine.dispose()
+
+
+def test_the_step_key_migration_round_trips(tmp_path: Path) -> None:
+    uri = f"sqlite:///{tmp_path / 'step_key.db'}"
+    config = _build_alembic_config(uri)
+    command.upgrade(config, "e9b2d4c71a05")
+    engine = sa.create_engine(uri)
+    try:
+
+        def step_key_state() -> tuple[bool, bool]:
+            inspector = sa.inspect(engine)
+            table = SqlOmniTaskLifecycle.__tablename__
+            has_column = "step_key" in {c["name"] for c in inspector.get_columns(table)}
+            checks = {c.get("name") for c in inspector.get_check_constraints(table)}
+            return has_column, "ck_omni_task_lifecycles_step_key_bytes" in checks
+
+        assert step_key_state() == (False, False)
+        command.upgrade(config, "c5a8d2f7e1b6")
+        assert step_key_state() == (True, True)
+        command.downgrade(config, "e9b2d4c71a05")
+        assert step_key_state() == (False, False)
     finally:
         engine.dispose()

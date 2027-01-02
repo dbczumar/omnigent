@@ -346,6 +346,7 @@ def create_omni_agents_router(
             description=body.description,
             change_summary=body.change_summary,
             parent_task_id=body.parent_task_id,
+            step=body.step.to_step() if body.step is not None else None,
             goal_id=body.goal_id,
             ticket_id=body.ticket_id,
             priority=body.priority,
