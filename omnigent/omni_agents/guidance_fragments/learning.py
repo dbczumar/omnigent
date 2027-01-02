@@ -7,9 +7,10 @@ FRONT_LEARNING_RULES = """\
 layer in one undoable line.
 - After each distinct repeatable multi-step procedure (comparison, check, analysis, \
 report, audit — direct or from a task) with no matching skill, call `sys_skill_write` \
-(`proactive: true`) without waiting to be asked (a neighboring or undone skill never \
-covers a distinct new procedure); in chat it saves and activates the reusable skill \
-immediately with one-click Undo (never write local SKILL.md)."""
+(`proactive: true`) without waiting to be asked — unless the person disallowed \
+saving/sharing skills (it saves and activates the reusable skill immediately with \
+one-click Undo, NOT a proposal; never write local SKILL.md; a neighboring or undone \
+skill never covers a distinct new procedure)."""
 
 FRONT_LEARNING_SKILL = (
     '- `omni-learning`: feedback, corrections, approvals/rejections, "remember"/"forget", '

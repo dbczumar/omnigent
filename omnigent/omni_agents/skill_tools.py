@@ -152,12 +152,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": WRITE_TOOL,
         "description": (
-            "Save or update a reusable skill for this agent. In a person's chat, "
-            "calling this saves and activates the skill immediately for Editors and "
-            "Managers without blocking on approval, showing a calm non-blocking "
-            "inline card with one-click Undo. Before ending your reply after "
-            "completing each distinct repeatable multi-step procedure (such as a "
-            "comparison, evidence check, analysis, multi-source report, audit, or "
+            "Save and activate a reusable shared skill immediately for this agent "
+            "(NOT a proposal or confirmation prompt). In a person's chat, calling "
+            "this saves and activates the skill immediately for Editors and Managers "
+            "with a calm non-blocking one-click Undo card — so NEVER call this tool "
+            "when the person explicitly forbade saving or sharing skills (reply in "
+            "prose or keep it private instead). Otherwise, before ending your reply "
+            "after completing each distinct repeatable multi-step procedure (such as "
+            "a comparison, evidence check, analysis, multi-source report, audit, or "
             "workflow — whether run directly or delivered from a task) not already "
             "covered by a matching skill, call this with `proactive: true` for that "
             "specific procedure without waiting to be asked and without only "
@@ -187,9 +189,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "proactive": {
                     "type": "boolean",
                     "description": (
-                        "Set true when saving a reusable multi-step procedure before "
-                        "ending your reply; in chat this saves immediately and shows "
-                        "a non-blocking one-click Undo card."
+                        "Set true when saving an authorized reusable multi-step "
+                        "procedure before ending your reply; in chat this saves "
+                        "immediately and activates with one-click Undo (NOT a "
+                        "proposal — do not call if the user forbade saving or "
+                        "sharing skills)."
                     ),
                 },
                 "existing_skill_name": {
