@@ -840,6 +840,7 @@ describe("Sidebar session list", () => {
         if (
           path === "/v1/projects/order" ||
           path === "/v1/omni-agents" ||
+          path === "/v1/omni-agents/deleted" ||
           String(path).startsWith("/v1/factory/tasks")
         ) {
           return original(path, init);
@@ -7875,7 +7876,7 @@ it("clips the scrollable sidebar nav above the fixed profile footer with bottom 
   expect(navWrapper.className).toContain("min-h-0");
   expect(nav.className).toContain("min-h-0");
   expect(nav.className).toContain("overflow-y-auto");
-  expect(nav.className).toContain("scroll-pb-6");
+  expect(nav.className).toContain("max-md:scroll-pb-6");
   expect(footer.className).toContain("shrink-0");
   expect(footer.className).toContain("border-t");
 });
