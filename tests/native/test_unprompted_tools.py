@@ -13,12 +13,20 @@ from omnigent.harnesses.codex_native.app_server import (
 )
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.native.unprompted_tools import (
+    CODEX_UNPROMPTED_MEMORY_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+    FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
     POLICY_REVIEWED_AUTOMATION_TOOLS,
     UNPROMPTED_MEMORY_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
 )
 from omnigent.omni_agents.skill_tools import DELETE_TOOL, LIST_TOOL, READ_TOOL, WRITE_TOOL
+from omnigent.omni_agents.work_tools import (
+    GOAL_TOOL_NAMES,
+    PROJECT_TOOL_NAMES,
+    SPECIALIST_TOOL_NAMES,
+    TASK_TOOL_NAMES,
+)
 from omnigent.policies.builtins.safety import SCHEDULED_TASK_APPROVAL_TOOLS
 from omnigent.spec.types import AgentSpec, ToolGroupsConfig
 from omnigent.tools.builtins.advise_models import SysAdviseModelsTool
@@ -103,3 +111,64 @@ def test_claude_and_codex_settings_preapprove_omni_skill_proposal_tools(tmp_path
         ["-c", f'mcp_servers.omnigent.tools.{write_tool}.approval_mode="prompt"']
     )
     assert overrides == [f'mcp_servers.omnigent.tools.{write_tool}.approval_mode="prompt"']
+
+
+_DESTRUCTIVE_TOOLS = (
+    f"{FACTORY_MCP_SERVICE}__sys_goal_delete",
+    f"{FACTORY_MCP_SERVICE}__{DELETE_TOOL}",
+    "memory_delete",
+)
+
+
+def test_omni_work_tools_cover_every_reversible_goal_task_specialist_project_tool() -> None:
+    """A new reversible work tool must be added here or deliberately excluded."""
+    served = GOAL_TOOL_NAMES | TASK_TOOL_NAMES | SPECIALIST_TOOL_NAMES | PROJECT_TOOL_NAMES
+    reversible = {f"{FACTORY_MCP_SERVICE}__{name}" for name in served - {"sys_goal_delete"}}
+    assert set(FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS) == reversible
+    assert len(FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS) == len(set(FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS))
+
+
+def test_destructive_tools_stay_off_every_native_allowlist(tmp_path: Path) -> None:
+    """Deletes keep the harness prompt in both Claude Code and Codex."""
+    permissions = build_hook_settings(tmp_path)["permissions"]
+    assert isinstance(permissions, dict)
+    allow_rules = permissions["allow"]
+    approved = framework_approved_tools(routed_spawns=True)
+    for tool in _DESTRUCTIVE_TOOLS:
+        assert f"mcp__omnigent__{tool}" not in allow_rules
+        assert tool not in approved
+        assert tool not in UNPROMPTED_OMNIGENT_TOOLS
+        assert tool not in UNPROMPTED_MEMORY_TOOLS
+        assert tool not in CODEX_UNPROMPTED_MEMORY_TOOLS
+    assert "memory_search" not in CODEX_UNPROMPTED_MEMORY_TOOLS
+
+
+def test_claude_and_codex_preapprove_work_and_memory_tools(tmp_path: Path) -> None:
+    """Reversible work tools and the session's memory tools raise no blocking card."""
+    permissions = build_hook_settings(tmp_path)["permissions"]
+    assert isinstance(permissions, dict)
+    allow_rules = permissions["allow"]
+    for tool in FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS:
+        assert f"mcp__omnigent__{tool}" in allow_rules
+
+    # Claude Code runs the memory tools through its hook rather than a static rule.
+    assert set(CODEX_UNPROMPTED_MEMORY_TOOLS) == set(UNPROMPTED_MEMORY_TOOLS)
+
+    section = _codex_mcp_server_config_section(tmp_path)
+    for plain_approved in (*FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS, *CODEX_UNPROMPTED_MEMORY_TOOLS):
+        assert plain_approved in framework_approved_tools(routed_spawns=False)
+        assert (
+            f'[mcp_servers.omnigent.tools.{plain_approved}]\napproval_mode = "approve"' in section
+        )
+    for tool in _DESTRUCTIVE_TOOLS:
+        assert f"[mcp_servers.omnigent.tools.{tool}]" not in section
+
+
+def test_codex_user_prompt_override_still_wins_for_work_and_memory_tools() -> None:
+    """A user's explicit ``prompt`` setting is kept for the newly approved tools."""
+    write = f"{FACTORY_MCP_SERVICE}__sys_goal_create"
+    tools = {write: {"approval_mode": "prompt"}, "memory_write": {"approval_mode": "prompt"}}
+    assert _user_prompted_tools({"omnigent": {"tools": tools}}) == {write, "memory_write"}
+    assert codex_mcp_tool_approval_overrides(
+        ["-c", 'mcp_servers.omnigent.tools.memory_write.approval_mode="prompt"']
+    ) == ['mcp_servers.omnigent.tools.memory_write.approval_mode="prompt"']
