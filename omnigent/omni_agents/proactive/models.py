@@ -117,6 +117,28 @@ class LiveWatchKind(StrEnum):
     CUSTOM = "custom"
 
 
+class SweepState(StrEnum):
+    """State of the scheduled task behind a sweep.
+
+    ``PAUSED_BY_GOAL`` is distinct from a user's own ``PAUSED`` so that resuming a
+    Goal never un-pauses a sweep the user stopped on purpose.
+    """
+
+    ACTIVE = "active"
+    PAUSED = "paused"
+    PAUSED_BY_GOAL = "paused_by_goal"
+    COMPLETED = "completed"
+    DELETED = "deleted"
+
+
+def parse_sweep_state(value: str) -> SweepState:
+    """Parse a persisted sweep state, refusing a value that is not a known state."""
+    try:
+        return SweepState(value)
+    except ValueError:
+        raise ValueError(f"unknown sweep state {value!r}") from None
+
+
 class LiveWatchState(StrEnum):
     """Lifecycle of a live watch. Only ``ACTIVE`` can move to another state."""
 

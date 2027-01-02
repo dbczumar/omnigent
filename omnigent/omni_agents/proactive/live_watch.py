@@ -179,15 +179,17 @@ class LiveWatchManager:
         check_interval_seconds: int | None = None,
     ) -> LiveWatchRecord | None:
         """Update editable fields off the event loop and re-arm the timer on the loop."""
-        updated = await asyncio.to_thread(
-            self._store.update_live_watch,
-            watch_id,
-            title=title,
-            target_ref=target_ref,
-            check_interval_seconds=check_interval_seconds,
-        )
-        if updated is not None and check_interval_seconds is not None:
-            self._arm(updated.id, updated.check_interval_seconds)
+        # Held so a settle cannot commit between this update and its re-arm.
+        async with self._settle_lock(watch_id):
+            updated = await asyncio.to_thread(
+                self._store.update_live_watch,
+                watch_id,
+                title=title,
+                target_ref=target_ref,
+                check_interval_seconds=check_interval_seconds,
+            )
+            if updated is not None and check_interval_seconds is not None:
+                self._arm(updated.id, updated.check_interval_seconds)
         return updated
 
     def stop(self) -> None:

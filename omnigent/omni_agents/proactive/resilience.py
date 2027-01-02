@@ -15,10 +15,10 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from omnigent.omni_agents.proactive.domain_scope import SWEEP_STATE_ACTIVE
 from omnigent.omni_agents.proactive.models import (
     ProactiveSystemNotice,
     SweepErrorCode,
+    SweepState,
     SystemNoticeKind,
 )
 from omnigent.omni_agents.proactive.notices import SystemNoticeSink
@@ -40,7 +40,7 @@ class SweepCandidate(BaseModel, frozen=True):
     host_id: str | None = None
     next_run_at: int
     interval_seconds: int
-    state: str = SWEEP_STATE_ACTIVE
+    state: SweepState = SweepState.ACTIVE
 
 
 class InterruptedRun(BaseModel, frozen=True):
@@ -180,7 +180,7 @@ class _Pass:
         dispatch: DispatchCatchup,
         catchup_window_seconds: int,
     ) -> None:
-        if sweep.state != SWEEP_STATE_ACTIVE or sweep.next_run_at > self._now:
+        if sweep.state is not SweepState.ACTIVE or sweep.next_run_at > self._now:
             return
         if sweep.scheduled_task_id in self._retried_tasks | self._caught_up_tasks:
             return

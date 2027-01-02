@@ -38,7 +38,9 @@ from omnigent.omni_agents.proactive.models import (
     LiveWatchRecord,
     LiveWatchState,
     SweepErrorCode,
+    SweepState,
     SystemNoticeKind,
+    parse_sweep_state,
 )
 from omnigent.omni_agents.proactive.notices import InMemorySystemNoticeSink
 from omnigent.omni_agents.proactive.resilience import (
@@ -82,16 +84,22 @@ class FakeGoalLinks:
 
     def get_sweep_states(
         self, scheduled_task_ids: list[str] | tuple[str, ...]
-    ) -> dict[str, str | None]:
+    ) -> dict[str, SweepState | None]:
         self.batch_read_calls += 1
-        return {task_id: self.states.get(task_id) for task_id in scheduled_task_ids}
+        # ``states`` holds persisted strings; parse them here, at the store boundary.
+        return {
+            task_id: None
+            if task_id not in self.states
+            else parse_sweep_state(self.states[task_id])
+            for task_id in scheduled_task_ids
+        }
 
     def set_sweep_states(
-        self, scheduled_task_ids: list[str] | tuple[str, ...], state: str
+        self, scheduled_task_ids: list[str] | tuple[str, ...], state: SweepState
     ) -> None:
         self.batch_write_calls += 1
         for task_id in scheduled_task_ids:
-            self.states[task_id] = state
+            self.states[task_id] = state.value
 
 
 def test_personal_source_ids_and_cadence_constants_match_the_contract() -> None:
@@ -303,6 +311,13 @@ def test_goal_pause_and_resume_are_idempotent() -> None:
     assert resume_sweeps_for_goal("goal-1", links=links) == ()
     # A pass that moves nothing still reads once but never writes.
     assert (links.batch_read_calls, links.batch_write_calls) == (4, 2)
+
+
+def test_goal_cascade_refuses_an_unknown_persisted_sweep_state() -> None:
+    links = FakeGoalLinks(goals={"goal-1": ["t-a"]}, states={"t-a": "snoozed"})
+    with pytest.raises(ValueError, match="unknown sweep state 'snoozed'"):
+        pause_sweeps_for_goal("goal-1", links=links)
+    assert links.batch_write_calls == 0
 
 
 def test_goal_with_no_linked_sweeps_changes_nothing() -> None:
@@ -548,6 +563,33 @@ async def test_resolve_during_a_tick_store_write_leaves_no_timer_armed(
     assert resolve.result() is True
     stored = store.get_live_watch("w1")
     assert stored is not None and stored.state is LiveWatchState.RESOLVED
+    assert timers.pending == {}
+
+
+async def test_update_during_a_resolve_write_leaves_no_timer_armed(
+    store: ProactiveStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, timers = Clock(), FakeTimers()
+    manager = _manager(store, clock, timers, ScriptedCheck())
+    manager.start_watch(_watch())
+    entered, release = threading.Event(), threading.Event()
+    transition = store.transition_live_watch
+
+    def _blocking_transition(*args: Any, **kwargs: Any) -> bool:
+        entered.set()
+        release.wait(timeout=10)
+        return transition(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transition_live_watch", _blocking_transition)
+    resolve = asyncio.ensure_future(manager.resolve_watch_async("w1", "done"))
+    await asyncio.to_thread(entered.wait, 10)
+    update = asyncio.ensure_future(manager.update_watch_async("w1", check_interval_seconds=90))
+    for _ in range(20):
+        await asyncio.sleep(0.01)
+    release.set()
+    await asyncio.gather(resolve, update)
+    assert resolve.result() is True
+    assert update.result() is None
     assert timers.pending == {}
 
 

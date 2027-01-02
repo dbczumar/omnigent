@@ -45,8 +45,10 @@ from omnigent.omni_agents.proactive.models import (
     StoredSystemNotice,
     SweepErrorCode,
     SweepOutcomeRecord,
+    SweepState,
     SystemNoticeKind,
     normalize_category_key,
+    parse_sweep_state,
 )
 from omnigent.omni_agents.proactive.notices import (
     InMemorySystemNoticeSink,
@@ -146,6 +148,7 @@ __all__ = [
     "SweepOutcomeFields",
     "SweepOutcomeRecord",
     "SweepResilienceCoordinator",
+    "SweepState",
     "SystemNoticeKind",
     "SystemNoticeSink",
     "WatchCheckResult",
@@ -157,6 +160,7 @@ __all__ = [
     "mount_proactive",
     "normalize_category_key",
     "normalize_source_id",
+    "parse_sweep_state",
     "pause_sweeps_for_goal",
     "record_sweep_outcome",
     "rehydrate_proactive_watches",
