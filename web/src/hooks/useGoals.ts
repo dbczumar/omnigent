@@ -16,7 +16,7 @@ import {
   type GoalUpdateInput,
 } from "@/lib/goalsApi";
 
-const AGENT_GOALS_REFRESH_MS = 10_000;
+const AGENT_GOALS_REFRESH_MS = 2_000;
 
 export function useAgentGoals(agentId: string | null) {
   return useQuery({

@@ -101,20 +101,25 @@ describe("openGlobalTask", () => {
 
   it("opens the agent's thread with the task's detail shown, and never a task chat", async () => {
     const navigate = vi.fn();
+    const shown = renderHook(() => useTaskDetailShown("thread_1"));
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith("/c/thread_1");
     expect(getFocusedTask("thread_1")).toEqual(FOCUSED);
-    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("thread_1");
+    expect(shown.result.current).toBe(true);
+    // AgentWorkspaceHost renders task details itself; never open the workflow journal Tasks tab.
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
     expect(openOmniAgentTaskChat).not.toHaveBeenCalled();
     expect(launchRunner).not.toHaveBeenCalled();
   });
 
   it("stays in the agent's thread it's in, with the detail shown and no navigation", async () => {
     const navigate = vi.fn();
+    const shown = renderHook(() => useTaskDetailShown("thread_1"));
     await openGlobalTask(TASK, navigate, "thread_1");
     expect(navigate).not.toHaveBeenCalled();
     expect(getFocusedTask("thread_1")).toEqual(FOCUSED);
-    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("thread_1");
+    expect(shown.result.current).toBe(true);
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
     expect(openOmniAgentTaskChat).not.toHaveBeenCalled();
   });
 
