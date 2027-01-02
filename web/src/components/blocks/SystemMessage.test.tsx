@@ -39,20 +39,23 @@ function clockAt(epochSeconds: number): string {
 }
 
 describe("SystemMessageView", () => {
-  it.each(["subagent_wake", "session_resumed"] as const)("hides %s control notices", (kind) => {
-    const { container } = render(
-      <SystemMessageView
-        message={{
-          kind,
-          label: "Sub-agent result ready",
-          body: "",
-        }}
-      />,
-    );
+  it.each(["subagent_wake", "session_resumed", "background_task_completed"] as const)(
+    "hides %s control notices",
+    (kind) => {
+      const { container } = render(
+        <SystemMessageView
+          message={{
+            kind,
+            label: "Background task completed",
+            body: 'Background command "Wait for query and check output" completed (exit code 0)',
+          }}
+        />,
+      );
 
-    expect(screen.queryByTestId("system-message")).toBeNull();
-    expect(container.textContent).toBe("");
-  });
+      expect(screen.queryByTestId("system-message")).toBeNull();
+      expect(container.textContent).toBe("");
+    },
+  );
 
   it("renders a titled reminder as a muted row without the System prefix", () => {
     const at = nowEpochSeconds();
