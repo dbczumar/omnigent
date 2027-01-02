@@ -58,8 +58,10 @@ Run pytest directly with `.venv/bin/python -m pytest tests/e2e/omni_v2 -v`. Add
 ## Cleanup
 
 Each run names its resources `e2e-v2-<8hex>`. Teardown deletes what the run tracked,
-then sweeps every page of sessions (archived and any kind included), projects, and
-agents carrying that prefix. To sweep leftovers from any server:
+then sweeps every page of sessions (archived and any kind included), projects, agents,
+and Omni Agents carrying that prefix. Omni Agents are purged directly, and the sweep
+covers both the active and the soft-deleted Omni Agent listings. To sweep leftovers from
+any server:
 
 ```bash
 .venv/bin/python -m tests.e2e.omni_v2._cleanup --base-url http://127.0.0.1:8080 \

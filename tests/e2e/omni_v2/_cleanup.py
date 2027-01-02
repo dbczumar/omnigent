@@ -1,8 +1,9 @@
-"""Delete the throwaway sessions, projects, and agents a run created.
+"""Delete the throwaway sessions, projects, agents, and Omni Agents a run created.
 
 Every run names its resources with a unique ``run_prefix``. Teardown deletes what
 the run tracked and sweeps anything else that carries the prefix, so a crashed
-run leaves nothing behind on a shared server.
+run leaves nothing behind on a shared server. Omni Agents are purged directly,
+which also removes the soft-deleted ones the active listing no longer shows.
 
 Sweep leftovers from any server with::
 
@@ -31,6 +32,10 @@ _DELETE_PATHS = {
     "projects": "/v1/projects/{}",
     "agents": "/v1/agents/{}",
 }
+# Omni Agents are removed by purge, not by the projects route. Purge accepts active and
+# soft-deleted agents alike, and a 404 means the agent is already gone.
+_OMNI_AGENT_KIND = "omni_agents"
+_OMNI_AGENT_PURGE_OK = frozenset({204, 404})
 
 
 @dataclass
@@ -65,6 +70,7 @@ class ThrowawayRegistry:
     session_ids: list[str] = field(default_factory=list)
     project_ids: list[str] = field(default_factory=list)
     agent_ids: list[str] = field(default_factory=list)
+    omni_agent_ids: list[str] = field(default_factory=list)
     transport: httpx.BaseTransport | None = None
     timeout_s: float = 15.0
 
@@ -76,6 +82,9 @@ class ThrowawayRegistry:
 
     def track_agent(self, agent_id: str) -> None:
         _track(self.agent_ids, agent_id)
+
+    def track_omni_agent(self, agent_id: str) -> None:
+        _track(self.omni_agent_ids, agent_id)
 
     def __enter__(self) -> ThrowawayRegistry:
         return self
@@ -91,10 +100,11 @@ class ThrowawayRegistry:
                 ("sessions", self.session_ids),
                 ("projects", self.project_ids),
                 ("agents", self.agent_ids),
+                (_OMNI_AGENT_KIND, self.omni_agent_ids),
             ):
                 for item_id in list(tracked):
                     label = f"{kind}:{item_id}"
-                    if _delete(client, _DELETE_PATHS[kind].format(item_id)):
+                    if _remove(client, kind, item_id):
                         report.deleted.append(label)
                         tracked.remove(item_id)
                     else:
@@ -111,13 +121,16 @@ class ThrowawayRegistry:
             ),
             ("projects", "/v1/projects", {"limit": 200}),
             ("agents", "/v1/agents", {"scope": "user", "limit": 50}),
+            (_OMNI_AGENT_KIND, "/v1/omni-agents", {}),
+            # Soft-deleted Omni Agents are missing from the active listing, so sweep them too.
+            (_OMNI_AGENT_KIND, "/v1/omni-agents/deleted", {}),
         ):
             for item in _list_items(client, path, params, report):
                 if not _matches_prefix(item, self.run_prefix):
                     continue
                 item_id = str(item["id"])
                 label = f"{kind}:{item_id}"
-                if _delete(client, _DELETE_PATHS[kind].format(item_id)):
+                if _remove(client, kind, item_id):
                     report.swept.append(label)
                 else:
                     report.failed.append(label)
@@ -137,11 +150,26 @@ def _track(collection: list[str], item_id: str) -> None:
         collection.append(item_id)
 
 
+def _remove(client: httpx.Client, kind: str, item_id: str) -> bool:
+    if kind == _OMNI_AGENT_KIND:
+        return _delete_omni_agent(client, item_id)
+    return _delete(client, _DELETE_PATHS[kind].format(item_id))
+
+
 def _delete(client: httpx.Client, path: str) -> bool:
     try:
         return client.delete(path).status_code in _DELETE_OK
     except httpx.HTTPError:
         return False
+
+
+def _delete_omni_agent(client: httpx.Client, agent_id: str) -> bool:
+    """Purge an Omni Agent directly; purge also reaches soft-deleted agents, so no DELETE first."""
+    try:
+        status = client.post(f"/v1/omni-agents/{agent_id}/purge").status_code
+    except httpx.HTTPError:
+        return False
+    return status in _OMNI_AGENT_PURGE_OK
 
 
 def _list_items(
