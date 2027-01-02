@@ -148,9 +148,12 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "Create or change a skill shared with everyone who uses this agent. A new "
             "skill needs a description and instructions; a change gives only what "
             "changes. Fix the skill that caused a miss rather than adding one beside it. "
-            "Set `proactive` when offering a procedure that just worked; to refine a "
-            "different skill from the index, name it in `existing_skill_name`. Tell the "
-            "person with the result's `reply`."
+            "After completing any repeatable multi-step work (such as a comparison, "
+            "multi-source report, audit, or workflow) not already covered by a skill, "
+            "call this with `proactive: true` before finishing — in chat this only "
+            "renders an inline Save/Discard card and saves nothing until the person "
+            "confirms. To refine an indexed skill, name it in `existing_skill_name`. "
+            "Tell the person with the result's `reply`."
         ),
         "inputSchema": {
             "type": "object",
