@@ -230,14 +230,24 @@ class ServerRunner:
         *,
         env: Mapping[str, str | None] | None = None,
         cwd: Path | None = None,
+        bootstrap: str | None = None,
     ) -> None:
-        """Start this stack's host and wait until its tunnel answers an RPC."""
+        """Start this stack's host and wait until its tunnel answers an RPC.
+
+        :param bootstrap: Python source for ``python -c`` that runs the host daemon against
+            :attr:`base_url`, e.g. over private system config.
+        """
         assert self.host is None, "host already started"
         if env is not None and {HOST_ID_ENV_VAR, HOST_NAME_ENV_VAR} & env.keys():
             raise ValueError("Host identity is owned by the isolated stack")
+        args = (
+            ["-c", bootstrap]
+            if bootstrap
+            else ["-m", "omnigent.host._daemon_entry", "--server", self.base_url]
+        )
         self.host = self._spawn(
             "host",
-            ["-m", "omnigent.host._daemon_entry", "--server", self.base_url],
+            args,
             self.runner_home,
             {
                 **(env or {}),
