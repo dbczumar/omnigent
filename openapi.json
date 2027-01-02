@@ -1265,6 +1265,44 @@
         "title": "CancelledEvent",
         "type": "object"
       },
+      "CategoryDiscoverFields": {
+        "additionalProperties": false,
+        "properties": {
+          "category_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Category Name",
+            "type": "string"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "recurrence_count": {
+            "default": 1,
+            "format": "int64",
+            "minimum": 1.0,
+            "title": "Recurrence Count",
+            "type": "integer"
+          },
+          "source": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category_name",
+          "source"
+        ],
+        "title": "CategoryDiscoverFields",
+        "type": "object"
+      },
       "CategoryDiscoveryState": {
         "description": "Where a newly noticed category sits in the ask-once flow.",
         "enum": [
@@ -25232,6 +25270,59 @@
           }
         },
         "summary": "List Discoveries",
+        "tags": [
+          "omni_proactive",
+          "proactive"
+        ]
+      },
+      "post": {
+        "operationId": "create_discovery_v1_omni_agents__agent_id__proactive_discoveries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryDiscoverFields"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Discovery V1 Omni Agents  Agent Id  Proactive Discoveries Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Discovery",
         "tags": [
           "omni_proactive",
           "proactive"
