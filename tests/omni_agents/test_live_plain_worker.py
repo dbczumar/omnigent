@@ -324,3 +324,92 @@ def test_a_card_for_a_missing_requester_session_is_dropped_without_raising(
     sink(task, card)  # Must not raise.
 
     assert world.conversations.get_conversation(ghost) is None
+
+
+def test_ephemeral_worker_launcher_inherits_thread_host_and_delivers_turn(
+    world: World,
+) -> None:
+    """Launcher inherits host/workspace/harness from the agent thread and delivers after save."""
+    from omnigent.factory.runtime import SessionTurnEnd
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+    from omnigent.omni_agents.agent_threads import OmniAgentThreads
+    from omnigent.omni_agents.live_adapters import build_ephemeral_worker_launcher
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
+
+    agent_project_id = nonsecret_uuid4_hex()
+    runtime_agent_id = nonsecret_uuid4_hex()
+    worker_host_id = nonsecret_uuid4_hex()
+    thread = world.conversations.create_conversation(
+        project_id=agent_project_id,
+        title="Agent main thread",
+        agent_id=runtime_agent_id,
+        host_id=worker_host_id,
+        workspace="/tmp/agent-ws",
+        git_branch="main",
+        harness_override="claude",
+        model_override="claude-sonnet",
+    )
+    world.conversations.set_labels(thread.id, {THREAD_LABEL_KEY: agent_project_id})
+    world.permissions.grant(ALICE, thread.id, LEVEL_OWNER)
+
+    created = world.omni.state_machine.create_task(
+        owner_user_id=ALICE,
+        agent_id=agent_project_id,
+        project_id=agent_project_id,
+        title="Ship worker turn",
+        change_summary="Verify live execution",
+    )
+
+    deliveries: list[tuple[str, str, str | None]] = []
+
+    def _deliver(task_rec: Any, worker_session_id: str, prompt: str) -> bool:
+        bound = world.omni.store.get_task_by_worker_session(worker_session_id)
+        deliveries.append((worker_session_id, prompt, bound.id if bound is not None else None))
+        return True
+
+    launcher = build_ephemeral_worker_launcher(
+        world.conversations,
+        world.permissions,
+        turn_deliverer=_deliver,
+        threads=OmniAgentThreads(world.conversations, world.permissions),
+    )
+    dispatcher = PlainTaskDispatcher(
+        world.omni.state_machine,
+        worker_launcher=launcher,
+    )
+
+    dispatched, _ = dispatcher.dispatch(
+        created.id,
+        owner_user_id=ALICE,
+        require_turn_delivery=True,
+    )
+    assert dispatched.state == S.RUNNING
+    assert dispatched.host_id == worker_host_id
+    assert dispatched.worker_session_id is not None
+    assert len(deliveries) == 1
+    worker_id, prompt, bound_task_id = deliveries[0]
+    assert worker_id == dispatched.worker_session_id
+    assert bound_task_id == created.id
+    assert "Ship worker turn" in prompt
+
+    worker_conv = world.conversations.get_conversation(worker_id)
+    assert worker_conv is not None
+    assert worker_conv.host_id == worker_host_id
+    assert worker_conv.workspace == "/tmp/agent-ws"
+    assert worker_conv.git_branch == "main"
+    assert worker_conv.agent_id == runtime_agent_id
+    assert worker_conv.harness_override == "claude"
+    assert worker_conv.model_override == "claude-sonnet"
+
+    world.omni.reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary="All done.",
+        )
+    )
+    finished = world.omni.store.get_task(created.id)
+    assert finished is not None
+    assert finished.state == S.DONE
+    assert finished.result_summary == "All done."

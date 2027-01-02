@@ -26,6 +26,8 @@ from omnigent.omni_agents.agent_service import (
 from omnigent.omni_agents.agent_threads import OmniAgentThreads
 from omnigent.omni_agents.models import (
     ExecutionMode,
+    NoticeActionKind,
+    SystemNoticeKind,
     TaskFormFactor,
     TaskLifecycleState,
     TaskPriority,
@@ -254,6 +256,7 @@ def create_omni_agent_crud_router(
     ) -> dict[str, Any]:
         user_id = _caller(request)
         fields = body.model_dump(exclude_unset=True)
+        request.app.state.omni_agents_loop = asyncio.get_running_loop()
 
         def _update() -> dict[str, Any]:
             updated = service.update_agent(agent_id, user_id, fields=fields)
@@ -279,14 +282,41 @@ def create_omni_agent_crud_router(
                         change_summary="Spend limit updated — re-queued for execution",
                     )
                     if dispatcher is not None and dispatcher.can_launch:
+                        failed_task_ids: list[str] = []
+                        last_error: str | None = None
                         for task_id in result.resumed_task_ids:
                             try:
-                                dispatcher.dispatch(task_id, owner_user_id=owner_id)
-                            except Exception:
+                                dispatcher.dispatch(
+                                    task_id,
+                                    owner_user_id=owner_id,
+                                    require_turn_delivery=True,
+                                )
+                            except Exception as exc:
                                 _logger.exception(
                                     "Could not resume task %s after updating monthly spend limit",
                                     task_id,
                                 )
+                                failed_task_ids.append(task_id)
+                                last_error = str(exc) or type(exc).__name__
+                        if failed_task_ids:
+                            detail = (
+                                "The spend limit was updated, but execution could not be started"
+                                f" ({last_error}). Bind a live host for this agent or retry."
+                                if last_error
+                                else "The spend limit was updated, but execution could not be "
+                                "started. Bind a live host for this agent or retry."
+                            )
+                            state_machine.record_systemic_blocker(
+                                owner_id,
+                                SystemNoticeKind.HARNESS_UNAVAILABLE,
+                                f"dispatch:agent:{agent_id}",
+                                "Could not start resumed task",
+                                detail,
+                                failed_task_ids,
+                                agent_id=agent_id,
+                                action_kind=NoticeActionKind.BULK_UNBLOCK,
+                                target_state=TaskLifecycleState.STUCK,
+                            )
             return payload
 
         return await asyncio.to_thread(_update)

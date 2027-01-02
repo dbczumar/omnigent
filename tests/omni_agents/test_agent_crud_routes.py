@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -596,10 +597,17 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     agent_id = agent["id"]
 
     # Record $4.28 spent this month and cap at $0.01 (10_000 micros).
+    runtime_agent_id = uuid.uuid4().hex
+    live_host_id = uuid.uuid4().hex
     thread = conv_store.create_conversation(
         conversation_id=uuid.uuid4().hex,
         project_id=agent_id,
         title="Main thread",
+        agent_id=runtime_agent_id,
+        host_id=live_host_id,
+        workspace="/tmp/workspace",
+        harness_override="claude",
+        model_override="claude-sonnet",
     )
     conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
     conv_store.set_session_usage(thread.id, {"total_cost_usd": 4.28})
@@ -612,6 +620,17 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     )
 
     runtime = app.state.omni_agents
+    delivered_turns: list[tuple[str, Any, str | None]] = []
+
+    class _RecordingTurnDelivery:
+        async def deliver(self, session_id: str, request: Any) -> bool | None:
+            # worker_session_id must already be persisted before the turn begins so
+            # fast SessionTurnEnd completion events cannot race the DB write.
+            bound = runtime.store.get_task_by_worker_session(session_id)
+            delivered_turns.append((session_id, request, bound.id if bound is not None else None))
+            return True
+
+    app.state.turn_delivery = _RecordingTurnDelivery()
     thread_conv = conv_store.get_conversation(thread.id)
     assert thread_conv is not None
 
@@ -677,10 +696,28 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     resumed_two = runtime.store.get_task(task_two_id)
     assert resumed_one is not None and resumed_one.state == TaskLifecycleState.RUNNING
     assert resumed_one.worker_session_id is not None
+    assert resumed_one.host_id == live_host_id
     assert resumed_one.change_summary == "Started: Review handoff"
     assert resumed_two is not None and resumed_two.state == TaskLifecycleState.RUNNING
     assert resumed_two.worker_session_id is not None
+    assert resumed_two.host_id == live_host_id
     assert resumed_two.change_summary == "Started: Second review"
+
+    # Both resumed workers inherited the agent's live host/workspace/harness and had real turns
+    # delivered after worker_session_id was committed to the store.
+    delivered_by_session = {sid: (req, bound_id) for sid, req, bound_id in delivered_turns}
+    assert resumed_one.worker_session_id in delivered_by_session
+    assert resumed_two.worker_session_id in delivered_by_session
+    req_one, bound_one = delivered_by_session[resumed_one.worker_session_id]
+    assert bound_one == task_id
+    assert "Review handoff" in req_one.text
+    worker_conv_one = conv_store.get_conversation(resumed_one.worker_session_id)
+    assert worker_conv_one is not None
+    assert worker_conv_one.host_id == live_host_id
+    assert worker_conv_one.workspace == "/tmp/workspace"
+    assert worker_conv_one.agent_id == runtime_agent_id
+    assert worker_conv_one.harness_override == "claude"
+    assert worker_conv_one.model_override == "claude-sonnet"
 
     # Chat is now permitted again.
     runtime.enforce_session_budget(thread_conv, user_id=None)
@@ -714,11 +751,18 @@ def test_clearing_monthly_limit_clears_stale_latest_update_and_dispatches_via_pl
     ).json()
     agent_id = agent["id"]
 
+    runtime_agent_id = uuid.uuid4().hex
+    live_host_id = uuid.uuid4().hex
     thread = conv_store.create_conversation(
         conversation_id=uuid.uuid4().hex,
         project_id=agent_id,
         title="Main thread",
+        agent_id=runtime_agent_id,
+        host_id=live_host_id,
+        workspace="/tmp/workspace",
     )
+    app.state.permission_store.ensure_user("alice@example.com")
+    app.state.permission_store.grant("alice@example.com", thread.id, LEVEL_OWNER)
     conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
     conv_store.set_session_usage(thread.id, {"total_cost_usd": 4.84})
     assert (
@@ -739,6 +783,14 @@ def test_clearing_monthly_limit_clears_stale_latest_update_and_dispatches_via_pl
     task_id = filed.json()["id"]
 
     runtime = app.state.omni_agents
+    delivered: list[str] = []
+
+    class _RecordingTurnDelivery:
+        async def deliver(self, session_id: str, request: Any) -> bool | None:
+            delivered.append(session_id)
+            return True
+
+    app.state.turn_delivery = _RecordingTurnDelivery()
     thread_conv = conv_store.get_conversation(thread.id)
     assert thread_conv is not None
     with pytest.raises(OmnigentError):
@@ -749,7 +801,7 @@ def test_clearing_monthly_limit_clears_stale_latest_update_and_dispatches_via_pl
     assert paused_task.state == TaskLifecycleState.PAUSED_BUDGET
     assert paused_task.change_summary == "Monthly spend limit reached"
 
-    # Clearing the limit to None unblocks, clears stale change_summary, and launches a worker.
+    # Clearing the limit to None unblocks, clears stale change_summary, and delivers a worker turn.
     assert (
         client.patch(
             f"/v1/omni-agents/{agent_id}",
@@ -763,8 +815,143 @@ def test_clearing_monthly_limit_clears_stale_latest_update_and_dispatches_via_pl
     assert resumed_task.state == TaskLifecycleState.RUNNING
     assert resumed_task.blocker_group_key is None
     assert resumed_task.worker_session_id is not None
+    assert resumed_task.worker_session_id in delivered
     assert resumed_task.change_summary == "Started: Audit release notes"
     assert "Monthly spend limit reached" not in resumed_task.change_summary
+
+    # When the worker turn completes, the reconciler transitions the task to DONE.
+    from omnigent.factory.runtime import SessionTurnEnd
+
+    worker_conv = conv_store.get_conversation(resumed_task.worker_session_id)
+    assert worker_conv is not None
+    runtime.reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id="alice@example.com",
+            status="completed",
+            result_summary="Release notes audited; all entries verified.",
+        )
+    )
+    done_task = runtime.store.get_task(task_id)
+    assert done_task is not None
+    assert done_task.state == TaskLifecycleState.DONE
+    assert done_task.result_summary == "Release notes audited; all entries verified."
+
+
+def test_budget_unblock_without_live_host_or_refused_delivery_surfaces_stuck_notice(
+    tmp_path: Path,
+) -> None:
+    """Budget unblock must never hang in RUNNING/Started when no host or delivery is available."""
+    import pytest
+
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+    from omnigent.omni_agents.models import NoticeActionKind, SystemNoticeKind
+
+    client, app, conv_store = _make_client(tmp_path)
+    agent = client.post("/v1/omni-agents", json={"name": "Unbound Host Agent"}).json()
+    agent_id = agent["id"]
+
+    # Case 1: Agent thread has no host_id bound.
+    thread = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Main thread",
+        agent_id=uuid.uuid4().hex,
+    )
+    conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
+    conv_store.set_session_usage(thread.id, {"total_cost_usd": 2.0})
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000},
+        ).status_code
+        == 200
+    )
+
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Verify unbound host recovery", "description": "Must surface Stuck"},
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    runtime = app.state.omni_agents
+    thread_conv = conv_store.get_conversation(thread.id)
+    assert thread_conv is not None
+    with pytest.raises(OmnigentError):
+        runtime.enforce_session_budget(thread_conv, user_id=None)
+    assert runtime.store.get_task(task_id).state == TaskLifecycleState.PAUSED_BUDGET  # type: ignore[union-attr]
+
+    # Raising the limit clears the budget pause and surfaces STUCK instead of hanging in RUNNING.
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 5_000_000},
+        ).status_code
+        == 200
+    )
+    stuck_task = runtime.store.get_task(task_id)
+    assert stuck_task is not None
+    assert stuck_task.state == TaskLifecycleState.STUCK
+    assert stuck_task.blocker_group_key == f"dispatch:agent:{agent_id}"
+    notices, _ = runtime.store.list_system_notices("")
+    dispatch_notices = [
+        n for n in notices if n.notice_kind == SystemNoticeKind.HARNESS_UNAVAILABLE
+    ]
+    assert len(dispatch_notices) == 1
+    assert dispatch_notices[0].action_kind == NoticeActionKind.BULK_UNBLOCK
+
+    # Case 2: Host is bound, but turn_delivery refuses the turn (returns False).
+    conv_store.update_conversation(thread.id, archived=True)
+    bound_thread = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Bound thread",
+        agent_id=uuid.uuid4().hex,
+        host_id=uuid.uuid4().hex,
+        workspace="/tmp/ws",
+    )
+    conv_store.set_labels(bound_thread.id, {THREAD_LABEL_KEY: agent_id})
+    conv_store.set_session_usage(bound_thread.id, {"total_cost_usd": 2.0})
+
+    class _RefusingTurnDelivery:
+        async def deliver(self, session_id: str, request: Any) -> bool | None:
+            return False
+
+    app.state.turn_delivery = _RefusingTurnDelivery()
+
+    # Re-cap and pause a second task, then clear the cap to trigger refused delivery.
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000},
+        ).status_code
+        == 200
+    )
+    filed_two = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Verify refused delivery recovery", "description": "Must surface Stuck"},
+    )
+    assert filed_two.status_code == 200
+    task_two_id = filed_two.json()["id"]
+    thread_conv_two = conv_store.get_conversation(bound_thread.id)
+    assert thread_conv_two is not None
+    with pytest.raises(OmnigentError):
+        runtime.enforce_session_budget(thread_conv_two, user_id=None)
+    assert runtime.store.get_task(task_two_id).state == TaskLifecycleState.PAUSED_BUDGET  # type: ignore[union-attr]
+
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": None},
+        ).status_code
+        == 200
+    )
+    stuck_two = runtime.store.get_task(task_two_id)
+    assert stuck_two is not None
+    assert stuck_two.state == TaskLifecycleState.STUCK
+    assert stuck_two.blocker_group_key == f"dispatch:agent:{agent_id}"
 
 
 def test_budget_unblock_clears_stale_latest_update_even_without_worker_launcher(
