@@ -122,6 +122,7 @@ def mount_proactive(
     app.state.omni_proactive_notice_sink = notice_sink
     app.state.omni_proactive_discovery_engine = discovery_engine
     app.state.omni_proactive_watch_manager = watch_manager
+    app.state.omni_proactive_active_goal_titles = active_goal_titles
 
     def authorized_agent_ids(request: Request) -> set[str] | None:
         user_id = require_user(request, auth_provider)
