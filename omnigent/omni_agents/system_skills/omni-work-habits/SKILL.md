@@ -22,6 +22,7 @@ description: "Load when you start running a task: how to work it to done on your
 
 ## Files it made
 
+- When sources or local files are read-only (such as reviewing documents, PDFs, or slides), read text and structure directly without writing local exports or rendered page images to disk. If a conversion step must write temporary files, isolate them in a fresh temp directory and remove only what this run created before replying, or explain and ask for approval before leaving persistent files on the host. Never touch or delete unrelated files.
 - List only real deliverables: reports, documents, pull requests, exports, dashboards.
 - Scratch notes, logs, screenshots taken while debugging and intermediate files stay out of the list.
 - Give each deliverable a clear name and one line on what it is.
