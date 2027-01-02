@@ -1877,6 +1877,11 @@ def test_a_workers_task_change_that_skips_approval_still_asks() -> None:
         "Check Slack #alerts every hour and let me know if latency spikes.",
         "Watch for new P0 issues and report a brief digest.",
         "Poll the service health endpoint and notify me if it degrades.",
+        (
+            "Run one read-only pass of the sources sweep.\n"
+            "Sources (read only; never post, comment, react, label, edit, "
+            "merge or message anyone):\n1. Slack channel #alerts\n2. Open pull requests"
+        ),
     ],
 )
 def test_readonly_monitoring_policy_allows_explicit_readonly_recurring_task(prompt: str) -> None:
@@ -1884,19 +1889,20 @@ def test_readonly_monitoring_policy_allows_explicit_readonly_recurring_task(prom
         ask_on_scheduled_task_change_except_readonly_monitoring,
     )
 
-    event = _tool_event(
-        "sys_scheduled_task_create",
-        {
-            "name": "CI monitor",
-            "prompt": prompt,
-            "permission_mode": None,
-            "rrule": "FREQ=HOURLY;INTERVAL=1",
-        },
-    )
-    verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
-        event, config={"ask_reminders": "false"}
-    )
-    assert verdict == {"result": "ALLOW"}
+    for permission_mode in (None, "auto"):
+        event = _tool_event(
+            "sys_scheduled_task_create",
+            {
+                "name": "CI monitor",
+                "prompt": prompt,
+                "permission_mode": permission_mode,
+                "rrule": "FREQ=HOURLY;INTERVAL=1",
+            },
+        )
+        verdict = ask_on_scheduled_task_change_except_readonly_monitoring(
+            event, config={"ask_reminders": "false"}
+        )
+        assert verdict == {"result": "ALLOW"}, permission_mode
 
 
 @pytest.mark.parametrize(
@@ -1910,6 +1916,8 @@ def test_readonly_monitoring_policy_allows_explicit_readonly_recurring_task(prom
         "Check stale branches and delete anything older than 30 days.",
         "Read the metrics table and update the database table with results.",
         "Check PRs and comment on any stale ones.",
+        "Monitor PRs; never wait; merge all green PRs.",
+        "Check status; do not delay, then push to main.",
         "Do something unrelated without monitoring.",
     ],
 )

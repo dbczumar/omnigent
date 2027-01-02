@@ -1149,13 +1149,25 @@ def is_readonly_watch_command(command: str) -> bool:
     return False
 
 
+# Explicit prohibition clauses (e.g. "never post, comment, edit, or merge")
+# are stripped up to a clause boundary or adversative conjunction before
+# checking for mutating requests, while keeping anything after ";", ".", "but",
+# "instead", "however", or "then" intact.
+_PROHIBITION_CLAUSE_RE = _re.compile(
+    r"\b(?:never|do\s+not|don't|must\s+not|without)\b"
+    r"(?:(?!\b(?:but|instead|however|then)\b)[^.;!\n)])*",
+    _re.IGNORECASE,
+)
+
+
 def is_readonly_monitoring_prompt(prompt: object) -> bool:
     """Whether *prompt* describes read-only recurring monitoring without mutations."""
     if not isinstance(prompt, str) or not prompt.strip():
         return False
-    if _MUTATING_PROMPT_RE.search(prompt):
+    scrubbed = _PROHIBITION_CLAUSE_RE.sub(" ", prompt)
+    if _MUTATING_PROMPT_RE.search(scrubbed):
         return False
-    return _READONLY_MONITORING_PROMPT_RE.search(prompt) is not None
+    return _READONLY_MONITORING_PROMPT_RE.search(scrubbed) is not None
 
 
 def _is_readonly_monitoring_task_create(args: dict[str, object], caller: str | None) -> bool:
