@@ -15,7 +15,7 @@ import type { ParsedSystemMessage, SystemMessageKind } from "@/lib/systemMessage
 import { cn } from "@/lib/utils";
 
 const KIND_ICON: Record<
-  Exclude<SystemMessageKind, "subagent_wake" | "session_resumed">,
+  Exclude<SystemMessageKind, "subagent_wake" | "session_resumed" | "background_task_completed">,
   LucideIcon
 > = {
   task_completed: CheckCircle2Icon,
@@ -55,7 +55,13 @@ interface SystemMessageViewProps {
  */
 export function SystemMessageView({ message }: SystemMessageViewProps) {
   const [open, setOpen] = useState(false);
-  if (message.kind === "subagent_wake" || message.kind === "session_resumed") return null;
+  if (
+    message.kind === "subagent_wake" ||
+    message.kind === "session_resumed" ||
+    message.kind === "background_task_completed"
+  ) {
+    return null;
+  }
   const Icon = KIND_ICON[message.kind];
   const hasBody = message.body.trim().length > 0;
   // A fired reminder reads as one of the user's own reminders, not a runtime
