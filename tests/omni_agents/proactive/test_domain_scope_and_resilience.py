@@ -6,7 +6,9 @@ deterministic and none of them sleep.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -502,6 +504,51 @@ async def test_tick_past_the_ttl_expires_without_running_the_check(
     assert check.calls == ["w1"]
     assert timers.pending == {}
     assert [n.kind for n in sink.list_notices()] == [SystemNoticeKind.AUTOMATION_ERROR]
+
+
+async def test_expiry_does_not_report_a_watch_resolved_after_the_tick_read_it(
+    store: ProactiveStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, timers = Clock(), FakeTimers()
+    sink = InMemorySystemNoticeSink()
+    manager = _manager(store, clock, timers, ScriptedCheck(), sink)
+    manager.start_watch(_watch(interval=60, ttl=60, created_at=1_000))
+    read_while_active = store.get_live_watch("w1")
+    # The resolve commits between the tick's read and its expiry write.
+    store.transition_live_watch("w1", LiveWatchState.RESOLVED, resolution_summary="done")
+    monkeypatch.setattr(store, "get_live_watch", lambda _watch_id: read_while_active)
+    clock.t = 1_060
+    await timers.fire_all()
+    assert sink.list_notices() == []
+
+
+async def test_resolve_during_a_tick_store_write_leaves_no_timer_armed(
+    store: ProactiveStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, timers = Clock(), FakeTimers()
+    check = ScriptedCheck(WatchCheckResult(error_code=SweepErrorCode.EXECUTION_FAILED))
+    manager = _manager(store, clock, timers, check)
+    manager.start_watch(_watch())
+    entered, release = threading.Event(), threading.Event()
+    record_check = store.record_live_watch_check
+
+    def _blocking_record_check(watch_id: str, checked_at: int) -> bool:
+        entered.set()
+        release.wait(timeout=10)
+        return record_check(watch_id, checked_at)
+
+    monkeypatch.setattr(store, "record_live_watch_check", _blocking_record_check)
+    tick = asyncio.ensure_future(timers.fire_all())
+    await asyncio.to_thread(entered.wait, 10)
+    resolve = asyncio.ensure_future(manager.resolve_watch_async("w1", "done"))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(tick, resolve)
+    assert resolve.result() is True
+    stored = store.get_live_watch("w1")
+    assert stored is not None and stored.state is LiveWatchState.RESOLVED
+    assert timers.pending == {}
 
 
 async def test_tick_for_a_watch_that_left_active_does_nothing(store: ProactiveStore) -> None:

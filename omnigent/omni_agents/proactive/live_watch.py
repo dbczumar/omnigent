@@ -75,6 +75,9 @@ class LiveWatchManager:
         self._schedule_call = schedule_call or _default_schedule_call
         self._cancel_call = cancel_call or _default_cancel_call
         self._handles: dict[str, Any] = {}
+        # Serializes a tick's store-then-arm section with an async resolve or cancel, so a
+        # settle landing during the tick's thread hops cannot be followed by a re-arm.
+        self._settle_locks: dict[str, asyncio.Lock] = {}
 
     def start_watch(self, record: LiveWatchRecord) -> LiveWatchRecord:
         """Persist *record* and arm its first check."""
@@ -97,13 +100,7 @@ class LiveWatchManager:
 
     async def resolve_watch_async(self, watch_id: str, summary: str) -> bool:
         """Stop the watch's timer on the loop and mark it resolved off the loop."""
-        self._disarm(watch_id)
-        return await asyncio.to_thread(
-            self._store.transition_live_watch,
-            watch_id,
-            LiveWatchState.RESOLVED,
-            resolution_summary=summary,
-        )
+        return await self._settle_async(watch_id, LiveWatchState.RESOLVED, summary)
 
     def cancel_watch(self, watch_id: str, reason: str = "") -> bool:
         """Stop the watch's timer and mark it canceled. Returns False if it was not active."""
@@ -114,13 +111,22 @@ class LiveWatchManager:
 
     async def cancel_watch_async(self, watch_id: str, reason: str = "") -> bool:
         """Stop the watch's timer on the loop and mark it canceled off the loop."""
-        self._disarm(watch_id)
-        return await asyncio.to_thread(
-            self._store.transition_live_watch,
-            watch_id,
-            LiveWatchState.CANCELED,
-            resolution_summary=reason or None,
-        )
+        return await self._settle_async(watch_id, LiveWatchState.CANCELED, reason or None)
+
+    async def _settle_async(
+        self, watch_id: str, state: LiveWatchState, summary: str | None
+    ) -> bool:
+        async with self._settle_lock(watch_id):
+            self._disarm(watch_id)
+            moved = await asyncio.to_thread(
+                self._store.transition_live_watch, watch_id, state, resolution_summary=summary
+            )
+        if moved:
+            self._settle_locks.pop(watch_id, None)
+        return moved
+
+    def _settle_lock(self, watch_id: str) -> asyncio.Lock:
+        return self._settle_locks.setdefault(watch_id, asyncio.Lock())
 
     def rehydrate_active_watches(self, agent_id: str | None = None) -> int:
         """Re-arm every active watch after a restart, expiring the ones past their TTL.
@@ -209,8 +215,10 @@ class LiveWatchManager:
             return
         now = int(self._now())
         if self._is_expired(watch, now):
-            self._disarm(watch.id)
-            await asyncio.to_thread(self._persist_expiry, watch, now)
+            async with self._settle_lock(watch_id):
+                self._disarm(watch.id)
+                await asyncio.to_thread(self._persist_expiry, watch, now)
+            self._settle_locks.pop(watch_id, None)
             return
 
         try:
@@ -220,11 +228,19 @@ class LiveWatchManager:
                 error_code=SweepErrorCode.EXECUTION_FAILED, summary=str(exc)[:500]
             )
 
-        # The check awaited, so a resolve_watch or cancel_watch may have landed in the
-        # meantime. Re-read before touching the timer: arming a watch that has left
-        # ACTIVE would leave a zombie tick that nothing cancels.
+        async with self._settle_lock(watch_id):
+            await self._finish_tick(watch, result, now)
+
+    async def _finish_tick(
+        self, watch: LiveWatchRecord, result: WatchCheckResult, now: int
+    ) -> None:
+        # The check awaited, so a resolve or cancel may have landed in the meantime.
+        # Re-read before touching the timer: arming a watch that has left ACTIVE would
+        # leave a zombie tick. Holding the settle lock keeps a new settle out until armed.
+        watch_id = watch.id
         current = await asyncio.to_thread(self._store.get_live_watch, watch_id)
         if current is None or current.state is not LiveWatchState.ACTIVE:
+            self._settle_locks.pop(watch_id, None)
             return
         await asyncio.to_thread(self._store.record_live_watch_check, watch_id, now)
 
@@ -236,31 +252,36 @@ class LiveWatchManager:
                 resolution_summary=result.summary,
                 resolved_at=now,
             )
+            self._settle_locks.pop(watch_id, None)
             return
         if result.error_code is not None:
             await asyncio.to_thread(
                 self._emit,
-                watch,
-                dedupe_key=f"live_watch_error:{watch.id}:{result.error_code.value}",
+                current,
+                dedupe_key=f"live_watch_error:{watch_id}:{result.error_code.value}",
                 kind=error_code_to_notice_kind(result.error_code),
-                title=f"Watch check failed: {watch.title}",
+                title=f"Watch check failed: {current.title}",
                 detail=result.summary,
                 error_code=result.error_code,
                 created_at=now,
             )
-        self._arm(watch_id, watch.check_interval_seconds)
+        # Use the re-read cadence so a PATCH that landed during the check is kept.
+        self._arm(watch_id, current.check_interval_seconds)
 
     def _expire(self, watch: LiveWatchRecord, now: int) -> None:
         self._disarm(watch.id)
         self._persist_expiry(watch, now)
 
     def _persist_expiry(self, watch: LiveWatchRecord, now: int) -> None:
-        self._store.transition_live_watch(
+        expired = self._store.transition_live_watch(
             watch.id,
             LiveWatchState.EXPIRED,
             resolution_summary="ttl elapsed before the target resolved",
             resolved_at=now,
         )
+        # A resolve or cancel that committed first wins; do not report it as expired.
+        if not expired:
+            return
         self._emit(
             watch,
             dedupe_key=f"live_watch_expired:{watch.id}",
