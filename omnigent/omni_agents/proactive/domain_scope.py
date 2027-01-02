@@ -8,7 +8,7 @@ cannot carry a user's personal channels into a team agent.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Literal, Protocol
 
 from pydantic import BaseModel
@@ -66,12 +66,12 @@ class GoalSweepLinkStore(Protocol):
         """Return the scheduled-task ids of every sweep scoped to *goal_id*."""
         ...
 
-    def get_sweep_state(self, scheduled_task_id: str) -> str | None:
-        """Return the sweep's state, or None if it no longer exists."""
+    def get_sweep_states(self, scheduled_task_ids: Sequence[str]) -> Mapping[str, str | None]:
+        """Return states keyed by scheduled-task id in a single batch read."""
         ...
 
-    def set_sweep_state(self, scheduled_task_id: str, state: str) -> None:
-        """Set the sweep's state."""
+    def set_sweep_states(self, scheduled_task_ids: Sequence[str], state: str) -> None:
+        """Set the state of every id in *scheduled_task_ids* in a single batch update."""
         ...
 
 
@@ -191,12 +191,14 @@ def resume_sweeps_for_goal(goal_id: str, *, links: GoalSweepLinkStore) -> tuple[
 def _move_goal_sweeps(
     goal_id: str, links: GoalSweepLinkStore, *, from_state: str, to_state: str
 ) -> tuple[str, ...]:
-    moved: list[str] = []
-    for task_id in _unique(links.list_sweep_task_ids_for_goal(goal_id)):
-        if links.get_sweep_state(task_id) == from_state:
-            links.set_sweep_state(task_id, to_state)
-            moved.append(task_id)
-    return tuple(moved)
+    task_ids = _unique(links.list_sweep_task_ids_for_goal(goal_id))
+    if not task_ids:
+        return ()
+    states = links.get_sweep_states(task_ids)
+    moved = tuple(task_id for task_id in task_ids if states.get(task_id) == from_state)
+    if moved:
+        links.set_sweep_states(moved, to_state)
+    return moved
 
 
 def _connector_notice(

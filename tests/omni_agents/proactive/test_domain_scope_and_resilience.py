@@ -72,15 +72,24 @@ class FakeGoalLinks:
     def __init__(self, goals: dict[str, list[str]], states: dict[str, str]) -> None:
         self.goals = goals
         self.states = states
+        self.batch_read_calls = 0
+        self.batch_write_calls = 0
 
     def list_sweep_task_ids_for_goal(self, goal_id: str) -> list[str]:
         return self.goals.get(goal_id, [])
 
-    def get_sweep_state(self, scheduled_task_id: str) -> str | None:
-        return self.states.get(scheduled_task_id)
+    def get_sweep_states(
+        self, scheduled_task_ids: list[str] | tuple[str, ...]
+    ) -> dict[str, str | None]:
+        self.batch_read_calls += 1
+        return {task_id: self.states.get(task_id) for task_id in scheduled_task_ids}
 
-    def set_sweep_state(self, scheduled_task_id: str, state: str) -> None:
-        self.states[scheduled_task_id] = state
+    def set_sweep_states(
+        self, scheduled_task_ids: list[str] | tuple[str, ...], state: str
+    ) -> None:
+        self.batch_write_calls += 1
+        for task_id in scheduled_task_ids:
+            self.states[task_id] = state
 
 
 def test_personal_source_ids_and_cadence_constants_match_the_contract() -> None:
@@ -264,6 +273,8 @@ def test_goal_pause_cascades_to_active_sweeps_and_leaves_user_pauses_alone() -> 
     )
     paused = pause_sweeps_for_goal("goal-1", links=links)
     assert paused == ("t-a", "t-c")
+    assert links.batch_read_calls == 1
+    assert links.batch_write_calls == 1
     assert links.states == {
         "t-a": "paused_by_goal",
         "t-b": "paused",

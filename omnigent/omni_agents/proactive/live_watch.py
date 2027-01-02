@@ -82,6 +82,12 @@ class LiveWatchManager:
         self._arm(record.id, record.check_interval_seconds)
         return record
 
+    async def start_watch_async(self, record: LiveWatchRecord) -> LiveWatchRecord:
+        """Persist *record* off the event loop and arm its first check on the loop."""
+        await asyncio.to_thread(self._store.create_live_watch, record)
+        self._arm(record.id, record.check_interval_seconds)
+        return record
+
     def resolve_watch(self, watch_id: str, summary: str) -> bool:
         """Stop the watch's timer and mark it resolved. Returns False if it was not active."""
         self._disarm(watch_id)
@@ -89,11 +95,31 @@ class LiveWatchManager:
             watch_id, LiveWatchState.RESOLVED, resolution_summary=summary
         )
 
+    async def resolve_watch_async(self, watch_id: str, summary: str) -> bool:
+        """Stop the watch's timer on the loop and mark it resolved off the loop."""
+        self._disarm(watch_id)
+        return await asyncio.to_thread(
+            self._store.transition_live_watch,
+            watch_id,
+            LiveWatchState.RESOLVED,
+            resolution_summary=summary,
+        )
+
     def cancel_watch(self, watch_id: str, reason: str = "") -> bool:
         """Stop the watch's timer and mark it canceled. Returns False if it was not active."""
         self._disarm(watch_id)
         return self._store.transition_live_watch(
             watch_id, LiveWatchState.CANCELED, resolution_summary=reason or None
+        )
+
+    async def cancel_watch_async(self, watch_id: str, reason: str = "") -> bool:
+        """Stop the watch's timer on the loop and mark it canceled off the loop."""
+        self._disarm(watch_id)
+        return await asyncio.to_thread(
+            self._store.transition_live_watch,
+            watch_id,
+            LiveWatchState.CANCELED,
+            resolution_summary=reason or None,
         )
 
     def rehydrate_active_watches(self, agent_id: str | None = None) -> int:
@@ -138,6 +164,26 @@ class LiveWatchManager:
             self._arm(updated.id, updated.check_interval_seconds)
         return updated
 
+    async def update_watch_async(
+        self,
+        watch_id: str,
+        *,
+        title: str | None = None,
+        target_ref: str | None = None,
+        check_interval_seconds: int | None = None,
+    ) -> LiveWatchRecord | None:
+        """Update editable fields off the event loop and re-arm the timer on the loop."""
+        updated = await asyncio.to_thread(
+            self._store.update_live_watch,
+            watch_id,
+            title=title,
+            target_ref=target_ref,
+            check_interval_seconds=check_interval_seconds,
+        )
+        if updated is not None and check_interval_seconds is not None:
+            self._arm(updated.id, updated.check_interval_seconds)
+        return updated
+
     def stop(self) -> None:
         """Cancel every armed timer. Watches stay active in the store."""
         for handle in self._handles.values():
@@ -158,12 +204,13 @@ class LiveWatchManager:
     async def _tick(self, watch_id: str) -> None:
         """Check one watch. Never raises: a failing check is reported and re-armed."""
         self._handles.pop(watch_id, None)
-        watch = self._store.get_live_watch(watch_id)
+        watch = await asyncio.to_thread(self._store.get_live_watch, watch_id)
         if watch is None or watch.state is not LiveWatchState.ACTIVE:
             return
         now = int(self._now())
         if self._is_expired(watch, now):
-            self._expire(watch, now)
+            self._disarm(watch.id)
+            await asyncio.to_thread(self._persist_expiry, watch, now)
             return
 
         try:
@@ -176,13 +223,14 @@ class LiveWatchManager:
         # The check awaited, so a resolve_watch or cancel_watch may have landed in the
         # meantime. Re-read before touching the timer: arming a watch that has left
         # ACTIVE would leave a zombie tick that nothing cancels.
-        current = self._store.get_live_watch(watch_id)
+        current = await asyncio.to_thread(self._store.get_live_watch, watch_id)
         if current is None or current.state is not LiveWatchState.ACTIVE:
             return
-        self._store.record_live_watch_check(watch_id, now)
+        await asyncio.to_thread(self._store.record_live_watch_check, watch_id, now)
 
         if result.resolved:
-            self._store.transition_live_watch(
+            await asyncio.to_thread(
+                self._store.transition_live_watch,
                 watch_id,
                 LiveWatchState.RESOLVED,
                 resolution_summary=result.summary,
@@ -190,7 +238,8 @@ class LiveWatchManager:
             )
             return
         if result.error_code is not None:
-            self._emit(
+            await asyncio.to_thread(
+                self._emit,
                 watch,
                 dedupe_key=f"live_watch_error:{watch.id}:{result.error_code.value}",
                 kind=error_code_to_notice_kind(result.error_code),
@@ -203,6 +252,9 @@ class LiveWatchManager:
 
     def _expire(self, watch: LiveWatchRecord, now: int) -> None:
         self._disarm(watch.id)
+        self._persist_expiry(watch, now)
+
+    def _persist_expiry(self, watch: LiveWatchRecord, now: int) -> None:
         self._store.transition_live_watch(
             watch.id,
             LiveWatchState.EXPIRED,

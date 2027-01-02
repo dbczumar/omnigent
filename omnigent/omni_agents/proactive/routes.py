@@ -10,6 +10,7 @@ This module does not know how callers are authenticated. The caller supplies
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -40,8 +41,8 @@ from omnigent.omni_agents.proactive.tools import (
     discovery_payload,
     dump_record,
     record_sweep_outcome,
-    resolve_live_watch,
-    start_live_watch,
+    resolve_live_watch_async,
+    start_live_watch_async,
 )
 
 # Longest single source id a domain scope may name.
@@ -147,11 +148,12 @@ def create_proactive_router(
         )
         return {"watches": [dump_record(w) for w in watches], "count": len(watches)}
 
-    # Watch writes are async so the manager arms its timer on the serving event loop.
+    # Watch writes are async so the manager arms its timer on the serving event loop
+    # while offloading synchronous store reads/writes via asyncio.to_thread.
     @router.post("/watches", status_code=201)
     async def create_watch(agent_id: str, body: LiveWatchStartFields) -> dict[str, Any]:
         with _http_errors():
-            watch = start_live_watch(watch_manager, agent_id, body, now=now_epoch())
+            watch = await start_live_watch_async(watch_manager, agent_id, body, now=now_epoch())
         return {"watch": dump_record(watch)}
 
     @router.post("/watches/{watch_id}/resolve")
@@ -159,7 +161,7 @@ def create_proactive_router(
         agent_id: str, watch_id: str, body: LiveWatchResolveFields
     ) -> dict[str, Any]:
         with _http_errors():
-            watch, moved = resolve_live_watch(
+            watch, moved = await resolve_live_watch_async(
                 watch_manager,
                 store,
                 agent_id=agent_id,
@@ -176,12 +178,12 @@ def create_proactive_router(
         agent_id: str, watch_id: str, body: LiveWatchUpdateFields
     ) -> dict[str, Any]:
         with _http_errors():
-            existing = store.get_live_watch(watch_id)
+            existing = await asyncio.to_thread(store.get_live_watch, watch_id)
             if existing is None or existing.agent_id != agent_id:
                 raise KeyError(f"unknown watch {watch_id!r}")
             if existing.state is not LiveWatchState.ACTIVE:
                 raise ValueError(f"watch is already {existing.state.value}")
-            updated = watch_manager.update_watch(
+            updated = await watch_manager.update_watch_async(
                 watch_id,
                 title=body.title,
                 target_ref=body.target_ref,
