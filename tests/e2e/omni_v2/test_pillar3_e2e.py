@@ -50,16 +50,19 @@ from omnigent.omni_agents.specialists import (
     validate_execution_primitive,
 )
 from omnigent.omni_agents.transitions import (
+    ArtifactKind,
     ConfirmationRequiredError,
     DeliverableItem,
     FormFactorTransitionService,
     InMemoryTransitionStore,
     RestatingSubtaskError,
+    SubtaskStepMetadata,
+    SubtaskStepRole,
     TaskSourceAttribution,
     TaskSourceKind,
     TransitionKind,
     curate_deliverables,
-    validate_subtask_not_restating_parent,
+    validate_subtask_structure,
 )
 from tests.e2e.omni_v2._browser import DESKTOP_VIEWPORT, PHONE_VIEWPORT
 from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, REPO_ROOT, OmniV2Stack
@@ -582,10 +585,11 @@ def test_dig_in_first_mission_sizing_and_no_restating_subtasks() -> None:
             ),
         )
     with pytest.raises(RestatingSubtaskError):
-        validate_subtask_not_restating_parent(
+        validate_subtask_structure(
+            "task_release",
             "Stabilize flaky release build",
             "Stabilize the flaky release build",
-            existing_sibling_count=0,
+            SubtaskStepMetadata(step_key="restate", role=SubtaskStepRole.RESTATES_PARENT),
         )
 
 
@@ -643,18 +647,20 @@ def test_typed_form_factor_transitions_inline_task_project(
             assert t_inline.goal_id == goal_id
             task_id = t_inline.target_id
 
-            # Curated deliverables drop scratch/temp junk artifacts.
+            # Curated deliverables filter strictly on producer-tagged ArtifactKind.
             curated = curate_deliverables(
                 [
                     DeliverableItem(
                         name="PR #42",
                         path_or_url="https://github.com/org/repo/pull/42",
                         kind="pr",
+                        artifact_kind=ArtifactKind.DELIVERABLE,
                     ),
                     DeliverableItem(
                         name="scratch.tmp",
                         path_or_url="/tmp/scratch.tmp",
                         kind="file",
+                        artifact_kind=ArtifactKind.SCRATCH,
                     ),
                 ]
             )

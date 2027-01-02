@@ -77,6 +77,7 @@ import { isNativePolicyName, nativePolicyDisplayName } from "@/lib/nativeCodingA
 import { type BashCommandSubject, bashCommandOf } from "@/lib/approvalSubject";
 import { formatPreview } from "@/lib/previewFormat";
 import { SCHEDULED_TASK_REVIEW_POLICIES, scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
+import { parseWatchApproval } from "@/lib/watchApprovalReview";
 import type { RenderItem } from "@/lib/renderItems";
 import { Link, useLocation } from "@/lib/routing";
 import { WORKFLOW_QUESTION_PHASE } from "@/lib/sessionJournal";
@@ -92,6 +93,7 @@ import {
 } from "@/components/chat/conversationScope";
 import { AskUserQuestionForm, type AskUserQuestionAnswers } from "./AskUserQuestionForm";
 import { ElicitationMessage } from "./ElicitationMessage";
+import { WatchApprovalReview } from "./WatchApprovalReview";
 import { MOBILE_CHOICE_CLASS, MOBILE_CHOICE_LIST_CLASS } from "./mobileChoiceClasses";
 import {
   type ElicitationAnswers,
@@ -716,6 +718,10 @@ export function ApprovalCard({
     () => scheduledTaskReviewOf(policyName, message),
     [policyName, message],
   );
+  const watchApproval = useMemo(
+    () => (scheduledTaskReview ? null : parseWatchApproval(displayMessage, contentPreview)),
+    [scheduledTaskReview, displayMessage, contentPreview],
+  );
   // Hide the raw JSON preview for AskUserQuestion (the form already
   // renders the questions + options structurally) and for option-
   // button mode (the buttons render the choices). Codex command
@@ -724,7 +730,8 @@ export function ApprovalCard({
   // A Bash prompt shows its command as text with real line breaks, not as the JSON preview.
   const strictOmniChat = useOmniChatStrictAllowlist();
   const shellCommand = useMemo(() => bashCommandOf(contentPreview), [contentPreview]);
-  const isOmniShellApproval = strictOmniChat && (shellCommand !== null || isCodexCommandApproval);
+  const isOmniShellApproval =
+    strictOmniChat && watchApproval === null && (shellCommand !== null || isCodexCommandApproval);
   const shellDescription =
     shellCommand?.fields.find((field) => field.name === "description")?.value ?? null;
   const formattedPreview =
@@ -1158,14 +1165,16 @@ export function ApprovalCard({
         <AlertTitle className="flex items-center gap-2 text-ui">
           {icon}
           {label}
-          {policyLabel && !isOmniShellApproval && (
+          {policyLabel && !isOmniShellApproval && !watchApproval && (
             <span className="text-muted-foreground text-sm">· {policyLabel}</span>
           )}
         </AlertTitle>
         {hasBody && (
           <AlertDescription className="flex flex-col gap-1 text-sm">
             {requesterLine}
-            {isOmniShellApproval ? (
+            {watchApproval ? (
+              <WatchApprovalReview review={watchApproval} pending={false} />
+            ) : isOmniShellApproval ? (
               <OmniShellApprovalSummary
                 command={isCodexCommandApproval ? codexCommand.command : shellCommand!.command}
                 description={isCodexCommandApproval ? codexCommand.reason : shellDescription}
@@ -1255,25 +1264,30 @@ export function ApprovalCard({
         ) : (
           <MessageCircleQuestionMark className="size-4 text-yellow-600 dark:text-yellow-400" />
         )}
-        {isOmniShellApproval
-          ? "Approve action"
-          : isCodexCommandApproval
-            ? "Command approval"
-            : isExitPlanMode
-              ? "Plan review"
-              : isAskUserQuestion
-                ? askUserQuestionTitle
-                : isMultiChoice
-                  ? "Choose an option"
-                  : "Approval required"}
-        {policyLabel && !isAskUserQuestion && !isExitPlanMode && !isOmniShellApproval && (
-          <span className="text-muted-foreground text-sm">· {policyLabel}</span>
-        )}
+        {watchApproval
+          ? "Approve recurring check"
+          : isOmniShellApproval
+            ? "Approve action"
+            : isCodexCommandApproval
+              ? "Command approval"
+              : isExitPlanMode
+                ? "Plan review"
+                : isAskUserQuestion
+                  ? askUserQuestionTitle
+                  : isMultiChoice
+                    ? "Choose an option"
+                    : "Approval required"}
+        {policyLabel &&
+          !isAskUserQuestion &&
+          !isExitPlanMode &&
+          !isOmniShellApproval &&
+          !watchApproval && <span className="text-muted-foreground text-sm">· {policyLabel}</span>}
         {showPhase &&
           !isMultiChoice &&
           !isAskUserQuestion &&
           !isExitPlanMode &&
-          !isOmniShellApproval && <span className="text-muted-foreground text-sm">({phase})</span>}
+          !isOmniShellApproval &&
+          !watchApproval && <span className="text-muted-foreground text-sm">({phase})</span>}
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         {requesterLine}
@@ -1344,7 +1358,9 @@ export function ApprovalCard({
           </>
         ) : (
           <>
-            {isOmniShellApproval ? (
+            {watchApproval ? (
+              <WatchApprovalReview review={watchApproval} rawPreview={formattedPreview} pending />
+            ) : isOmniShellApproval ? (
               <OmniShellApprovalSummary
                 command={shellCommand!.command}
                 description={shellDescription}

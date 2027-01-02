@@ -305,4 +305,85 @@ describe("SkillSaveCard", () => {
     expect(screen.getByRole("button", { name: "Delete for everyone" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
   });
+
+  it("reconciles sibling pending delete card on Undo and stays settled across chat switches and fresh sessions", async () => {
+    let writeState: SkillSaveDetail = {
+      ...SAVE,
+      applied: true,
+      can_undo: true,
+      status: "saved",
+    };
+    let deleteState: SkillSaveDetail = {
+      ...SAVE,
+      action: "delete",
+    };
+    const api: SkillSaveApi = {
+      load: vi.fn(async (_agentId, saveId) =>
+        saveId === "save_write_1" ? writeState : deleteState,
+      ),
+      answer: vi.fn(async (_agentId, saveId, choice) => {
+        if (saveId === "save_write_1" && choice === "undo") {
+          writeState = { ...writeState, status: "undone", can_undo: false };
+          deleteState = { ...deleteState, status: "undone" };
+          return { status: "undone" as const };
+        }
+        throw new ApiError("Save not found", 404, null);
+      }),
+    };
+    const writeFence = {
+      agentId: "agent_1",
+      saveId: "save_write_1",
+      applied: true,
+      name: "release-notes",
+    };
+    const deleteFence = {
+      agentId: "agent_1",
+      saveId: "save_delete_1",
+    };
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={writeFence} api={api} />
+        <SkillSaveCard fence={deleteFence} api={api} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("button", { name: "Delete for everyone" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    await waitFor(() => expect(screen.getByText("Undone")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No longer waiting")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Delete for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+
+    // Switch chats (remount on same QueryClient): stays reconciled with no delete actions.
+    unmount();
+    const switched = render(
+      <QueryClientProvider client={client}>
+        <SkillSaveCard fence={writeFence} api={api} />
+        <SkillSaveCard fence={deleteFence} api={api} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Undone")).toBeTruthy();
+    expect(await screen.findByText("No longer waiting")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+
+    // Fresh browser session (brand-new QueryClient): server state keeps delete actions disabled.
+    switched.unmount();
+    const freshClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={freshClient}>
+        <SkillSaveCard fence={writeFence} api={api} />
+        <SkillSaveCard fence={deleteFence} api={api} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Undone")).toBeTruthy();
+    expect(await screen.findByText("No longer waiting")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete for everyone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+  });
 });

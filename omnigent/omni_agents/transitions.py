@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal, NoReturn, Protocol
@@ -11,18 +11,6 @@ from uuid import uuid4
 _INACTIVE_TASK_STATUSES = frozenset(
     {"done", "canceled", "scaled_up", "folded_inline", "folded_into_task"}
 )
-_TITLE_STOPWORDS = frozenset({"the", "a", "an", "and", "or", "to", "for", "of", "in"}) | {
-    "on",
-    "at",
-    "by",
-    "with",
-    "this",
-    "that",
-    "its",
-}
-_JUNK_EXTENSIONS = (".log", ".tmp", ".pyc", ".bak")
-_JUNK_PREFIXES = ("debug_", "scratch_")
-_JUNK_DIRECTORIES = frozenset({"__pycache__", ".pytest_cache", "node_modules"})
 
 
 class FormFactor(str, Enum):
@@ -86,30 +74,31 @@ class TaskSourceAttribution:
         )
 
 
+class ArtifactKind(str, Enum):
+    """Producer-declared classification of an artifact created by a task."""
+
+    DELIVERABLE = "deliverable"
+    SCRATCH = "scratch"
+
+
 @dataclass(frozen=True)
 class DeliverableItem:
-    """A user-facing artifact produced by a task."""
+    """An artifact produced by a task, tagged by its producer with ``artifact_kind``."""
 
     name: str
     path_or_url: str
     kind: Literal["file", "pr", "doc", "report", "export"]
-
-
-def _is_junk_artifact(value: str) -> bool:
-    norm = value.replace("\\", "/").strip().lower()
-    if not norm:
-        return True
-    segs = [s for s in norm.split("/") if s]
-    if any(s in _JUNK_DIRECTORIES for s in segs):
-        return True
-    base = segs[-1] if segs else norm
-    return base.endswith(_JUNK_EXTENSIONS) or base.startswith(_JUNK_PREFIXES)
+    artifact_kind: ArtifactKind = ArtifactKind.DELIVERABLE
 
 
 def curate_deliverables(items: Sequence[DeliverableItem]) -> list[DeliverableItem]:
-    """Filter out scratch/debug artifacts while preserving real deliverables."""
+    """Keep only producer-tagged ``ArtifactKind.DELIVERABLE`` items with non-empty fields."""
     return [
-        i for i in items if not (_is_junk_artifact(i.name) or _is_junk_artifact(i.path_or_url))
+        i
+        for i in items
+        if i.artifact_kind is ArtifactKind.DELIVERABLE
+        and bool(i.name.strip())
+        and bool(i.path_or_url.strip())
     ]
 
 
@@ -154,8 +143,25 @@ class ConfirmationRequiredError(ValueError):
         self.open_task_count = open_task_count
 
 
+class SubtaskStepRole(str, Enum):
+    """Typed structural role of a child sub-task relative to its parent task."""
+
+    DISTINCT_STEP = "distinct_step"
+    DELEGATED_OWNER = "delegated_owner"
+    RESTATES_PARENT = "restates_parent"
+
+
+@dataclass(frozen=True)
+class SubtaskStepMetadata:
+    """Typed structural metadata supplied on the tool schema when filing a child sub-task."""
+
+    step_key: str
+    role: SubtaskStepRole = SubtaskStepRole.DISTINCT_STEP
+    planned_step_count: int = 2
+
+
 class RestatingSubtaskError(ValueError):
-    """Raised when a lone child sub-task merely restates its parent task."""
+    """Raised when a child sub-task violates structural parent/child decomposition rules."""
 
     def __init__(self, parent_title: str, child_title: str, reason: str) -> None:
         super().__init__(reason)
@@ -164,35 +170,44 @@ class RestatingSubtaskError(ValueError):
         self.reason = reason
 
 
-def _tokenize_title(title: str) -> frozenset[str]:
-    cleaned = "".join(ch if ch.isalnum() else " " for ch in title.lower())
-    return frozenset(tok for tok in cleaned.split() if tok and tok not in _TITLE_STOPWORDS)
-
-
-def validate_subtask_not_restating_parent(
-    parent_title: str, child_title: str, *, existing_sibling_count: int = 0
-) -> None:
-    """Reject filing a lone child sub-task whose title merely restates its parent."""
+def validate_subtask_structure(
+    parent_task_id: str,
+    parent_title: str,
+    child_title: str,
+    step_metadata: SubtaskStepMetadata | None,
+    *,
+    existing_sibling_step_keys: Collection[str] = (),
+) -> SubtaskStepMetadata:
+    """Validate structural parent/child and distinct-step metadata for a child sub-task."""
 
     def _reject(prefix: str) -> NoReturn:
         hint = "execute directly on the parent task or file at least 2 distinct concrete steps."
         raise RestatingSubtaskError(parent_title, child_title, f"{prefix}; {hint}")
 
-    child_tokens = _tokenize_title(child_title)
-    if not child_tokens:
-        _reject("Sub-task title has no concrete content")
-    if child_title.strip().lower() == parent_title.strip().lower():
-        _reject("Sub-task title duplicates its parent task")
-    if existing_sibling_count > 0:
-        return
-    parent_tokens = _tokenize_title(parent_title)
-    if not parent_tokens:
-        return
-    overlap = parent_tokens & child_tokens
-    jaccard = len(overlap) / len(parent_tokens | child_tokens)
-    parent_subset = parent_tokens <= child_tokens and (len(overlap) / len(child_tokens)) >= 0.75
-    if jaccard >= 0.60 or child_tokens <= parent_tokens or parent_subset:
-        _reject("A lone sub-task cannot merely restate its parent task")
+    if not child_title.strip():
+        _reject("Sub-task title must be non-empty")
+    if step_metadata is None:
+        _reject("Sub-task requires structured step_metadata (step_key, role, planned_step_count)")
+    if step_metadata.role is SubtaskStepRole.RESTATES_PARENT:
+        _reject("Sub-task role cannot restate its parent task")
+    norm_key = step_metadata.step_key.strip()
+    if not norm_key:
+        _reject("Sub-task step_key must be non-empty")
+    if norm_key == parent_task_id:
+        _reject("Sub-task step_key cannot equal its parent task id")
+    if norm_key in existing_sibling_step_keys:
+        _reject(f"Duplicate sub-task step_key {norm_key!r} under parent task")
+    if (
+        not existing_sibling_step_keys
+        and step_metadata.planned_step_count < 2
+        and step_metadata.role is not SubtaskStepRole.DELEGATED_OWNER
+    ):
+        _reject("A lone sub-task with planned_step_count < 2 requires a distinct delegated owner")
+    return SubtaskStepMetadata(
+        step_key=norm_key,
+        role=step_metadata.role,
+        planned_step_count=step_metadata.planned_step_count,
+    )
 
 
 @dataclass
@@ -206,6 +221,7 @@ class TaskRecord:
     status: str = "open"
     goal_id: str | None = None
     parent_task_id: str | None = None
+    step_key: str | None = None
     project_id: str | None = None
     scaled_project_id: str | None = None
     source: TaskSourceAttribution | None = None
@@ -251,6 +267,7 @@ class TransitionStoreProtocol(Protocol):
         *,
         goal_id: str | None = None,
         parent_task_id: str | None = None,
+        step_key: str | None = None,
         source: TaskSourceAttribution | None = None,
         priority: str = "normal",
         target_date: str | None = None,
@@ -525,17 +542,23 @@ class FormFactorTransitionService:
         parent_task_id: str,
         *,
         title: str,
+        step_metadata: SubtaskStepMetadata | None = None,
         description: str = "",
         goal_id: str | None = None,
         source: TaskSourceAttribution | None = None,
         priority: str = "normal",
         target_date: str | None = None,
     ) -> TaskRecord:
-        """Create a child sub-task after validating it does not restate its parent."""
+        """Create a child sub-task after validating its typed structural step metadata."""
         parent = self._require_task(parent_task_id, label="Parent task")
         siblings = self._store.list_child_tasks(parent.id)
-        validate_subtask_not_restating_parent(
-            parent.title, title, existing_sibling_count=len(siblings)
+        existing_keys = {s.step_key for s in siblings if s.step_key is not None}
+        validated = validate_subtask_structure(
+            parent.id,
+            parent.title,
+            title,
+            step_metadata,
+            existing_sibling_step_keys=existing_keys,
         )
         return self._store.create_task(
             parent.agent_id,
@@ -543,6 +566,7 @@ class FormFactorTransitionService:
             description,
             goal_id=goal_id if goal_id is not None else parent.goal_id,
             parent_task_id=parent.id,
+            step_key=validated.step_key,
             source=source if source is not None else parent.source,
             priority=priority,
             target_date=target_date if target_date is not None else parent.target_date,
