@@ -974,6 +974,21 @@ _pending_policy_ask_writes: WorkspaceScopedCache[str, _PendingPolicyAskWrites] =
     WorkspaceScopedCache(lambda: cachetools.LRUCache(maxsize=512))
 )
 
+# Declined MCP policy elicitations popped by the approval route before the
+# runner's MRTR retry arrives: maps elicitation_id -> (session_id, tool_name, credential_user)
+# so the retry returns "Tool call denied by user" instead of "Elicitation not found".
+_declined_mcp_policy_elicitations: WorkspaceScopedCache[str, tuple[str, str, str | None]] = (
+    WorkspaceScopedCache(lambda: cachetools.LRUCache(maxsize=512))
+)
+
+# User-rejected MCP policy ASK calls remembered for the remainder of the current
+# user turn: maps (session_id, tool_name, arguments_digest) -> latest user message id.
+# Prevents an agent from immediately re-prompting an identical approval card in the
+# same turn after the user tapped Reject; clears automatically on the next user message.
+_rejected_mcp_ask_calls: WorkspaceScopedCache[tuple[str, str, str], str] = WorkspaceScopedCache(
+    lambda: cachetools.LRUCache(maxsize=512)
+)
+
 
 _TURN_ACTOR_LABEL = "omnigent.turn_actor"
 
@@ -1455,6 +1470,7 @@ __all__ = [
     "_browser_action_owners",
     "_browser_action_registry",
     "_catalog_prefetch_tasks",
+    "_declined_mcp_policy_elicitations",
     "_deferred_elicitation_clear_tasks",
     "_intentional_runner_stop_locks",
     "_intentional_stop_sessions",
@@ -1477,6 +1493,7 @@ __all__ = [
     "_read_last_seen",
     "_read_state_revision",
     "_recent_mirrored_tool_calls",
+    "_rejected_mcp_ask_calls",
     "_runner_relay_tasks",
     "_runner_status_probe_backoff",
     "_runner_status_probe_inflight",
