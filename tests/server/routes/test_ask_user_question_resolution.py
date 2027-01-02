@@ -372,11 +372,11 @@ async def test_route_store_fallback_preserves_transient_verdict_after_cache_miss
     ]
 
 
-async def test_external_elicitation_resolved_unanswered_publishes_reason(
+async def test_external_elicitation_resolved_confirms_previously_unanswered_prompt(
     client: httpx.AsyncClient,
     published: list[dict[str, Any]],
 ) -> None:
-    """(b) external_elicitation_resolved for an unanswered prompt publishes reason="unanswered"."""
+    """Late external_elicitation_resolved receipt confirms an unanswered native prompt."""
     agent = await create_test_agent(client, "test-ask-resolution")
     session_id = await create_session_for_agent(client, agent["id"])
     elicitation_id = "e_external_unanswered"
@@ -417,7 +417,6 @@ async def test_external_elicitation_resolved_unanswered_publishes_reason(
             {
                 "type": "response.elicitation_resolved",
                 "elicitation_id": elicitation_id,
-                "reason": "unanswered",
             }
         ]
     finally:
