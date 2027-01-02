@@ -440,20 +440,25 @@ def run_claude_reviewer(
         "--no-session-persistence",
         "--permission-mode",
         "auto",
+        "--effort",
+        "medium",
         "--tools",
         "Read,Grep,Glob",
     ]
     if model:
         cmd.extend(["--model", model])
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=build_claude_env(),
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=build_claude_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"claude reviewer timed out after {timeout_s}s") from exc
     if proc.returncode != 0:
         raise RuntimeError(
             f"claude reviewer exited {proc.returncode}: "
@@ -507,16 +512,19 @@ def run_codex_reviewer(
         ]
         if model:
             cmd.extend(["--model", model])
-        proc = subprocess.run(
-            cmd,
-            input=prompt,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=prompt,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"codex reviewer timed out after {timeout_s}s") from exc
         if proc.returncode != 0:
             raise RuntimeError(
                 f"codex reviewer exited {proc.returncode}: "

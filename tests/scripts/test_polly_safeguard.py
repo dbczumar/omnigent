@@ -207,3 +207,21 @@ def test_workflow_targets_omni_agents_v2_and_checks_out_trusted_base() -> None:
     checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses", "")))
     assert "head" not in str(checkout["with"]["ref"])
     assert "omni-agents-v2" in str(checkout["with"]["ref"])
+
+
+def test_reviewer_timeout_omits_command_argv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    def _raise_timeout(*args: object, **kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd=["claude", "-p", "HUGE_SECRET_PROMPT"], timeout=12)
+
+    monkeypatch.setattr(safeguard.shutil, "which", lambda _name: "/usr/bin/fake")
+    monkeypatch.setattr(safeguard.subprocess, "run", _raise_timeout)
+    with pytest.raises(TimeoutError) as exc_info:
+        safeguard.run_claude_reviewer(
+            "HUGE_SECRET_PROMPT", cwd=tmp_path, model="test", timeout_s=12
+        )
+    assert str(exc_info.value) == "claude reviewer timed out after 12s"
+    assert "HUGE_SECRET_PROMPT" not in str(exc_info.value)

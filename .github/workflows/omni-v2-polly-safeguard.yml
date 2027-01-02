@@ -103,10 +103,16 @@ jobs:
           GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           OMNI_SAFEGUARD_CLAUDE_MODEL: ${{ vars.OMNIGENT_CI_REVIEW_ANTHROPIC_MODEL || vars.OMNIGENT_CI_ANTHROPIC_MODEL || 'databricks-claude-sonnet-5-5' }}
-          OMNI_SAFEGUARD_CODEX_MODEL: ${{ vars.OMNIGENT_CI_OPENAI_MODEL || 'databricks-gpt-5-3-codex' }}
+          OMNI_SAFEGUARD_CODEX_MODEL: ${{ vars.OMNIGENT_CI_OPENAI_MODEL || 'databricks-gpt-6-astra' }}
         run: |
           set -euo pipefail
-          args=(--repo "$REPO" --pr "$PR_NUMBER" --reviewers claude,codex)
+          args=(
+            --repo "$REPO"
+            --pr "$PR_NUMBER"
+            --reviewers claude,codex
+            --claude-model "$OMNI_SAFEGUARD_CLAUDE_MODEL"
+            --codex-model "$OMNI_SAFEGUARD_CODEX_MODEL"
+          )
           if [ "${FORCE_REVIEW}" = "true" ]; then
             args+=(--force)
           fi
