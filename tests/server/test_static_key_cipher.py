@@ -120,7 +120,7 @@ def test_builder_reads_standard_and_url_safe_base64(monkeypatch: pytest.MonkeyPa
         base64.b64encode(b"\x01" * 16).decode(),
         base64.b64encode(b"").decode() + "A",
     ],
-    ids=["not-base64", "too-short", "bad-padding"],
+    ids=["not-base64", "too-short", "invalid-length"],
 )
 def test_builder_rejects_a_malformed_key(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     _clear_backend_env(monkeypatch)
