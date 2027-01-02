@@ -16,6 +16,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.omni_agents import module as omni_agents_module
+from omnigent.omni_agents.live_adapters import (
+    build_ephemeral_worker_launcher,
+    build_progress_card_sink,
+    build_prompt_answer_sink,
+)
 from omnigent.omni_agents.server_wiring import register_omni_goals_from_project_store
 
 if TYPE_CHECKING:
@@ -117,6 +122,11 @@ def _mount_core_runtime(ctx: OmniAgentsServerContext) -> None:
         auth_provider=ctx.auth_provider,
         enabled_for=ctx.factory_enabled_for,
         session_owner=ctx.session_owner,
+        worker_launcher=build_ephemeral_worker_launcher(
+            ctx.conversation_store, ctx.permission_store
+        ),
+        card_sink=build_progress_card_sink(ctx.conversation_store),
+        prompt_answer_sink=build_prompt_answer_sink(),
         project_store=ctx.project_store,
         conversation_store=ctx.conversation_store,
         permission_store=ctx.permission_store,

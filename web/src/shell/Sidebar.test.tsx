@@ -31,6 +31,7 @@ import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFi
 import { SIDEBAR_HIDDEN_NAV_ITEMS_STORAGE_KEY } from "@/lib/sidebarHiddenNavItems";
 import { sidebarConfig, type SidebarConfig } from "@/lib/sidebarConfig";
 import { CREATED_BY_SESSION_LABEL_KEY } from "./CreatedBySession";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 // Integration tests for the Sidebar's session list. The search box no
 // longer carries a filter funnel (agent-type filter + "Show archived"
 // toggle were removed). The sidebar fetches a single session list with
@@ -7791,3 +7792,18 @@ it.each(["default", "updated", "shared"])(
     }
   },
 );
+
+it("excludes Omni Agent primary threads from sidebar Sessions", () => {
+  mockConversations([
+    conv("regular-session", "Claude Code", { title: "Regular chat" }),
+    conv("omni-agent-thread", "Claude Code", {
+      title: "Omni",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-omni" },
+    }),
+  ]);
+  renderGroupingSidebar();
+
+  const sessions = screen.getByRole("button", { name: "Sessions" }).closest("section")!;
+  expect(within(sessions).getByText("Regular chat")).toBeInTheDocument();
+  expect(within(sessions).queryByText("Omni")).toBeNull();
+});

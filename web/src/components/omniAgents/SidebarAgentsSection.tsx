@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { useSession } from "@/hooks/useSession";
 import { useLoadedConversationsSelector } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { deleteOmniAgent } from "@/lib/omniAgentExtrasApi";
@@ -80,6 +81,7 @@ export function SidebarAgentsSection({
   });
 
   const loadedRows = useLoadedConversationsSelector((snapshot) => snapshot.rows);
+  const { session: activeSession } = useSession(conversationId);
 
   const workingIds = useMemo(() => {
     const ids = new Set<string>(extraWorkingAgentIds);
@@ -95,11 +97,14 @@ export function SidebarAgentsSection({
   const activeAgentId = useMemo(() => {
     if (conversationId) {
       const row = loadedRows?.find((item) => item.id === conversationId);
-      const fromRow = agentOfChat(row?.labels, row?.project_id);
+      const fromRow = agentOfChat(
+        { ...row?.labels, ...activeSession?.labels },
+        activeSession?.projectId ?? row?.project_id,
+      );
       if (fromRow) return fromRow;
     }
     return searchParams.get("agent") || null;
-  }, [conversationId, loadedRows, searchParams]);
+  }, [activeSession?.labels, activeSession?.projectId, conversationId, loadedRows, searchParams]);
 
   const isNewAgentActive = !conversationId && searchParams.get(NEW_AGENT_PARAM) === "1";
 
@@ -212,7 +217,7 @@ export function SidebarAgentsSection({
               className={cn(
                 SIDEBAR_ROW,
                 "min-w-0 flex-1 justify-start border-0 font-normal mobile-touch-target min-h-[44px] md:min-h-0",
-                canManage && "pr-8",
+                canManage && "pr-12 md:pr-8",
                 SIDEBAR_HOVER_HIGHLIGHT,
                 isActive && SIDEBAR_ACTIVE_HIGHLIGHT,
               )}
@@ -245,7 +250,7 @@ export function SidebarAgentsSection({
                     size="icon-xs"
                     aria-label={`Actions for ${agent.name}`}
                     data-testid={`sidebar-agent-actions-${agent.id}`}
-                    className="absolute right-1 size-7 shrink-0 opacity-100 md:opacity-0 md:group-hover/agent-row:opacity-100 md:group-focus-within/agent-row:opacity-100 data-[state=open]:opacity-100"
+                    className="mobile-touch-target absolute right-0 size-11 min-h-[44px] min-w-[44px] shrink-0 opacity-100 md:right-1 md:size-7 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/agent-row:opacity-100 md:group-focus-within/agent-row:opacity-100 data-[state=open]:opacity-100"
                   >
                     <MoreHorizontalIcon aria-hidden="true" className="size-4" />
                   </Button>
