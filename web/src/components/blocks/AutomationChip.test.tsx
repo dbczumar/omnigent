@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ScheduledTasksApi from "@/lib/scheduledTasksApi";
-import { AutomationChip, createdAutomation } from "./AutomationChip";
+import { AutomationChip, createdAutomation, scheduleWords } from "./AutomationChip";
 
 vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
   ...(await importOriginal<typeof ScheduledTasksApi>()),
@@ -64,6 +64,13 @@ describe("createdAutomation", () => {
   it("never falls back to a raw recurrence rule in the schedule", () => {
     const created = createdAutomation(JSON.stringify({ ...TASK, rrule: "FREQ=HOURLY;BYMINUTE=7" }));
     expect(created?.schedule).not.toMatch(/FREQ=/);
+  });
+});
+
+describe("scheduleWords", () => {
+  it("says Scheduled for a rule it cannot phrase, rather than the raw rule", () => {
+    expect(scheduleWords({ rrule: "FREQ=MINUTELY;BYHOUR=9", timezone: "UTC" })).toBe("Scheduled");
+    expect(scheduleWords({ rrule: TASK.rrule, timezone: "UTC" })).not.toBe("Scheduled");
   });
 });
 

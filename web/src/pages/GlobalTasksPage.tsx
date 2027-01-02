@@ -28,7 +28,7 @@ import { useViewerId } from "@/hooks/useViewerId";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
 import { collapseSystemicBlockers } from "@/lib/needsYouApi";
-import { listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { omniAgentsQueryOptions } from "@/components/omniAgents/useOmniAgents";
 import { useNavigate, useSearchParams } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
@@ -81,10 +81,7 @@ export function GlobalTasksPage() {
   const viewerId = useViewerId();
   const goalsQuery = useGlobalGoals({ status: "active" });
   const activeGoals = useMemo(() => goalsQuery.data ?? [], [goalsQuery.data]);
-  const agentsQuery = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-  });
+  const agentsQuery = useQuery(omniAgentsQueryOptions());
   const agentOptions = useMemo(
     () => (agentsQuery.data ?? []).map((agent) => ({ id: agent.id, name: agent.name })),
     [agentsQuery.data],

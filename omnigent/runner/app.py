@@ -2942,35 +2942,41 @@ def create_runner_app(
             "argv omitted because terminal args may contain secrets)"
         )
 
-    def _format_required_terminal_exit_output(
-        event: TerminalExitEvent, diagnosis: FailureDiagnosis | None
-    ) -> str:
-        command = _format_terminal_command_for_failure(event)
-        cwd = event.cwd or "unknown"
-        parts: list[str] = []
-        if diagnosis is not None:
-            # Lead with the human interpretation so the failure reads clearly
-            # even before the raw diagnostics block.
-            parts.extend([diagnosis.title, "", diagnosis.cause])
-            if diagnosis.remediation:
-                parts.extend(["", f"Try this: {diagnosis.remediation}"])
-        else:
-            parts.append(
+    def _required_terminal_exit_summary(diagnosis: FailureDiagnosis | None) -> str:
+        if diagnosis is None:
+            return (
                 "Required terminal exited unexpectedly; the session runtime is no longer "
                 "available."
             )
+        # Lead with the human interpretation so the failure reads clearly
+        # even before the raw diagnostics block.
+        parts = [diagnosis.title, "", diagnosis.cause]
+        if diagnosis.remediation:
+            parts.extend(["", f"Try this: {diagnosis.remediation}"])
+        return "\n".join(parts)
+
+    def _required_terminal_exit_diagnostics(event: TerminalExitEvent) -> str:
+        command = _format_terminal_command_for_failure(event)
         exited_with = (
             f" (exited with status {event.exit_status})" if event.exit_status is not None else ""
         )
-        parts.extend(
+        return "\n".join(
             [
-                "",
-                "Terminal diagnostics:",
                 f"terminal: {event.terminal_name}:{event.session_key}",
                 f"command: {command}{exited_with}",
-                f"cwd: {cwd}",
+                f"cwd: {event.cwd or 'unknown'}",
             ]
         )
+
+    def _format_required_terminal_exit_output(
+        event: TerminalExitEvent, diagnosis: FailureDiagnosis | None
+    ) -> str:
+        parts = [
+            _required_terminal_exit_summary(diagnosis),
+            "",
+            "Terminal diagnostics:",
+            _required_terminal_exit_diagnostics(event),
+        ]
         if event.last_output:
             parts.extend(["", "Last captured terminal output:", event.last_output])
         else:
@@ -3000,9 +3006,13 @@ def create_runner_app(
             "out, so Omnigent closed it and the message was not delivered. Relaunch the "
             "terminal to continue this conversation."
         )
+        error: dict[str, Any] = {"code": "RuntimeError", "undelivered": True}
         if event.last_output:
+            error["summary"] = message
+            error["last_output"] = event.last_output
             message = f"{message}\n\nLast captured terminal output:\n{event.last_output}"
-        return {"code": "RuntimeError", "message": message, "undelivered": True}
+        error["message"] = message
+        return error
 
     def _build_required_terminal_error(
         event: TerminalExitEvent, diagnosis: FailureDiagnosis | None
@@ -3020,7 +3030,14 @@ def create_runner_app(
         message = _format_required_terminal_exit_output(event, diagnosis)
         # A diagnosis with its own code (e.g. the host process limit) names the cause.
         code = (diagnosis.error_code if diagnosis else None) or "required_terminal_exited"
-        error: dict[str, Any] = {"code": code, "message": message}
+        error: dict[str, Any] = {
+            "code": code,
+            "message": message,
+            "summary": _required_terminal_exit_summary(diagnosis),
+            "terminal": _required_terminal_exit_diagnostics(event),
+        }
+        if event.last_output:
+            error["last_output"] = event.last_output
         if diagnosis is not None:
             error["title"] = diagnosis.title
             error["cause"] = diagnosis.cause
@@ -3053,23 +3070,27 @@ def create_runner_app(
                 return pane
         return None
 
-    def _harness_stream_failure_message(conv_id: str, exc: BaseException) -> str:
-        """Compose the user-facing message for a harness stream failure.
+    def _harness_stream_failure_error(conv_id: str, exc: BaseException) -> dict[str, Any]:
+        """Build the user-facing error for a harness stream failure.
 
         Leads with the real transport cause (which otherwise reaches only the
-        runner log) and attaches the live pane snapshot as a ``Last captured
-        terminal output:`` block, which the web UI renders as diagnostics.
+        runner log) and attaches the live pane snapshot as ``last_output``, which
+        the web UI renders as diagnostics. ``message`` keeps the composed text
+        for clients that render it verbatim.
         """
         # httpx raises several transport errors with no message at all
         # (``ReadError()``), which left the whole diagnostic as the bare
         # sentence. Fall back to the exception type so the message always names
         # which transport failure ended the stream.
         cause = str(exc).strip() or type(exc).__name__
-        message = f"Harness stream connection error: {cause}"
+        summary = f"Harness stream connection error: {cause}"
+        error: dict[str, Any] = {"code": "connection_error", "message": summary}
         pane = _live_terminal_pane_snapshot(conv_id)
         if pane:
-            message = f"{message}\n\nLast captured terminal output:\n{pane}"
-        return message
+            error["message"] = f"{summary}\n\nLast captured terminal output:\n{pane}"
+            error["summary"] = summary
+            error["last_output"] = pane
+        return error
 
     def _terminal_exit_still_owns_session(
         event: TerminalExitEvent, turn_epoch: int | None
@@ -9820,8 +9841,7 @@ def create_runner_app(
                         },
                     )
                     _error = {
-                        "code": "connection_error",
-                        "message": _harness_stream_failure_message(conv_id, exc),
+                        **_harness_stream_failure_error(conv_id, exc),
                         "type": type(exc).__name__,
                     }
                 _http_fail = _response_failed_payload(

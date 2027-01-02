@@ -3416,6 +3416,18 @@
             "title": "Change Summary",
             "type": "string"
           },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 16000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
           "execution_mode": {
             "$ref": "#/components/schemas/ExecutionMode",
             "default": "direct_worker"
@@ -4047,6 +4059,18 @@
             "title": "Code",
             "type": "string"
           },
+          "last_output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The terminal's last captured pane text.",
+            "title": "Last Output"
+          },
           "level": {
             "anyOf": [
               {
@@ -4091,6 +4115,30 @@
             "title": "Source",
             "type": "string"
           },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`message` without its diagnostics blocks; set alongside `terminal` or `last_output`.",
+            "title": "Summary"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Terminal diagnostics, one `name: value` per line, e.g. `terminal: claude:main`.",
+            "title": "Terminal"
+          },
           "title": {
             "anyOf": [
               {
@@ -4132,6 +4180,18 @@
             "title": "Code",
             "type": "string"
           },
+          "last_output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The terminal's last captured pane text.",
+            "title": "Last Output"
+          },
           "message": {
             "description": "Human-readable error description. Always populated; older clients render this verbatim.",
             "title": "Message",
@@ -4148,6 +4208,30 @@
             ],
             "description": "Optional concrete next step to fix it, e.g. a command to run. `None` when there is no single clear fix.",
             "title": "Remediation"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`message` without its diagnostics blocks. Set alongside `terminal` or `last_output` so a client can show them apart.",
+            "title": "Summary"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Terminal diagnostics, one `name: value` per line, e.g. `terminal: claude:main`.",
+            "title": "Terminal"
           },
           "title": {
             "anyOf": [
@@ -12453,6 +12537,17 @@
             "title": "Id",
             "type": "string"
           },
+          "last_output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Output"
+          },
           "level": {
             "anyOf": [
               {
@@ -12502,6 +12597,28 @@
             "description": "Item status, e.g. `\"completed\"`.",
             "title": "Status",
             "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Terminal"
           },
           "title": {
             "anyOf": [

@@ -274,6 +274,41 @@ describe("parseEvent — response.failed", () => {
   });
 });
 
+describe("parseEvent — response.error", () => {
+  it("carries a terminal failure's typed diagnostics", () => {
+    const event = parseEvent("response.error", {
+      source: "execution",
+      error: {
+        code: "required_terminal_exited",
+        message: "Terminal exited.\n\nTerminal diagnostics:\npid: 7",
+        summary: "Terminal exited.",
+        terminal: "pid: 7",
+        last_output: "Pane is dead",
+      },
+    });
+    expect(event).toMatchObject({
+      type: "error",
+      error: {
+        code: "required_terminal_exited",
+        summary: "Terminal exited.",
+        terminal: "pid: 7",
+        lastOutput: "Pane is dead",
+      },
+    });
+  });
+
+  it("leaves the diagnostics unset when an older server sends only the message", () => {
+    const event = parseEvent("response.error", {
+      error: { code: "required_terminal_exited", message: "Terminal exited." },
+    });
+    if (event?.type !== "error") throw new Error("expected an error event");
+    const { error } = event;
+    expect(error).not.toHaveProperty("summary");
+    expect(error).not.toHaveProperty("terminal");
+    expect(error).not.toHaveProperty("lastOutput");
+  });
+});
+
 describe("parseEvent — response.output_text.delta", () => {
   it("parses a plain delta with no streaming identifiers", () => {
     // Ordinary in-process task streaming: only `delta` is present, and

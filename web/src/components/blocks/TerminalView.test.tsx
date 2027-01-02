@@ -3107,7 +3107,9 @@ describe("keyless re-dial after a wrong-replica close", () => {
     expect(isHostKeyless("host_c")).toBe(false);
   });
 
-  it("re-dials keyless on host-routed non-workspace deployments when 4400 instructs retry without slice key", async () => {
+  it("re-dials keyless on host-routed non-workspace deployments when 4400 carries the typed reason", async () => {
+    // Drop the describe-level workspace stub so only the close reason can demote.
+    vi.unstubAllEnvs();
     vi.stubGlobal("location", new URL("https://app.example.com/"));
     vi.stubEnv("VITE_OMNIGENT_HOST_ROUTING", "true");
     render(<TerminalView sessionId="conv_abc" terminalId="terminal_bash_s1" />);
@@ -3118,7 +3120,7 @@ describe("keyless re-dial after a wrong-replica close", () => {
     act(() => {
       terminalSessionMock.instances.at(-1)!.onState({
         kind: "closed",
-        reason: "host on another replica; retry without slice key",
+        reason: "retry_keyless",
         code: 4400,
       });
     });
@@ -3128,4 +3130,27 @@ describe("keyless re-dial after a wrong-replica close", () => {
     expect(sliceKeyOf(terminalSessionMock.instances[1].url)).toBeNull();
     expect(isHostKeyless("host_b")).toBe(true);
   });
+
+  it.each([
+    ["an intermediary's reason", "proxy: please retry without slice key"],
+    ["an older server's prose reason", "host on another replica; retry without slice key"],
+  ])(
+    "keeps the slice key on host-routed non-workspace deployments for a 4400 with %s",
+    async (_label, reason) => {
+      // Drop the describe-level workspace stub so only the close reason can demote.
+      vi.unstubAllEnvs();
+      vi.stubGlobal("location", new URL("https://app.example.com/"));
+      vi.stubEnv("VITE_OMNIGENT_HOST_ROUTING", "true");
+      render(<TerminalView sessionId="conv_abc" terminalId="terminal_bash_s1" />);
+      await act(async () => {});
+
+      act(() => {
+        terminalSessionMock.instances.at(-1)!.onState({ kind: "closed", reason, code: 4400 });
+      });
+      await act(async () => {});
+
+      expect(terminalSessionMock.instances).toHaveLength(1);
+      expect(isHostKeyless("host_b")).toBe(false);
+    },
+  );
 });

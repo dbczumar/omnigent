@@ -271,10 +271,17 @@ describe("AgentSettingsDialog", () => {
         "Settings were not saved because your sign-in expired. Reload the page to sign in again, then retry saving.",
       needsReload: true,
     });
-    expect(formatAgentSettingsSaveError(new Error("401"))).toEqual({
+    expect(
+      formatAgentSettingsSaveError(new ApiError("Sign in again", 400, "sign_in_expired")),
+    ).toEqual({
       message:
         "Settings were not saved because your sign-in expired. Reload the page to sign in again, then retry saving.",
       needsReload: true,
+    });
+    // A plain error's text is not read: "401" in a transport failure says nothing typed.
+    expect(formatAgentSettingsSaveError(new Error("401"))).toEqual({
+      message: "Settings were not saved. Please try again.",
+      needsReload: false,
     });
     expect(formatAgentSettingsSaveError(new ApiError("403", 403, null))).toEqual({
       message: "Settings were not saved because you don't have permission to update this agent.",
@@ -287,7 +294,9 @@ describe("AgentSettingsDialog", () => {
       needsReload: false,
     });
     expect(
-      formatAgentSettingsSaveError(new Error("Monthly spend limit cannot exceed $1,000,000.")),
+      formatAgentSettingsSaveError(
+        new ApiError("Monthly spend limit cannot exceed $1,000,000.", 400, "invalid_input"),
+      ),
     ).toEqual({
       message: "Monthly spend limit cannot exceed $1,000,000.",
       needsReload: false,

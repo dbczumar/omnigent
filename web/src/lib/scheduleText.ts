@@ -375,8 +375,24 @@ const MONTH_NAMES = [
 export function describeSchedule(rrule: string | null, timezone?: string): string {
   // The server withholds a trigger automation's rule when it decides when the trigger polls.
   if (rrule === null) return "";
+  return phraseSchedule(rrule, timezone, (asWritten) => asWritten) ?? rrule;
+}
+
+/**
+ * The words `describeSchedule` shows for a rule, or `null` where it would show
+ * (part of) the rule as written because no phrase states every field.
+ */
+export function describeScheduleInWords(rrule: string, timezone?: string): string | null {
+  return phraseSchedule(rrule, timezone, () => null);
+}
+
+function phraseSchedule(
+  rrule: string,
+  timezone: string | undefined,
+  unphrased: (asWritten: string) => string | null,
+): string | null {
   const rule = tryParse(rrule);
-  if (!rule) return rrule;
+  if (!rule) return unphrased(rrule);
   const o = rule.origOptions;
   // BYHOUR/BYMINUTE come back as number | number[] | null | undefined.
   const hour = firstOf(o.byhour) ?? 0;
@@ -411,18 +427,19 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
       .split(";")
       .filter((part) => !/^\s*COUNT\s*=/i.test(part))
       .join(";");
-    return `Once: ${describeSchedule(recurring)}`;
+    const recurringWords = phraseSchedule(recurring, undefined, unphrased);
+    return recurringWords === null ? null : `Once: ${recurringWords}`;
   }
 
   // A summary that skipped a field would describe a different schedule.
-  if (!phrasesStateEveryField(o)) return rrule;
+  if (!phrasesStateEveryField(o)) return unphrased(rrule);
 
   if (o.freq === RRule.MINUTELY) {
     // The library's toText() drops minute-rule filters; preserve them verbatim.
     const filtered = Object.entries(o).some(
       ([name, value]) => name.startsWith("by") && value !== null && value !== undefined,
     );
-    if (filtered) return rrule;
+    if (filtered) return unphrased(rrule);
     return interval === 1 ? "Every minute" : `Every ${interval} minutes`;
   }
 
@@ -474,11 +491,11 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
     return `Yearly${inMonth}${on}${timeSuffix}`;
   }
 
-  // Anything else: defer to the library's text, then the raw rule.
+  // Anything else: defer to the library's text.
   try {
     return capitalize(rule.toText());
   } catch {
-    return rrule;
+    return unphrased(rrule);
   }
 }
 

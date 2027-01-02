@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { CalendarClockIcon } from "lucide-react";
 import { isTriggerPrompt } from "@/components/scheduled/triggerTemplates";
 import { scheduledTaskKey, useDeleteScheduledTask } from "@/hooks/useScheduledTasks";
-import { describeSchedule } from "@/lib/scheduleText";
+import { describeScheduleInWords } from "@/lib/scheduleText";
 import { getScheduledTask, ScheduledTaskApiError } from "@/lib/scheduledTasksApi";
 import { Link } from "@/lib/routing";
+import { parseJson } from "@/lib/toolValue";
 import { cn } from "@/lib/utils";
 
 /** How often an open chat re-reads its automation, so an agent's edit shows without a reload. */
@@ -36,7 +37,7 @@ export interface CreatedAutomation {
 
 /**
  * The schedule in words, as the Tasks list words it. A recurrence rule never reaches the
- * page: if the words come back still carrying one, the chip says only that it's scheduled.
+ * page: when the rule can't be phrased, the chip says only that it's scheduled.
  */
 export function scheduleWords(task: {
   rrule: string | null;
@@ -50,16 +51,8 @@ export function scheduleWords(task: {
     typeof task.prompt === "string" &&
     isTriggerPrompt(task.prompt);
   if (watchesService) return "Runs when new items match";
-  const words = describeSchedule(task.rrule, task.timezone);
-  return /FREQ=/.test(words) ? "Scheduled" : words;
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
+  if (task.rrule === null) return "";
+  return describeScheduleInWords(task.rrule, task.timezone) ?? "Scheduled";
 }
 
 /**

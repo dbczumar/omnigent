@@ -53,7 +53,11 @@ from omnigent.server.auth import (
 from omnigent.server.host_registry import HostRegistry
 from omnigent.server.routes.terminal_attach import create_terminal_attach_router
 from omnigent.terminals import TerminalRegistry
-from omnigent.terminals.ws_common import WS_CLOSE_INTERNAL_ERROR, WS_CLOSE_WRONG_REPLICA
+from omnigent.terminals.ws_common import (
+    WS_CLOSE_INTERNAL_ERROR,
+    WS_CLOSE_REASON_RETRY_KEYLESS,
+    WS_CLOSE_WRONG_REPLICA,
+)
 from tests._helpers.websocket import receive_json_before
 from tests.budgets import budget
 from tests.debug_log_helpers import capture_debug_rows
@@ -734,6 +738,8 @@ async def test_attach_terminal_tunnel_factory_failure_close_code(
         ws.receive_bytes()
 
     assert exc_info.value.code == expected_code
+    if expected_code == WS_CLOSE_WRONG_REPLICA:
+        assert exc_info.value.reason == WS_CLOSE_REASON_RETRY_KEYLESS
     if runtime_failure:
         assert failure.code in exc_info.value.reason
         assert "upgrade host/runner" in exc_info.value.reason

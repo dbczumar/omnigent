@@ -106,6 +106,12 @@ export interface ErrorInfo {
   cause?: string;
   /** Concrete next step to fix it, e.g. a command to run. */
   remediation?: string;
+  /** `message` without its diagnostics blocks; set alongside `terminal` or `lastOutput`. */
+  summary?: string;
+  /** Terminal diagnostics, e.g. "terminal: claude:main\ncwd: /work". */
+  terminal?: string;
+  /** The terminal's last captured pane text. */
+  lastOutput?: string;
 }
 
 /** Details about why a response stopped early. */

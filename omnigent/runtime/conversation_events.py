@@ -385,5 +385,9 @@ def error_item_from_event(
             title=_optional_error_text(raw_error.get("title")),
             cause=_optional_error_text(raw_error.get("cause")),
             remediation=_optional_error_text(raw_error.get("remediation")),
+            # Diagnostics stay structured so a reload shows them in their own tabs.
+            summary=_optional_error_text(raw_error.get("summary")),
+            terminal=_optional_error_text(raw_error.get("terminal")),
+            last_output=_optional_error_text(raw_error.get("last_output")),
         ),
     )

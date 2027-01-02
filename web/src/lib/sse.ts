@@ -1520,6 +1520,9 @@ function parseErrorInfo(raw: unknown): ErrorInfo {
     if (typeof r.title === "string" && r.title) info.title = r.title;
     if (typeof r.cause === "string" && r.cause) info.cause = r.cause;
     if (typeof r.remediation === "string" && r.remediation) info.remediation = r.remediation;
+    if (typeof r.summary === "string" && r.summary) info.summary = r.summary;
+    if (typeof r.terminal === "string" && r.terminal) info.terminal = r.terminal;
+    if (typeof r.last_output === "string" && r.last_output) info.lastOutput = r.last_output;
     if (r.level === "info") info.level = "info";
     return info;
   }

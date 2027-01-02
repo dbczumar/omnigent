@@ -408,14 +408,8 @@ import {
 import { useHiddenSidebarNavItems } from "@/lib/sidebarHiddenNavItems";
 import { SidebarAgentsSection } from "@/components/omniAgents/SidebarAgentsSection";
 import { SidebarTasksLink } from "@/components/omniAgents/SidebarTasksLink";
-import {
-  agentOfChat,
-  DELETED_OMNI_AGENTS_QUERY_KEY,
-  listDeletedOmniAgents,
-  listOmniAgents,
-  NEW_AGENT_PARAM,
-  OMNI_AGENTS_QUERY_KEY,
-} from "@/lib/omniAgentsApi";
+import { useOmniAgentSidebarFilter } from "@/components/omniAgents/useOmniAgents";
+import { NEW_AGENT_PARAM } from "@/lib/omniAgentsApi";
 import { PrimaryNavLink } from "@/shell/PrimaryNavLink";
 import {
   SPACES_ICON,
@@ -3544,35 +3538,9 @@ function ConversationList({
   const { data: rawProjects = EMPTY_PROJECTS } = useProjects();
   const factoryAvailableForProjects =
     serverInfo !== "loading" && serverInfo.factory_available === true;
-  const omniAgentsForProjectFilter = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    enabled: factoryAvailableForProjects,
-    staleTime: 15_000,
-  });
-  const deletedOmniAgentsForProjectFilter = useQuery({
-    queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listDeletedOmniAgents(signal),
-    enabled: factoryAvailableForProjects,
-    staleTime: 15_000,
-  });
-  const omniAgentProjectIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const agent of [
-      ...(omniAgentsForProjectFilter.data ?? []),
-      ...(deletedOmniAgentsForProjectFilter.data ?? []),
-    ]) {
-      ids.add(agent.id);
-      if (agent.project_id) ids.add(agent.project_id);
-    }
-    return ids;
-  }, [omniAgentsForProjectFilter.data, deletedOmniAgentsForProjectFilter.data]);
-  const projects = useMemo(
-    () =>
-      omniAgentProjectIds.size === 0
-        ? rawProjects
-        : rawProjects.filter((p) => p.id === null || !omniAgentProjectIds.has(p.id)),
-    [rawProjects, omniAgentProjectIds],
+  const { projects, isOmniAgentConversation } = useOmniAgentSidebarFilter(
+    rawProjects,
+    factoryAvailableForProjects,
   );
   const projectOrder = useProjectOrder();
   const saveOrder = useSaveProjectOrder();
@@ -3801,11 +3769,7 @@ function ConversationList({
     // (which lives under Agents above) — splits into Shared (other owners') and Sessions.
     const allOrdered = sortConversations(
       tabScoped.filter(
-        (c) =>
-          !pinnedIdSet.has(c.id) &&
-          !filedIds.has(c.id) &&
-          !(c.project_id && omniAgentProjectIds.has(c.project_id)) &&
-          !agentOfChat(c.labels, c.project_id),
+        (c) => !pinnedIdSet.has(c.id) && !filedIds.has(c.id) && !isOmniAgentConversation(c),
       ),
       activeOverride,
       frozenKeys,
@@ -3894,7 +3858,7 @@ function ConversationList({
     frozenKeys,
     frozenStatus,
     projects,
-    omniAgentProjectIds,
+    isOmniAgentConversation,
     projectOrder.data?.sort_mode,
     activeTab,
     ownerFilter,

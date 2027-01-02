@@ -1,7 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@/lib/routing";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
-import { agentOfChat, listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import { useOmniAgentOfChat } from "@/components/omniAgents/useOmniAgents";
 import { useFactorySessionProjectSharePath } from "@/projectHome/useFactorySessionRole";
 import { createPortal } from "react-dom";
 import type { CSSProperties, ReactNode } from "react";
@@ -621,19 +620,7 @@ export function ChatHeader({
   // the title keeps its back-to-parent role. `null` falls back to the static
   // folder icon in the breadcrumb.
   const factoryAvailable = info !== "loading" && info.factory_available === true;
-  const activeAgentId =
-    factoryAvailable && actionConversation
-      ? agentOfChat(actionConversation.labels, actionConversation.project_id)
-      : null;
-  const omniAgentsQuery = useQuery({
-    queryKey: OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listOmniAgents(signal),
-    enabled: activeAgentId !== null,
-    staleTime: 15_000,
-  });
-  const activeAgent = activeAgentId
-    ? ((omniAgentsQuery.data ?? []).find((a) => a.id === activeAgentId) ?? null)
-    : null;
+  const activeAgent = useOmniAgentOfChat(actionConversation, factoryAvailable);
   const projectTag =
     pending && !isMobile && !projectName ? (
       <div className="hidden min-w-0 shrink-0 items-center gap-1.5 text-ui md:flex">

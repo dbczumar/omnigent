@@ -191,6 +191,25 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** `JSON.parse` that yields `null` instead of throwing on malformed text. */
+export function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** A plain object, or a JSON string encoding one; anything else is `null`. */
+export function asRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value;
+  if (typeof value === "string") {
+    const parsed = parseJson(value);
+    return isRecord(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 // Field names that carry a record's display title, its supporting detail, and
 // its lifecycle status, across the shapes MCP servers and harness tools return.
 const TITLE_KEYS = [

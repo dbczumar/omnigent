@@ -51,11 +51,14 @@ describe("describeSendFailure", () => {
       message: WRONG_REPLICA_USER_MESSAGE,
       code: "wrong_replica",
     });
-    expect(
-      sanitizeSendFailureMessage(
-        "resend without the X-Databricks-Omnigent-Slice-Key header or omnigent_slice_key query parameter",
-        "",
-      ),
-    ).toBe(WRONG_REPLICA_USER_MESSAGE);
+    expect(sanitizeSendFailureMessage("host is on another replica", "wrong_replica")).toBe(
+      WRONG_REPLICA_USER_MESSAGE,
+    );
+  });
+
+  it("keys the scrub on the error code, not the message text", () => {
+    expect(sanitizeSendFailureMessage("the build moved to another replica", "conflict")).toBe(
+      "the build moved to another replica",
+    );
   });
 });

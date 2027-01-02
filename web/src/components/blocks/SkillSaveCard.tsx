@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Undo2Icon, WandSparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/apiError";
+import { parseJson } from "@/lib/toolValue";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -68,19 +69,11 @@ export function isSkillSaveToolName(name: string): boolean {
   return SKILL_SAVE_TOOL_LEAVES.has(leaf);
 }
 
-function parseJson(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-}
-
-function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
+function toolResultRecord(value: unknown, depth = 0): Record<string, unknown> | null {
   if (depth > 4 || value == null) return null;
   if (typeof value === "string") {
     const parsed = parseJson(value);
-    return parsed === null ? null : asRecord(parsed, depth + 1);
+    return parsed === null ? null : toolResultRecord(parsed, depth + 1);
   }
   // Claude harnesses store MCP tool results as content arrays ([{type:"text", text:"<json>"}]).
   if (Array.isArray(value)) {
@@ -91,7 +84,7 @@ function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
         (entry as Record<string, unknown>).type === "text" &&
         typeof (entry as Record<string, unknown>).text === "string"
       ) {
-        const unwrapped = asRecord((entry as Record<string, unknown>).text, depth + 1);
+        const unwrapped = toolResultRecord((entry as Record<string, unknown>).text, depth + 1);
         if (unwrapped !== null) return unwrapped;
       }
     }
@@ -100,9 +93,9 @@ function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
   if (typeof value === "object") {
     const rec = value as Record<string, unknown>;
     if ("card" in rec || "error" in rec) return rec;
-    if (Array.isArray(rec.content)) return asRecord(rec.content, depth + 1);
-    if (rec.result !== undefined) return asRecord(rec.result, depth + 1);
-    if (rec.output !== undefined) return asRecord(rec.output, depth + 1);
+    if (Array.isArray(rec.content)) return toolResultRecord(rec.content, depth + 1);
+    if (rec.result !== undefined) return toolResultRecord(rec.result, depth + 1);
+    if (rec.output !== undefined) return toolResultRecord(rec.output, depth + 1);
     return rec;
   }
   return null;
@@ -110,9 +103,9 @@ function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
 
 /** Extract the skill-save reference from an `sys_skill_write`/`sys_skill_delete` result. */
 export function parseSkillSaveCard(output: unknown): SkillSaveFence | null {
-  const out = asRecord(output);
+  const out = toolResultRecord(output);
   if (!out || typeof out.error === "string") return null;
-  const card = asRecord(out.card);
+  const card = toolResultRecord(out.card);
   if (!card || card.type !== "omni_skill_save") return null;
   const agentId = typeof card.agent === "string" ? card.agent.trim() : "";
   const saveId = typeof card.save === "string" ? card.save.trim() : "";

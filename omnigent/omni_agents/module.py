@@ -184,7 +184,7 @@ class OmniAgentsRuntime:
                 target_state=TaskLifecycleState.PAUSED_BUDGET,
             )
 
-        raise OmnigentError(message, code=ErrorCode.CONFLICT)
+        raise OmnigentError(message, code=ErrorCode.MONTHLY_SPEND_LIMIT)
 
     def start_reconciler_loop(
         self,

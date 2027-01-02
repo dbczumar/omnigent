@@ -31,7 +31,7 @@ from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
-from omnigent.terminals.ws_common import WS_CLOSE_WRONG_REPLICA
+from omnigent.terminals.ws_common import WS_CLOSE_REASON_RETRY_KEYLESS, WS_CLOSE_WRONG_REPLICA
 from tests.server.routes.test_terminal_attach import (
     _FakeRunnerWSConn,
     _FakeRunnerWSFactory,
@@ -137,6 +137,7 @@ def test_a_runner_on_another_replica_closes_with_the_wrong_replica_code() -> Non
 
     # The pane redials once without the routing key on this code.
     assert closed.value.code == WS_CLOSE_WRONG_REPLICA
+    assert closed.value.reason == WS_CLOSE_REASON_RETRY_KEYLESS
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -12,7 +12,6 @@ import { useBulkUnblock, useNeedsYouFeed } from "@/hooks/useNeedsYou";
 import { useViewerId } from "@/hooks/useViewerId";
 import {
   agentBoardScope,
-  type AgentTaskFilter,
   type GlobalTask,
   TASKS_DONE_DAYS,
   type TaskListScope,
@@ -30,15 +29,10 @@ import {
   type FilterKey,
   filterOptions,
   groupTasks,
-  needsYouItemCount,
   type TaskFilters,
 } from "@/pages/globalTasks/taskGrouping";
 
 const AGENT_PANEL_FILTER_KEYS: FilterKey[] = ["category", "label", "source"];
-
-export function useAgentTasks(projectId: string | null, filter: AgentTaskFilter = "mine") {
-  return useTaskList(projectId == null ? null : agentBoardScope(projectId, filter));
-}
 
 export function agentPanelScope(projectId: string, isOmni: boolean, show: TaskShow): TaskListScope {
   if (isOmni) {
@@ -47,11 +41,6 @@ export function agentPanelScope(projectId: string, isOmni: boolean, show: TaskSh
       : agentBoardScope(projectId, "all");
   }
   return agentBoardScope(projectId, show);
-}
-
-export function useAgentTasksWaitingCount(projectId: string | null): number {
-  const { data } = useAgentTasks(projectId);
-  return useMemo(() => needsYouItemCount(data?.data ?? [], data?.recovery_asks), [data]);
 }
 
 export interface AgentTasksPanelProps {

@@ -10,10 +10,9 @@ import {
   SAFETY_CHECK_UNAVAILABLE_CODE,
 } from "./StatusBlocks";
 
-const terminalError = [
-  "Required terminal exited unexpectedly; the session runtime is no longer available.",
-  "",
-  "Terminal diagnostics:",
+const terminalErrorSummary =
+  "Required terminal exited unexpectedly; the session runtime is no longer available.";
+const terminalErrorDiagnostics = [
   "terminal: claude:main",
   "command: claude (arguments omitted)",
   "cwd: /workspace/omnigent",
@@ -21,10 +20,15 @@ const terminalError = [
   "runtime: claude-code 1.0.83",
   "exit_code: 0",
   "termination_reason: terminal pane no longer available",
-  "",
-  "Last captured terminal output:",
-  "Pane is dead (status 0)",
 ].join("\n");
+const terminalErrorLastOutput = "Pane is dead (status 0)";
+
+const terminalError = {
+  message: terminalErrorSummary,
+  summary: terminalErrorSummary,
+  terminal: terminalErrorDiagnostics,
+  lastOutput: terminalErrorLastOutput,
+};
 
 const meta = {
   title: "Components/Blocks/StatusIndicators",
@@ -138,7 +142,7 @@ export const ProviderAuthRequired: Story = {
 
 export const TerminalErrorExpanded: Story = {
   render: () => (
-    <ErrorBanner message={terminalError} source="execution" code="required_terminal_exited" />
+    <ErrorBanner {...terminalError} source="execution" code="required_terminal_exited" />
   ),
   play: async ({ canvasElement }) => {
     await userEvent.click(
@@ -150,7 +154,7 @@ export const TerminalErrorExpanded: Story = {
 export const Reconnecting: Story = {
   render: () => (
     <ErrorBanner
-      message={terminalError}
+      {...terminalError}
       source="execution"
       code="required_terminal_exited"
       onRetry={() =>
