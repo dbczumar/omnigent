@@ -660,3 +660,261 @@ async def test_specialist_create_and_list_tools(tmp_path: Path) -> None:
         # Verify the seeded goal belongs to the new specialist agent.
         seeded = goal_store.list_agent_goals_page(spec["id"], status="active", limit=5)
         assert [g.title for g in seeded.goals] == ["Weekly security audit completes cleanly"]
+
+
+@pytest.mark.asyncio
+async def test_project_create_tool_creates_separate_project_goal_and_tasks(
+    tmp_path: Path,
+) -> None:
+    from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    db_uri = f"sqlite:///{tmp_path / 'projects_separate.db'}"
+    project_store = SqlAlchemyProjectStore(db_uri)
+    announced: list[str | None] = []
+
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        project_store=project_store,
+        announce_projects_changed=announced.append,
+        session_owner=lambda _c: ALICE,
+    )
+    tool_names = {t["name"] for t in provider.tools()}
+    assert "sys_project_create" in tool_names
+
+    agent_id = nonsecret_uuid4_hex()
+    conv = _conversation(project_id=agent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        res = await provider.call(
+            conv,
+            "sys_project_create",
+            {
+                "name": "Goal Analytics Dashboard",
+                "description": "Multi-workstream backend, UI, and export feature.",
+                "goal_title": "Ship Goal Analytics Dashboard",
+                "initial_tasks": [
+                    "Add analytics aggregation endpoint",
+                    "Build dashboard charts and filters",
+                    "Add CSV export and E2E tests",
+                ],
+            },
+            actor={"run_as": ALICE},
+        )
+        assert res["isError"] is False, res
+        payload = json.loads(res["result"]["output"])
+        proj = payload["project"]
+        assert proj["name"] == "Goal Analytics Dashboard"
+        assert proj["sidebar_visible"] is True
+        assert payload["goal"]["title"] == "Ship Goal Analytics Dashboard"
+        assert len(payload["tasks"]) == 3
+        assert all(t["project_id"] == proj["id"] for t in payload["tasks"])
+        assert all(t["form_factor"] == "project" for t in payload["tasks"])
+        assert all(t["goal_id"] == payload["goal"]["id"] for t in payload["tasks"])
+        assert announced == [ALICE]
+
+        # Confirm the created Project is a separate non-agent project row.
+        stored = project_store.get(proj["id"], user_id=ALICE)
+        assert stored is not None
+        assert "omni_agent" not in (stored.config or {})
+
+        # Empty initial_tasks is rejected.
+        bad = await provider.call(
+            conv,
+            "sys_project_create",
+            {"name": "Empty Project", "initial_tasks": []},
+            actor={"run_as": ALICE},
+        )
+        assert bad["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_specialist_delegate_auto_starts_cold_thread_and_delivers_turn(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.agent_service import OmniAgentService
+    from omnigent.omni_agents.agent_threads import OmniAgentThreads
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+    from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    db_uri = f"sqlite:///{tmp_path / 'delegate.db'}"
+    project_store = SqlAlchemyProjectStore(db_uri)
+    conv_store = SqlAlchemyConversationStore(db_uri)
+    perm_store = SqlAlchemyPermissionStore(db_uri)
+    agent_service = OmniAgentService(project_store)
+    agent_threads = OmniAgentThreads(conv_store, perm_store)
+
+    host_1 = nonsecret_uuid4_hex()
+    host_fallback = nonsecret_uuid4_hex()
+    harness_agent_id = nonsecret_uuid4_hex()
+    online_hosts = {host_1}
+
+    class _FakeHostRegistry:
+        def get(self, host_id: str) -> object | None:
+            return object() if host_id in online_hosts else None
+
+    class _FakeHostStore:
+        def is_online(self, host_id: str) -> bool:
+            return host_id in online_hosts
+
+        def online_host_ids(self, host_ids: list[str]) -> set[str]:
+            return {hid for hid in host_ids if hid in online_hosts}
+
+        def list_hosts(self, _user_id: str) -> list[object]:
+            return [SimpleNamespace(id=host_fallback, default_workspace="/fallback")]
+
+    delivered_calls: list[tuple[str, Any]] = []
+
+    class _FakeTurnDelivery:
+        async def deliver(self, session_id: str, request: Any) -> bool:
+            delivered_calls.append((session_id, request))
+            return True
+
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        agent_service=agent_service,
+        agent_threads=agent_threads,
+        conversation_store=conv_store,
+        permission_store=perm_store,
+        host_registry=_FakeHostRegistry(),
+        host_store=_FakeHostStore(),
+        turn_delivery=_FakeTurnDelivery(),
+        session_owner=lambda _c: ALICE,
+    )
+    assert "sys_specialist_delegate" in {t["name"] for t in provider.tools()}
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        coord = agent_service.create_agent(ALICE, name="Engineering Coordinator")
+        specialist = agent_service.create_agent(
+            ALICE,
+            name="Release Readiness Auditor",
+            description="Owns weekly release readiness audits.",
+        )
+        goal = goal_store.create_goal(
+            title="Weekly release readiness",
+            agent_id=specialist.id,
+            owner_user_id=ALICE,
+            created_by="agent",
+        )
+        caller_conv = conv_store.create_conversation(
+            title="Coordinator Chat",
+            agent_id=harness_agent_id,
+            project_id=coord.id,
+            host_id=host_1,
+            workspace="/work/repo",
+        )
+
+        # 0. Invalid goal_id fails fast BEFORE creating a specialist thread.
+        bad_goal_res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {
+                "specialist_id": specialist.id,
+                "request": "Should fail before thread creation.",
+                "goal_id": nonsecret_uuid4_hex(),
+            },
+            actor={"run_as": ALICE},
+        )
+        assert bad_goal_res["isError"] is True
+        assert agent_threads.get_thread(specialist.id, ALICE) is None
+
+        # 1. Cold specialist (no live thread): auto-creates thread on host-1 and delivers.
+        res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {
+                "specialist_id": specialist.id,
+                "request": "Run Friday's release readiness audit and verify rollback sign-off.",
+                "title": "Friday release readiness audit",
+                "goal_id": goal.id,
+                "priority": "high",
+            },
+            actor={"run_as": ALICE},
+        )
+        assert res["isError"] is False, res
+        payload = json.loads(res["result"]["output"])
+        assert payload["delegated"] is True
+        assert payload["thread_created"] is True
+        assert payload["host_id"] == host_1
+        assert payload["delivery_status"] == "delivering"
+        assert payload["specialist"]["id"] == specialist.id
+        assert payload["task"]["title"] == "Friday release readiness audit"
+        assert payload["task"]["goal_id"] == goal.id
+        first_thread_id = payload["thread_id"]
+        assert agent_threads.get_thread(specialist.id, ALICE) == first_thread_id
+        grants, _ = perm_store.list_for_session(first_thread_id, limit=10)
+        assert any(g.user_id == ALICE for g in grants)
+        assert len(delivered_calls) == 1
+        assert delivered_calls[0][0] == first_thread_id
+        assert delivered_calls[0][1].project_id == specialist.id
+        assert "Friday's release readiness audit" in delivered_calls[0][1].text
+
+        # 2. Warm specialist: reuses the existing online thread without creating another.
+        res2 = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {
+                "specialist_id": specialist.id,
+                "request": "Also check the changelog diff.",
+            },
+            actor={"run_as": ALICE},
+        )
+        assert res2["isError"] is False, res2
+        payload2 = json.loads(res2["result"]["output"])
+        assert payload2["thread_id"] == first_thread_id
+        assert payload2["thread_created"] is False
+        assert len(delivered_calls) == 2
+
+        # 3. Offline host fallback: if host-1 goes offline, switches to host-fallback.
+        online_hosts.clear()
+        online_hosts.add(host_fallback)
+        res3 = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {
+                "specialist_id": specialist.id,
+                "request": "Continue on the fallback online host.",
+            },
+            actor={"run_as": ALICE},
+        )
+        assert res3["isError"] is False, res3
+        payload3 = json.loads(res3["result"]["output"])
+        assert payload3["host_id"] == host_fallback
+        assert payload3["thread_id"] != first_thread_id
+        assert payload3["thread_created"] is True
+
+        # 4. Rejects self-delegation and unauthorized/missing specialists.
+        self_res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {"specialist_id": coord.id, "request": "Delegate to self"},
+            actor={"run_as": ALICE},
+        )
+        assert self_res["isError"] is True
+
+        missing_res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {"specialist_id": nonsecret_uuid4_hex(), "request": "Unknown specialist"},
+            actor={"run_as": ALICE},
+        )
+        assert missing_res["isError"] is True
+
+        # 5. No online host returns clean error.
+        online_hosts.clear()
+        no_host_res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {"specialist_id": specialist.id, "request": "Run while offline"},
+            actor={"run_as": ALICE},
+        )
+        assert no_host_res["isError"] is True
+        assert "No online host" in no_host_res["result"]["output"]

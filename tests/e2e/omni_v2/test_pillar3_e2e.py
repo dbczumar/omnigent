@@ -9,8 +9,8 @@ to verify:
    ephemeral single-task workers stay out of the sidebar).
 3. Dig-in-first mission sizing without copying the user's raw ask or spawning a lone
    restating child sub-task, plus compact active-goals startup context & ``GoalToolSet``.
-4. Typed ``inline <-> task <-> project`` transitions (including asking once before
-   folding an active Project back into a Task).
+4. Typed sub-task steps on the live task route: a child's declared step key and role,
+   not its title, decide whether it is accepted.
 5. Fail-safe automatic cleanup of throwaway Omni Agents and Goals even on failure.
 6. ``@pytest.mark.live`` real-harness + browser test using ``omni_v2_live_stack``.
 """
@@ -48,18 +48,6 @@ from omnigent.omni_agents.specialists import (
     ExecutionPrimitive,
     HiddenInternalRoleError,
     validate_execution_primitive,
-)
-from omnigent.omni_agents.transitions import (
-    ConfirmationRequiredError,
-    DeliverableItem,
-    FormFactorTransitionService,
-    InMemoryTransitionStore,
-    RestatingSubtaskError,
-    TaskSourceAttribution,
-    TaskSourceKind,
-    TransitionKind,
-    curate_deliverables,
-    validate_subtask_not_restating_parent,
 )
 from tests.e2e.omni_v2._browser import DESKTOP_VIEWPORT, PHONE_VIEWPORT
 from tests.e2e.omni_v2._stack import HARNESS_AGENT_NAMES, REPO_ROOT, OmniV2Stack
@@ -581,22 +569,13 @@ def test_dig_in_first_mission_sizing_and_no_restating_subtasks() -> None:
                 ),
             ),
         )
-    with pytest.raises(RestatingSubtaskError):
-        validate_subtask_not_restating_parent(
-            "Stabilize flaky release build",
-            "Stabilize the flaky release build",
-            existing_sibling_count=0,
-        )
 
 
-# -------------------------------------------- 4. Typed inline <-> task <-> project transitions
+# -------------------------------------------- 4. Typed sub-task steps on the live task route
 
 
-def test_typed_form_factor_transitions_inline_task_project(
-    tmp_path: Path,
-    _web_ui_ready: None,
-) -> None:
-    """All 4 typed transitions preserve goal_id & context; folding an active Project asks once."""
+def test_typed_sub_task_steps_through_the_live_task_route(tmp_path: Path) -> None:
+    """A child's declared step decides acceptance over HTTP, whatever its title says."""
     with OmniV2Stack(tmp_path / "stack") as stack:
         with Pillar3Cleanup(stack) as cleanup:
             prefix = cleanup.run_prefix
@@ -606,97 +585,44 @@ def test_typed_form_factor_transitions_inline_task_project(
                 trust_env=False,
             ) as client:
                 agent = client.post(
-                    "/v1/omni-agents",
-                    json={"name": f"{prefix}-transition-agent"},
+                    "/v1/omni-agents", json={"name": f"{prefix}-steps-agent"}
                 ).json()
                 agent_id = agent["id"]
                 cleanup.track_omni_agent(agent_id)
 
-                goal = client.post(
-                    f"/v1/omni-agents/{agent_id}/goals",
-                    json={"title": f"{prefix}-Ship-clean-transitions"},
-                ).json()
-                goal_id = goal["id"]
-                cleanup.track_goal(goal_id)
+                def file_task(title: str, **fields: object) -> httpx.Response:
+                    body = {"agent_id": agent_id, "project_id": agent_id, "title": title}
+                    return client.post("/v1/factory/tasks", json={**body, **fields})
 
-            origin_session_id = stack.create_session(
-                HARNESS_AGENT_NAMES["claude"], title_suffix="transitions"
-            )
-            store = InMemoryTransitionStore()
-            svc = FormFactorTransitionService(store)
+                parent = file_task("Stabilize flaky release build")
+                assert parent.status_code == 201, parent.text
+                parent_id = parent.json()["id"]
 
-            # 1. inline -> task (preserves goal_id + source attribution + priority/target_date)
-            t_inline = svc.escalate_inline_to_task(
-                agent_id,
-                origin_session_id,
-                "Audit webhook retry backoff",
-                "Verify exponential backoff under 429 bursts.",
-                goal_id=goal_id,
-                source=TaskSourceAttribution(
-                    TaskSourceKind.CHAT, None, "Triggered from chat", origin_session_id
-                ),
-                priority="high",
-                target_date="2027-02-01",
-                idempotency_key="retry-audit-1",
-            )
-            assert t_inline.kind == TransitionKind.INLINE_TO_TASK
-            assert t_inline.goal_id == goal_id
-            task_id = t_inline.target_id
-
-            # Curated deliverables drop scratch/temp junk artifacts.
-            curated = curate_deliverables(
-                [
-                    DeliverableItem(
-                        name="PR #42",
-                        path_or_url="https://github.com/org/repo/pull/42",
-                        kind="pr",
-                    ),
-                    DeliverableItem(
-                        name="scratch.tmp",
-                        path_or_url="/tmp/scratch.tmp",
-                        kind="file",
-                    ),
-                ]
-            )
-            assert [d.name for d in curated] == ["PR #42"]
-
-            # 2. task -> project (inherits goal_id)
-            t_scale = svc.scale_up_task_to_project(
-                task_id,
-                project_name="Webhook reliability program",
-                owner_user_id=stack.person_email,
-                inherited_skills=("code-review",),
-                inherited_memory_scope=agent_id,
-            )
-            assert t_scale.kind == TransitionKind.TASK_TO_PROJECT
-            assert t_scale.goal_id == goal_id
-            project_id = t_scale.target_id
-
-            # 3. project -> task (active Project must ask once before folding)
-            with pytest.raises(ConfirmationRequiredError):
-                svc.fold_project_to_task(
-                    project_id,
-                    target_agent_id=agent_id,
-                    confirmed_by_user=False,
+                near_copy = file_task(
+                    "Stabilize the flaky release build",
+                    parent_task_id=parent_id,
+                    step={"step_key": "capture_logs", "planned_step_count": 2},
                 )
+                assert near_copy.status_code == 201, near_copy.text
+                assert near_copy.json()["step_key"] == "capture_logs"
 
-            t_fold = svc.fold_project_to_task(
-                project_id,
-                target_agent_id=agent_id,
-                confirmed_by_user=True,
-            )
-            assert t_fold.kind == TransitionKind.PROJECT_TO_TASK
-            assert t_fold.goal_id == goal_id
-            folded_task_id = t_fold.target_id
+                duplicate = file_task(
+                    "Fix the race in the artifact upload step",
+                    parent_task_id=parent_id,
+                    step={"step_key": "capture_logs"},
+                )
+                assert duplicate.status_code == 422
+                assert "Duplicate sub-task step_key" in duplicate.json()["detail"]
 
-            # 4. task -> inline
-            t_back = svc.simplify_task_to_inline(
-                folded_task_id,
-                target_session_id=origin_session_id,
-                summary="Resolved inline in chat.",
-            )
-            assert t_back.kind == TransitionKind.TASK_TO_INLINE
-            assert t_back.target_id == origin_session_id
+                undeclared = file_task("Fix the upload race", parent_task_id=parent_id)
+                assert undeclared.status_code == 422
+
+                second = file_task(
+                    "Fix the race in the artifact upload step",
+                    parent_task_id=parent_id,
+                    step={"step_key": "fix_upload_race"},
+                )
+                assert second.status_code == 201, second.text
 
 
 # -------------------------------------------- 5. Auto-cleanup on failure

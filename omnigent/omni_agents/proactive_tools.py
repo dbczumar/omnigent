@@ -31,6 +31,7 @@ from omnigent.omni_agents.proactive.tools import (
     TOOL_REPORT_OUTCOME,
     ProactiveToolDispatcher,
 )
+from omnigent.omni_agents.work_tools import _err, _ok
 from omnigent.server.auth import LEVEL_EDIT
 
 __all__ = [
@@ -57,14 +58,6 @@ class ProactiveSessionContexts(Protocol):
     """Minimal session-context interface shared with :class:`_FactoryAgentSessions`."""
 
     def agent(self, conversation: Conversation) -> tuple[str, bool, str | None] | None: ...
-
-
-def _ok(payload: dict[str, Any]) -> dict[str, Any]:
-    return {"result": {"output": json.dumps(payload, default=str)}, "isError": False}
-
-
-def _err(message: str) -> dict[str, Any]:
-    return {"result": {"output": message}, "isError": True}
 
 
 class OmniProactiveTools:

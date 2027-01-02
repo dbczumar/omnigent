@@ -23,6 +23,7 @@ from omnigent.db.omni_agents_models import (
     SqlOmniTaskLifecycle,
 )
 from omnigent.errors import OmnigentError
+from omnigent.omni_agents.lifecycle_graph import RESTATEMENT_ERROR
 from omnigent.omni_agents.models import (
     NeedsYouItem,
     NeedsYouItemKind,
@@ -32,7 +33,7 @@ from omnigent.omni_agents.models import (
     TaskLifecycleState,
 )
 from omnigent.omni_agents.routes import create_omni_agents_router
-from omnigent.omni_agents.state_machine import RESTATEMENT_ERROR, TaskStateMachine
+from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.server.auth import UnifiedAuthProvider
 from omnigent.util.uuid import nonsecret_uuid4_hex
@@ -200,23 +201,56 @@ def test_list_filters_states_and_rejects_bad_input(client: TestClient) -> None:
     assert client.get("/v1/factory/tasks/not-a-uuid", headers=ALICE).status_code == 404
 
 
-def test_create_rejects_a_lone_child_restating_its_parent(client: TestClient) -> None:
+def test_create_validates_a_child_on_its_typed_step_not_its_title(client: TestClient) -> None:
+    parent = _create(client, "Migrate the billing service")
+
+    def post_child(title: str, step: dict[str, Any] | None) -> Any:
+        body: dict[str, Any] = {
+            "agent_id": AGENT,
+            "project_id": PROJECT,
+            "title": title,
+            "parent_task_id": parent["id"],
+        }
+        if step is not None:
+            body["step"] = step
+        return client.post("/v1/factory/tasks", json=body, headers=ALICE)
+
+    # A near-copy of the parent's title is fine when the step is declared distinct.
+    first = post_child("Migrate billing service", {"step_key": "backup", "planned_step_count": 3})
+    assert first.status_code == 201, first.text
+    assert first.json()["step_key"] == "backup"
+
+    # Distinct wording does not rescue a duplicate key or a missing declaration.
+    duplicate = post_child("Back up the ledger tables", {"step_key": "backup"})
+    assert duplicate.status_code == 422
+    assert "Duplicate sub-task step_key" in duplicate.json()["detail"]
+    missing = post_child("Back up the ledger tables", None)
+    assert missing.status_code == 422
+    assert "step metadata" in missing.json()["detail"]
+
+    # A malformed step is refused by the schema before it reaches the state machine.
+    assert post_child("Cut over", {"step_key": "Cut Over"}).status_code == 422
+    assert post_child("Cut over", {"step_key": "cutover", "role": "restates"}).status_code == 422
+
+    second = post_child("Cut over traffic", {"step_key": "cutover"})
+    assert second.status_code == 201, second.text
+
+
+def test_create_rejects_a_lone_one_step_plan_whatever_its_title(client: TestClient) -> None:
     parent = _create(client, "Migrate the billing service")
     response = client.post(
         "/v1/factory/tasks",
         json={
             "agent_id": AGENT,
             "project_id": PROJECT,
-            "title": "Migrate billing service",
+            "title": "Write a rollback runbook for the ledger",
             "parent_task_id": parent["id"],
+            "step": {"step_key": "runbook", "planned_step_count": 1},
         },
         headers=ALICE,
     )
     assert response.status_code == 422
     assert response.json()["detail"] == RESTATEMENT_ERROR
-
-    step = _create(client, "Back up the ledger tables", parent_task_id=parent["id"])
-    assert step["parent_task_id"] == parent["id"]
 
 
 def test_create_rejects_bad_enums(client: TestClient) -> None:
@@ -709,3 +743,66 @@ def test_needs_you_and_notices_page_with_a_cursor(
         assert client.get(path, params={"cursor": "garbage"}, headers=ALICE).status_code == 400
         assert client.get(path, params={"cursor": "x" * 129}, headers=ALICE).status_code == 422
         assert client.get(path, params={"limit": 0}, headers=ALICE).status_code == 422
+
+
+def test_needs_you_suppresses_zero_paused_systemic_banners(
+    client: TestClient, machine: TaskStateMachine
+) -> None:
+    paused_task = _create(client)
+    machine.record_systemic_blocker(
+        "alice@example.com",
+        SystemNoticeKind.BUDGET_EXHAUSTED,
+        "budget:agent:empty",
+        "Monthly spend limit reached",
+        "Zero tasks paused for this agent.",
+        [],
+    )
+    machine.record_systemic_blocker(
+        "alice@example.com",
+        SystemNoticeKind.BUDGET_EXHAUSTED,
+        "budget:agent:active",
+        "Monthly spend limit reached",
+        "One task paused for this agent.",
+        [paused_task["id"]],
+    )
+
+    feed = client.get("/v1/needs-you", headers=ALICE).json()
+    assert len(feed["systemic_banners"]) == 1
+    assert feed["systemic_banners"][0]["group_key"] == "budget:agent:active"
+    assert feed["systemic_banners"][0]["affected_count"] == 1
+    assert feed["open_count"] == 1
+
+
+def test_needs_you_excludes_deleted_agent_banners_and_items(
+    store: SqlAlchemyOmniOrchestrationStore, machine: TaskStateMachine
+) -> None:
+    deleted_agent = "a" * 32
+    active_agents = {AGENT}
+
+    with TestClient(_app(store, machine, active_agent_ids=lambda _owner: active_agents)) as client:
+        active_task = _create(client, title="Active task", agent_id=AGENT)
+        deleted_task = _create(client, title="Deleted agent task", agent_id=deleted_agent)
+
+        machine.record_systemic_blocker(
+            "alice@example.com",
+            SystemNoticeKind.BUDGET_EXHAUSTED,
+            f"budget:agent:{AGENT}",
+            "Monthly spend limit reached",
+            "Active agent hit limit.",
+            [active_task["id"]],
+            agent_id=AGENT,
+        )
+        machine.record_systemic_blocker(
+            "alice@example.com",
+            SystemNoticeKind.BUDGET_EXHAUSTED,
+            f"budget:agent:{deleted_agent}",
+            "Monthly spend limit reached",
+            "Deleted agent hit limit.",
+            [deleted_task["id"]],
+            agent_id=deleted_agent,
+        )
+
+        feed = client.get("/v1/needs-you", headers=ALICE).json()
+        assert [b["group_key"] for b in feed["systemic_banners"]] == [f"budget:agent:{AGENT}"]
+        assert feed["systemic_banners"][0]["affected_task_ids"] == [active_task["id"]]
+        assert feed["open_count"] == 1

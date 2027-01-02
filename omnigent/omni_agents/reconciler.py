@@ -16,6 +16,7 @@ Factory never imports ``omnigent.omni_agents``.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -81,6 +82,10 @@ MAX_STALL_RESTARTS = 1
 _RECONCILE_ERRORS = (InvalidTransitionError, KeyError, CapacityExceededError)
 # Cap extracted worker answers so they stay comfortably within the enveloped result column.
 _MAX_RESULT_SUMMARY_CHARS = 2_000
+# Tool items at the conversation tail mean any earlier assistant message is pre-tool narration.
+_TOOL_ITEM_TYPES = frozenset({"function_call", "function_call_output"})
+# Bounded daemon recheck delays when TURN_COMPLETED fires slightly before final message commit.
+_COMPLETION_RECHECK_DELAYS_SECONDS: tuple[float, ...] = (1.5, 3.0, 5.0)
 
 
 def _extract_message_text(data: Any) -> str:
@@ -140,6 +145,7 @@ class OmniOrchestrationReconciler(FactoryExtension):
         conversation_store: ConversationStore | None = None,
         stall_timeout_seconds: int = 300,
         clock: Callable[[], int] | None = None,
+        completion_recheck_delays: tuple[float, ...] = _COMPLETION_RECHECK_DELAYS_SECONDS,
     ) -> None:
         self._store = store
         self._state_machine = state_machine
@@ -151,15 +157,21 @@ class OmniOrchestrationReconciler(FactoryExtension):
         self._conversation_store = conversation_store
         self._stall_timeout_seconds = stall_timeout_seconds
         self._clock = clock or store.now
+        self._completion_recheck_delays = completion_recheck_delays
+        self._pending_completions: set[str] = set()
+        self._pending_lock = threading.Lock()
 
     def _extract_worker_result_summary(self, session_id: str) -> str | None:
-        """Read the worker session's latest assistant message text as a fallback result summary."""
+        """Read the worker session's final post-tool assistant message text as a result summary.
+
+        Walks the newest items without filtering out tool calls: if a ``function_call`` or
+        ``function_call_output`` sits at the tail after an earlier assistant message, that
+        earlier message is intermediate pre-tool narration rather than the final answer.
+        """
         if self._conversation_store is None:
             return None
         try:
-            page = self._conversation_store.list_items(
-                session_id, limit=25, order="desc", type="message"
-            )
+            page = self._conversation_store.list_items(session_id, limit=25, order="desc")
         except Exception:
             _logger.warning(
                 "Could not read worker session %s items for task result summary",
@@ -168,10 +180,17 @@ class OmniOrchestrationReconciler(FactoryExtension):
             )
             return None
         for item in page.data:
+            item_type = getattr(item, "type", None)
+            if item_type in _TOOL_ITEM_TYPES:
+                return None
+            if item_type is not None and item_type != "message":
+                continue
             data = getattr(item, "data", None)
             role = getattr(data, "role", None)
             if role is None and isinstance(data, Mapping):
                 role = data.get("role")
+            if role == "user":
+                return None
             if role != "assistant":
                 continue
             text = _extract_message_text(data)
@@ -181,6 +200,49 @@ class OmniOrchestrationReconciler(FactoryExtension):
                 return f"{text[: _MAX_RESULT_SUMMARY_CHARS - 1].rstrip()}…"
             return text
         return None
+
+    def _complete_pending_worker(self, session_id: str) -> bool:
+        """Complete a deferred worker once its final post-tool assistant answer is persisted."""
+        task = self._live_task(session_id)
+        if task is None:
+            with self._pending_lock:
+                self._pending_completions.discard(session_id)
+            return True
+        result_summary = self._extract_worker_result_summary(session_id)
+        if result_summary is None:
+            return False
+        with self._pending_lock:
+            self._pending_completions.discard(session_id)
+        self._dispatcher.complete_worker(
+            session_id,
+            result_summary=result_summary,
+            succeeded=True,
+        )
+        return True
+
+    def _schedule_completion_recheck(self, session_id: str, attempt: int = 0) -> None:
+        if attempt >= len(self._completion_recheck_delays):
+            return
+        delay = self._completion_recheck_delays[attempt]
+
+        def _tick() -> None:
+            with self._pending_lock:
+                if session_id not in self._pending_completions:
+                    return
+            try:
+                if self._complete_pending_worker(session_id):
+                    return
+            except Exception:
+                _logger.warning(
+                    "Recheck for deferred worker completion %s failed",
+                    session_id,
+                    exc_info=True,
+                )
+            self._schedule_completion_recheck(session_id, attempt + 1)
+
+        timer = threading.Timer(delay, _tick)
+        timer.daemon = True
+        timer.start()
 
     # ── Factory hooks ──────────────────────────────────
 
@@ -208,14 +270,21 @@ class OmniOrchestrationReconciler(FactoryExtension):
                 result_summary = self._extract_worker_result_summary(session_id)
                 if result_summary is None:
                     _logger.info(
-                        "Ignoring premature completed turn for worker %s (task %s): "
-                        "no assistant message persisted yet",
+                        "Deferring completed turn for worker %s (task %s): "
+                        "no post-tool assistant message persisted yet",
                         session_id,
                         task.id,
                     )
+                    with self._pending_lock:
+                        first_defer = session_id not in self._pending_completions
+                        self._pending_completions.add(session_id)
+                    if first_defer:
+                        self._schedule_completion_recheck(session_id, 0)
                     return
             else:
                 result_summary = None
+            with self._pending_lock:
+                self._pending_completions.discard(session_id)
             self._dispatcher.complete_worker(
                 session_id,
                 result_summary=result_summary,
@@ -251,6 +320,29 @@ class OmniOrchestrationReconciler(FactoryExtension):
                     ),
                 )
                 return
+            if self._dispatcher.can_launch and task.stall_restart_count < MAX_STALL_RESTARTS:
+                try:
+                    self._dispatcher.dispatch(
+                        task.id, allow_restart=True, count_stall_restart=True
+                    )
+                except (RuntimeError, ValueError):
+                    _logger.warning(
+                        "Could not auto-retry task %s after %s turn (%s); marking stuck",
+                        task.id,
+                        status,
+                        failure_code or kind,
+                        exc_info=True,
+                    )
+                else:
+                    _logger.info(
+                        "Auto-retrying task %s after %s turn (%s; attempt %d/%d)",
+                        task.id,
+                        status,
+                        failure_code or kind,
+                        task.stall_restart_count + 1,
+                        MAX_STALL_RESTARTS,
+                    )
+                    return
             ended = "failed" if status == TURN_FAILED else "stopped before finishing"
             self._hold(
                 task,
@@ -332,6 +424,16 @@ class OmniOrchestrationReconciler(FactoryExtension):
         longer running and stale is left alone.
         """
         current = self._clock() if now is None else now
+        with self._pending_lock:
+            pending_sessions = list(self._pending_completions)
+        for pending_sid in pending_sessions:
+            try:
+                self._complete_pending_worker(pending_sid)
+            except _RECONCILE_ERRORS:
+                _logger.warning(
+                    "Skipped deferred completion for worker %s that changed meanwhile",
+                    pending_sid,
+                )
         # Only worker-backed tasks have a worker process that can stall or restart;
         # chat-tracked tasks (worker_session_id is None) are progressed directly in chat.
         stale = [

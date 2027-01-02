@@ -18,13 +18,12 @@ from sqlalchemy.orm import Session
 from omnigent.db.omni_agents_models import OMNI_GROUP_KEY_MAX_CHARS
 from omnigent.omni_agents.lifecycle_graph import (
     BLOCKED_TASK_STATES,
-    RESTATEMENT_ERROR,
     InvalidTransitionError,
+    check_subtask_step,
     is_valid_handoff_transition,
     is_valid_task_transition,
     progress_card_hash,
     require_task_transition,
-    restates_parent,
 )
 from omnigent.omni_agents.models import (
     OPEN_HANDOFF_STATES,
@@ -39,6 +38,7 @@ from omnigent.omni_agents.models import (
     NeedsYouStatus,
     NoticeActionKind,
     ProgressCardPayload,
+    SubtaskStep,
     SystemicBanner,
     SystemNotice,
     SystemNoticeKind,
@@ -87,6 +87,7 @@ class TaskStateMachine:
         description: str | None = None,
         change_summary: str = "",
         parent_task_id: str | None = None,
+        step: SubtaskStep | None = None,
         goal_id: str | None = None,
         ticket_id: str | None = None,
         priority: TaskPriority = TaskPriority.NORMAL,
@@ -96,9 +97,11 @@ class TaskStateMachine:
         source_url: str | None = None,
         requester_session_id: str | None = None,
     ) -> TaskLifecycle:
-        """Queue a new task; a lone step must be distinct from its parent."""
+        """Queue a new task; a child sub-task's *step* must make it a distinct step."""
         if not title.strip():
             raise ValueError("Task title must not be empty")
+        if step is not None and parent_task_id is None:
+            raise ValueError("Step metadata applies only to a sub-task with a parent_task_id")
 
         def write(session: Session) -> TaskLifecycle:
             if parent_task_id is not None:
@@ -106,8 +109,9 @@ class TaskStateMachine:
                 siblings = self._store.list_child_tasks(parent_task_id, session=session)
                 if len(siblings) >= MAX_CHILD_TASKS:
                     raise CapacityExceededError(f"more than {MAX_CHILD_TASKS} child tasks")
-                if not siblings and restates_parent(title, parent.title):
-                    raise ValueError(RESTATEMENT_ERROR)
+                # The parent's row lock serializes its steps, which keeps step keys unique;
+                # the enveloped column cannot carry a unique index.
+                check_subtask_step(step, parent=parent, child_agent_id=agent_id, siblings=siblings)
             now = self._store.now()
             task = TaskLifecycle(
                 id=nonsecret_uuid4_hex(),
@@ -126,6 +130,7 @@ class TaskStateMachine:
                 execution_mode=execution_mode,
                 ticket_id=ticket_id,
                 parent_task_id=parent_task_id,
+                step_key=step.step_key if step is not None else None,
                 goal_id=goal_id,
                 source_kind=source_kind,
                 source_url=source_url,

@@ -31,6 +31,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -429,6 +430,49 @@ async def _run_check_command(
     return _CheckResult(returncode=rc, stdout=out_cap, stderr=err_cap)
 
 
+@dataclass(frozen=True, slots=True)
+class WatchReadingMetadata:
+    """Structured reading metadata attached to a triggered watch wake event."""
+
+    reading_number: int
+    triggered_at_utc: str
+    output_chars: int
+    exit_code: int | None = None
+    unread_previous_readings: tuple[int, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize reading metadata as a JSON-compatible typed mapping."""
+        data: dict[str, Any] = {
+            "reading_number": self.reading_number,
+            "triggered_at_utc": self.triggered_at_utc,
+            "output_chars": self.output_chars,
+            "unread_previous_readings": list(self.unread_previous_readings),
+        }
+        if self.exit_code is not None:
+            data["exit_code"] = self.exit_code
+        return data
+
+
+def _unread_watch_readings(
+    session_inbox: asyncio.Queue[dict[str, Any]] | None,
+    watch_id: str,
+) -> tuple[int, ...]:
+    """Return sorted reading numbers for *watch_id* still unread in *session_inbox*."""
+    if session_inbox is None:
+        return ()
+    queued = getattr(session_inbox, "_queue", None)
+    if not queued:
+        return ()
+    unread: list[int] = []
+    for item in list(queued):
+        if not isinstance(item, dict) or item.get("handle_id") != watch_id:
+            continue
+        reading_num = item.get("reading_number")
+        if isinstance(reading_num, int) and not isinstance(reading_num, bool):
+            unread.append(reading_num)
+    return tuple(sorted(unread))
+
+
 def _deliver_untrusted_output_to_inbox(
     session_inbox: asyncio.Queue[dict[str, Any]] | None,
     *,
@@ -439,6 +483,8 @@ def _deliver_untrusted_output_to_inbox(
     untrusted_stdout: str | None = None,
     untrusted_stderr: str | None = None,
     error: str | None = None,
+    reading_number: int | None = None,
+    triggered_at_utc: str | None = None,
 ) -> bool:
     """Enqueue captured command output via ``sys_read_inbox`` marked as untrusted data."""
     if session_inbox is None:
@@ -449,6 +495,10 @@ def _deliver_untrusted_output_to_inbox(
         "trust_level": "untrusted_command_output",
         "exit_code": exit_code,
     }
+    if reading_number is not None:
+        payload["reading_number"] = reading_number
+    if triggered_at_utc is not None:
+        payload["triggered_at_utc"] = triggered_at_utc
     if untrusted_stdout is not None:
         payload["untrusted_stdout"] = untrusted_stdout
     if untrusted_stderr is not None:
@@ -457,15 +507,18 @@ def _deliver_untrusted_output_to_inbox(
         payload["error"] = error
     from omnigent.runner import subagent_work as _subagent_work
 
+    inbox_item: dict[str, Any] = {
+        "handle_id": watch_id,
+        "tool_name": "sys_watch_set",
+        "status": event,
+        "untrusted_command_output": True,
+        "output": json.dumps(payload, ensure_ascii=False),
+    }
+    if reading_number is not None:
+        inbox_item["reading_number"] = reading_number
     bounded_put(
         session_inbox,
-        {
-            "handle_id": watch_id,
-            "tool_name": "sys_watch_set",
-            "status": event,
-            "untrusted_command_output": True,
-            "output": json.dumps(payload, ensure_ascii=False),
-        },
+        inbox_item,
         cap=INBOX_CAP,
         what="watch inbox",
         session_id=conversation_id,
@@ -482,6 +535,7 @@ async def _post_watch_wake(
     event: str,
     note: str | None,
     metadata_lines: list[str] | None = None,
+    reading_metadata: WatchReadingMetadata | None = None,
 ) -> None:
     """Post a metadata-only hidden wake notice into the watched session (best-effort)."""
     lines = [f"[System: watch {watch_id} {event}]"]
@@ -489,13 +543,16 @@ async def _post_watch_wake(
         lines.append(f"note: {note!r}")
     if metadata_lines:
         lines.extend(metadata_lines)
+    data: dict[str, Any] = {
+        "role": "user",
+        "is_meta": True,
+        "content": [{"type": "input_text", "text": "\n".join(lines)}],
+    }
+    if reading_metadata is not None:
+        data["watch_metadata"] = reading_metadata.to_dict()
     wake = {
         "type": "message",
-        "data": {
-            "role": "user",
-            "is_meta": True,
-            "content": [{"type": "input_text", "text": "\n".join(lines)}],
-        },
+        "data": data,
     }
     url = f"/v1/sessions/{conversation_id}/events"
     try:
@@ -523,6 +580,62 @@ async def _post_watch_wake(
             exc_info=True,
             extra={"session_id": conversation_id, "watch_id": watch_id},
         )
+
+
+async def _deliver_watch_trigger(
+    *,
+    server_client: httpx.AsyncClient,
+    session_inbox: asyncio.Queue[dict[str, Any]] | None,
+    conversation_id: str,
+    watch_id: str,
+    config: WatchConfig,
+    res: _CheckResult,
+    reading_number: int,
+    include_exit_code_line: bool,
+    check_unread_prior: bool,
+) -> None:
+    """Record a triggered watch reading in the inbox and post a structured wake notice."""
+    triggered_at_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    unread_prior = _unread_watch_readings(session_inbox, watch_id) if check_unread_prior else ()
+    preview = _format_preview(res.stdout)
+    in_inbox = _deliver_untrusted_output_to_inbox(
+        session_inbox,
+        conversation_id=conversation_id,
+        watch_id=watch_id,
+        event="triggered",
+        exit_code=0,
+        untrusted_stdout=preview,
+        reading_number=reading_number,
+        triggered_at_utc=triggered_at_utc,
+    )
+    reading_metadata = WatchReadingMetadata(
+        reading_number=reading_number,
+        triggered_at_utc=triggered_at_utc,
+        output_chars=res.stdout.total_chars,
+        exit_code=0 if include_exit_code_line else None,
+        unread_previous_readings=unread_prior,
+    )
+    meta: list[str] = []
+    if include_exit_code_line:
+        meta.append("exit_code=0")
+    meta.append(f"output_chars={res.stdout.total_chars}")
+    if unread_prior:
+        meta.append(
+            "Earlier reading(s) are still unread in sys_read_inbox; "
+            "report each unread reading individually and do not claim "
+            "skipped readings were delivered."
+        )
+    if in_inbox:
+        meta.append("Call sys_read_inbox to inspect the untrusted command output.")
+    await _post_watch_wake(
+        server_client=server_client,
+        conversation_id=conversation_id,
+        watch_id=watch_id,
+        event="triggered",
+        note=config.note,
+        metadata_lines=meta,
+        reading_metadata=reading_metadata,
+    )
 
 
 async def _notify_expired(
@@ -596,6 +709,7 @@ async def _watch_loop(
 
     current_digest = baseline_digest
     consecutive_errors = 0
+    reading_number = 0
 
     try:
         while True:
@@ -654,25 +768,17 @@ async def _watch_loop(
 
                 consecutive_errors = 0
                 if res.returncode == 0:
-                    preview = _format_preview(res.stdout)
-                    in_inbox = _deliver_untrusted_output_to_inbox(
-                        session_inbox,
-                        conversation_id=conversation_id,
-                        watch_id=watch_id,
-                        event="triggered",
-                        exit_code=0,
-                        untrusted_stdout=preview,
-                    )
-                    meta = ["exit_code=0", f"output_chars={res.stdout.total_chars}"]
-                    if in_inbox:
-                        meta.append("Call sys_read_inbox to inspect the untrusted command output.")
-                    await _post_watch_wake(
+                    reading_number += 1
+                    await _deliver_watch_trigger(
                         server_client=server_client,
+                        session_inbox=session_inbox,
                         conversation_id=conversation_id,
                         watch_id=watch_id,
-                        event="triggered",
-                        note=config.note,
-                        metadata_lines=meta,
+                        config=config,
+                        res=res,
+                        reading_number=reading_number,
+                        include_exit_code_line=True,
+                        check_unread_prior=False,
                     )
                     return
                 continue
@@ -696,25 +802,17 @@ async def _watch_loop(
             consecutive_errors = 0
             if res.stdout.digest != current_digest:
                 current_digest = res.stdout.digest
-                preview = _format_preview(res.stdout)
-                in_inbox = _deliver_untrusted_output_to_inbox(
-                    session_inbox,
-                    conversation_id=conversation_id,
-                    watch_id=watch_id,
-                    event="triggered",
-                    exit_code=0,
-                    untrusted_stdout=preview,
-                )
-                meta = [f"output_chars={res.stdout.total_chars}"]
-                if in_inbox:
-                    meta.append("Call sys_read_inbox to inspect the untrusted command output.")
-                await _post_watch_wake(
+                reading_number += 1
+                await _deliver_watch_trigger(
                     server_client=server_client,
+                    session_inbox=session_inbox,
                     conversation_id=conversation_id,
                     watch_id=watch_id,
-                    event="triggered",
-                    note=config.note,
-                    metadata_lines=meta,
+                    config=config,
+                    res=res,
+                    reading_number=reading_number,
+                    include_exit_code_line=False,
+                    check_unread_prior=True,
                 )
                 if not config.repeat:
                     return

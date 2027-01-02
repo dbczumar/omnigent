@@ -189,6 +189,22 @@ def record_sweep_outcome(
     return stored, notice is not None
 
 
+def build_live_watch_record(
+    agent_id: str,
+    fields: LiveWatchStartFields,
+    *,
+    now: int,
+) -> LiveWatchRecord:
+    """Build a new active :class:`LiveWatchRecord` for *agent_id*."""
+    return LiveWatchRecord(
+        id=uuid4().hex,
+        workspace_id=current_workspace_id(),
+        agent_id=agent_id,
+        created_at=now,
+        **fields.model_dump(),
+    )
+
+
 def start_live_watch(
     manager: LiveWatchManager,
     agent_id: str,
@@ -197,14 +213,18 @@ def start_live_watch(
     now: int,
 ) -> LiveWatchRecord:
     """Start an active live watch for *agent_id* through the shared manager."""
-    record = LiveWatchRecord(
-        id=uuid4().hex,
-        workspace_id=current_workspace_id(),
-        agent_id=agent_id,
-        created_at=now,
-        **fields.model_dump(),
-    )
-    return manager.start_watch(record)
+    return manager.start_watch(build_live_watch_record(agent_id, fields, now=now))
+
+
+async def start_live_watch_async(
+    manager: LiveWatchManager,
+    agent_id: str,
+    fields: LiveWatchStartFields,
+    *,
+    now: int,
+) -> LiveWatchRecord:
+    """Start an active live watch with store writes off the async event loop."""
+    return await manager.start_watch_async(build_live_watch_record(agent_id, fields, now=now))
 
 
 def resolve_live_watch(
@@ -236,24 +256,6 @@ def resolve_live_watch(
     return current, moved
 
 
-async def start_live_watch_async(
-    manager: LiveWatchManager,
-    agent_id: str,
-    fields: LiveWatchStartFields,
-    *,
-    now: int,
-) -> LiveWatchRecord:
-    """Start an active live watch with DB persistence off the event loop."""
-    record = LiveWatchRecord(
-        id=uuid4().hex,
-        workspace_id=current_workspace_id(),
-        agent_id=agent_id,
-        created_at=now,
-        **fields.model_dump(),
-    )
-    return await manager.start_watch_async(record)
-
-
 async def resolve_live_watch_async(
     manager: LiveWatchManager,
     store: ProactiveStore,
@@ -263,7 +265,7 @@ async def resolve_live_watch_async(
     state: Literal["resolved", "canceled"],
     resolution_summary: str | None,
 ) -> tuple[LiveWatchRecord, bool]:
-    """Settle one of *agent_id*'s watches with DB I/O off the event loop."""
+    """Settle one of *agent_id*'s watches with store I/O off the async event loop."""
     watch = await asyncio.to_thread(store.get_live_watch, watch_id)
     if watch is None or watch.agent_id != agent_id:
         raise KeyError(watch_id)

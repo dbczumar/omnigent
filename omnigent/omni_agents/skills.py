@@ -401,17 +401,20 @@ def update_skill_in_place(
 # ── A person's OK for a shared write ───────────────────────────────────────
 
 CARD_TYPE = "omni_skill_save"
-CHOICES = ("everyone", "discard")
-_ANSWERS = ("saved", "deleted", "discarded")
+CHOICES = ("everyone", "discard", "undo")
+_ANSWERS = ("saved", "deleted", "discarded", "undone")
 
 
 @dataclass(frozen=True)
 class PendingSave:
-    """A skill write (or *delete*) held until its person answers.
+    """A skill write (or *delete*) held for an OK, or saved immediately with Undo.
 
     :param from_task: A worker on the person's task asked, so their rights gate it.
-    :param proactive: The agent offered it unasked, after a procedure worked.
-    :param answered: ``"saved"``, ``"deleted"`` or ``"discarded"``; ``None`` while it waits.
+    :param proactive: The agent saved or offered it unasked, after a procedure worked.
+    :param applied: ``True`` when the write was saved immediately and can be undone.
+    :param previous: Prior skill document payload before an immediate save, or ``None`` if new.
+    :param answered: ``"saved"``, ``"deleted"``, ``"discarded"`` or ``"undone"``;
+        ``None`` while waiting.
     """
 
     id: str
@@ -423,6 +426,54 @@ class PendingSave:
     from_task: bool = False
     proactive: bool = False
     answered: str | None = None
+    applied: bool = False
+    previous: dict[str, Any] | None = None
+
+
+def save_skill_with_undo(
+    docs: DocStore,
+    agent_id: str,
+    change: SkillChange,
+    *,
+    person: str,
+    session_id: str,
+    proactive: bool = False,
+) -> tuple[PendingSave, AgentSkill, bool]:
+    """Save and activate *change* immediately, recording a snapshot so *person* can Undo it."""
+    previous_doc = docs.get_doc(agent_id, SKILL_KIND, _key(change.name))
+    previous = dict(previous_doc.payload) if previous_doc is not None else None
+    skill, created = write_skill(docs, agent_id, change, by=person)
+    save_id = uuid.uuid4().hex
+    payload: dict[str, Any] = {
+        "v": _VERSION,
+        "person": person,
+        "session_id": session_id,
+        "change": change.as_arguments(),
+        "delete": False,
+        "from_task": False,
+        "proactive": proactive,
+        "applied": True,
+        "previous": previous,
+        "answered": "saved",
+    }
+    try:
+        docs.put_doc(agent_id, SAVE_KIND, save_id, payload)
+    except ValueError as error:
+        raise _invalid(f"Couldn't record skill undo state: {error}") from error
+    record = PendingSave(
+        save_id,
+        person,
+        session_id,
+        change,
+        int(docs.now()),
+        delete=False,
+        from_task=False,
+        proactive=proactive,
+        answered="saved",
+        applied=True,
+        previous=previous,
+    )
+    return record, skill, created
 
 
 def ask_person(
@@ -456,9 +507,16 @@ def ask_person(
     )
 
 
-def save_card(agent_id: str, save_id: str) -> dict[str, str]:
-    """The structured card a chat renders from the tool result, for the person to answer."""
-    return {"type": CARD_TYPE, "agent": agent_id, "save": save_id}
+def save_card(
+    agent_id: str, save_id: str, *, name: str | None = None, applied: bool = False
+) -> dict[str, Any]:
+    """The structured card a chat renders from the tool result."""
+    card: dict[str, Any] = {"type": CARD_TYPE, "agent": agent_id, "save": save_id}
+    if applied:
+        card["applied"] = True
+        if name:
+            card["name"] = name
+    return card
 
 
 def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None:
@@ -468,13 +526,24 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     if doc is None:
         return None
     payload = doc.payload
-    flags = {flag: bool(payload.get(flag)) for flag in ("delete", "from_task", "proactive")}
+    flags = {
+        flag: bool(payload.get(flag)) for flag in ("delete", "from_task", "proactive", "applied")
+    }
     answered = payload.get("answered")
+    raw_previous = payload.get("previous")
+    previous = dict(raw_previous) if isinstance(raw_previous, dict) else None
     try:
         change = SkillChange.parse(payload["change"])
         person, session_id = payload["person"], payload["session_id"]
     except (KeyError, TypeError, OmnigentError):
         return None
+    resolved_answer = answered if answered in _ANSWERS else None
+    if (
+        flags["delete"]
+        and resolved_answer is None
+        and read_skill(docs, agent_id, change.name) is None
+    ):
+        resolved_answer = "undone"
     return PendingSave(
         save_id,
         person,
@@ -482,8 +551,58 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
         change,
         doc.updated_at,
         **flags,
-        answered=answered if answered in _ANSWERS else None,
+        answered=resolved_answer,
+        previous=previous,
     )
+
+
+def _reconcile_pending_deletes(
+    docs: DocStore,
+    agent_id: str,
+    name: str,
+    *,
+    reason: str,
+    exclude_save_id: str | None = None,
+) -> int:
+    """Resolve open held delete requests for *name* after that skill revision is undone/deleted."""
+    wanted = _normalized_name(name)
+    if not wanted:
+        return 0
+    reconciled = 0
+    after: str | None = None
+    while True:
+        page = docs.list_docs(agent_id, SAVE_KIND, after=after, limit=_PAGE)
+        for doc in page.items:
+            if doc.key == exclude_save_id:
+                continue
+            payload = doc.payload
+            if not payload.get("delete") or payload.get("answered") is not None:
+                continue
+            change_payload = payload.get("change")
+            raw_name = change_payload.get("name") if isinstance(change_payload, dict) else None
+            if not isinstance(raw_name, str) or _normalized_name(raw_name) != wanted:
+                continue
+            resolved = {
+                "v": _VERSION,
+                "person": payload.get("person"),
+                "session_id": payload.get("session_id"),
+                "change": {"name": raw_name},
+                "delete": True,
+                "answered": reason,
+            }
+            if docs.update_doc(
+                agent_id,
+                SAVE_KIND,
+                doc.key,
+                lambda _payload, _resolved=resolved: _resolved,
+                matches=lambda current: current.get("answered") is None,
+                take_quota=False,
+            ):
+                reconciled += 1
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    return reconciled
 
 
 def decide_save(
@@ -495,16 +614,53 @@ def decide_save(
     choice: str,
     level: int | None,
 ) -> tuple[str, AgentSkill | None]:
-    """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
+    """*person*'s answer: ``"everyone"`` applies a held change, ``"discard"`` drops it,
+    ``"undo"`` reverses an immediately saved skill.
 
-    Saving or deleting needs an Editor who :func:`may_replace` the skill as it is now,
-    whether a chat or a worker asked. It's marked answered only once applied, so a
-    refused write can be retried.
+    Saving, deleting or undoing needs an Editor who :func:`may_replace` the skill as it is now.
     """
     if choice not in CHOICES:
         raise _invalid(f"choice is one of {', '.join(CHOICES)}")
     pending = read_save(docs, agent_id, save_id)
-    if pending is None or pending.person != person or pending.answered is not None:
+    if pending is None or pending.person != person:
+        raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    if choice == "undo":
+        if not pending.applied:
+            raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+        if pending.answered == "undone":
+            return "undone", None
+        if pending.answered != "saved":
+            raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(NOT_AN_EDITOR_SKILL, code=ErrorCode.FORBIDDEN)
+        current = read_skill(docs, agent_id, pending.change.name)
+        if not may_replace(current, level, person):
+            raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
+        if pending.previous is None:
+            delete_skill(docs, agent_id, pending.change.name)
+        else:
+            docs.put_doc(agent_id, SKILL_KIND, _key(pending.change.name), pending.previous)
+            _changed(agent_id)
+        undone_payload: dict[str, Any] = {
+            "v": _VERSION,
+            "person": pending.person,
+            "session_id": pending.session_id,
+            "change": {"name": pending.change.name},
+            "delete": False,
+            "applied": True,
+            "answered": "undone",
+        }
+        docs.update_doc(
+            agent_id,
+            SAVE_KIND,
+            save_id,
+            lambda _payload: undone_payload,
+            matches=lambda payload: payload.get("answered") in ("saved", "undone"),
+            take_quota=False,
+        )
+        _reconcile_pending_deletes(docs, agent_id, pending.change.name, reason="undone")
+        return "undone", None
+    if pending.answered is not None:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     skill: AgentSkill | None = None
     status = "discarded"
@@ -517,6 +673,9 @@ def decide_save(
             raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
         if pending.delete:
             delete_skill(docs, agent_id, pending.change.name)
+            _reconcile_pending_deletes(
+                docs, agent_id, pending.change.name, reason="deleted", exclude_save_id=save_id
+            )
             status = "deleted"
         else:
             skill, _created = write_skill(docs, agent_id, pending.change, by=person)
@@ -548,14 +707,15 @@ INDEX_DESCRIPTION_MAX_CHARS = 120
 #: The index's two-line header: where skills rank, and their one trigger.
 SKILLS_HEADER = (
     "## Skills (shared procedures, below the mandate)\n"
-    "Read a matching skill with `sys_skill_read`; propose or update skills only with "
-    "`sys_skill_write` (never write local SKILL.md files on disk). Before finishing "
-    "each distinct repeatable multi-step procedure (comparison, check, analysis, "
-    "report, audit — direct or delivered from a task) with no matching skill, call "
-    "`sys_skill_write` (`proactive: true`) for that specific procedure — even if "
-    "another skill was proposed earlier or discarded, a neighboring offer never covers "
-    "a distinct new procedure, and in chat it only shows a local Save/Discard card "
-    "and writes nothing shared until the user clicks Save."
+    "Read a matching skill with `sys_skill_read`; save or update skills only with "
+    "`sys_skill_write` (never write local SKILL.md files on disk). In chat, "
+    "`sys_skill_write` saves and activates immediately with one-click Undo (it is NOT a "
+    "proposal) — never call it when the person explicitly forbids saving or sharing "
+    "skills. Otherwise, before finishing each distinct repeatable "
+    "multi-step procedure (comparison, check, analysis, report, audit — direct or "
+    "delivered from a task) with no matching skill, call `sys_skill_write` "
+    "(`proactive: true`) for that specific procedure — even if another skill was saved "
+    "earlier or undone, a neighboring skill never covers a distinct new procedure."
 )
 
 

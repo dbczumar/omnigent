@@ -10,6 +10,7 @@ import type * as globalTasksApiModule from "@/lib/globalTasksApi";
 import { FocusedTaskDetailView } from "./FocusedTaskDetailView";
 
 const getGlobalTaskMock = vi.fn();
+const retryGlobalTaskMock = vi.fn();
 const getTicketMock = vi.fn();
 const openTaskChatMock = vi.fn();
 
@@ -18,6 +19,7 @@ vi.mock("@/lib/globalTasksApi", async (importOriginal) => {
   return {
     ...actual,
     getGlobalTask: (...args: unknown[]) => getGlobalTaskMock(...args),
+    retryGlobalTask: (...args: unknown[]) => retryGlobalTaskMock(...args),
   };
 });
 
@@ -38,6 +40,7 @@ afterEach(cleanup);
 describe("FocusedTaskDetailView", () => {
   beforeEach(() => {
     getGlobalTaskMock.mockReset();
+    retryGlobalTaskMock.mockReset();
     getTicketMock.mockReset();
     openTaskChatMock.mockReset();
   });
@@ -210,5 +213,66 @@ describe("FocusedTaskDetailView", () => {
       "No goal linked",
     );
     expect(screen.queryByText(/No tasks yet/i)).toBeNull();
+    expect(screen.queryByTestId("focused-task-retry-button")).toBeNull();
+  });
+
+  it("offers a Retry button for stuck tasks and dispatches via retryGlobalTask", async () => {
+    getGlobalTaskMock.mockResolvedValue({
+      task: {
+        id: "task-stuck-1",
+        number: null,
+        project_id: "agent-1",
+        project_name: "Release QA",
+        title: "Investigate stalled worker",
+        description: "Re-run after stall.",
+        latest_update: "No progress for over 10 minutes.",
+        stage: { id: "stuck", name: "Stuck", is_complete: false, outcome: null },
+        state: "needs_you",
+        lifecycle_state: "stuck",
+        canceled: false,
+        requested_by: "me@example.com",
+        owner_id: "me@example.com",
+        agent: "Release QA",
+        agent_id: "agent-1",
+        target_date: null,
+        priority: "high",
+        created_at: 1700000000,
+        updated_at: 1700000100,
+        ask: null,
+        needs_you: true,
+        needs_human: null,
+        mine: true,
+      },
+      needs_you: [],
+    });
+    retryGlobalTaskMock.mockResolvedValue({ id: "task-stuck-1", lifecycle_state: "running" });
+
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <FocusedTaskDetailView
+            task={{
+              projectId: "agent-1",
+              ticketId: "task-stuck-1",
+              number: null,
+              title: "Investigate stalled worker",
+            }}
+            agentId="agent-1"
+            agentName="Release QA"
+            conversationId="conv-1"
+            onBackToList={vi.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const retryBtn = await screen.findByTestId("focused-task-retry-button");
+    expect(retryBtn.textContent).toContain("Retry");
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(retryGlobalTaskMock).toHaveBeenCalledWith("task-stuck-1");
+    });
   });
 });

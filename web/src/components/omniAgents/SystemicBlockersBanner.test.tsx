@@ -21,6 +21,18 @@ describe("SystemicBlockersBanner", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("never renders zero-paused banners", () => {
+    const zeroPaused: SystemicBlockerGroup = {
+      ...budget,
+      id: "budget:agent:empty",
+      affected_task_ids: [],
+      affected_count: 0,
+      action_label: "Unblock & resume all (0)",
+    };
+    const { container } = render(<SystemicBlockersBanner blockers={[zeroPaused]} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("shows the title, affected count and detail", () => {
     render(<SystemicBlockersBanner blockers={[budget]} />);
     expect(screen.getByRole("heading", { name: "Spend limit reached" })).toBeInTheDocument();

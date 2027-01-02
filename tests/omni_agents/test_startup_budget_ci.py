@@ -103,22 +103,60 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
-def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None:
+def test_guidance_assembles_disjoint_per_pillar_fragments() -> None:
+    from omnigent.omni_agents.guidance_fragments import (
+        autonomy,
+        core,
+        learning,
+        proactive,
+        structuring,
+        ux_boundaries,
+    )
+
+    for fragment in (
+        core.FRONT_IDENTITY_AND_VOICE,
+        core.FRONT_CORE_RULES,
+        ux_boundaries.FRONT_UX_BOUNDARY_RULES,
+        learning.FRONT_LEARNING_RULES,
+        structuring.FRONT_STRUCTURING_SKILL,
+        learning.FRONT_LEARNING_SKILL,
+        proactive.FRONT_PROACTIVE_SKILL,
+        autonomy.FRONT_AUTONOMY_SKILL,
+    ):
+        assert fragment in OMNI_GUIDANCE
+    for fragment in (
+        core.WORKER_IDENTITY,
+        core.WORKER_SCOPE_RULE,
+        autonomy.WORKER_AUTONOMY_RULES,
+        core.WORKER_CORE_RULES,
+        ux_boundaries.WORKER_UX_BOUNDARY_RULES,
+        learning.WORKER_BEFORE_CLOSE,
+        autonomy.WORKER_AUTONOMY_SKILL,
+        learning.WORKER_LEARNING_SKILL,
+        structuring.WORKER_STRUCTURING_SKILL,
+        proactive.WORKER_PROACTIVE_SKILL,
+    ):
+        assert fragment in WORKER_OMNI_GUIDANCE
+    assert NEW_AGENT_GUIDANCE == core.NEW_AGENT_GUIDANCE
+
+
+def test_skill_write_guidance_and_schema_clarify_immediate_save_with_undo() -> None:
     from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
 
     lower_guidance = OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in lower_guidance
     assert "without waiting to be asked" in lower_guidance
-    assert "neighboring or discarded offer never covers a distinct new procedure" in lower_guidance
-    assert "even when shared writes are disallowed" in lower_guidance
-    assert "writes no shared skill until the user clicks save" in lower_guidance
+    assert "neighboring or undone skill never covers a distinct new procedure" in lower_guidance
+    assert "saves and activates the reusable skill immediately" in lower_guidance
+    assert "one-click undo" in lower_guidance
 
     lower_header = skills.SKILLS_HEADER.lower()
     assert "proactive: true" in lower_header
     assert "each distinct repeatable multi-step procedure" in lower_header
-    assert "even if another skill was proposed earlier" in lower_header
-    assert "neighboring offer never covers a distinct new procedure" in lower_header
-    assert "writes nothing shared until the user clicks save" in lower_header
+    assert "even if another skill was saved earlier" in lower_header
+    assert "neighboring skill never covers a distinct new procedure" in lower_header
+    assert "saves and activates immediately" in lower_header
+    assert "one-click undo" in lower_header
 
     lower_worker = WORKER_OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in lower_worker
@@ -126,18 +164,17 @@ def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None
 
     write_schema = next(schema for schema in TOOL_SCHEMAS if schema["name"] == WRITE_TOOL)
     lower_desc = write_schema["description"].lower()
-    assert "never writes or shares a skill" in lower_desc
-    assert "save for everyone" in lower_desc
+    assert "saves and activates the skill immediately" in lower_desc
+    assert "one-click undo" in lower_desc
     assert "without waiting to be asked" in lower_desc
-    assert "even if another skill was proposed earlier" in lower_desc
-    assert "neighboring or discarded proposal never covers a distinct new procedure" in lower_desc
-    assert "unapproved shared writes" in lower_desc
+    assert "even if another skill was saved earlier" in lower_desc
+    assert "neighboring or undone skill never covers a distinct new procedure" in lower_desc
     name_schema = write_schema["inputSchema"]["properties"]["name"]
     assert name_schema["pattern"] == "^[a-z0-9]+(?:-[a-z0-9]+)*$"
     assert "lowercase hyphenated slug" in name_schema["description"].lower()
     proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
-    assert "local save/discard" in proactive_desc
-    assert "writes nothing shared" in proactive_desc
+    assert "saves immediately" in proactive_desc
+    assert "one-click undo" in proactive_desc
 
 
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
@@ -444,6 +481,46 @@ def test_guidance_directs_missing_auth_to_in_app_signin_never_cli_cert_commands(
     assert "Never ask" in text
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_drives_tenacious_persistence_within_budget(text: str) -> None:
+    assert len(text) <= 2_500
+    lower = text.lower()
+    assert "never stop at the first error, empty read or partial result" in lower
+    assert "try another path or tool" in lower
+    assert "verify the real end state" in lower
+    assert "needs a person" in lower
+    assert "goals, tasks, memory, skills and specialists directly" in lower
+    assert "without asking" in lower
+    assert "irreversible or high-blast-radius external actions" in lower
+
+
+def test_front_chat_guidance_keeps_unblocked_work_moving_without_blocking_asks() -> None:
+    lower = OMNI_GUIDANCE.lower()
+    assert "ask without blocking and finish the rest" in lower
+
+
+def test_worker_guidance_finishes_every_unblocked_part() -> None:
+    lower = WORKER_OMNI_GUIDANCE.lower()
+    assert "finish every unblocked part" in lower
+
+
+def test_work_habits_skill_teaches_tenacious_goal_persistence() -> None:
+    body = system_skill("omni-work-habits").body  # type: ignore[union-attr]
+    assert "## Tenacious goal persistence" in body
+    lower = body.lower()
+    assert "**persist through obstacles.**" in lower
+    assert "try at least one alternative path or fallback tool" in lower
+    assert "**never block on reversible internal ops.**" in lower
+    assert "`sys_skill_write`" in lower
+    assert "specialists directly, without asking permission first" in lower
+    assert "irreversible or high-blast-radius external actions" in lower
+    assert "**keep unblocked work moving.**" in lower
+    assert "finish every other unblocked part" in lower
+    assert "**verify before closing.**" in lower
+    assert "instead of assuming a command succeeded" in lower
+    assert "proposal-only" not in lower
+
+
 def test_front_chat_guidance_respects_rejected_actions_without_re_asking_in_prose() -> None:
     lowered = OMNI_GUIDANCE.lower()
     assert "if declined" in lowered
@@ -571,3 +648,25 @@ def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
     assert "in chat or on a task" in body
     assert "do not wait for the person to ask" in body.lower()
     assert "never write `skill.md` files directly to local disk" in body.lower()
+
+
+def test_skill_write_surfaces_clarify_immediate_save_and_respect_no_shared_save() -> None:
+    """Every surface must state sys_skill_write saves immediately and respects limits."""
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
+    write_schema = next(s for s in TOOL_SCHEMAS if s["name"] == WRITE_TOOL)
+    write_desc = write_schema["description"].lower()
+    proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
+    learning_body = system_skill("omni-learning").body.lower()  # type: ignore[union-attr]
+
+    for surface_name, text in (
+        ("OMNI_GUIDANCE", OMNI_GUIDANCE.lower()),
+        ("SKILLS_HEADER", skills.SKILLS_HEADER.lower()),
+        ("sys_skill_write.description", write_desc),
+        ("sys_skill_write.proactive", proactive_desc),
+        ("omni-learning", learning_body),
+    ):
+        assert "not a proposal" in text, surface_name
+        assert "immediately" in text, surface_name
+        assert "undo" in text, surface_name
+        assert "forb" in text or "disallow" in text, surface_name

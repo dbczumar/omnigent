@@ -160,14 +160,20 @@ def create_omni_skill_router(
                 choice=str(choice or ""),
                 level=level,
             )
-            if status == "discarded":
+            if status in ("discarded", "undone"):
                 from omnigent.omni_agents.auditor import TroubleSignal
                 from omnigent.omni_agents.auditor_passes import record_trouble_signal
 
+                signal = (
+                    TroubleSignal.STOP_OR_UNDO
+                    if status == "undone"
+                    else TroubleSignal.NEEDLESS_CARD
+                )
+                verb = "undid" if status == "undone" else "discarded"
                 record_trouble_signal(
                     agent_id,
-                    TroubleSignal.NEEDLESS_CARD,
-                    detail=f"User discarded skill save {save_id}",
+                    signal,
+                    detail=f"User {verb} skill save {save_id}",
                 )
             return {"status": status, **(skill_view(skill) if skill is not None else {})}
 
@@ -177,7 +183,7 @@ def create_omni_skill_router(
 
 
 def save_view(pending: PendingSave) -> dict[str, Any]:
-    """What the person is asked to share: the change as the agent wrote it."""
+    """What the person sees on a skill save card: held for OK, or saved with Undo."""
     change = pending.change
     files = change.files or {}
     return {
@@ -185,6 +191,8 @@ def save_view(pending: PendingSave) -> dict[str, Any]:
         "name": change.name,
         "action": "delete" if pending.delete else "save",
         "proactive": pending.proactive,
+        "applied": pending.applied,
+        "can_undo": pending.applied and pending.answered == "saved",
         "description": change.description,
         "instructions": change.instructions,
         "files": sorted(path for path, text in files.items() if text is not None),

@@ -16,6 +16,7 @@ from omnigent.omni_agents.mission_sizing import (
     validate_task_title_not_copying_ask,
 )
 from omnigent.omni_agents.task_metadata import (
+    ArtifactKind,
     CuratedDeliverable,
     DeliverableKind,
     TaskPriority,
@@ -23,7 +24,6 @@ from omnigent.omni_agents.task_metadata import (
     TaskSourceLink,
     curate_task_deliverables,
     days_until_target_date,
-    is_scratch_artifact,
     is_target_date_overdue,
     parse_target_date,
     priority_sort_key,
@@ -517,81 +517,58 @@ def test_source_link_from_dict_still_validates_url() -> None:
 # --- Scratch artifacts and curation ---------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/tmp/report.md",
-        "tmp/report.md",
-        "/var/tmp/out.csv",
-        "work/scratch/plan.md",
-        "notes/draft.md.bak",
-        "notes/draft.md.tmp",
-        ".editor/file.swp",
-        "pkg/module.pyc",
-        "pkg/__pycache__/module.cpython-312.pyc",
-        ".pytest_cache/v/cache/nodeids",
-        ".mypy_cache/3.12/builtins.data.json",
-        ".ruff_cache/0.1/cache",
-        "web/node_modules/left-pad/index.js",
-        "project/.venv/bin/python",
-        "output/run.log",
-        "docs/.DS_Store",
-        "C:\\Users\\me\\tmp\\out.txt",
-        "https://example.com/tmp/x.html",
-    ],
-)
-def test_scratch_artifacts_are_detected(path: str) -> None:
-    assert is_scratch_artifact(path) is True
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "docs/design.md",
-        "reports/q3-summary.pdf",
-        "src/tmpl_engine.py",
-        "templates/index.html",
-        "https://example.com/org/repo/pull/7",
-        "dashboards/latency",
-        "tempo/analysis.md",
-    ],
-)
-def test_real_deliverables_are_not_scratch(path: str) -> None:
-    assert is_scratch_artifact(path) is False
-
-
-def test_curation_filters_scratch_and_keeps_user_facing_outputs() -> None:
+def test_curation_filters_on_the_declared_artifact_kind_not_the_path() -> None:
     items = [
         CuratedDeliverable(
-            title="Design doc", path_or_url="docs/design.md", kind=DeliverableKind.DOCUMENT
+            title="Design doc",
+            path_or_url="docs/design.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.SCRATCH,
         ),
         CuratedDeliverable(
-            title="Temp notes", path_or_url="/tmp/notes.md", kind=DeliverableKind.DOCUMENT
-        ),
-        CuratedDeliverable(
-            title="Cache", path_or_url=".pytest_cache/v/x", kind=DeliverableKind.OTHER
+            title="Run log the user asked for",
+            path_or_url="/tmp/scratch/run.log",
+            kind=DeliverableKind.REPORT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         ),
         CuratedDeliverable(
             title="Latency dashboard",
             path_or_url="https://example.com/dash/latency",
             kind=DeliverableKind.DASHBOARD,
+            artifact_kind=ArtifactKind.DELIVERABLE,
             summary="p99 by region",
         ),
     ]
     curated = curate_task_deliverables(items)
-    assert [item.title for item in curated] == ["Design doc", "Latency dashboard"]
+    assert [item.title for item in curated] == ["Run log the user asked for", "Latency dashboard"]
     assert curated[1].summary == "p99 by region"
 
 
 def test_curation_deduplicates_by_normalized_path_preserving_order() -> None:
     items = [
-        CuratedDeliverable(title="Doc A", path_or_url="docs/a.md", kind=DeliverableKind.DOCUMENT),
-        CuratedDeliverable(title="Doc B", path_or_url="docs/b.md", kind=DeliverableKind.DOCUMENT),
         CuratedDeliverable(
-            title="Doc A again", path_or_url="  docs\\a.md  ", kind=DeliverableKind.DOCUMENT
+            title="Doc A",
+            path_or_url="docs/a.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         ),
         CuratedDeliverable(
-            title="Doc B again", path_or_url="docs/b.md/", kind=DeliverableKind.DOCUMENT
+            title="Doc B",
+            path_or_url="docs/b.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        ),
+        CuratedDeliverable(
+            title="Doc A again",
+            path_or_url="  docs\\a.md  ",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        ),
+        CuratedDeliverable(
+            title="Doc B again",
+            path_or_url="docs/b.md/",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         ),
     ]
     curated = curate_task_deliverables(items)
@@ -601,7 +578,10 @@ def test_curation_deduplicates_by_normalized_path_preserving_order() -> None:
 def test_curation_caps_at_max_items() -> None:
     items = [
         CuratedDeliverable(
-            title=f"Doc {i}", path_or_url=f"docs/{i}.md", kind=DeliverableKind.DOCUMENT
+            title=f"Doc {i}",
+            path_or_url=f"docs/{i}.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         )
         for i in range(5)
     ]
@@ -613,10 +593,16 @@ def test_curation_caps_at_max_items() -> None:
 def test_curation_cap_counts_only_kept_items() -> None:
     items = [
         CuratedDeliverable(
-            title="Scratch", path_or_url="/tmp/a.md", kind=DeliverableKind.DOCUMENT
+            title="Scratch",
+            path_or_url="docs/a.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.SCRATCH,
         ),
         CuratedDeliverable(
-            title="Real", path_or_url="docs/real.md", kind=DeliverableKind.DOCUMENT
+            title="Real",
+            path_or_url="docs/real.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         ),
     ]
     curated = curate_task_deliverables(items, max_items=1)
@@ -630,16 +616,31 @@ def test_curation_rejects_negative_cap() -> None:
 
 def test_deliverable_rejects_blank_fields_and_round_trips() -> None:
     with pytest.raises(ValueError, match="title"):
-        CuratedDeliverable(title=" ", path_or_url="docs/a.md", kind=DeliverableKind.DOCUMENT)
+        CuratedDeliverable(
+            title=" ",
+            path_or_url="docs/a.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        )
     with pytest.raises(ValueError, match="path_or_url"):
-        CuratedDeliverable(title="A", path_or_url=" ", kind=DeliverableKind.DOCUMENT)
+        CuratedDeliverable(
+            title="A",
+            path_or_url=" ",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        )
     deliverable = CuratedDeliverable(
-        title="A", path_or_url="docs/a.md", kind=DeliverableKind.REPORT, summary="  "
+        title="A",
+        path_or_url="docs/a.md",
+        kind=DeliverableKind.REPORT,
+        artifact_kind=ArtifactKind.DELIVERABLE,
+        summary="  ",
     )
     assert deliverable.to_dict() == {
         "title": "A",
         "path_or_url": "docs/a.md",
         "kind": "report",
+        "artifact_kind": "deliverable",
         "summary": None,
     }
 
@@ -989,12 +990,20 @@ def test_source_link_rejects_invalid_kind() -> None:
 )
 def test_deliverable_rejects_unsafe_urls_and_paths(path_or_url: str) -> None:
     with pytest.raises(ValueError):
-        CuratedDeliverable(title="Doc", path_or_url=path_or_url, kind=DeliverableKind.DOCUMENT)
+        CuratedDeliverable(
+            title="Doc",
+            path_or_url=path_or_url,
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        )
 
 
 def test_deliverable_keeps_windows_drive_path_as_path() -> None:
     deliverable = CuratedDeliverable(
-        title="Report", path_or_url="C:\\Users\\me\\report.md", kind=DeliverableKind.REPORT
+        title="Report",
+        path_or_url="C:\\Users\\me\\report.md",
+        kind=DeliverableKind.REPORT,
+        artifact_kind=ArtifactKind.DELIVERABLE,
     )
     assert deliverable.path_or_url == "C:\\Users\\me\\report.md"
 
@@ -1004,6 +1013,7 @@ def test_deliverable_accepts_https_url() -> None:
         title="PR",
         path_or_url="https://example.com/org/repo/pull/7",
         kind=DeliverableKind.PULL_REQUEST,
+        artifact_kind=ArtifactKind.DELIVERABLE,
     )
     assert deliverable.path_or_url == "https://example.com/org/repo/pull/7"
 
@@ -1015,6 +1025,7 @@ def test_deliverable_rejects_non_string_title(title: object) -> None:
             title=title,  # type: ignore[arg-type]
             path_or_url="docs/a.md",
             kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
         )
 
 
@@ -1023,7 +1034,8 @@ def test_deliverable_rejects_invalid_kind() -> None:
         CuratedDeliverable(
             title="A",
             path_or_url="docs/a.md",
-            kind="bogus",  # type: ignore[arg-type]
+            kind="bogus",
+            artifact_kind=ArtifactKind.DELIVERABLE,  # type: ignore[arg-type]
         )
 
 
@@ -1032,10 +1044,14 @@ def test_deliverable_from_dict_round_trips() -> None:
         title="Spec",
         path_or_url="https://example.com/spec",
         kind=DeliverableKind.DOCUMENT,
+        artifact_kind=ArtifactKind.DELIVERABLE,
         summary="Final version",
     )
     without_summary = CuratedDeliverable(
-        title="Notes", path_or_url="docs/notes.md", kind=DeliverableKind.OTHER
+        title="Notes",
+        path_or_url="docs/notes.md",
+        kind=DeliverableKind.OTHER,
+        artifact_kind=ArtifactKind.DELIVERABLE,
     )
     assert CuratedDeliverable.from_dict(with_summary.to_dict()) == with_summary
     assert CuratedDeliverable.from_dict(without_summary.to_dict()) == without_summary
@@ -1043,44 +1059,64 @@ def test_deliverable_from_dict_round_trips() -> None:
 
 def test_deliverable_from_dict_rejects_bad_fields() -> None:
     with pytest.raises(ValueError, match="title"):
-        CuratedDeliverable.from_dict({"title": None, "path_or_url": "a", "kind": "document"})
+        CuratedDeliverable.from_dict(
+            {"title": None, "path_or_url": "a", "kind": "document", "artifact_kind": "deliverable"}
+        )
     with pytest.raises(ValueError):
-        CuratedDeliverable.from_dict({"title": "A", "path_or_url": "docs/a.md", "kind": "bogus"})
+        CuratedDeliverable.from_dict(
+            {
+                "title": "A",
+                "path_or_url": "docs/a.md",
+                "kind": "bogus",
+                "artifact_kind": "deliverable",
+            }
+        )
     with pytest.raises(ValueError, match="summary"):
         CuratedDeliverable.from_dict(
-            {"title": "A", "path_or_url": "docs/a.md", "kind": "report", "summary": 3}
+            {
+                "title": "A",
+                "path_or_url": "docs/a.md",
+                "kind": "report",
+                "artifact_kind": "deliverable",
+                "summary": 3,
+            }
+        )
+
+
+def test_deliverable_requires_a_declared_artifact_kind() -> None:
+    with pytest.raises(ValueError, match="artifact_kind"):
+        CuratedDeliverable.from_dict({"title": "A", "path_or_url": "docs/a.md", "kind": "report"})
+    with pytest.raises(ValueError):
+        CuratedDeliverable.from_dict(
+            {"title": "A", "path_or_url": "docs/a.md", "kind": "report", "artifact_kind": "junk"}
         )
 
 
 def test_deliverable_from_dict_still_rejects_unsafe_url() -> None:
     with pytest.raises(ValueError, match="scheme"):
         CuratedDeliverable.from_dict(
-            {"title": "A", "path_or_url": "javascript:alert(1)", "kind": "document"}
+            {
+                "title": "A",
+                "path_or_url": "javascript:alert(1)",
+                "kind": "document",
+                "artifact_kind": "deliverable",
+            }
         )
-
-
-def test_scratch_detection_is_case_insensitive_and_covers_editor_and_git_noise() -> None:
-    for path in (
-        "TMP/x.md",
-        "Temp/x.md",
-        "notes/draft.md~",
-        "notes/draft.md.orig",
-        "repo/.git/config",
-        "out/.coverage",
-        "work/tmp",
-    ):
-        assert is_scratch_artifact(path) is True, path
-
-
-def test_scratch_detection_ignores_url_host_and_query() -> None:
-    assert is_scratch_artifact("https://tmp.example.com/org/repo/pull/7") is False
-    assert is_scratch_artifact("https://example.com/report?dir=/tmp/x") is False
-    assert is_scratch_artifact("https://example.com/reports/q3.pdf") is False
 
 
 def test_curation_deduplicates_leading_dot_slash_paths() -> None:
     items = [
-        CuratedDeliverable(title="A", path_or_url="./docs/a.md", kind=DeliverableKind.DOCUMENT),
-        CuratedDeliverable(title="A2", path_or_url="docs/a.md", kind=DeliverableKind.DOCUMENT),
+        CuratedDeliverable(
+            title="A",
+            path_or_url="./docs/a.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        ),
+        CuratedDeliverable(
+            title="A2",
+            path_or_url="docs/a.md",
+            kind=DeliverableKind.DOCUMENT,
+            artifact_kind=ArtifactKind.DELIVERABLE,
+        ),
     ]
     assert [item.title for item in curate_task_deliverables(items)] == ["A"]

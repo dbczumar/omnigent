@@ -74,9 +74,11 @@ describe("collapseSystemicBlockers", () => {
     expect(blockers[0]).toMatchObject({
       id: DERIVED_SPEND_LIMIT_BLOCKER_ID,
       kind: "spend_limit",
+      title: "Monthly spend limit reached",
       affected_task_ids: ["b1", "b2"],
       affected_count: 2,
     });
+    expect(blockers[0]?.detail).toContain("Agent settings");
     expect([...hiddenTaskIds].sort()).toEqual(["b1", "b2"]);
   });
 
@@ -102,6 +104,50 @@ describe("collapseSystemicBlockers", () => {
     const { blockers, hiddenTaskIds } = collapseSystemicBlockers(tasks, [server]);
     // b3 alone is not enough for a derived group.
     expect(blockers).toEqual([server]);
+    expect([...hiddenTaskIds].sort()).toEqual(["b1", "b2"]);
+  });
+
+  it("suppresses zero-paused and duplicate server banners", () => {
+    const activeSpend: SystemicBlockerGroup = {
+      id: "budget:agent:active",
+      group_key: "budget:agent:active",
+      kind: "spend_limit",
+      title: "Monthly spend limit reached",
+      detail: "Raise the limit to continue.",
+      affected_task_ids: ["b1", "b2"],
+      affected_count: 2,
+      action_label: "Unblock & resume all (2)",
+      can_bulk_unblock: true,
+    };
+    const zeroPausedA: SystemicBlockerGroup = {
+      ...activeSpend,
+      id: "budget:agent:stale-a",
+      group_key: "budget:agent:stale-a",
+      affected_task_ids: [],
+      affected_count: 0,
+      action_label: "Unblock & resume all (0)",
+    };
+    const zeroPausedB: SystemicBlockerGroup = {
+      ...zeroPausedA,
+      id: "budget:agent:stale-b",
+      group_key: "budget:agent:stale-b",
+    };
+    const duplicateActive: SystemicBlockerGroup = {
+      ...activeSpend,
+      id: "budget:agent:active-dup",
+      group_key: "budget:agent:active-dup",
+      affected_task_ids: ["b2", "b1"],
+    };
+
+    const { blockers, hiddenTaskIds } = collapseSystemicBlockers(
+      [
+        { id: "b1", paused: "budget" },
+        { id: "b2", paused: "budget" },
+      ],
+      [zeroPausedA, activeSpend, zeroPausedB, duplicateActive],
+    );
+
+    expect(blockers).toEqual([activeSpend]);
     expect([...hiddenTaskIds].sort()).toEqual(["b1", "b2"]);
   });
 });

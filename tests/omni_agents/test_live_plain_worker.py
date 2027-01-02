@@ -162,9 +162,21 @@ def test_worker_completion_finishes_the_task_once_with_a_result_card(world: Worl
     assert len(texts) == 2  # Started and finished; the repeat added no card.
 
 
-def test_a_failed_worker_leaves_the_task_stuck_behind_a_notice(world: World) -> None:
+def test_a_failed_worker_auto_retries_once_then_leaves_the_task_stuck_behind_a_notice(
+    world: World,
+) -> None:
     task = world.running_task()
-    world.turn_ended(task["worker_session_id"], "failed")
+    first_worker = task["worker_session_id"]
+
+    # First transient failure auto-retries once quietly on a fresh worker.
+    world.turn_ended(first_worker, "failed")
+    retried = world.task(task["id"])
+    assert retried["state"] == S.RUNNING
+    assert retried["worker_session_id"] != first_worker
+    assert world.omni.store.list_needs_you_feed(ALICE).systemic_banners == []
+
+    # Second failure exhausts the bounded retry and holds the task behind a notice.
+    world.turn_ended(retried["worker_session_id"], "failed")
     assert world.task(task["id"])["state"] == S.STUCK
 
 
@@ -606,3 +618,110 @@ def test_resumed_task_preserves_description_extracts_worker_answer_and_attribute
     assert any(
         "[done] Report open PR count" in text and worker_answer in text for text in thread_texts
     )
+
+
+def test_reconciler_ignores_pre_tool_narration_and_completes_with_final_post_tool_answer(
+    world: World,
+) -> None:
+    """Deferred TURN_COMPLETED skips pre-tool narration and captures the final post-tool answer."""
+    from omnigent.entities.conversation import (
+        FunctionCallData,
+        FunctionCallOutputData,
+        MessageData,
+        NewConversationItem,
+    )
+    from omnigent.factory.runtime import SessionTurnEnd
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
+    from omnigent.omni_agents.reconciler import OmniOrchestrationReconciler
+
+    task = world.running_task(title="Audit TaskStateMachine transition guard")
+    worker_id = task["worker_session_id"]
+    worker_conv = world.conversations.get_conversation(worker_id)
+    assert worker_conv is not None
+
+    # Worker emits intermediate pre-tool narration followed by tool call + output.
+    pre_tool_narration = (
+        "Found the file and read it; stopping my leftover search and checking the graph."
+    )
+    world.conversations.append(
+        worker_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=task["id"],
+                data=MessageData(
+                    role="assistant",
+                    agent="worker",
+                    content=[{"type": "output_text", "text": pre_tool_narration}],
+                ),
+            ),
+            NewConversationItem(
+                type="function_call",
+                response_id=task["id"],
+                data=FunctionCallData(
+                    agent="worker",
+                    call_id="call_1",
+                    name="Bash",
+                    arguments='{"command": "cat state_machine.py"}',
+                ),
+            ),
+            NewConversationItem(
+                type="function_call_output",
+                response_id=task["id"],
+                data=FunctionCallOutputData(
+                    agent="worker",
+                    call_id="call_1",
+                    output="require_task_transition(...)",
+                ),
+            ),
+        ],
+    )
+
+    dispatcher = PlainTaskDispatcher(world.omni.state_machine)
+    reconciler = OmniOrchestrationReconciler(
+        world.omni.store,
+        world.omni.state_machine,
+        dispatcher=dispatcher,
+        conversation_store=world.conversations,
+        completion_recheck_delays=(),
+    )
+
+    # TURN_COMPLETED arrives before the final post-tool assistant message is persisted.
+    reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary=None,
+        )
+    )
+    mid = world.omni.store.get_task(task["id"])
+    assert mid is not None
+    assert mid.state == S.RUNNING
+    assert mid.result_summary is None
+
+    # Final post-tool assistant answer lands, and reconcile_once drains the deferred completion.
+    final_answer = (
+        "In state_machine.py, TaskStateMachine validates every transition via "
+        "require_task_transition inside a single write transaction."
+    )
+    world.conversations.append(
+        worker_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=task["id"],
+                data=MessageData(
+                    role="assistant",
+                    agent="worker",
+                    content=[{"type": "output_text", "text": final_answer}],
+                ),
+            )
+        ],
+    )
+    reconciler.reconcile_once()
+
+    done = world.omni.store.get_task(task["id"])
+    assert done is not None
+    assert done.state == S.DONE
+    assert done.result_summary == final_answer

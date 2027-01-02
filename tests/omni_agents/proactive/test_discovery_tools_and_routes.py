@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import threading
 from typing import Any, Literal, get_args
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -904,6 +906,104 @@ def test_patch_watch_updates_scope_and_cadence_and_workspace_list_filters_by_acl
         ).status_code
         == 422
     )
+
+
+@pytest.mark.asyncio
+async def test_async_watch_routes_offload_store_calls_off_the_event_loop(
+    store, engine, sink
+) -> None:
+    loop_thread = threading.get_ident()
+    store_threads: list[tuple[str, int]] = []
+    arm_threads: list[int] = []
+    authorize_threads: list[int] = []
+
+    orig_create = store.create_live_watch
+    orig_get = store.get_live_watch
+    orig_update = store.update_live_watch
+    orig_transition = store.transition_live_watch
+
+    def _record_create(record):
+        store_threads.append(("create", threading.get_ident()))
+        return orig_create(record)
+
+    def _record_get(watch_id):
+        store_threads.append(("get", threading.get_ident()))
+        return orig_get(watch_id)
+
+    def _record_update(*args, **kwargs):
+        store_threads.append(("update", threading.get_ident()))
+        return orig_update(*args, **kwargs)
+
+    def _record_transition(*args, **kwargs):
+        store_threads.append(("transition", threading.get_ident()))
+        return orig_transition(*args, **kwargs)
+
+    store.create_live_watch = _record_create
+    store.get_live_watch = _record_get
+    store.update_live_watch = _record_update
+    store.transition_live_watch = _record_transition
+
+    def _schedule(_delay, _factory):
+        arm_threads.append(threading.get_ident())
+        return object()
+
+    async def _noop_check(_watch):
+        return WatchCheckResult()
+
+    mgr = LiveWatchManager(
+        store,
+        on_check=_noop_check,
+        notice_sink=sink,
+        schedule_call=_schedule,
+        cancel_call=lambda _h: None,
+    )
+
+    def _authorize(_request, _agent_id):
+        authorize_threads.append(threading.get_ident())
+
+    app = FastAPI()
+    app.include_router(
+        create_proactive_router(
+            store,
+            watch_manager=mgr,
+            discovery_engine=engine,
+            notice_sink=sink,
+            authorize_agent=_authorize,
+        )
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        created = await ac.post(
+            "/v1/omni-agents/agent-1/proactive/watches",
+            json={
+                "kind": "rollout",
+                "target_ref": "deploy/prod",
+                "source": "deploys",
+                "title": "Prod rollout",
+                "check_interval_seconds": 60,
+            },
+        )
+        assert created.status_code == 201
+        watch_id = created.json()["watch"]["id"]
+
+        patched = await ac.patch(
+            f"/v1/omni-agents/agent-1/proactive/watches/{watch_id}",
+            json={"check_interval_seconds": 90},
+        )
+        assert patched.status_code == 200
+
+        resolved = await ac.post(
+            f"/v1/omni-agents/agent-1/proactive/watches/{watch_id}/resolve",
+            json={"state": "resolved", "resolution_summary": "healthy"},
+        )
+        assert resolved.status_code == 200
+
+    assert {op for op, _ in store_threads} == {"create", "get", "update", "transition"}
+    assert all(tid != loop_thread for _, tid in store_threads), store_threads
+    assert arm_threads == [loop_thread, loop_thread]
+    assert len(authorize_threads) == 3
+    assert loop_thread not in authorize_threads
 
 
 # Skill text

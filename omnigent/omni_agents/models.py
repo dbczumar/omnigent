@@ -46,6 +46,46 @@ class ExecutionMode(StrEnum):
     SCHEDULED = "scheduled"
 
 
+class SubtaskRole(StrEnum):
+    """How a child sub-task relates to its parent, declared by whoever files it."""
+
+    # One of several concrete steps that together make up the parent.
+    DISTINCT_STEP = "distinct_step"
+    # The parent's work handed to a different agent, so it may be the only step.
+    DELEGATED_OWNER = "delegated_owner"
+
+
+#: Longest ``step_key`` a sub-task may carry.
+SUBTASK_STEP_KEY_MAX_CHARS = 64
+_STEP_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+@dataclass(frozen=True)
+class SubtaskStep:
+    """Structural metadata for a child sub-task.
+
+    :param step_key: A short identifier for the step, unique among its siblings, e.g.
+        ``"backup_tables"``. Lowercase letters, digits, ``_`` and ``-``.
+    :param role: How the step relates to its parent.
+    :param planned_step_count: How many steps the parent is split into in total.
+    """
+
+    step_key: str
+    role: SubtaskRole = SubtaskRole.DISTINCT_STEP
+    planned_step_count: int = 2
+
+    def __post_init__(self) -> None:
+        key = self.step_key
+        if not 1 <= len(key) <= SUBTASK_STEP_KEY_MAX_CHARS or not set(key) <= _STEP_KEY_CHARS:
+            raise ValueError(
+                f"step_key must be 1..{SUBTASK_STEP_KEY_MAX_CHARS} lowercase letters, "
+                "digits, '_' or '-'"
+            )
+        object.__setattr__(self, "role", SubtaskRole(self.role))
+        if isinstance(self.planned_step_count, bool) or self.planned_step_count < 1:
+            raise ValueError("planned_step_count must be a positive integer")
+
+
 class TaskSourceKind(StrEnum):
     USER = "user"
     AGENT = "agent"
@@ -144,6 +184,8 @@ class TaskLifecycle:
     execution_mode: ExecutionMode = ExecutionMode.DIRECT_WORKER
     ticket_id: str | None = None
     parent_task_id: str | None = None
+    # The sub-task's key among its parent's steps, or None for a top-level task.
+    step_key: str | None = None
     goal_id: str | None = None
     result_summary: str | None = None
     source_kind: TaskSourceKind | None = None

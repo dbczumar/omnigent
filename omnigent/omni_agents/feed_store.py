@@ -6,7 +6,7 @@ The base class owns the session makers the whole orchestration store shares.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from itertools import batched
 from typing import Any, TypeVar
 
@@ -234,12 +234,14 @@ class NoticeFeedStore:
         agent_id: str | None = None,
         task_id: str | None = None,
         requester_session_id: str | None = None,
+        active_agent_ids: Collection[str] | None = None,
         status: NeedsYouStatus = NeedsYouStatus.OPEN,
         limit: int = 100,
         cursor: str | None = None,
     ) -> NeedsYouFeed:
         """An owner's items, newest first, with each group collapsed into one banner."""
         model = SqlOmniNeedsYouItem
+        active_agents = set(active_agent_ids) if active_agent_ids is not None else None
 
         def keep(row: SqlOmniNeedsYouItem) -> bool:
             return (
@@ -248,6 +250,9 @@ class NoticeFeedStore:
                 and (
                     requester_session_id is None
                     or row.requester_session_id == requester_session_id
+                )
+                and (
+                    active_agents is None or row.agent_id is None or row.agent_id in active_agents
                 )
             )
 
@@ -267,21 +272,30 @@ class NoticeFeedStore:
             for item in items:
                 if item.group_key is not None:
                     grouped.setdefault(item.group_key, []).append(item)
-            blocked = self._blocked_task_ids(session, owner_user_id, sorted(grouped))
+            blocked = self._blocked_task_ids(
+                session, owner_user_id, sorted(grouped), active_agents=active_agents
+            )
         banners = [
-            build_banner(key, group, blocked.get(key, set())) for key, group in grouped.items()
+            banner
+            for key, group in grouped.items()
+            if (banner := build_banner(key, group, blocked.get(key, set()))).affected_count > 0
         ]
         lone = [item for item in items if item.group_key is None]
         return NeedsYouFeed(items=lone, systemic_banners=banners, next_cursor=next_cursor)
 
     def _blocked_task_ids(
-        self, session: Session, owner_user_id: str, group_keys: Sequence[str]
+        self,
+        session: Session,
+        owner_user_id: str,
+        group_keys: Sequence[str],
+        *,
+        active_agents: set[str] | None = None,
     ) -> dict[str, set[str]]:
         """The owner's paused tasks per blocker group, in one read per chunk of groups."""
         model = SqlOmniTaskLifecycle
         blocked: dict[str, set[str]] = {}
         for chunk in batched(group_keys, _BANNER_KEY_CHUNK):
-            stmt = select(model.id, model.blocker_group_key).where(
+            stmt = select(model.id, model.blocker_group_key, model.agent_id).where(
                 model.workspace_id == current_workspace_id(),
                 model.owner_user_id == owner_user_id,
                 model.blocker_group_key.in_(chunk),
@@ -290,7 +304,13 @@ class NoticeFeedStore:
             rows = session.execute(stmt.limit(cap + 1)).all()
             if len(rows) > cap:
                 raise CapacityExceededError("more paused tasks than the blocker groups allow")
-            for row_id, group_key in rows:
+            for row_id, group_key, row_agent_id in rows:
+                if (
+                    active_agents is not None
+                    and row_agent_id is not None
+                    and row_agent_id not in active_agents
+                ):
+                    continue
                 blocked.setdefault(group_key, set()).add(row_id)
         return blocked
 

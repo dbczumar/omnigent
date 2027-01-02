@@ -2919,7 +2919,7 @@ async def test_interactive_omni_agent_chat_allows_readonly_monitoring_without_ap
             engine.policies[1].spec.function.path == "omnigent.policies.builtins.safety."
             "ask_on_scheduled_task_change_except_readonly_monitoring"
         )
-        # Explicit read-only recurring monitoring create passes without an approval card.
+        # Typed read-only recurring monitoring create passes without an approval card.
         readonly_create = await engine.evaluate(
             EvaluationContext(
                 phase=Phase.TOOL_CALL,
@@ -2929,7 +2929,7 @@ async def test_interactive_omni_agent_chat_allows_readonly_monitoring_without_ap
                     "arguments": {
                         "name": "PR monitor",
                         "prompt": "Monitor open PRs every hour and summarize failures.",
-                        "permission_mode": None,
+                        "permission_mode": "read-only",
                         "rrule": "FREQ=HOURLY;INTERVAL=1",
                     },
                 },
@@ -2937,7 +2937,7 @@ async def test_interactive_omni_agent_chat_allows_readonly_monitoring_without_ap
             read_only=True,
         )
         assert readonly_create.action == PolicyAction.ALLOW
-        # External write / mutating create still asks.
+        # Non-read-only permission mode still asks regardless of prompt wording.
         mutating_create = await engine.evaluate(
             EvaluationContext(
                 phase=Phase.TOOL_CALL,
@@ -2945,8 +2945,8 @@ async def test_interactive_omni_agent_chat_allows_readonly_monitoring_without_ap
                 content={
                     "name": "sys_scheduled_task_create",
                     "arguments": {
-                        "name": "Auto-merger",
-                        "prompt": "Monitor open PRs and merge them automatically.",
+                        "name": "PR monitor",
+                        "prompt": "Monitor open PRs every hour and summarize failures.",
                         "permission_mode": None,
                         "rrule": "FREQ=HOURLY;INTERVAL=1",
                     },
