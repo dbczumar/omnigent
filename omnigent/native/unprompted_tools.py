@@ -6,11 +6,25 @@ own work, the user's own listings or the user's own Inbox. Explicit ask and deny
 for them still apply, and so do Omnigent's policies.
 """
 
+from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+
 # The mandatory server policy owns the review for these mutations.
 POLICY_REVIEWED_AUTOMATION_TOOLS = (
     "sys_scheduled_task_create",
     "sys_scheduled_task_update",
     "sys_scheduled_task_delete",
+)
+
+#: Factory-relayed Omni Agent skill tools that native sessions run without a default
+#: harness prompt. ``sys_skill_list`` and ``sys_skill_read`` are read-only;
+#: ``sys_skill_write`` in interactive person chats only renders a local inline review
+#: card (``Save for everyone`` / ``Discard``) and performs no shared write until the
+#: person clicks save, while team/task writes stay gated by ``OmniSkillTools`` access
+#: checks. ``sys_skill_delete`` stays off this list and keeps the harness prompt.
+FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS: tuple[str, ...] = (
+    f"{FACTORY_MCP_SERVICE}__sys_skill_list",
+    f"{FACTORY_MCP_SERVICE}__sys_skill_read",
+    f"{FACTORY_MCP_SERVICE}__sys_skill_write",
 )
 
 #: Names as the Omnigent MCP relay serves them; Claude Code prefixes ``mcp__omnigent__``.
