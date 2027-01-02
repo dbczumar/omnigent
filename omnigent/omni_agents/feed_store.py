@@ -269,7 +269,9 @@ class NoticeFeedStore:
                     grouped.setdefault(item.group_key, []).append(item)
             blocked = self._blocked_task_ids(session, owner_user_id, sorted(grouped))
         banners = [
-            build_banner(key, group, blocked.get(key, set())) for key, group in grouped.items()
+            banner
+            for key, group in grouped.items()
+            if (banner := build_banner(key, group, blocked.get(key, set()))).affected_count > 0
         ]
         lone = [item for item in items if item.group_key is None]
         return NeedsYouFeed(items=lone, systemic_banners=banners, next_cursor=next_cursor)

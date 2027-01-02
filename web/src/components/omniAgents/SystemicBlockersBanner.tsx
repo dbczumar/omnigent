@@ -108,12 +108,15 @@ function SystemicBlockerItem({
 }
 
 export function SystemicBlockersBanner({ blockers, onUnblock }: SystemicBlockersBannerProps) {
-  if (blockers.length === 0) return null;
+  const visibleBlockers = blockers.filter(
+    (blocker) => blocker.affected_count > 0 || blocker.affected_task_ids.length > 0,
+  );
+  if (visibleBlockers.length === 0) return null;
   const unblock =
     onUnblock ?? ((blocker) => bulkUnblockSystemicBlocker(blocker.group_key ?? blocker.id));
   return (
     <div className="flex flex-col gap-2" aria-label="Systemic problems">
-      {blockers.map((blocker) => (
+      {visibleBlockers.map((blocker) => (
         <SystemicBlockerItem key={blocker.id} blocker={blocker} onUnblock={unblock} />
       ))}
     </div>

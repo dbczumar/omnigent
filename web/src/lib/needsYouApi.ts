@@ -158,19 +158,40 @@ function isBudgetPaused(task: NeedsYouTaskLike): boolean {
   return task.paused === "budget" || task.lifecycle_state === "paused_budget";
 }
 
+function blockerSignature(blocker: SystemicBlockerGroup): string {
+  const sortedIds = [...blocker.affected_task_ids].sort().join(",");
+  return [
+    blocker.kind,
+    blocker.title,
+    blocker.detail ?? "",
+    blocker.action_url ?? "",
+    sortedIds,
+  ].join("\0");
+}
+
 /**
  * The blockers to show above Needs you, and the task ids they absorb. Server
- * blockers are authoritative. Budget-paused tasks the server did not group are
- * collapsed locally into one spend-limit group (two or more), so the list
- * never floods with duplicate systemic items.
+ * blockers are authoritative, except zero-paused or duplicate banners are
+ * suppressed so stale entries never stack. Budget-paused tasks the server did
+ * not group are collapsed locally into one spend-limit group (two or more), so
+ * the list never floods with duplicate systemic items.
  */
 export function collapseSystemicBlockers<T extends NeedsYouTaskLike>(
   tasks: T[],
   serverBlockers?: SystemicBlockerGroup[] | null,
 ): { blockers: SystemicBlockerGroup[]; hiddenTaskIds: Set<string> } {
-  const blockers = [...(serverBlockers ?? [])];
+  const blockers: SystemicBlockerGroup[] = [];
+  const seenKeys = new Set<string>();
+  const seenSignatures = new Set<string>();
   const covered = new Set<string>();
-  for (const blocker of blockers) {
+  for (const blocker of serverBlockers ?? []) {
+    if (blocker.affected_count <= 0 && blocker.affected_task_ids.length === 0) continue;
+    const key = blocker.group_key ?? blocker.id;
+    const sig = blockerSignature(blocker);
+    if (seenKeys.has(key) || seenSignatures.has(sig)) continue;
+    seenKeys.add(key);
+    seenSignatures.add(sig);
+    blockers.push(blocker);
     for (const id of blocker.affected_task_ids) covered.add(id);
   }
 

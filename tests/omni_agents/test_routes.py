@@ -709,3 +709,31 @@ def test_needs_you_and_notices_page_with_a_cursor(
         assert client.get(path, params={"cursor": "garbage"}, headers=ALICE).status_code == 400
         assert client.get(path, params={"cursor": "x" * 129}, headers=ALICE).status_code == 422
         assert client.get(path, params={"limit": 0}, headers=ALICE).status_code == 422
+
+
+def test_needs_you_suppresses_zero_paused_systemic_banners(
+    client: TestClient, machine: TaskStateMachine
+) -> None:
+    paused_task = _create(client)
+    machine.record_systemic_blocker(
+        "alice@example.com",
+        SystemNoticeKind.BUDGET_EXHAUSTED,
+        "budget:agent:empty",
+        "Monthly spend limit reached",
+        "Zero tasks paused for this agent.",
+        [],
+    )
+    machine.record_systemic_blocker(
+        "alice@example.com",
+        SystemNoticeKind.BUDGET_EXHAUSTED,
+        "budget:agent:active",
+        "Monthly spend limit reached",
+        "One task paused for this agent.",
+        [paused_task["id"]],
+    )
+
+    feed = client.get("/v1/needs-you", headers=ALICE).json()
+    assert len(feed["systemic_banners"]) == 1
+    assert feed["systemic_banners"][0]["group_key"] == "budget:agent:active"
+    assert feed["systemic_banners"][0]["affected_count"] == 1
+    assert feed["open_count"] == 1
