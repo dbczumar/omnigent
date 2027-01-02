@@ -313,6 +313,167 @@ def test_an_exhausted_budget_pauses_tasks_behind_one_banner(
 
 
 @pytest.mark.parametrize(
+    ("status", "failure_code"),
+    [
+        ("failed", None),
+        ("failed", "rate_limited"),
+        ("incomplete", None),
+    ],
+)
+def test_transient_failed_or_incomplete_turn_auto_retries_once_quietly(
+    store: SqlAlchemyOmniOrchestrationStore,
+    machine: TaskStateMachine,
+    dispatcher: PlainTaskDispatcher,
+    reconciler: OmniOrchestrationReconciler,
+    launcher: Launcher,
+    cards: Cards,
+    status: str,
+    failure_code: str | None,
+) -> None:
+    task = _running(machine, dispatcher)
+    first_worker = task.worker_session_id
+    assert first_worker is not None
+    assert len(cards.cards) == 1
+
+    reconciler.on_turn_ended(_turn(first_worker, status, failure_code=failure_code))
+
+    retried = store.get_task(task.id)
+    assert retried is not None
+    assert retried.state == S.RUNNING
+    assert retried.stall_restart_count == 1
+    assert retried.worker_session_id is not None and retried.worker_session_id != first_worker
+    assert launcher.launched == [task.id, task.id]
+    assert store.list_system_notices(OWNER)[0] == []
+    feed = store.list_needs_you_feed(OWNER)
+    assert feed.items == [] and feed.systemic_banners == []
+    # Quiet retry: no noisy error or duplicate progress card in user chat.
+    assert len(cards.cards) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "failure_code", "notice_kind", "title"),
+    [
+        ("failed", None, SystemNoticeKind.HARNESS_UNAVAILABLE, "A worker's turn failed"),
+        ("failed", "rate_limited", SystemNoticeKind.RATE_LIMITED, "A worker's turn failed"),
+        (
+            "incomplete",
+            None,
+            SystemNoticeKind.HARNESS_UNAVAILABLE,
+            "A worker's turn stopped before finishing",
+        ),
+    ],
+)
+def test_second_transient_failure_holds_task_stuck_with_grouped_notice(
+    store: SqlAlchemyOmniOrchestrationStore,
+    machine: TaskStateMachine,
+    dispatcher: PlainTaskDispatcher,
+    reconciler: OmniOrchestrationReconciler,
+    launcher: Launcher,
+    status: str,
+    failure_code: str | None,
+    notice_kind: SystemNoticeKind,
+    title: str,
+) -> None:
+    task = _running(machine, dispatcher)
+    assert task.worker_session_id is not None
+
+    # First transient failure consumes the single automatic retry.
+    reconciler.on_turn_ended(_turn(task.worker_session_id, status, failure_code=failure_code))
+    retried = store.get_task(task.id)
+    assert retried is not None and retried.state == S.RUNNING and retried.stall_restart_count == 1
+    assert retried.worker_session_id is not None
+
+    # Second transient failure holds the task as STUCK with the grouped notice.
+    reconciler.on_turn_ended(_turn(retried.worker_session_id, status, failure_code=failure_code))
+    stuck = store.get_task(task.id)
+    assert stuck is not None and stuck.state == S.STUCK
+    assert stuck.stall_restart_count == 1
+    assert stuck.change_summary == title and stuck.blocker_group_key is not None
+    assert launcher.launched == [task.id, task.id]
+    [notice] = store.list_system_notices(OWNER)[0]
+    assert notice.notice_kind == notice_kind and notice.title == title
+    [banner] = store.list_needs_you_feed(OWNER).systemic_banners
+    assert banner.affected_task_ids == [task.id] and banner.notice_kind == notice_kind
+
+
+@pytest.mark.parametrize(
+    "launch_error",
+    [RuntimeError("no live host available"), ValueError("invalid launch config")],
+)
+def test_failed_transient_auto_retry_relaunch_falls_through_to_stuck(
+    store: SqlAlchemyOmniOrchestrationStore,
+    machine: TaskStateMachine,
+    launch_error: Exception,
+) -> None:
+    class _FailingRetryLauncher:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, task: TaskLifecycle) -> WorkerLaunchResult:
+            del task
+            self.calls += 1
+            if self.calls == 1:
+                return WorkerLaunchResult(worker_session_id=DIRECT_SESSION)
+            raise launch_error
+
+    failing_dispatcher = PlainTaskDispatcher(
+        machine, store=store, worker_launcher=_FailingRetryLauncher()
+    )
+    reconciler = OmniOrchestrationReconciler(store, machine, dispatcher=failing_dispatcher)
+    task = _running(machine, failing_dispatcher)
+    assert task.worker_session_id == DIRECT_SESSION
+
+    reconciler.on_turn_ended(_turn(DIRECT_SESSION, "failed", failure_code="rate_limited"))
+
+    stuck = store.get_task(task.id)
+    assert stuck is not None and stuck.state == S.STUCK
+    [notice] = store.list_system_notices(OWNER)[0]
+    assert notice.notice_kind == SystemNoticeKind.RATE_LIMITED
+    [banner] = store.list_needs_you_feed(OWNER).systemic_banners
+    assert banner.affected_task_ids == [task.id]
+
+
+@pytest.mark.parametrize(
+    ("failure_code", "expected_state", "expected_kind"),
+    [
+        ("auth_expired", S.STUCK, SystemNoticeKind.AUTH_EXPIRED),
+        ("budget_exhausted", S.PAUSED_BUDGET, SystemNoticeKind.BUDGET_EXHAUSTED),
+    ],
+)
+def test_auth_expired_and_budget_exhausted_never_auto_retry(
+    store: SqlAlchemyOmniOrchestrationStore,
+    machine: TaskStateMachine,
+    dispatcher: PlainTaskDispatcher,
+    reconciler: OmniOrchestrationReconciler,
+    launcher: Launcher,
+    failure_code: str,
+    expected_state: TaskLifecycleState,
+    expected_kind: SystemNoticeKind,
+) -> None:
+    task = _running(machine, dispatcher)
+    assert task.worker_session_id is not None
+    assert task.stall_restart_count == 0
+    assert dispatcher.can_launch is True
+
+    reconciler.on_turn_ended(_turn(task.worker_session_id, "failed", failure_code=failure_code))
+
+    held = store.get_task(task.id)
+    assert held is not None and held.state == expected_state
+    assert held.stall_restart_count == 0
+    assert launcher.launched == [task.id]
+    [notice] = store.list_system_notices(OWNER)[0]
+    assert notice.notice_kind == expected_kind
+    [banner] = store.list_needs_you_feed(OWNER).systemic_banners
+    assert banner.affected_task_ids == [task.id] and banner.notice_kind == expected_kind
+    if expected_kind is SystemNoticeKind.AUTH_EXPIRED:
+        assert banner.action_label == "Sign in"
+        assert banner.action_url == "/settings/integrations"
+        assert "/settings/integrations" in banner.message
+        assert "ssh" not in banner.message.lower()
+        assert "certificate" not in banner.message.lower()
+
+
+@pytest.mark.parametrize(
     ("status", "failure_code", "notice_kind", "title"),
     [
         ("failed", None, SystemNoticeKind.HARNESS_UNAVAILABLE, "A worker's turn failed"),
@@ -333,16 +494,23 @@ def test_an_exhausted_budget_pauses_tasks_behind_one_banner(
 def test_a_failed_or_incomplete_turn_is_surfaced_not_silently_stuck(
     store: SqlAlchemyOmniOrchestrationStore,
     machine: TaskStateMachine,
-    dispatcher: PlainTaskDispatcher,
-    reconciler: OmniOrchestrationReconciler,
     status: str,
     failure_code: str | None,
     notice_kind: SystemNoticeKind,
     title: str,
 ) -> None:
-    task = _running(machine, dispatcher)
-    assert task.worker_session_id is not None
-    reconciler.on_turn_ended(_turn(task.worker_session_id, status, failure_code=failure_code))
+    # Without a worker launcher, failed/incomplete turns surface STUCK immediately.
+    bare = PlainTaskDispatcher(machine, store=store)
+    reconciler = OmniOrchestrationReconciler(store, machine, dispatcher=bare)
+    task = machine.create_task(
+        owner_user_id=OWNER,
+        agent_id=AGENT,
+        project_id=nonsecret_uuid4_hex(),
+        title="Fix the build",
+        requester_session_id=nonsecret_uuid4_hex(),
+    )
+    bare.dispatch(task.id, worker_session_id=DIRECT_SESSION)
+    reconciler.on_turn_ended(_turn(DIRECT_SESSION, status, failure_code=failure_code))
     stuck = store.get_task(task.id)
     assert stuck is not None and stuck.state == S.STUCK
     assert stuck.change_summary == title and stuck.blocker_group_key is not None

@@ -162,9 +162,21 @@ def test_worker_completion_finishes_the_task_once_with_a_result_card(world: Worl
     assert len(texts) == 2  # Started and finished; the repeat added no card.
 
 
-def test_a_failed_worker_leaves_the_task_stuck_behind_a_notice(world: World) -> None:
+def test_a_failed_worker_auto_retries_once_then_leaves_the_task_stuck_behind_a_notice(
+    world: World,
+) -> None:
     task = world.running_task()
-    world.turn_ended(task["worker_session_id"], "failed")
+    first_worker = task["worker_session_id"]
+
+    # First transient failure auto-retries once quietly on a fresh worker.
+    world.turn_ended(first_worker, "failed")
+    retried = world.task(task["id"])
+    assert retried["state"] == S.RUNNING
+    assert retried["worker_session_id"] != first_worker
+    assert world.omni.store.list_needs_you_feed(ALICE).systemic_banners == []
+
+    # Second failure exhausts the bounded retry and holds the task behind a notice.
+    world.turn_ended(retried["worker_session_id"], "failed")
     assert world.task(task["id"])["state"] == S.STUCK
 
 
