@@ -11,6 +11,7 @@ takes ``caller_agent_id`` from trusted context, and every tool acts only on that
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
@@ -265,8 +266,6 @@ async def resolve_live_watch_async(
     resolution_summary: str | None,
 ) -> tuple[LiveWatchRecord, bool]:
     """Settle one of *agent_id*'s watches with store I/O off the async event loop."""
-    import asyncio
-
     watch = await asyncio.to_thread(store.get_live_watch, watch_id)
     if watch is None or watch.agent_id != agent_id:
         raise KeyError(watch_id)

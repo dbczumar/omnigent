@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import threading
 from typing import Any, Literal, get_args
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -910,13 +912,10 @@ def test_patch_watch_updates_scope_and_cadence_and_workspace_list_filters_by_acl
 async def test_async_watch_routes_offload_store_calls_off_the_event_loop(
     store, engine, sink
 ) -> None:
-    import threading
-
-    import httpx
-
     loop_thread = threading.get_ident()
     store_threads: list[tuple[str, int]] = []
     arm_threads: list[int] = []
+    authorize_threads: list[int] = []
 
     orig_create = store.create_live_watch
     orig_get = store.get_live_watch
@@ -958,10 +957,18 @@ async def test_async_watch_routes_offload_store_calls_off_the_event_loop(
         schedule_call=_schedule,
         cancel_call=lambda _h: None,
     )
+
+    def _authorize(_request, _agent_id):
+        authorize_threads.append(threading.get_ident())
+
     app = FastAPI()
     app.include_router(
         create_proactive_router(
-            store, watch_manager=mgr, discovery_engine=engine, notice_sink=sink
+            store,
+            watch_manager=mgr,
+            discovery_engine=engine,
+            notice_sink=sink,
+            authorize_agent=_authorize,
         )
     )
 
@@ -995,6 +1002,8 @@ async def test_async_watch_routes_offload_store_calls_off_the_event_loop(
     assert {op for op, _ in store_threads} == {"create", "get", "update", "transition"}
     assert all(tid != loop_thread for _, tid in store_threads), store_threads
     assert arm_threads == [loop_thread, loop_thread]
+    assert len(authorize_threads) == 3
+    assert loop_thread not in authorize_threads
 
 
 # Skill text

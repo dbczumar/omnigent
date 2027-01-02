@@ -71,8 +71,12 @@ def _http_errors() -> Iterator[None]:
 
 
 def _authorization_dependency(authorize_agent: AgentAuthorizer) -> Callable[..., Awaitable[None]]:
+    # A sync authorizer reads permission and agent stores, so it runs off the event loop.
     async def _authorize(request: Request, agent_id: str) -> None:
-        outcome = authorize_agent(request, agent_id)
+        if inspect.iscoroutinefunction(authorize_agent):
+            await authorize_agent(request, agent_id)
+            return
+        outcome = await asyncio.to_thread(authorize_agent, request, agent_id)
         if inspect.isawaitable(outcome):
             await outcome
 

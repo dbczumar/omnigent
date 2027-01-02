@@ -299,12 +299,15 @@ def test_goal_pause_and_resume_are_idempotent() -> None:
     assert pause_sweeps_for_goal("goal-1", links=links) == ()
     assert resume_sweeps_for_goal("goal-1", links=links) == ("t-a",)
     assert resume_sweeps_for_goal("goal-1", links=links) == ()
+    # A pass that moves nothing still reads once but never writes.
+    assert (links.batch_read_calls, links.batch_write_calls) == (4, 2)
 
 
 def test_goal_with_no_linked_sweeps_changes_nothing() -> None:
     links = FakeGoalLinks(goals={}, states={})
     assert pause_sweeps_for_goal("missing", links=links) == ()
     assert links.states == {}
+    assert (links.batch_read_calls, links.batch_write_calls) == (0, 0)
 
 
 # Live watches
