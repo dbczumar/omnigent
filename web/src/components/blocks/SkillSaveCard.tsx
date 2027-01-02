@@ -270,6 +270,10 @@ export function SkillSaveCard({ fence, api }: { fence: SkillSaveFence; api: Skil
         queryClient.setQueryData<SkillSaveDetail>(queryKey, (prev) =>
           prev ? { ...prev, status: "undone", can_undo: false } : prev,
         );
+        void queryClient.invalidateQueries({
+          queryKey: ["omni-agents", agentId, "skill-saves"],
+          predicate: (query) => query.queryKey[3] !== saveId,
+        });
         setUndoState("undone");
         notifySkillUndo({ saveId, status: "undone" });
       } catch (err) {
@@ -352,7 +356,9 @@ export function SkillSaveCard({ fence, api }: { fence: SkillSaveFence; api: Skil
   const heading = done
     ? done === "discarded" && removing
       ? KEPT_HEADING
-      : DONE_HEADING[done]
+      : done === "undone" && removing
+        ? GONE_HEADING
+        : DONE_HEADING[done]
     : save.isError || gone
       ? GONE_HEADING
       : removing
