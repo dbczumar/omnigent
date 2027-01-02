@@ -46,6 +46,6 @@ Before you ask, look for an earlier answer to the same kind of decision, not jus
    - Save each thing you were corrected on or asked about to its layer.
    - Update the goal's criteria or progress when the task moved it.
    - If a skill you followed caused a miss, edit that skill in place.
-   - If a reusable multi-step procedure worked and no skill covers it, call `omni_skill_write` with `proactive: true` so the inline skill save card appears in chat for the person to save or discard it. A saved skill reaches every worker and every scaled-up project.
+   - If a reusable multi-step procedure worked (or someone asks to save a skill) and no skill covers it, call `omni_skill_write` with `proactive: true` so the inline skill save card appears in chat for the person to save or discard it. Never write `SKILL.md` files directly to local disk (such as `~/.claude/skills` or `~/.codex/skills`). A saved skill reaches every worker and every scaled-up project.
    - Nothing learned means nothing saved; don't invent lessons.
 3. **Self-auditor.** A back-office pass reviews recent work every 15 minutes, and within 2 minutes of trouble signs (frustration, repeated asks, stops or undos, stuck work, needless updates, drift from goals). It fixes the case and its root cause at the narrowest layer, checks the next similar case, and reverts its fix if things got worse. Follow its edits like any other rule; an Undo by a person always sticks.
