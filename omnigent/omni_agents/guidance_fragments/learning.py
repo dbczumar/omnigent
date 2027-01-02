@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 FRONT_LEARNING_RULES = """\
-- Learn from every answer, correction, approval, rejection or edit; save to the right \
-layer in one undoable line.
-- After each distinct repeatable multi-step procedure (comparison, check, analysis, \
-report, audit — direct or from a task) with no matching skill, call `sys_skill_write` \
+- Learn from every correction, approval, rejection or edit; save to the right \
+layer, undoably.
+- After each distinct repeatable multi-step procedure (comparison, analysis, \
+report) with no matching skill, call `sys_skill_write` \
 (`proactive: true`) without waiting to be asked — unless the person disallowed \
 saving/sharing skills (it saves and activates the reusable skill immediately with \
 one-click Undo, NOT a proposal; never write local SKILL.md; a neighboring or undone \

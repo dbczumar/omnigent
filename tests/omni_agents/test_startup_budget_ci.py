@@ -481,6 +481,46 @@ def test_guidance_directs_missing_auth_to_in_app_signin_never_cli_cert_commands(
     assert "Never ask" in text
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_drives_tenacious_persistence_within_budget(text: str) -> None:
+    assert len(text) <= 2_500
+    lower = text.lower()
+    assert "never stop at the first error, empty read or partial result" in lower
+    assert "try another path or tool" in lower
+    assert "verify the real end state" in lower
+    assert "needs a person" in lower
+    assert "goals, tasks, memory, skills and specialists directly" in lower
+    assert "without asking" in lower
+    assert "irreversible or high-blast-radius external actions" in lower
+
+
+def test_front_chat_guidance_keeps_unblocked_work_moving_without_blocking_asks() -> None:
+    lower = OMNI_GUIDANCE.lower()
+    assert "ask without blocking and finish the rest" in lower
+
+
+def test_worker_guidance_finishes_every_unblocked_part() -> None:
+    lower = WORKER_OMNI_GUIDANCE.lower()
+    assert "finish every unblocked part" in lower
+
+
+def test_work_habits_skill_teaches_tenacious_goal_persistence() -> None:
+    body = system_skill("omni-work-habits").body  # type: ignore[union-attr]
+    assert "## Tenacious goal persistence" in body
+    lower = body.lower()
+    assert "**persist through obstacles.**" in lower
+    assert "try at least one alternative path or fallback tool" in lower
+    assert "**never block on reversible internal ops.**" in lower
+    assert "`sys_skill_write`" in lower
+    assert "specialists directly, without asking permission first" in lower
+    assert "irreversible or high-blast-radius external actions" in lower
+    assert "**keep unblocked work moving.**" in lower
+    assert "finish every other unblocked part" in lower
+    assert "**verify before closing.**" in lower
+    assert "instead of assuming a command succeeded" in lower
+    assert "proposal-only" not in lower
+
+
 def test_front_chat_guidance_respects_rejected_actions_without_re_asking_in_prose() -> None:
     lowered = OMNI_GUIDANCE.lower()
     assert "if declined" in lowered
