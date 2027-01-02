@@ -349,6 +349,12 @@ def test_guidance_directs_missing_auth_to_in_app_signin_never_cli_cert_commands(
     assert "Never ask" in text
 
 
+def test_front_chat_guidance_respects_rejected_actions_without_re_asking_in_prose() -> None:
+    lowered = OMNI_GUIDANCE.lower()
+    assert "if declined" in lowered
+    assert "do not re-ask in prose" in lowered
+
+
 def test_skills_reference_only_real_skills() -> None:
     for skill in system_skills():
         referenced = set(re.findall(r"`(omni-[a-z0-9-]+)`", skill.body))

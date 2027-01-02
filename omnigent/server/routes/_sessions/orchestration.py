@@ -19381,7 +19381,13 @@ async def _handle_mcp_tools_call(
                 and approval.get("action") != "accept"
             ):
                 _declined_mcp_policy_elicitations.pop(elicitation_id_from_state, None)
-                return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+                return _mcp_error_response(
+                    rpc_id,
+                    -32000,
+                    "Tool call denied by user. The user explicitly declined this action; "
+                    "respect the refusal and do not retry it or ask again in prose to perform "
+                    "it unless the user brings it up in a new message.",
+                )
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
         call_identity = pending.mcp_call_identity
         if not pending.from_mcp or call_identity is None:
@@ -19405,7 +19411,13 @@ async def _handle_mcp_tools_call(
                 _rejected_mcp_ask_calls[
                     (session_id, namespaced_name, _mcp_arguments_digest(arguments))
                 ] = turn_marker
-            return _mcp_error_response(rpc_id, -32000, "Tool call denied by user")
+            return _mcp_error_response(
+                rpc_id,
+                -32000,
+                "Tool call denied by user. The user explicitly declined this action; "
+                "respect the refusal and do not retry it or ask again in prose to perform "
+                "it unless the user brings it up in a new message.",
+            )
 
         # Resume the reviewed actor while preserving the retry's current caps.
         actor = dict(actor or {})
@@ -19550,8 +19562,10 @@ async def _handle_mcp_tools_call(
                     return _mcp_error_response(
                         rpc_id,
                         -32000,
-                        "Tool call already denied by user in this turn. "
-                        "Do not retry this request without a new user message.",
+                        "Tool call already denied by user in this turn. The user explicitly "
+                        "declined this action; respect the refusal and do not retry it or ask "
+                        "again in prose to perform it unless the user brings it up in a new "
+                        "message.",
                     )
                 _rejected_mcp_ask_calls.pop(rejected_key, None)
             # Emit elicitation SSE event (for REPL approval UI) and return
