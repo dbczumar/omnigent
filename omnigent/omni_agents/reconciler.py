@@ -138,7 +138,7 @@ class OmniOrchestrationReconciler(FactoryExtension):
         dispatcher: PlainTaskDispatcher | None = None,
         card_sink: ProgressCardSink | None = None,
         conversation_store: ConversationStore | None = None,
-        stall_timeout_seconds: int = 600,
+        stall_timeout_seconds: int = 300,
         clock: Callable[[], int] | None = None,
     ) -> None:
         self._store = store
@@ -331,11 +331,19 @@ class OmniOrchestrationReconciler(FactoryExtension):
             retry = self._dispatcher.can_launch and task.stall_restart_count < MAX_STALL_RESTARTS
             try:
                 if retry:
-                    self._dispatcher.dispatch(
-                        task.id, allow_restart=True, count_stall_restart=True
-                    )
-                    restarted.append(task.id)
-                    continue
+                    try:
+                        self._dispatcher.dispatch(
+                            task.id, allow_restart=True, count_stall_restart=True
+                        )
+                    except (RuntimeError, ValueError):
+                        _logger.warning(
+                            "Could not restart stalled task %s; marking stuck",
+                            task.id,
+                            exc_info=True,
+                        )
+                    else:
+                        restarted.append(task.id)
+                        continue
                 held = self._hold(
                     task,
                     STALLED_NOTICE_KIND,

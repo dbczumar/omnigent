@@ -612,15 +612,27 @@ describe("the Source filter", () => {
       started: false,
       stage: { id: "queued", name: "Queued", is_complete: false, outcome: null },
     });
+    const queuedStaleStarted = task("queued-stale-started", {
+      lifecycle_state: "queued",
+      started: true,
+      stage: { id: "queued", name: "Queued", is_complete: false, outcome: null },
+    });
     const running = task("running", {
       lifecycle_state: "running",
       started: true,
       stage: { id: "running", name: "In progress", is_complete: false, outcome: null },
     });
-    const groups = groupTasks([queuedOmittedStarted, queuedExplicit, running], "state");
+    const groups = groupTasks(
+      [queuedOmittedStarted, queuedExplicit, queuedStaleStarted, running],
+      "state",
+    );
     const inProgress = groups.active.find((g) => g.state === "in-progress");
     const toDo = groups.active.find((g) => g.state === "to-do");
     expect(inProgress?.tasks.map((t) => t.id)).toEqual(["running"]);
-    expect(toDo?.tasks.map((t) => t.id).sort()).toEqual(["queued-explicit", "queued-omitted"]);
+    expect(toDo?.tasks.map((t) => t.id).sort()).toEqual([
+      "queued-explicit",
+      "queued-omitted",
+      "queued-stale-started",
+    ]);
   });
 });

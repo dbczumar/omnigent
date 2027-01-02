@@ -493,31 +493,9 @@ def create_omni_agent_crud_router(
         user_id = _caller(request)
 
         def _run() -> dict[str, Any]:
-            record = _require_agent(agent_id, user_id)
-            if orchestration_store is not None and state_machine is not None:
-                task = orchestration_store.get_task(ticket_id)
-                if (
-                    task is not None
-                    and task.agent_id == agent_id
-                    and task.state == TaskLifecycleState.QUEUED
-                ):
-                    limit_micros = record.to_dict().get("monthly_limit_micros")
-                    over_limit = (
-                        threads is not None
-                        and isinstance(limit_micros, int)
-                        and limit_micros > 0
-                        and bool(
-                            threads.monthly_spend(agent_id, limit_micros=limit_micros).get(
-                                "over_limit"
-                            )
-                        )
-                    )
-                    if not over_limit:
-                        state_machine.transition_task(
-                            task.id,
-                            TaskLifecycleState.RUNNING,
-                            change_summary="Opened task chat",
-                        )
+            # Opening task chat is strictly navigational: never mutate task lifecycle
+            # state or overwrite ``change_summary`` before a message is sent.
+            _require_agent(agent_id, user_id)
             if threads is None:
                 return {
                     "agent_id": agent_id,

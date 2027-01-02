@@ -23,7 +23,17 @@ const OMNI_STRICT_ALLOWLIST = {
 
 const useChildSessionsMock = vi.fn();
 vi.mock("@/hooks/useChildSessions", () => ({
+  childSessionsQueryKey: (conversationId: string | null) => [
+    "conversation",
+    conversationId,
+    "child_sessions",
+  ],
   useChildSessions: (conversationId: string | null) => useChildSessionsMock(conversationId),
+}));
+
+const retrySessionMock = vi.fn();
+vi.mock("@/lib/sessionsApi", () => ({
+  retrySession: (sessionId: string) => retrySessionMock(sessionId),
 }));
 
 function child(overrides: Partial<ChildSessionInfo>): ChildSessionInfo {
@@ -448,6 +458,44 @@ describe("SubagentTaskIndicator", () => {
       const link = screen.getByRole("link", { name: /Check mobile layout.*Working.*Explore/ });
       expect(link).toHaveClass("min-h-[44px]");
       expect(document.body.textContent ?? "").not.toContain(HEX_17);
+    });
+
+    it("surfaces Stuck and Retry recovery for a worker stalled >10m even in a fresh session", () => {
+      retrySessionMock.mockReset();
+      retrySessionMock.mockResolvedValue({ queued: true });
+      const stalledAt = Math.floor(Date.now() / 1000) - 660;
+      setChildren([
+        child({
+          id: "stalled-worker-1",
+          task_summary: "Inspect backend tests",
+          busy: true,
+          created_at: stalledAt - 60,
+          updated_at: stalledAt,
+        }),
+      ]);
+
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <OmniChatViewContext.Provider value={OMNI_STRICT_ALLOWLIST}>
+            <SubagentTaskIndicator
+              conversationId="conv-1"
+              variant="mobile"
+              triggerTestId="agent-subagent-mobile-trigger"
+            />
+          </OmniChatViewContext.Provider>
+        </MemoryRouter>,
+      );
+
+      const trigger = screen.getByTestId("agent-subagent-mobile-trigger");
+      expect(trigger).toHaveAttribute("data-state", "error");
+      expect(trigger).toHaveTextContent("1Stuck");
+      fireEvent.click(trigger);
+
+      expect(screen.getByText("No progress for over 10 minutes.")).toBeInTheDocument();
+      const retryButton = screen.getByTestId("subagent-retry-stalled-worker-1");
+      expect(retryButton).toHaveClass("min-h-[44px]");
+      fireEvent.click(retryButton);
+      expect(retrySessionMock).toHaveBeenCalledWith("stalled-worker-1");
     });
   });
 });

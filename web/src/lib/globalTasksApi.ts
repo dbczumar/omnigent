@@ -272,6 +272,7 @@ export function handOffStatus(task: GlobalTask): string | null {
 export function isNotStarted(
   task: Pick<GlobalTask, "started" | "hand_off" | "lifecycle_state"> & {
     state?: GlobalTask["state"];
+    stage?: GlobalTask["stage"];
   },
 ): boolean {
   if (
@@ -280,10 +281,17 @@ export function isNotStarted(
     task.lifecycle_state === "canceled"
   )
     return false;
+  // A task in the queued lifecycle state (or queued stage) is always To do, never In progress.
+  if (
+    task.lifecycle_state === "queued" ||
+    (task.state as string | undefined) === "queued" ||
+    task.stage?.id === "queued"
+  )
+    return true;
   const handOff = task.hand_off;
   if (handOff && !handOff.their_task && handOff.started !== null) return !handOff.started;
   if (task.started === false) return true;
-  return task.started == null && task.lifecycle_state === "queued";
+  return false;
 }
 
 /**

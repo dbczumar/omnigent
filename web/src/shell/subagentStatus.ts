@@ -83,19 +83,51 @@ export function activityDotClassName(
 }
 
 /**
+ * A busy/launching child worker with no server-recorded update for at least
+ * this many seconds is surfaced as Stuck so the user sees a recovery affordance
+ * even in a fresh browser session.
+ */
+export const STALLED_WORKER_THRESHOLD_SECONDS = 600;
+
+// Real Unix-epoch seconds from the server are >= 2001-09-09; small synthetic
+// timestamps in unit fixtures (e.g. `1_000`) are ignored unless `nowSeconds`
+// is explicitly supplied by the caller.
+const MIN_REAL_EPOCH_SECONDS = 1_000_000_000;
+
+export function isChildWorkerStalled(child: ChildSessionInfo, nowSeconds?: number): boolean {
+  if (child.pending_elicitations_count > 0) return false;
+  if (!child.busy && child.current_task_status !== "launching") return false;
+  const lastActivity = child.updated_at ?? child.created_at;
+  if (lastActivity == null || !Number.isFinite(lastActivity) || lastActivity <= 0) return false;
+  const now = nowSeconds ?? Math.floor(Date.now() / 1000);
+  if (now >= MIN_REAL_EPOCH_SECONDS && lastActivity < MIN_REAL_EPOCH_SECONDS) return false;
+  return now - lastActivity >= STALLED_WORKER_THRESHOLD_SECONDS;
+}
+
+/**
  * Resolve a child session's display status.
  *
  * @param child - One child-session summary from the poll.
+ * @param nowSeconds - Optional current Unix timestamp in seconds for stall checks.
  * @returns The collapsed activity + its label, e.g.
  *   ``{ activity: "working", label: "Working" }``.
  */
-export function childStatus(child: ChildSessionInfo): AgentStatus {
+export function childStatus(child: ChildSessionInfo, nowSeconds?: number): AgentStatus {
   // Awaiting input outranks ``busy``: a sub-agent parked on an
   // elicitation is still "running" its turn (the future is pending),
   // so checking ``busy`` first would hide the prompt behind a generic
   // "Working" pill — exactly the signal the user needs to act on.
   if (child.pending_elicitations_count > 0) {
     return { activity: "awaiting", label: "Needs response" };
+  }
+  // A worker stuck in launching/busy with no server update past the stall
+  // threshold surfaces as Stuck (even in a fresh browser session).
+  if (isChildWorkerStalled(child, nowSeconds)) {
+    return {
+      activity: "failed",
+      label: "Stuck",
+      details: "No progress for over 10 minutes. Retry to restart this worker.",
+    };
   }
   // ``busy`` is the authoritative live flag (queued or in_progress);
   // ``current_task_status`` may be "launching", "completed", "failed",

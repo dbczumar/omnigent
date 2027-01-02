@@ -1018,3 +1018,37 @@ def test_budget_unblock_clears_stale_latest_update_even_without_worker_launcher(
     assert resumed_task.state == TaskLifecycleState.QUEUED
     assert resumed_task.blocker_group_key is None
     assert resumed_task.change_summary == "Spend limit updated — re-queued for execution"
+
+
+def test_open_task_chat_is_read_only_and_preserves_queued_task_state(tmp_path: Path) -> None:
+    """Clicking 'Chat about this task' is navigational and must not start a queued task."""
+    client, app, _conv_store = _make_client(tmp_path, multi_user=True)
+    headers = {"x-test-user": "alice@example.com"}
+    agent = client.post(
+        "/v1/omni-agents", json={"name": "Read-Only Chat Agent"}, headers=headers
+    ).json()
+    agent_id = agent["id"]
+
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Queued lookup", "description": "Waiting for worker"},
+        headers=headers,
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    runtime = app.state.omni_agents
+    before = runtime.store.get_task(task_id)
+    assert before is not None
+    assert before.state == TaskLifecycleState.QUEUED
+    original_summary = before.change_summary
+
+    opened = client.post(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat", headers=headers)
+    assert opened.status_code == 200
+    assert opened.json()["ticket_id"] == task_id
+
+    after = runtime.store.get_task(task_id)
+    assert after is not None
+    assert after.state == TaskLifecycleState.QUEUED
+    assert after.change_summary == original_summary
+    assert after.change_summary != "Opened task chat"
