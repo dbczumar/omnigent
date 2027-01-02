@@ -2150,11 +2150,15 @@ def block_unchecked_recursive_delete(
         return None
 
     def evaluator(event: PolicyEvent) -> PolicyResponse:
-        if event["hook"] != "before_tool_call":
+        if event.get("type") != "tool_call":
             return _ALLOW
-        if event.get("tool") not in tool_names:
+        data = event.get("data")
+        if not isinstance(data, dict):
             return _ALLOW
-        args = event.get("args")
+        raw_tool = event.get("target") or data.get("name")
+        if raw_tool not in tool_names:
+            return _ALLOW
+        args = data.get("arguments")
         if not isinstance(args, dict):
             return _ALLOW
         command = args.get("command") or args.get("cmd")
