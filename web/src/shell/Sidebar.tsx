@@ -410,6 +410,8 @@ import { SidebarAgentsSection } from "@/components/omniAgents/SidebarAgentsSecti
 import { SidebarTasksLink } from "@/components/omniAgents/SidebarTasksLink";
 import {
   agentOfChat,
+  DELETED_OMNI_AGENTS_QUERY_KEY,
+  listDeletedOmniAgents,
   listOmniAgents,
   NEW_AGENT_PARAM,
   OMNI_AGENTS_QUERY_KEY,
@@ -3532,14 +3534,23 @@ function ConversationList({
     enabled: factoryAvailableForProjects,
     staleTime: 15_000,
   });
+  const deletedOmniAgentsForProjectFilter = useQuery({
+    queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listDeletedOmniAgents(signal),
+    enabled: factoryAvailableForProjects,
+    staleTime: 15_000,
+  });
   const omniAgentProjectIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const agent of omniAgentsForProjectFilter.data ?? []) {
+    for (const agent of [
+      ...(omniAgentsForProjectFilter.data ?? []),
+      ...(deletedOmniAgentsForProjectFilter.data ?? []),
+    ]) {
       ids.add(agent.id);
       if (agent.project_id) ids.add(agent.project_id);
     }
     return ids;
-  }, [omniAgentsForProjectFilter.data]);
+  }, [omniAgentsForProjectFilter.data, deletedOmniAgentsForProjectFilter.data]);
   const projects = useMemo(
     () =>
       omniAgentProjectIds.size === 0
