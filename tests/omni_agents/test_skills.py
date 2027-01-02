@@ -544,21 +544,49 @@ def test_a_built_in_skill_cannot_be_written() -> None:
     assert error and "built-in" in result
 
 
-def test_a_persons_chat_holds_every_write_for_their_ok() -> None:
+def test_a_persons_chat_saves_immediately_with_undo_and_keeps_delete_held() -> None:
     docs = FakeDocs()
     tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_MANAGE)
     result, error = _call(tools, WRITE_TOOL, NEW)
-    assert not error and result["status"] == "needs_ok"
-    assert result["card"] == {"type": CARD_TYPE, "agent": AGENT, "save": result["save"]}
-    assert read_skills(docs, AGENT) == []
-    assert read_save(docs, AGENT, result["save"]).person == "alice"
+    assert not error and result["status"] == "created"
+    assert result["card"] == {
+        "type": CARD_TYPE,
+        "agent": AGENT,
+        "save": result["save"],
+        "applied": True,
+        "name": NEW["name"],
+    }
+    assert read_skill(docs, AGENT, NEW["name"]).updated_by == "alice"
+    saved_record = read_save(docs, AGENT, result["save"])
+    assert saved_record is not None and saved_record.person == "alice" and saved_record.applied
+    assert saved_record.answered == "saved"
+
+    # Deletion remains protected behind explicit human confirmation.
+    deleted, del_err = _call(tools, DELETE_TOOL, {"name": NEW["name"]})
+    assert not del_err and deleted["status"] == "needs_ok"
+    assert read_skill(docs, AGENT, NEW["name"]) is not None
+    del_record = read_save(docs, AGENT, deleted["save"])
+    assert del_record is not None and del_record.delete and not del_record.applied
+
+
+def test_a_persons_chat_enforces_viewer_and_editor_ownership_boundaries() -> None:
+    docs = FakeDocs()
+    viewer = _tools(docs, SkillWriteMode.PERSON_CHAT, "viewer", LEVEL_READ)
+    msg, error = _call(viewer, WRITE_TOOL, NEW)
+    assert error and "Editor" in msg and read_skills(docs, AGENT) == []
+
+    write_skill(docs, AGENT, _new(), by="boss")
+    editor = _tools(docs, SkillWriteMode.PERSON_CHAT, "ed", LEVEL_EDIT)
+    refused, error = _call(editor, WRITE_TOOL, {"name": NEW["name"], "instructions": "hijack"})
+    assert error and "Manager" in refused
+    assert read_skill(docs, AGENT, NEW["name"]).instructions == "Step 1"
 
 
 def test_a_proactive_offer_refines_the_matching_skill() -> None:
     docs = FakeDocs()
-    write_skill(docs, AGENT, _new(), by=None)
+    write_skill(docs, AGENT, _new(), by="alice")
     tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "alice", LEVEL_EDIT)
-    result, _ = _call(
+    result, error = _call(
         tools,
         WRITE_TOOL,
         {
@@ -568,9 +596,19 @@ def test_a_proactive_offer_refines_the_matching_skill() -> None:
             "existing_skill_name": "review-migrations",
         },
     )
+    assert not error
     assert result["updates_existing"] is True and result["name"] == "review-migrations"
-    pending = read_save(docs, AGENT, result["save"])
-    assert pending.proactive and pending.change.name == "review-migrations"
+    assert read_skill(docs, AGENT, "review-migrations").instructions == "v2"
+    record = read_save(docs, AGENT, result["save"])
+    assert record is not None and record.proactive and record.applied
+    assert record.change.name == "review-migrations"
+
+    # Undo restores the exact previous revision of the refined skill.
+    status, _ = decide_save(
+        docs, AGENT, result["save"], person="alice", choice="undo", level=LEVEL_EDIT
+    )
+    assert status == "undone"
+    assert read_skill(docs, AGENT, "review-migrations").instructions == "Step 1"
 
 
 def test_a_task_write_with_a_verified_public_source_shares_at_once() -> None:
@@ -742,3 +780,32 @@ def test_a_discarded_held_save_persists_discarded_status_and_blocks_reanswer(api
     assert reloaded.status_code == 200 and reloaded.json()["status"] == "discarded"
     assert client.post(url, json={"choice": "everyone"}, headers=_as("ed")).status_code == 404
     assert read_skill(docs, AGENT, "review-migrations") is None
+
+
+def test_an_immediate_skill_save_route_supports_idempotent_undo_and_access_checks(api) -> None:
+    client, docs = api
+    tools = _tools(docs, SkillWriteMode.PERSON_CHAT, "ed", LEVEL_EDIT)
+    created, error = _call(tools, WRITE_TOOL, NEW)
+    assert not error and created["status"] == "created"
+    save_id = created["save"]
+    url = f"/v1/omni-agents/{AGENT}/skill-saves/{save_id}"
+
+    # Other users cannot inspect or undo; agent calls are refused.
+    assert client.get(url, headers=_as("boss")).status_code == 404
+    agent_call = _as("ed", **{ORCHESTRATION_SOURCE_HEADER: "tool"})
+    assert client.post(url, json={"choice": "undo"}, headers=agent_call).status_code == 403
+
+    view = client.get(url, headers=_as("ed")).json()
+    assert view["applied"] is True and view["can_undo"] is True and view["status"] == "saved"
+    assert read_skill(docs, AGENT, NEW["name"]) is not None
+
+    # One-click Undo deletes the newly created skill and persists undone across reloads.
+    undone = client.post(url, json={"choice": "undo"}, headers=_as("ed"))
+    assert undone.status_code == 200 and undone.json()["status"] == "undone"
+    assert read_skill(docs, AGENT, NEW["name"]) is None
+    reloaded = client.get(url, headers=_as("ed")).json()
+    assert reloaded["status"] == "undone" and reloaded["can_undo"] is False
+
+    # Repeated Undo (e.g., retry during streaming) is idempotent.
+    again = client.post(url, json={"choice": "undo"}, headers=_as("ed"))
+    assert again.status_code == 200 and again.json()["status"] == "undone"

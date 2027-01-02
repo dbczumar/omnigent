@@ -49,21 +49,25 @@ export async function answerOmniMemorySave(
   );
 }
 
-/** A skill write waiting for the caller's OK: the change as the agent wrote it. */
+/** A skill write waiting for the caller's OK, or saved immediately with Undo. */
 export interface OmniSkillSave {
   id: string;
   name: string;
   /** `delete` asks to remove the skill; `save` to create or change it. */
   action: "save" | "delete";
+  /** True when the skill was saved and activated immediately and can be undone. */
+  applied?: boolean;
+  /** True when Undo is still available for this save. */
+  can_undo?: boolean;
   description: string | null;
   instructions: string | null;
   files: string[];
   removed_files: string[];
-  /** How the person answered it; absent while it waits. */
-  status?: "saved" | "deleted" | "discarded";
+  /** How the person answered it; absent while a held save waits. */
+  status?: "saved" | "deleted" | "discarded" | "undone";
 }
 
-export type OmniSkillSaveChoice = "everyone" | "discard";
+export type OmniSkillSaveChoice = "everyone" | "discard" | "undo";
 
 function skillSaveUrl(agentId: string, saveId: string): string {
   return `${BASE}/${encodeURIComponent(agentId)}/skill-saves/${encodeURIComponent(saveId)}`;
@@ -78,7 +82,7 @@ export async function answerOmniSkillSave(
   agentId: string,
   saveId: string,
   choice: OmniSkillSaveChoice,
-): Promise<{ status: "saved" | "deleted" | "discarded"; name?: string }> {
+): Promise<{ status: "saved" | "deleted" | "discarded" | "undone"; name?: string }> {
   return json(
     await authenticatedFetch(skillSaveUrl(agentId, saveId), {
       method: "POST",
