@@ -341,6 +341,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
     _recover_side_chat_runner_via_source,
+    _replay_pending_inputs_after_host_restart,
     _resolve_elicitation,
     _runner_live_on_another_replica_from_conversations,
     _session_is_moving,
@@ -3882,6 +3883,19 @@ def register_events_routes(
                 labels = current.labels if current is not None else conv.labels if conv else {}
                 await _end_run_pull_request_turn(getattr(request, "app", None), session_id, labels)
 
+            async def _host_restart_replay(
+                entries: list[pending_inputs.DrainedInput],
+            ) -> None:
+                await _replay_pending_inputs_after_host_restart(
+                    session_id,
+                    conv,
+                    entries,
+                    runner_router=runner_router,
+                    conversation_store=conversation_store,
+                    file_store=file_store,
+                    artifact_store=artifact_store,
+                )
+
             item_id = await _persist_external_conversation_item(
                 session_id,
                 conv,
@@ -3892,6 +3906,7 @@ def register_events_routes(
                 enabled=background_session_titles_enabled(request.headers),
                 on_direct_input=_direct_input,
                 on_input_receipt=_input_receipt if receipt_enabled else None,
+                on_host_restart_replay=_host_restart_replay,
                 saved_echo_waits=(
                     (flags := getattr(request.app.state, "feature_flags", None)) is not None
                     and flags.enabled(Feature.SAVED_MESSAGE_DELIVERY)
