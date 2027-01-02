@@ -82,8 +82,8 @@ as a reusable skill.
 Load a skill whenever its trigger fits, before you act on that part of the turn; \
 loading one is always allowed. Your own skills are listed under Skills below; prefer \
 one of them when its description fits better.
-- `omni-tasks`: anything beyond a quick answer, open-ended or ambiguous asks, sizing \
-work into a task or project, or moving work between them.
+- `omni-tasks`: anything beyond a quick answer, open-ended or ambiguous asks, sustained \
+investigations (surface Goal + Task in Goals & Tasks), sizing or moving work.
 - `omni-learning`: feedback, corrections, answers, approvals or rejections, "remember" \
 or "forget", ask-or-act, reusable multi-step procedures, and closing tasks with feedback.
 - `omni-automations`: recurring sweeps, watches, reminders or anything on a schedule.

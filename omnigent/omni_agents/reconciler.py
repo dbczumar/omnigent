@@ -249,7 +249,13 @@ class OmniOrchestrationReconciler(FactoryExtension):
         longer running and stale is left alone.
         """
         current = self._clock() if now is None else now
-        stale = self._store.list_stale_running_tasks(current - self._stall_timeout_seconds)
+        # Only worker-backed tasks have a worker process that can stall or restart;
+        # chat-tracked tasks (worker_session_id is None) are progressed directly in chat.
+        stale = [
+            task
+            for task in self._store.list_stale_running_tasks(current - self._stall_timeout_seconds)
+            if task.worker_session_id is not None
+        ]
         restarted: list[str] = []
         stuck: list[str] = []
         for task in stale:

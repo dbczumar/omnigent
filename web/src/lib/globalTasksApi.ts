@@ -126,6 +126,8 @@ export interface GlobalTask {
    * the updates stream so the list hears them start, stop or move on. Empty once it's done.
    */
   worker_session_ids?: string[];
+  /** The originating chat session where this task was created, when applicable. */
+  requester_session_id?: string | null;
 }
 
 /** The kinds of place a task can come from. */

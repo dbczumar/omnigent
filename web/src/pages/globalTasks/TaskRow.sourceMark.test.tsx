@@ -360,3 +360,22 @@ it("reads a ticket's source labels as the server does, and none without them", (
   });
   expect(sourceFromLabels([{ key: "category", value: "Bug fix" }])).toBeNull();
 });
+
+it("links a chat source with an in-app /c/<session_id> path as Open chat", () => {
+  expect(sourceOpenLabel("chat", "/c/sess_abc123")).toBe("Open chat");
+  renderRow(
+    task({
+      source: source({
+        kind: "chat",
+        name: "Chat",
+        where: null,
+        url: "/c/sess_abc123",
+        quote: null,
+      }),
+    }),
+  );
+  const link = within(hoverMark()).getByTestId("task-row-source-card-t-1-open");
+  expect(link).toHaveTextContent(/^Open chat$/);
+  expect(link).toHaveAttribute("href", "/c/sess_abc123");
+  expect(link).not.toHaveAttribute("target");
+});

@@ -320,8 +320,9 @@ def test_store_bulk_counts_and_zero_n_plus_one(goal_store: GoalStore) -> None:
     finally:
         event.remove(goal_store._engine, "before_cursor_execute", _capture)
 
-    # Exactly 3 SELECTs total: 1 for goals + 2 bulk GROUP BY count queries (zero N+1).
-    assert len(executed_sql) == 3
+    # Exactly 4 SELECTs total: 1 for goals + 3 bulk GROUP BY count queries
+    # (tickets, projects, standalone omni task lifecycles) — zero N+1.
+    assert len(executed_sql) == 4
 
     by_id = {g.id: g for g in listed}
     assert by_id[g1.id].counts.active_tasks == 2
