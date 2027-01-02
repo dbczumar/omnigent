@@ -613,6 +613,8 @@ export async function transitionGlobalTask(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    retryRateLimited: true,
+    replaces: `factory-task:${taskId}:state`,
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   const payload = (await res.json()) as { task?: GlobalTask };
