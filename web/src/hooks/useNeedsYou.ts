@@ -24,6 +24,7 @@ export function useNeedsYouFeed(enabled = true) {
     queryKey: NEEDS_YOU_QUERY_KEY,
     queryFn: ({ signal }) => getNeedsYouFeed(signal),
     enabled,
+    refetchOnMount: "always",
     refetchInterval: NEEDS_YOU_REFETCH_MS,
     refetchIntervalInBackground: false,
   });

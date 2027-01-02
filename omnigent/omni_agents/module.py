@@ -291,6 +291,12 @@ def register(
     if factory_runtime is not None and hasattr(factory_runtime, "register_extension"):
         factory_runtime.register_extension(reconciler, join_session_hooks=False)
 
+    active_agent_ids = (
+        (lambda owner: {agent.id for agent in agent_service.list_agents(owner)})
+        if agent_service is not None
+        else None
+    )
+
     app.include_router(
         create_omni_agents_router(
             store=store,
@@ -300,6 +306,7 @@ def register(
             enabled_for=enabled_for,
             session_owner=session_owner,
             prompt_answer_sink=prompt_answer_sink,
+            active_agent_ids=active_agent_ids,
         ),
         prefix="/v1",
         tags=["omni-agents"],

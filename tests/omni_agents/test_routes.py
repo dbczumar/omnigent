@@ -771,3 +771,38 @@ def test_needs_you_suppresses_zero_paused_systemic_banners(
     assert feed["systemic_banners"][0]["group_key"] == "budget:agent:active"
     assert feed["systemic_banners"][0]["affected_count"] == 1
     assert feed["open_count"] == 1
+
+
+def test_needs_you_excludes_deleted_agent_banners_and_items(
+    store: SqlAlchemyOmniOrchestrationStore, machine: TaskStateMachine
+) -> None:
+    deleted_agent = "a" * 32
+    active_agents = {AGENT}
+
+    with TestClient(_app(store, machine, active_agent_ids=lambda _owner: active_agents)) as client:
+        active_task = _create(client, title="Active task", agent_id=AGENT)
+        deleted_task = _create(client, title="Deleted agent task", agent_id=deleted_agent)
+
+        machine.record_systemic_blocker(
+            "alice@example.com",
+            SystemNoticeKind.BUDGET_EXHAUSTED,
+            f"budget:agent:{AGENT}",
+            "Monthly spend limit reached",
+            "Active agent hit limit.",
+            [active_task["id"]],
+            agent_id=AGENT,
+        )
+        machine.record_systemic_blocker(
+            "alice@example.com",
+            SystemNoticeKind.BUDGET_EXHAUSTED,
+            f"budget:agent:{deleted_agent}",
+            "Monthly spend limit reached",
+            "Deleted agent hit limit.",
+            [deleted_task["id"]],
+            agent_id=deleted_agent,
+        )
+
+        feed = client.get("/v1/needs-you", headers=ALICE).json()
+        assert [b["group_key"] for b in feed["systemic_banners"]] == [f"budget:agent:{AGENT}"]
+        assert feed["systemic_banners"][0]["affected_task_ids"] == [active_task["id"]]
+        assert feed["open_count"] == 1

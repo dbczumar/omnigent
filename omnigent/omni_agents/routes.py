@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -212,6 +212,7 @@ def create_omni_agents_router(
     enabled_for: Callable[[str], bool] | None = None,
     session_owner: Callable[[str], str | None] | None = None,
     prompt_answer_sink: PromptAnswerSink | None = None,
+    active_agent_ids: Callable[[str], Collection[str]] | None = None,
 ) -> APIRouter:
     """Build the orchestration router; the caller mounts it under ``/v1``.
 
@@ -467,6 +468,11 @@ def create_omni_agents_router(
         cursor: Annotated[str | None, Query(max_length=_MAX_CURSOR_CHARS)] = None,
     ) -> dict[str, Any]:
         owner = _owner(request)
+        active = (
+            await asyncio.to_thread(active_agent_ids, owner)
+            if active_agent_ids is not None
+            else None
+        )
         try:
             feed = await asyncio.to_thread(
                 store.list_needs_you_feed,
@@ -474,6 +480,7 @@ def create_omni_agents_router(
                 agent_id=agent_id,
                 task_id=task_id,
                 requester_session_id=requester_session_id,
+                active_agent_ids=active,
                 status=status,
                 limit=limit,
                 cursor=cursor,

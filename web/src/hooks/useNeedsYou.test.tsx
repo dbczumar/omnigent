@@ -67,4 +67,27 @@ describe("useNeedsYouFeed", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(needsYouApi.getNeedsYouFeed).not.toHaveBeenCalled();
   });
+
+  it("refetches on remount even when cached data is still fresh", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    const first = renderHook(() => useNeedsYouFeed(true), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(needsYouApi.getNeedsYouFeed).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+
+    renderHook(() => useNeedsYouFeed(true), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(needsYouApi.getNeedsYouFeed).toHaveBeenCalledTimes(2);
+  });
 });
