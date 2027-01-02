@@ -226,8 +226,47 @@ async def test_stored_turn_end_reaches_an_extension_without_other_listeners(
     )
     assert session_hooks.flush_session_hooks(timeout=5.0)
     turns = [args[0] for hook, args in ext.calls if hook == "turn"]
-    assert [(turn.conversation.id, turn.status, turn.failure_code) for turn in turns] == [
-        (session_id, "failed", None)
+    assert [
+        (turn.conversation.id, turn.status, turn.failure_code, turn.result_summary)
+        for turn in turns
+    ] == [(session_id, "failed", None, None)]
+
+
+@pytest.mark.asyncio
+async def test_stored_turn_end_threads_failure_code_and_result_summary(
+    runtime: FactoryRuntime, db_uri: str
+) -> None:
+    ext = Recorder()
+    runtime.register_extension(ext)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    session_id = conversations.create_conversation().id
+    conversations.set_conversation_project(session_id, _enabled_project(db_uri))
+    conversation = conversations.get_conversation(session_id)
+    assert conversation is not None
+    await session_hooks.notify_stored_turn_end(
+        session_id,
+        "failed",
+        conversations,
+        before_position=conversation.next_position,
+        failure_code="tool_error",
+        result_summary="ran out of budget",
+    )
+    assert session_hooks.flush_session_hooks(timeout=5.0)
+    turns = [args[0] for hook, args in ext.calls if hook == "turn"]
+    assert [(t.status, t.failure_code, t.result_summary) for t in turns] == [
+        ("failed", "tool_error", "ran out of budget")
+    ]
+
+
+def test_turn_end_passes_failure_code_and_result_summary_to_extensions(
+    runtime: FactoryRuntime, db_uri: str
+) -> None:
+    ext = Recorder()
+    runtime.register_extension(ext)
+    session = _session(_enabled_project(db_uri))
+    runtime.turn_end(session, OWNER, "failed", failure_code="x", result_summary="y")
+    assert ext.calls == [
+        ("turn", (SessionTurnEnd(session, OWNER, "failed", failure_code="x", result_summary="y"),))
     ]
 
 

@@ -211,6 +211,9 @@ describe("SidebarAgentsSection", () => {
 
     expect(screen.queryByTestId("sidebar-agent-actions-omni")).toBeNull();
     const actionsTrigger = screen.getByTestId("sidebar-agent-actions-agent-custom");
+    expect(actionsTrigger.className).toContain("mobile-touch-target");
+    expect(actionsTrigger.className).toContain("min-h-[44px]");
+    expect(actionsTrigger.className).toContain("min-w-[44px]");
 
     // Rename flow via PATCH /v1/omni-agents/{id}
     fireEvent.pointerDown(actionsTrigger);

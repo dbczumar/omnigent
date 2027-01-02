@@ -94,6 +94,11 @@ from omnigent.harness_plugins import (
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import module as omni_agents_module
+from omnigent.omni_agents.live_adapters import (
+    build_ephemeral_worker_launcher,
+    build_progress_card_sink,
+    build_prompt_answer_sink,
+)
 from omnigent.omni_agents.proactive.server_wiring import mount_proactive
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
@@ -3901,6 +3906,11 @@ def create_app(
         if stuck_tool_calls is not None and conversation_store is not None:
             conversation_store.stuck_tool_call_cleanup_enabled = factory_background_open
             stuck_tool_calls.start()
+        from omnigent.omni_agents.learning_app_mount import (
+            start_omni_learning,
+            stop_omni_learning,
+        )
+
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -3908,6 +3918,8 @@ def create_app(
             _forward_ticket_activity(app) if plane != "session" else None
         )
         try:
+            # Inside the try, so shutdown stops whatever part of it started.
+            start_omni_learning(app_inst)
             with monitor_event_loop():
                 yield
         finally:
@@ -3930,6 +3942,7 @@ def create_app(
                 unregister_owner_system_prompt()
             if unregister_factory_tools is not None:
                 unregister_factory_tools()
+            await stop_omni_learning(app_inst)
             install_background_title_coordinator(None)
             session_pull_requests.install_refresher(None)
             # Record the events the trigger worker still holds, briefly; then another app
@@ -6535,6 +6548,9 @@ def create_app(
             enabled_for=factory_enabled_for,
             # A server without permissions has one user, so there is no other owner.
             session_owner=omni_session_owner if permission_store is not None else None,
+            worker_launcher=build_ephemeral_worker_launcher(conversation_store, permission_store),
+            card_sink=build_progress_card_sink(conversation_store),
+            prompt_answer_sink=build_prompt_answer_sink(),
             project_store=project_store,
             conversation_store=conversation_store,
             permission_store=permission_store,
@@ -6543,6 +6559,16 @@ def create_app(
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:
         app.state.factory.mount_beta(app, auth_provider=auth_provider)
+        # Omni Agents' skills and self-edit log, gated like beta; the store opens on first use.
+        from omnigent.omni_agents.learning_app_mount import mount_omni_learning_app
+
+        mount_omni_learning_app(
+            app,
+            factory=app.state.factory,
+            auth_provider=auth_provider,
+            file_store=file_store,
+            memory_store=memory_store,
+        )
     # Beta retention (the purge and the deleted-project sweep) has no caller to scope a
     # flag read to, so it asks this zero-argument gate instead. It defaults to the
     # deployment-wide factory setting; deployments can replace it.

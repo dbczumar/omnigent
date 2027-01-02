@@ -408,7 +408,12 @@ import {
 import { useHiddenSidebarNavItems } from "@/lib/sidebarHiddenNavItems";
 import { SidebarAgentsSection } from "@/components/omniAgents/SidebarAgentsSection";
 import { SidebarTasksLink } from "@/components/omniAgents/SidebarTasksLink";
-import { listOmniAgents, NEW_AGENT_PARAM, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import {
+  agentOfChat,
+  listOmniAgents,
+  NEW_AGENT_PARAM,
+  OMNI_AGENTS_QUERY_KEY,
+} from "@/lib/omniAgentsApi";
 import { PrimaryNavLink } from "@/shell/PrimaryNavLink";
 import {
   SPACES_ICON,
@@ -1719,6 +1724,17 @@ function SidebarImpl({
     const opened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!opened || !overlayOpen) return;
+    // Reset stale scroll offset when reopening the mobile drawer so Agents and
+    // any active agent row never stay clipped behind the fixed primary nav.
+    const list = scrollContainerRef.current;
+    if (list) {
+      list.scrollTop = 0;
+      setHasScrolled(false);
+      const activeAgent = list.querySelector<HTMLElement>('[data-agent-active="true"]');
+      if (activeAgent && typeof activeAgent.scrollIntoView === "function") {
+        activeAgent.scrollIntoView({ block: "nearest" });
+      }
+    }
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
@@ -3754,10 +3770,16 @@ function ConversationList({
     // unloaded page. We render it as a folder with a "No sessions" placeholder
     // rather than hiding it (matches the target sidebar layout).
 
-    // The remainder — not pinned, not filed — splits into Shared (other owners')
-    // and Sessions (the viewer's own).
+    // The remainder — not pinned, not filed, and not an Omni Agent primary/backing thread
+    // (which lives under Agents above) — splits into Shared (other owners') and Sessions.
     const allOrdered = sortConversations(
-      tabScoped.filter((c) => !pinnedIdSet.has(c.id) && !filedIds.has(c.id)),
+      tabScoped.filter(
+        (c) =>
+          !pinnedIdSet.has(c.id) &&
+          !filedIds.has(c.id) &&
+          !(c.project_id && omniAgentProjectIds.has(c.project_id)) &&
+          !agentOfChat(c.labels, c.project_id),
+      ),
       activeOverride,
       frozenKeys,
       sortBy,
@@ -3845,6 +3867,7 @@ function ConversationList({
     frozenKeys,
     frozenStatus,
     projects,
+    omniAgentProjectIds,
     projectOrder.data?.sort_mode,
     activeTab,
     ownerFilter,
