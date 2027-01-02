@@ -74,9 +74,11 @@ describe("collapseSystemicBlockers", () => {
     expect(blockers[0]).toMatchObject({
       id: DERIVED_SPEND_LIMIT_BLOCKER_ID,
       kind: "spend_limit",
+      title: "Monthly spend limit reached",
       affected_task_ids: ["b1", "b2"],
       affected_count: 2,
     });
+    expect(blockers[0]?.detail).toContain("Agent settings");
     expect([...hiddenTaskIds].sort()).toEqual(["b1", "b2"]);
   });
 

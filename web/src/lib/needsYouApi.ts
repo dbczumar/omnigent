@@ -203,8 +203,9 @@ export function collapseSystemicBlockers<T extends NeedsYouTaskLike>(
     blockers.push({
       id: DERIVED_SPEND_LIMIT_BLOCKER_ID,
       kind: "spend_limit",
-      title: `${count} tasks paused by the spend limit`,
-      detail: null,
+      title: "Monthly spend limit reached",
+      detail:
+        "Raise the agent's monthly spend limit in Agent settings or wait until next month, then retry.",
       affected_task_ids: budgetTaskIds,
       affected_count: count,
       action_label: "Review spend limit",
