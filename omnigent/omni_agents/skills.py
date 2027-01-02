@@ -576,7 +576,9 @@ def read_saves_across_agents(
     """
     wanted = list(
         dict.fromkeys(
-            (agent_id, save_id) for agent_id, save_id in saves if _SAVE_ID.fullmatch(save_id or "")
+            (agent_id, save_id)
+            for agent_id, save_id in saves
+            if HEX_ID_PATTERN.fullmatch(save_id or "")
         )
     )
     found = _read_across(docs, SAVE_KIND, wanted)
