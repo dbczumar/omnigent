@@ -133,7 +133,7 @@ from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
 )
-from omnigent.runner.launch_failure import RUNNER_PROCESS_CRASH
+from omnigent.runner.launch_failure import RUNNER_PROCESS_CRASH, classify_native_turn_error
 from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
@@ -14060,6 +14060,17 @@ async def _relay_runner_stream_once(
                                 else None
                             )
                             if status == "failed" and status_error is not None:
+                                # Only this edge carries the typed failure evidence; the
+                                # stored labels are classified again without it.
+                                status_error = status_error.model_copy(
+                                    update={
+                                        "code": classify_native_turn_error(
+                                            status_error.code,
+                                            status_error.message,
+                                            event.get("failure_context"),
+                                        )
+                                    }
+                                )
                                 await _persist_session_status_error_labels(
                                     session_id,
                                     status_error,

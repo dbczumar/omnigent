@@ -19,6 +19,7 @@ import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from omnigent.db.omni_agents_models import OMNI_GROUP_KEY_MAX_CHARS
@@ -48,10 +49,20 @@ from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.util.uuid import nonsecret_uuid4_hex
 
-__all__ = ["OmniOrchestrationReconciler", "ReconcileReport"]
+__all__ = ["OmniOrchestrationReconciler", "ReconcileReport", "TurnFailureCode"]
 
 _logger = logging.getLogger(__name__)
 _State = TaskLifecycleState
+
+
+class TurnFailureCode(StrEnum):
+    """Typed failure codes reported on ``SessionTurnEnd.failure_code``."""
+
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    AUTH_EXPIRED = "auth_expired"
+    RATE_LIMITED = "rate_limited"
+    HOST_OFFLINE = "host_offline"
+
 
 # ``SessionTurnEnd.status`` values, as Factory reports them.
 TURN_COMPLETED = "completed"
@@ -59,12 +70,12 @@ TURN_FAILED = "failed"
 TURN_CANCELLED = "cancelled"
 TURN_INCOMPLETE = "incomplete"
 # The typed ``failure_code`` of a failed turn that pauses its task for budget.
-BUDGET_FAILURE_CODE = "budget_exhausted"
+BUDGET_FAILURE_CODE = TurnFailureCode.BUDGET_EXHAUSTED
 # Notice kinds for other typed failure codes; any other failure is grouped as the harness's.
 FAILURE_NOTICE_KINDS: dict[str, SystemNoticeKind] = {
-    "auth_expired": SystemNoticeKind.AUTH_EXPIRED,
-    "rate_limited": SystemNoticeKind.RATE_LIMITED,
-    "host_offline": SystemNoticeKind.HOST_OFFLINE,
+    TurnFailureCode.AUTH_EXPIRED: SystemNoticeKind.AUTH_EXPIRED,
+    TurnFailureCode.RATE_LIMITED: SystemNoticeKind.RATE_LIMITED,
+    TurnFailureCode.HOST_OFFLINE: SystemNoticeKind.HOST_OFFLINE,
 }
 
 # A task whose host went offline waits on the host when the lifecycle graph lets a

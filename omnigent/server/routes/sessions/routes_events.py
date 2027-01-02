@@ -4169,7 +4169,9 @@ def register_events_routes(
                     error_code = "codex_turn_error"
                 else:
                     error_code = "native_turn_error"
-                classified_code = classify_native_turn_error(error_code, output)
+                classified_code = classify_native_turn_error(
+                    error_code, output, data.get("failure_context")
+                )
                 # Claude Code's refusal text identifies the cause, so the card can name the fix.
                 diagnosis = None
                 if classified_code == "client_update_required":
@@ -4331,6 +4333,8 @@ def register_events_routes(
                     conversation_store,
                     owner_id=user_id,
                     before_position=conv.next_position,
+                    # The classified code, so turn-end hooks branch on it, not on the text.
+                    failure_code=status_error.code if status_error is not None else None,
                 )
                 _tel_emit(
                     _TelTurnEndEvent(

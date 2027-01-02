@@ -2,6 +2,7 @@
 // many tasks) arrive as a single blocker group instead of one row per task.
 
 import { apiErrorFromResponse } from "@/lib/apiError";
+import type { TaskPauseReason } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 
 export type SystemicBlockerKind =
@@ -46,7 +47,8 @@ export interface BulkUnblockResult {
 
 export interface NeedsYouTaskLike {
   id: string;
-  paused?: string | null;
+  paused?: boolean | null;
+  pause_reason?: TaskPauseReason | null;
   lifecycle_state?: string | null;
 }
 
@@ -155,7 +157,7 @@ export async function bulkUnblockSystemicBlocker(groupKey: string): Promise<Bulk
 }
 
 function isBudgetPaused(task: NeedsYouTaskLike): boolean {
-  return task.paused === "budget" || task.lifecycle_state === "paused_budget";
+  return task.pause_reason === "budget" || task.lifecycle_state === "paused_budget";
 }
 
 function blockerSignature(blocker: SystemicBlockerGroup): string {

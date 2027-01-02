@@ -64,7 +64,7 @@ describe("collapseSystemicBlockers", () => {
 
   it("collapses two or more budget-paused tasks into one spend-limit group", () => {
     const tasks = [
-      { id: "b1", paused: "budget" },
+      { id: "b1", paused: true, pause_reason: "budget" as const },
       { id: "b2", lifecycle_state: "paused_budget" },
       { id: "n1" },
     ];
@@ -83,7 +83,7 @@ describe("collapseSystemicBlockers", () => {
   });
 
   it("leaves a single budget-paused task visible as its own row", () => {
-    const tasks = [{ id: "b1", paused: "budget" }, { id: "n1" }];
+    const tasks = [{ id: "b1", paused: true, pause_reason: "budget" as const }, { id: "n1" }];
     const { blockers, hiddenTaskIds } = collapseSystemicBlockers(tasks, undefined);
     expect(blockers).toEqual([]);
     expect(hiddenTaskIds.size).toBe(0);
@@ -91,9 +91,9 @@ describe("collapseSystemicBlockers", () => {
 
   it("does not double-count budget tasks a server blocker already covers", () => {
     const tasks = [
-      { id: "b1", paused: "budget" },
-      { id: "b2", paused: "budget" },
-      { id: "b3", paused: "budget" },
+      { id: "b1", paused: true, pause_reason: "budget" as const },
+      { id: "b2", paused: true, pause_reason: "budget" as const },
+      { id: "b3", paused: true, pause_reason: "budget" as const },
     ];
     const server: SystemicBlockerGroup = {
       ...serverBlocker,
@@ -141,8 +141,8 @@ describe("collapseSystemicBlockers", () => {
 
     const { blockers, hiddenTaskIds } = collapseSystemicBlockers(
       [
-        { id: "b1", paused: "budget" },
-        { id: "b2", paused: "budget" },
+        { id: "b1", paused: true, pause_reason: "budget" },
+        { id: "b2", paused: true, pause_reason: "budget" },
       ],
       [zeroPausedA, activeSpend, zeroPausedB, duplicateActive],
     );

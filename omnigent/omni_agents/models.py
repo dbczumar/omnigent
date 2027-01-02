@@ -23,6 +23,10 @@ class TaskLifecycleState(StrEnum):
     CANCELED = "canceled"
 
 
+class PauseReason(StrEnum):
+    BUDGET = "budget"
+
+
 TERMINAL_TASK_STATES = frozenset({TaskLifecycleState.DONE, TaskLifecycleState.CANCELED})
 
 

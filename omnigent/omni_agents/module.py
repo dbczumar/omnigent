@@ -31,6 +31,7 @@ from omnigent.omni_agents.plain_execution import (
     PlainTaskDispatcher,
     ProgressCardSink,
     WorkerLauncher,
+    format_budget_exhausted_message,
 )
 from omnigent.omni_agents.reconciler import OmniOrchestrationReconciler
 from omnigent.omni_agents.routes import PromptAnswerSink, create_omni_agents_router
@@ -51,18 +52,6 @@ if TYPE_CHECKING:
 __all__ = ["OmniAgentsRuntime", "register"]
 
 _logger = logging.getLogger(__name__)
-
-
-def _format_budget_exhausted_message(spent_micros: int, limit_micros: int) -> tuple[str, str]:
-    spent_usd = spent_micros / 1_000_000
-    limit_usd = limit_micros / 1_000_000
-    title = "Monthly spend limit reached"
-    message = (
-        f"This agent reached its monthly spend limit "
-        f"(${spent_usd:.2f} / ${limit_usd:.2f}). Raise the limit in Agent settings "
-        f"or wait until next month, then retry."
-    )
-    return title, message
 
 
 @dataclass(frozen=True)
@@ -123,7 +112,7 @@ class OmniAgentsRuntime:
             return
 
         spent_micros, limit_micros = exceeded
-        title, message = _format_budget_exhausted_message(spent_micros, limit_micros)
+        title, message = format_budget_exhausted_message(spent_micros, limit_micros)
 
         candidate_task_ids: list[str] = []
         task_chat_id = labels.get(TASK_CHAT_LABEL_KEY)
@@ -134,11 +123,9 @@ class OmniAgentsRuntime:
         blocker_owner = user_id or record.project.user_id or ""
         tasks_by_owner: dict[str, list[str]] = {}
         seen_task_ids: set[str] = set()
-        for tid in candidate_task_ids:
-            task = self.store.get_task(tid)
+        for task in self.store.get_tasks(None, candidate_task_ids):
             if (
-                task is None
-                or task.agent_id != agent_id
+                task.agent_id != agent_id
                 or task.state in TERMINAL_TASK_STATES
                 or task.state == TaskLifecycleState.PAUSED_BUDGET
             ):

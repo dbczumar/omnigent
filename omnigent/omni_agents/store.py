@@ -108,16 +108,33 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
             row = active.scalars(stmt.with_for_update() if for_update else stmt).first()
             return None if row is None else to_record(TaskLifecycle, row, TASK_CODECS)
 
-    def get_tasks(self, session: Session, task_ids: Iterable[str]) -> list[TaskLifecycle]:
-        """Lock and read tasks by id, in key order and chunks of the ``IN`` cap."""
+    def get_tasks(
+        self,
+        session: Session | None,
+        task_ids: Iterable[str],
+        *,
+        for_update: bool | None = None,
+    ) -> list[TaskLifecycle]:
+        """Read tasks by id in key order and chunks of the ``IN`` cap.
+
+        When *session* is provided, rows are locked with ``FOR UPDATE`` by default
+        (matching transactional callers). When *session* is ``None``, opens a
+        read-only session without locking.
+        """
+        ids = sorted(set(task_ids))
+        if not ids:
+            return []
+        lock_rows = (session is not None) if for_update is None else for_update
         model = SqlOmniTaskLifecycle
         tasks: list[TaskLifecycle] = []
-        for chunk in batched(sorted(set(task_ids)), _IN_CHUNK):
-            stmt = select(model).where(
-                model.workspace_id == current_workspace_id(), model.id.in_(chunk)
-            )
-            rows = session.scalars(stmt.order_by(model.id).with_for_update())
-            tasks.extend(to_record(TaskLifecycle, row, TASK_CODECS) for row in rows)
+        with self._scope(session, "get_tasks", write=lock_rows) as active:
+            for chunk in batched(ids, _IN_CHUNK):
+                stmt = select(model).where(
+                    model.workspace_id == current_workspace_id(), model.id.in_(chunk)
+                )
+                ordered = stmt.order_by(model.id)
+                rows = active.scalars(ordered.with_for_update() if lock_rows else ordered)
+                tasks.extend(to_record(TaskLifecycle, row, TASK_CODECS) for row in rows)
         return tasks
 
     def get_task_by_worker_session(
