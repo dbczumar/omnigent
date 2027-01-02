@@ -1769,3 +1769,13 @@ async def test_update_forwards_trigger_config_and_its_removal(
     )
     assert "trigger_config" in err["error"]
     assert not [call for call in older.calls if call[0] == "PATCH"]
+
+
+def test_create_schema_directs_readonly_watches_to_readonly_permission_modes() -> None:
+    """Tool schema must direct read-only watches to 'plan'/'read-only', not 'auto'."""
+    desc = SysScheduledTaskCreateTool().get_schema()["function"]["parameters"]["properties"][
+        "permission_mode"
+    ]["description"]
+    assert "'plan'" in desc
+    assert "'read-only'" in desc
+    assert "prefer an auto-running mode" not in desc
