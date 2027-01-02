@@ -526,6 +526,43 @@ def test_resumed_task_preserves_description_extracts_worker_answer_and_attribute
     assert description in prompt
     assert "Spend limit updated" not in prompt
 
+    # Orchestrated task workers carry the task-worker wrapper label so the runner
+    # suppresses the generic sys_read_inbox parent wake that makes front chat disown work.
+    from omnigent.runner.subagent_work import (
+        TASK_WORKER_WRAPPER_VALUE,
+        _SubagentWorkEntry,
+        subagent_needs_inbox_wake,
+    )
+
+    worker_conv = world.conversations.get_conversation(worker_id)
+    assert worker_conv is not None
+    assert worker_conv.labels.get("omnigent.wrapper") == TASK_WORKER_WRAPPER_VALUE
+    assert not subagent_needs_inbox_wake(
+        _SubagentWorkEntry(
+            work_id="w1",
+            parent_session_id=thread.id,
+            child_session_id=worker_id,
+            agent="sub-agent",
+            title=created.title,
+            status="completed",
+            wrapper_label=TASK_WORKER_WRAPPER_VALUE,
+        )
+    )
+
+    # A premature SessionTurnEnd before any assistant message is persisted must not
+    # complete the task with an empty result_summary.
+    reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation=worker_conv,
+            owner_id=ALICE,
+            status="completed",
+            result_summary=None,
+        )
+    )
+    still_running = world.omni.store.get_task(created.id)
+    assert still_running is not None
+    assert still_running.state == S.RUNNING
+
     # Worker writes its answer, then SessionTurnEnd fires without result_summary.
     worker_answer = "There are 4 open pull requests; the latest is #1391."
     world.conversations.append(
@@ -542,8 +579,6 @@ def test_resumed_task_preserves_description_extracts_worker_answer_and_attribute
             )
         ],
     )
-    worker_conv = world.conversations.get_conversation(worker_id)
-    assert worker_conv is not None
     reconciler.on_turn_ended(
         SessionTurnEnd(
             conversation=worker_conv,

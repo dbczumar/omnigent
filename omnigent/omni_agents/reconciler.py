@@ -197,11 +197,25 @@ class OmniOrchestrationReconciler(FactoryExtension):
         failure_code = getattr(event, "failure_code", None)
         if status == TURN_COMPLETED:
             raw_summary = getattr(event, "result_summary", None)
-            result_summary = (
+            explicit_summary = (
                 raw_summary.strip()
                 if isinstance(raw_summary, str) and raw_summary.strip()
-                else self._extract_worker_result_summary(session_id)
+                else None
             )
+            if explicit_summary is not None:
+                result_summary: str | None = explicit_summary
+            elif self._conversation_store is not None:
+                result_summary = self._extract_worker_result_summary(session_id)
+                if result_summary is None:
+                    _logger.info(
+                        "Ignoring premature completed turn for worker %s (task %s): "
+                        "no assistant message persisted yet",
+                        session_id,
+                        task.id,
+                    )
+                    return
+            else:
+                result_summary = None
             self._dispatcher.complete_worker(
                 session_id,
                 result_summary=result_summary,

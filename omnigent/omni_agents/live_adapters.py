@@ -235,6 +235,10 @@ def build_ephemeral_worker_launcher(
             model_override=model_override,
             reasoning_effort=reasoning_effort,
         )
+        # Mark orchestrated task workers so the runner suppresses the generic
+        # sys_read_inbox parent wake; results are delivered directly via progress cards.
+        if hasattr(conversation_store, "set_labels"):
+            conversation_store.set_labels(conversation.id, {"omnigent.wrapper": "task-worker"})
         if permission_store is not None:
             try:
                 permission_store.grant(task.owner_user_id, conversation.id, LEVEL_OWNER)
