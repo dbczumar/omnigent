@@ -103,6 +103,20 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
+def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None:
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
+    lower_guidance = OMNI_GUIDANCE.lower()
+    assert "sys_skill_write" in lower_guidance
+    assert "writes no shared skill until the user clicks save" in lower_guidance
+
+    write_schema = next(schema for schema in TOOL_SCHEMAS if schema["name"] == WRITE_TOOL)
+    lower_desc = write_schema["description"].lower()
+    assert "never writes or shares a skill" in lower_desc
+    assert "save for everyone" in lower_desc
+    assert "unapproved shared writes" in lower_desc
+
+
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
 def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete(
     text: str,

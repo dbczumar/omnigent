@@ -145,15 +145,17 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": WRITE_TOOL,
         "description": (
-            "Create or change a skill shared with everyone who uses this agent. A new "
-            "skill needs a description and instructions; a change gives only what "
-            "changes. Fix the skill that caused a miss rather than adding one beside it. "
-            "After completing any repeatable multi-step work (such as a comparison, "
-            "multi-source report, audit, or workflow) not already covered by a skill, "
-            "call this with `proactive: true` before finishing — in chat this only "
-            "renders an inline Save/Discard card and saves nothing until the person "
-            "confirms. To refine an indexed skill, name it in `existing_skill_name`. "
-            "Tell the person with the result's `reply`."
+            "Propose or save a reusable skill for this agent. In a person's chat, "
+            "calling this NEVER writes or shares a skill — it only renders an inline "
+            "proposal card (`Save for everyone` / `Discard`) and performs no shared "
+            "write until the person explicitly clicks `Save for everyone`. Still call "
+            "this with `proactive: true` after completing any repeatable multi-step "
+            "work (such as a comparison, multi-source report, audit, or workflow) not "
+            "already covered by a skill, even when the person disallows unapproved "
+            "shared writes. A new skill needs a description and instructions; a change "
+            "gives only what changes. Fix the skill that caused a miss rather than "
+            "adding one beside it. To refine an indexed skill, name it in "
+            "`existing_skill_name`. Tell the person with the result's `reply`."
         ),
         "inputSchema": {
             "type": "object",
