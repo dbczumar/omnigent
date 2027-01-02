@@ -30,6 +30,8 @@ export type TaskLifecycleState =
   | "done"
   | "canceled";
 
+export type TaskPauseReason = "budget";
+
 export interface GlobalTask {
   id: string;
   number: number | null;
@@ -85,8 +87,10 @@ export interface GlobalTask {
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
   stuck_reason?: string | null;
-  /** `"budget"` while the agent doing it is at its monthly spend limit. */
-  paused?: "budget" | null;
+  /** True while the task is paused (see `pause_reason` for why). */
+  paused?: boolean;
+  /** Why the task is paused, e.g. `"budget"` while its agent is at its monthly spend limit. */
+  pause_reason?: TaskPauseReason | null;
   /** For a task a chat handed to another agent, who has it and whether they've started. */
   hand_off?: TaskHandOff | null;
   /** On a creator's board, the name of the agent it made that is doing this task. */

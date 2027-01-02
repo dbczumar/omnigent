@@ -639,15 +639,18 @@ def test_queued_and_paused_tasks_reconcile_list_detail_and_allow_mark_done(
     )
     assert paused_res.status_code == 200
 
-    # List and detail both report started=False for queued tasks and paused="budget" for paused.
+    # List and detail both report started=False + paused=False for queued tasks and
+    # paused=True + pause_reason="budget" for paused_budget tasks.
     list_res = client.get("/v1/factory/tasks", headers=ALICE)
     assert list_res.status_code == 200
     by_id = {row["id"]: row for row in list_res.json()["tasks"]}
     assert by_id[queued_task["id"]]["started"] is False
-    assert by_id[queued_task["id"]]["paused"] is None
+    assert by_id[queued_task["id"]]["paused"] is False
+    assert by_id[queued_task["id"]]["pause_reason"] is None
     assert by_id[queued_task["id"]]["stage"]["name"] == "Queued"
     assert by_id[paused_task["id"]]["started"] is True
-    assert by_id[paused_task["id"]]["paused"] == "budget"
+    assert by_id[paused_task["id"]]["paused"] is True
+    assert by_id[paused_task["id"]]["pause_reason"] == "budget"
 
     detail_res = client.get(f"/v1/factory/tasks/{queued_task['id']}", headers=ALICE)
     assert detail_res.status_code == 200

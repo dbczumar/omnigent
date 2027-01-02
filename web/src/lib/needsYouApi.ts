@@ -46,7 +46,8 @@ export interface BulkUnblockResult {
 
 export interface NeedsYouTaskLike {
   id: string;
-  paused?: string | null;
+  paused?: boolean | null;
+  pause_reason?: "budget" | null;
   lifecycle_state?: string | null;
 }
 
@@ -155,7 +156,11 @@ export async function bulkUnblockSystemicBlocker(groupKey: string): Promise<Bulk
 }
 
 function isBudgetPaused(task: NeedsYouTaskLike): boolean {
-  return task.paused === "budget" || task.lifecycle_state === "paused_budget";
+  return (
+    (task.paused === true && task.pause_reason === "budget") ||
+    task.pause_reason === "budget" ||
+    task.lifecycle_state === "paused_budget"
+  );
 }
 
 function blockerSignature(blocker: SystemicBlockerGroup): string {

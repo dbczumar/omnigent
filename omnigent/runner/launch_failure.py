@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from omnigent.cli_invocation import cli_invocation
 from omnigent.errors import SESSION_AGENT_MISSING_MESSAGE, ErrorCategory
-from omnigent.llms.budget_fallback import is_budget_exhausted_error
+from omnigent.llms.budget_fallback import is_budget_exhausted_gateway_error
 from omnigent.llms.errors import (
     REQUEST_SIZE_OVERFLOW_GUIDANCE,
     detect_request_size_overflow,
@@ -604,7 +604,7 @@ def classify_native_turn_error(code: str, message: str) -> str:
         message
     ):
         return CODEX_PROVIDER_AUTH_FAILED
-    if is_budget_exhausted_error(message):
+    if code == "budget_exhausted" or is_budget_exhausted_gateway_error(message):
         return "budget_exhausted"
     lowered = message.lower()
     if code not in {"native_turn_error", "codex_turn_error"}:

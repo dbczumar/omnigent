@@ -62,6 +62,19 @@ class ProgressCardSink(Protocol):
     def __call__(self, task: TaskLifecycle, card: ProgressCardPayload) -> None: ...
 
 
+def format_budget_exhausted_message(spent_micros: int, limit_micros: int) -> tuple[str, str]:
+    """Build the user-facing title and detail when an agent hits its monthly spend cap."""
+    spent_usd = spent_micros / 1_000_000
+    limit_usd = limit_micros / 1_000_000
+    title = "Monthly spend limit reached"
+    message = (
+        f"This agent reached its monthly spend limit "
+        f"(${spent_usd:.2f} / ${limit_usd:.2f}). Raise the limit in Agent settings "
+        f"or wait until next month, then retry."
+    )
+    return title, message
+
+
 class PlainTaskDispatcher:
     """Runs plain tasks on one direct worker each, through the state machine."""
 
@@ -124,14 +137,7 @@ class PlainTaskDispatcher:
             exceeded = self._budget_guard(task)
             if exceeded is not None:
                 spent_micros, limit_micros = exceeded
-                spent_usd = spent_micros / 1_000_000
-                limit_usd = limit_micros / 1_000_000
-                title = "Monthly spend limit reached"
-                message = (
-                    f"This agent reached its monthly spend limit "
-                    f"(${spent_usd:.2f} / ${limit_usd:.2f}). Raise the limit in agent settings "
-                    f"or wait until next month, then retry."
-                )
+                title, message = format_budget_exhausted_message(spent_micros, limit_micros)
                 self._state_machine.record_systemic_blocker(
                     task.owner_user_id,
                     SystemNoticeKind.BUDGET_EXHAUSTED,

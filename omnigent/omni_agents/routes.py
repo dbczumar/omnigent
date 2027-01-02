@@ -25,6 +25,7 @@ from omnigent.db.omni_agents_models import SqlOmniSystemNotice
 from omnigent.omni_agents.models import (
     HandoffRecord,
     NeedsYouStatus,
+    PauseReason,
     ProgressCardPayload,
     SystemNotice,
     SystemNoticeStatus,
@@ -149,7 +150,9 @@ def _dump_task(task: TaskLifecycle, goals_by_id: dict[str, Any] | None = None) -
     data["lifecycle_state"] = task.state.value
     data["stage"] = _task_stage(task.state)
     data["started"] = task.state != TaskLifecycleState.QUEUED
-    data["paused"] = "budget" if task.state == TaskLifecycleState.PAUSED_BUDGET else None
+    is_budget_paused = task.state == TaskLifecycleState.PAUSED_BUDGET
+    data["paused"] = is_budget_paused
+    data["pause_reason"] = PauseReason.BUDGET.value if is_budget_paused else None
     data["canceled"] = task.state == TaskLifecycleState.CANCELED
     data["needs_you"] = task.state in (
         TaskLifecycleState.WAITING_ON_USER,

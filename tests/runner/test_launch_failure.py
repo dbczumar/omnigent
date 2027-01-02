@@ -628,15 +628,10 @@ def test_sized_request_size_rejection_keeps_its_text() -> None:
             ' use a different budget."}\n\n'
             "If this looks like an auth issue, running `codex login` may help."
         ),
-        # Minimal form — just the key phrase.
-        "Budget X has reached its limit of $0.",
-        # Claude Code's retry row, cut to an 80-column pane before the key phrase.
-        'API Error: 403 Budget "example-budget" (00000000-0000-…',
-        # The same row in a narrow pane, cut to Claude Code's 10-column minimum.
-        "API Error: 403 Budge…",
-        "API Error: 403 Budget…",
-        "API Error: 403 Budget …",
-        # Disabled per-user rate limit (rate limit is set to 0).
+        # Structured gateway error_code payloads without prose matching.
+        '{"error_code":"BUDGET_EXHAUSTED","message":"Spend limit reached"}',
+        '{"error":{"code":"spend_limit_exceeded","message":"Monthly spend limit reached"}}',
+        # Disabled per-user rate limit inside a structured 403 PERMISSION_DENIED payload.
         (
             'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED",'
             '"message":"rate limit is set to 0 for user test@example.com"}'
@@ -645,6 +640,14 @@ def test_sized_request_size_rejection_keeps_its_text() -> None:
 )
 def test_classifies_budget_exhausted(code: str, message: str) -> None:
     assert classify_native_turn_error(code, message) == "budget_exhausted"
+
+
+def test_prose_without_structured_gateway_error_does_not_classify_as_budget_exhausted() -> None:
+    assert (
+        classify_native_turn_error("native_turn_error", "Budget X has reached its limit of $0.")
+        == "native_turn_error"
+    )
+    assert classify_native_turn_error("budget_exhausted", "any message") == "budget_exhausted"
 
 
 # Claude Code's constant for a response that ended with stop_reason "max_tokens".
@@ -1297,8 +1300,11 @@ def test_codex_compaction_model_failure_cause_fits_its_label(code: str) -> None:
 
 
 def test_compaction_model_failure_code_survives_its_budget_text() -> None:
-    """A reloaded card keeps the code whose budget text names the previous model's limit."""
-    message = 'unexpected status 403 Forbidden: Budget "example" has reached its limit of $100.'
+    """A reloaded card keeps the code whose budget payload names the previous model's limit."""
+    message = (
+        'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED",'
+        '"message":"Budget \\"example\\" has reached its limit of $100."}'
+    )
 
     assert classify_native_turn_error("codex_turn_error", message) == "budget_exhausted"
     assert (

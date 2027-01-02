@@ -8,53 +8,163 @@ every model is spent once per window.
 
 from __future__ import annotations
 
+import json
 import re
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
 from omnigent.llms.errors import PermanentLLMError, RetryableLLMError
 
-_BUDGET_EXHAUSTED_FRAGMENTS = (
-    "has reached its limit",
-    "rate limit is set to 0",
+# Structured gateway/provider error codes that unambiguously denote budget exhaustion.
+_STRUCTURED_BUDGET_ERROR_CODES = frozenset(
+    {
+        "budget_exhausted",
+        "spend_limit_exceeded",
+    }
 )
-# Claude Code's retry row can cut that message to the pane width, e.g.
-# '403 Budget "example" (00000000-…', before any fragment above. A narrow pane
-# cuts it to its 10-column minimum, leaving only '403 Budge…' or '403 Budget …'.
-_CLAUDE_BUDGET_REJECTION = re.compile(r'\b403 (?:Budget "|Budge(?:t ?)?…)')
+# Gateway codes that require checking the structured JSON error object's detail field
+# alongside an HTTP 403 status because the same code is reused for non-budget denials.
+_PERMISSION_DENIED_CODES = frozenset({"permission_denied", "forbidden"})
+_HTTP_STATUS_PATTERN = re.compile(
+    r"(?:unexpected\s+status|http|api\s+error:?|status)\s+(\d{3})\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_json_objects(text: str) -> list[dict[str, Any]]:
+    """Parse any JSON object payloads embedded in an HTTP/gateway error string."""
+    decoder = json.JSONDecoder()
+    objects: list[dict[str, Any]] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            parsed, end = decoder.raw_decode(text, brace)
+        except json.JSONDecodeError:
+            idx = brace + 1
+            continue
+        if isinstance(parsed, dict):
+            objects.append(parsed)
+        idx = max(end, brace + 1)
+    return objects
+
+
+def _extract_error_code(obj: Mapping[str, Any]) -> str | None:
+    """Return the normalized structured error code from a JSON gateway/provider object."""
+    for key in ("error_code", "code", "type"):
+        value = obj.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    nested = obj.get("error")
+    if isinstance(nested, Mapping):
+        for key in ("error_code", "code", "type"):
+            value = nested.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower()
+    return None
+
+
+def _extract_error_message(obj: Mapping[str, Any]) -> str:
+    for key in ("message", "detail", "error_message"):
+        value = obj.get(key)
+        if isinstance(value, str):
+            return value
+    nested = obj.get("error")
+    if isinstance(nested, Mapping):
+        for key in ("message", "detail", "error_message"):
+            value = nested.get(key)
+            if isinstance(value, str):
+                return value
+    return ""
+
+
+def _is_permission_denied_budget_payload(obj: Mapping[str, Any]) -> bool:
+    """Classify a structured PERMISSION_DENIED gateway JSON object as budget exhaustion."""
+    # Explicit structured boolean/reason fields take precedence when present.
+    if obj.get("budget_exhausted") is True:
+        return True
+    reason = obj.get("reason")
+    if isinstance(reason, str) and reason.strip().lower() in _STRUCTURED_BUDGET_ERROR_CODES:
+        return True
+    detail = _extract_error_message(obj).lower()
+    return ("budget" in detail and "limit" in detail) or "rate limit is set to 0" in detail
+
+
+def is_budget_exhausted_gateway_error(
+    payload: str | Mapping[str, Any],
+    *,
+    status_code: int | None = None,
+) -> bool:
+    """Return whether a structured gateway/provider error payload reports budget exhaustion.
+
+    Inspects structured JSON error codes (``error_code`` / ``code`` / ``type``) and HTTP
+    status codes rather than matching arbitrary free-text error prose.
+    """
+    if isinstance(payload, Mapping):
+        objects: list[Mapping[str, Any]] = [payload]
+        detected_status = status_code
+    else:
+        objects = list(_extract_json_objects(payload))
+        status_match = _HTTP_STATUS_PATTERN.search(payload)
+        detected_status = (
+            status_code
+            if status_code is not None
+            else (int(status_match.group(1)) if status_match else None)
+        )
+
+    for obj in objects:
+        code = _extract_error_code(obj)
+        if code in _STRUCTURED_BUDGET_ERROR_CODES:
+            return True
+        if code in _PERMISSION_DENIED_CODES and detected_status in (None, 403):
+            if _is_permission_denied_budget_payload(obj):
+                return True
+    return False
 
 
 def is_budget_exhausted_error(message: str) -> bool:
-    """Return whether a gateway error message says the model's budget is spent."""
-    lowered = message.lower()
-    return any(fragment in lowered for fragment in _BUDGET_EXHAUSTED_FRAGMENTS) or (
-        _CLAUDE_BUDGET_REJECTION.search(message) is not None
-    )
+    """Return whether a structured gateway error payload says the model's budget is spent."""
+    return is_budget_exhausted_gateway_error(message)
 
 
 def is_budget_exhausted_llm_error(exc: BaseException) -> bool:
-    """Return whether *exc* is a provider HTTP 403 that reports a spent budget.
+    """Return whether *exc* is a structured provider error that reports a spent budget.
 
-    Reads only structured fields: the status code and body of an LLM error or an
-    ``httpx.HTTPStatusError``. Any other exception is not inspected, so an
-    unrelated message that happens to contain budget wording never switches models.
+    Reads only structured fields: the error code, HTTP status code, and JSON body of an
+    LLM error or an ``httpx.HTTPStatusError``. Unrelated exceptions or plain prose never
+    trigger model fallback or budget-pause transitions.
     """
     if isinstance(exc, (PermanentLLMError, RetryableLLMError)):
+        if (
+            isinstance(exc.code, str)
+            and exc.code.strip().lower() in _STRUCTURED_BUDGET_ERROR_CODES
+        ):
+            return True
         detail = exc.detail
-        if detail is None or detail.status_code != 403:
+        if detail is None:
             return False
-        return is_budget_exhausted_error(detail.response_body or str(exc))
+        if detail.status_code not in (403, 429):
+            return False
+        return is_budget_exhausted_gateway_error(
+            detail.response_body or "",
+            status_code=detail.status_code,
+        )
     if isinstance(exc, httpx.HTTPStatusError):
-        if exc.response.status_code != 403:
+        status = exc.response.status_code
+        if status not in (403, 429):
             return False
         try:
             body = exc.response.text
         except httpx.ResponseNotRead:
             return False
-        return is_budget_exhausted_error(body)
+        return is_budget_exhausted_gateway_error(body, status_code=status)
     return False
 
 

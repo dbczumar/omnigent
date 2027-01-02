@@ -102,12 +102,22 @@ class TestModelBudgetFallback:
 
 
 class TestBudgetDetection:
-    _REFUSAL = 'Budget "example-budget" has reached its limit of $100.'
+    _REFUSAL = (
+        '{"error_code":"PERMISSION_DENIED","message":'
+        '"Budget \\"example-budget\\" has reached its limit of $100."}'
+    )
+    _CODE_REFUSAL = '{"error":{"code":"budget_exhausted","message":"Monthly spend cap hit."}}'
 
-    def test_string_patterns_match_the_gateway_and_claude_wording(self) -> None:
-        assert is_budget_exhausted_error(self._REFUSAL)
-        assert is_budget_exhausted_error('403 Budget "example" (00000000-…')
-        assert is_budget_exhausted_error("Your rate limit is set to 0 for this model")
+    def test_structured_gateway_payloads_match_and_bare_prose_does_not(self) -> None:
+        assert is_budget_exhausted_error(f"unexpected status 403 Forbidden: {self._REFUSAL}")
+        assert is_budget_exhausted_error(self._CODE_REFUSAL)
+        assert is_budget_exhausted_error(
+            'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED",'
+            '"message":"rate limit is set to 0 for user test@example.com"}'
+        )
+        # Bare prose without structured gateway error codes must never trigger budget fallback.
+        assert not is_budget_exhausted_error("Budget X has reached its limit of $0.")
+        assert not is_budget_exhausted_error("Your rate limit is set to 0 for this model")
         assert not is_budget_exhausted_error("503 service unavailable")
 
     def test_structured_llm_403_with_budget_body_matches(self) -> None:
@@ -116,6 +126,11 @@ class TestBudgetDetection:
             code="403",
             detail=LLMErrorDetail(status_code=403, response_body=self._REFUSAL),
         )
+
+        assert is_budget_exhausted_llm_error(exc)
+
+    def test_structured_llm_error_code_matches(self) -> None:
+        exc = PermanentLLMError("budget", code="budget_exhausted")
 
         assert is_budget_exhausted_llm_error(exc)
 
