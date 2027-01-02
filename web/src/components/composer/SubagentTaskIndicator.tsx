@@ -37,7 +37,43 @@ function subagentLabel(child: ChildSessionInfo): string {
   return "Sub-agent";
 }
 
-function indicatorChild(child: ChildSessionInfo): IndicatorChild | null {
+function latestRecoveryCreatedAt(children: readonly ChildSessionInfo[]): number | null {
+  let latest: number | null = null;
+  for (const child of children) {
+    if (child.created_at == null) continue;
+    const { activity } = childStatus(child);
+    if (
+      activity === "launching" ||
+      activity === "working" ||
+      activity === "awaiting" ||
+      activity === "done"
+    ) {
+      latest = latest === null ? child.created_at : Math.max(latest, child.created_at);
+    }
+  }
+  return latest;
+}
+
+/**
+ * A disconnected sub-agent is superseded once a newer active or completed
+ * replacement sub-agent has been spawned at or after the disconnect.
+ * Peer sub-agents from the same wave (created before the disconnect) do not
+ * supersede it.
+ */
+function isSupersededDisconnect(
+  child: ChildSessionInfo,
+  recoveryCreatedAt: number | null,
+): boolean {
+  if (recoveryCreatedAt === null) return false;
+  const disconnectedAt = child.updated_at ?? child.created_at;
+  if (disconnectedAt == null) return false;
+  return recoveryCreatedAt >= disconnectedAt && recoveryCreatedAt > (child.created_at ?? 0);
+}
+
+function indicatorChild(
+  child: ChildSessionInfo,
+  recoveryCreatedAt: number | null,
+): IndicatorChild | null {
   const status = childStatus(child);
   if (status.activity === "launching" || status.activity === "working") {
     return { child, state: "active", statusLabel: status.label };
@@ -46,6 +82,7 @@ function indicatorChild(child: ChildSessionInfo): IndicatorChild | null {
     return { child, state: "parked", statusLabel: status.label };
   }
   if (status.activity === "disconnected") {
+    if (isSupersededDisconnect(child, recoveryCreatedAt)) return null;
     return { child, state: "quiet", statusLabel: status.label };
   }
   if (status.activity === "failed") {
@@ -147,8 +184,9 @@ function SubagentNavigationRow({
 
 export function SubagentTaskIndicator({ conversationId }: { conversationId: string | null }) {
   const { children } = useChildSessions(conversationId);
+  const recoveryCreatedAt = latestRecoveryCreatedAt(children);
   const items = children
-    .map(indicatorChild)
+    .map((child) => indicatorChild(child, recoveryCreatedAt))
     .filter((item): item is IndicatorChild => item !== null);
   const count = items.length;
 
