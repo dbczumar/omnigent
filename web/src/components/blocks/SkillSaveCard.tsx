@@ -13,6 +13,43 @@ export interface SkillSaveFence {
   saveId: string;
 }
 
+const SKILL_SAVE_TOOL_LEAVES = new Set(["omni_skill_write", "omni_skill_delete"]);
+
+/** Whether a tool call name (with or without MCP prefix) can emit a skill save card. */
+export function isSkillSaveToolName(name: string): boolean {
+  const leaf = name.split("__").pop() ?? name;
+  return SKILL_SAVE_TOOL_LEAVES.has(leaf);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Extract the held skill-save reference from an `omni_skill_write`/`omni_skill_delete` result. */
+export function parseSkillSaveCard(output: unknown): SkillSaveFence | null {
+  const out = asRecord(output);
+  if (!out || typeof out.error === "string") return null;
+  const card = asRecord(out.card);
+  if (!card || card.type !== "omni_skill_save") return null;
+  const agentId = typeof card.agent === "string" ? card.agent.trim() : "";
+  const saveId = typeof card.save === "string" ? card.save.trim() : "";
+  if (!agentId || !saveId) return null;
+  return { agentId, saveId };
+}
+
 export type SkillSaveChoice = "everyone" | "discard";
 export type SkillSaveOutcome = "saved" | "deleted" | "discarded";
 
