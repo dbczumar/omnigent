@@ -10,7 +10,6 @@ import {
 import { getSession, launchRunner } from "@/lib/sessionsApi";
 import type { Session } from "@/lib/types";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
-import { openTasksTab } from "@/store/sessionTasksActions";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import {
   focusNextAgentThread,
@@ -62,7 +61,7 @@ function chatWithAgent(
   return fromChat && agentOfChat(fromChat.labels, fromChat.projectId) === agentId ? from : threadId;
 }
 
-/** Show *task*'s detail in *chatId*'s Tasks panel, and go to the chat unless it's *from*. */
+/** Show *task*'s detail in *chatId*'s agent companion panel, and go to the chat unless it's *from*. */
 function showInChat(
   chatId: string,
   task: FocusedTaskRef,
@@ -71,7 +70,6 @@ function showInChat(
 ): void {
   focusTask(chatId, task);
   showTaskDetail(chatId);
-  openTasksTab(chatId);
   if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
 }
 

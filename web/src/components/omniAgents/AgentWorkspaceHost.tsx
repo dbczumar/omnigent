@@ -12,6 +12,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
 import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
+import { FocusedTaskDetailView } from "@/components/omniAgents/FocusedTaskDetailView";
 import { NewAgentLandingView } from "@/components/omniAgents/NewAgentLandingView";
 import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { Button } from "@/components/ui/button";
@@ -32,7 +33,13 @@ import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { AgentTasksPanel } from "@/shell/agentTasks/AgentTasksPanel";
 import { TaskFocusTray } from "@/shell/agentTasks/TaskFocusTray";
 import { MobilePanelDrawer } from "@/shell/MobilePanelDrawer";
-import { clearTaskFocus, hostTaskDetailInPanel, useFocusedTask } from "@/store/taskFocus";
+import {
+  clearTaskFocus,
+  hideTaskDetail,
+  hostTaskDetailInPanel,
+  useFocusedTask,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 
 function AgentThreadRedirect({ agentId }: { agentId: string }) {
   const navigate = useNavigate();
@@ -170,8 +177,20 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
   const agentName = agent?.name ?? "Agent";
   const effectiveProjectId = projectId ?? agentId ?? "";
   const isOmni = agent?.builtin === "omni";
+  const taskDetailShown = useTaskDetailShown(serverConversationId);
+  const showingTaskDetail = focusedTask !== null && taskDetailShown;
   const showTaskTray = Boolean(agentId) && (isTaskChat || focusedTask !== null);
   const trayTitle = focusedTask?.title ?? activeSession?.title ?? activeConv?.title ?? "Task";
+
+  // If the desktop companion panel was collapsed when a task is opened, expand it
+  // so the selected task's detail is immediately visible beside the conversation.
+  useEffect(() => {
+    if (showingTaskDetail) setDesktopPanelOpen(true);
+  }, [showingTaskDetail]);
+
+  const handleHideTaskDetail = useCallback(() => {
+    if (serverConversationId) hideTaskDetail(serverConversationId);
+  }, [serverConversationId]);
 
   return (
     <OmniChatViewContext.Provider value={omniChatView}>
@@ -209,7 +228,7 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 className="mobile-touch-target min-h-[44px] gap-1.5"
               >
                 <ListTodoIcon aria-hidden="true" className="size-4" />
-                <span>Goals &amp; Tasks</span>
+                <span>{showingTaskDetail ? "Task details" : "Goals & Tasks"}</span>
               </Button>
             </div>
           ) : null}
@@ -239,7 +258,7 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
             >
               <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
                 <span className="truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Goals &amp; Tasks
+                  {showingTaskDetail ? "Task details" : "Goals & Tasks"}
                 </span>
                 <Button
                   type="button"
@@ -253,14 +272,24 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 </Button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto">
-                <AgentTasksPanel
-                  agentId={agentId}
-                  projectId={effectiveProjectId}
-                  isOmni={isOmni}
-                  onOpenTask={(task) => {
-                    void openGlobalTask(task, navigate, serverConversationId);
-                  }}
-                />
+                {showingTaskDetail && focusedTask ? (
+                  <FocusedTaskDetailView
+                    task={focusedTask}
+                    agentId={agentId}
+                    agentName={agentName}
+                    conversationId={serverConversationId}
+                    onBackToList={handleHideTaskDetail}
+                  />
+                ) : (
+                  <AgentTasksPanel
+                    agentId={agentId}
+                    projectId={effectiveProjectId}
+                    isOmni={isOmni}
+                    onOpenTask={(task) => {
+                      void openGlobalTask(task, navigate, serverConversationId);
+                    }}
+                  />
+                )}
               </div>
               {agent ? (
                 <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
@@ -292,20 +321,32 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
         {agentId ? (
           <MobilePanelDrawer
             open={mobilePanelOpen}
-            title={`${agentName} — Goals & Tasks`}
+            title={
+              showingTaskDetail ? `${agentName} — Task details` : `${agentName} — Goals & Tasks`
+            }
             onClose={() => setMobilePanelOpen(false)}
             testId="agent-tasks-mobile-drawer"
           >
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <AgentTasksPanel
-                agentId={agentId}
-                projectId={effectiveProjectId}
-                isOmni={isOmni}
-                onOpenTask={(task) => {
-                  setMobilePanelOpen(false);
-                  void openGlobalTask(task, navigate, serverConversationId);
-                }}
-              />
+              {showingTaskDetail && focusedTask ? (
+                <FocusedTaskDetailView
+                  task={focusedTask}
+                  agentId={agentId}
+                  agentName={agentName}
+                  conversationId={serverConversationId}
+                  onBackToList={handleHideTaskDetail}
+                  onBackToChat={() => setMobilePanelOpen(false)}
+                />
+              ) : (
+                <AgentTasksPanel
+                  agentId={agentId}
+                  projectId={effectiveProjectId}
+                  isOmni={isOmni}
+                  onOpenTask={(task) => {
+                    void openGlobalTask(task, navigate, serverConversationId);
+                  }}
+                />
+              )}
             </div>
             {agent ? (
               <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
