@@ -78,6 +78,7 @@ export function SidebarAgentsSection({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
     enabled: factoryAvailable,
+    refetchInterval: 3_000,
   });
 
   const loadedRows = useLoadedConversationsSelector((snapshot) => snapshot.rows);
