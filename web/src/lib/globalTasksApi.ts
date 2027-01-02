@@ -529,8 +529,13 @@ export async function listTasks(
     scope.project == null
       ? { show: scope.show ?? "mine", done_days: doneDays }
       : scope.filter == null && scope.show != null
-        ? { show: scope.show, done_days: doneDays, project: scope.project }
-        : { done_days: doneDays, project: scope.project, filter: scope.filter ?? "mine" };
+        ? { show: scope.show, done_days: doneDays, project: scope.project, agent_id: scope.project }
+        : {
+            done_days: doneDays,
+            project: scope.project,
+            agent_id: scope.project,
+            filter: scope.filter ?? "mine",
+          };
   const params = new URLSearchParams(
     scope.goalId ? { ...filters, goal_id: scope.goalId } : filters,
   );

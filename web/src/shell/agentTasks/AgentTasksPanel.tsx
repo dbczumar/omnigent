@@ -84,9 +84,17 @@ export function AgentTasksPanel({
   const bulkUnblock = useBulkUnblock();
 
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
+  const scopedSystemicBanners = useMemo(() => {
+    const banners = needsYouFeed.data?.systemic_banners;
+    if (!banners || banners.length === 0) return banners;
+    if (scope.project == null) return banners;
+    const rowIds = new Set(rows.map((row) => row.id));
+    if (rowIds.size === 0) return [];
+    return banners.filter((banner) => banner.affected_task_ids.some((id) => rowIds.has(id)));
+  }, [needsYouFeed.data?.systemic_banners, rows, scope.project]);
   const { blockers: systemicBlockers, hiddenTaskIds } = useMemo(
-    () => collapseSystemicBlockers(rows, needsYouFeed.data?.systemic_banners),
-    [rows, needsYouFeed.data?.systemic_banners],
+    () => collapseSystemicBlockers(rows, scopedSystemicBanners),
+    [rows, scopedSystemicBanners],
   );
 
   const selectedGoalTitle = useMemo(() => {
