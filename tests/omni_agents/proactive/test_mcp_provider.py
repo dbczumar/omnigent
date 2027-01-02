@@ -202,6 +202,40 @@ async def test_write_tools_enforce_side_chat_and_authority_cap(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_live_watch_start_list_and_resolve_through_provider(tmp_path: Path) -> None:
+    provider, _ = _make_provider(tmp_path)
+    conv = _conv("c-watch", "agent-a")
+
+    started = await provider.call(
+        conv,
+        TOOL_LIVE_WATCH_START,
+        {
+            "kind": "pr_ci",
+            "source": "github",
+            "target_ref": "org/repo#42",
+            "title": "PR #42 CI watch",
+            "check_interval_seconds": 60,
+        },
+    )
+    assert started["isError"] is False, started
+    watch_id = json.loads(started["result"]["output"])["watch"]["id"]
+
+    listed = await provider.call(conv, TOOL_LIVE_WATCH_LIST, {})
+    assert listed["isError"] is False, listed
+    assert any(w["id"] == watch_id for w in json.loads(listed["result"]["output"])["watches"])
+
+    resolved = await provider.call(
+        conv,
+        TOOL_LIVE_WATCH_RESOLVE,
+        {"watch_id": watch_id, "state": "resolved", "resolution_summary": "CI green"},
+    )
+    assert resolved["isError"] is False, resolved
+    resolved_body = json.loads(resolved["result"]["output"])
+    assert resolved_body["resolved"] is True
+    assert resolved_body["watch"]["state"] == "resolved"
+
+
+@pytest.mark.asyncio
 async def test_unknown_tool_or_non_agent_session_returns_error(tmp_path: Path) -> None:
     provider, _ = _make_provider(tmp_path)
     unknown = await provider.call(_conv("c-1", "agent-a"), "sys_unknown_tool", {})

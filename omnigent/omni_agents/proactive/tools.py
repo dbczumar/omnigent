@@ -335,19 +335,11 @@ class ProactiveToolDispatcher:
             TOOL_CATEGORY_LIST: (CategoryListFields, self._category_list),
         }
 
-    def dispatch(
+    def _prepare_dispatch(
         self,
         tool_name: str,
         args: Mapping[str, Any] | str,
-        *,
-        caller_agent_id: str,
-    ) -> dict[str, Any]:
-        """Run *tool_name* for *caller_agent_id* with *args* (a mapping or JSON object string).
-
-        Any ``agent_id`` the model supplies is discarded; the caller is *caller_agent_id*.
-        Invalid input returns an ``error`` result rather than raising, so the
-        calling agent can correct the call and try again.
-        """
+    ) -> tuple[BaseModel, _Handler] | dict[str, Any]:
         handler = self._handlers.get(tool_name)
         if handler is None:
             return _error("unknown_tool", f"no proactive tool named {tool_name!r}")
@@ -368,6 +360,25 @@ class ProactiveToolDispatcher:
                 "arguments failed validation",
                 errors=json.loads(exc.json(include_url=False)),
             )
+        return validated, run
+
+    def dispatch(
+        self,
+        tool_name: str,
+        args: Mapping[str, Any] | str,
+        *,
+        caller_agent_id: str,
+    ) -> dict[str, Any]:
+        """Run *tool_name* for *caller_agent_id* with *args* (a mapping or JSON object string).
+
+        Any ``agent_id`` the model supplies is discarded; the caller is *caller_agent_id*.
+        Invalid input returns an ``error`` result rather than raising, so the
+        calling agent can correct the call and try again.
+        """
+        prepared = self._prepare_dispatch(tool_name, args)
+        if isinstance(prepared, dict):
+            return prepared
+        validated, run = prepared
         try:
             return run(validated, caller_agent_id)
         except KeyError as exc:
@@ -383,26 +394,10 @@ class ProactiveToolDispatcher:
         caller_agent_id: str,
     ) -> dict[str, Any]:
         """Async variant of :meth:`dispatch` that offloads synchronous DB I/O to worker threads."""
-        handler = self._handlers.get(tool_name)
-        if handler is None:
-            return _error("unknown_tool", f"no proactive tool named {tool_name!r}")
-        try:
-            payload = json.loads(args) if isinstance(args, str) else dict(args)
-        except (json.JSONDecodeError, TypeError, ValueError) as exc:
-            return _error("invalid_json", str(exc))
-        if not isinstance(payload, dict):
-            return _error("invalid_arguments", "arguments must be a JSON object")
-        payload.pop(_CALLER_FIELD, None)
-
-        model, run = handler
-        try:
-            validated = model.model_validate(payload)
-        except ValidationError as exc:
-            return _error(
-                "invalid_arguments",
-                "arguments failed validation",
-                errors=json.loads(exc.json(include_url=False)),
-            )
+        prepared = self._prepare_dispatch(tool_name, args)
+        if isinstance(prepared, dict):
+            return prepared
+        validated, run = prepared
         try:
             if tool_name == TOOL_LIVE_WATCH_START:
                 assert isinstance(validated, LiveWatchStartFields)
