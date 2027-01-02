@@ -80,6 +80,10 @@ def _worker_prompt(task: TaskLifecycle, *, agent_name: str | None = None) -> str
         lines.append(f"Description / What done looks like:\n{description}")
     elif task.change_summary:
         lines.append(f"Context: {task.change_summary}")
+    lines.append(
+        "Report findings, deliverables, and any verification limits in plain user-facing "
+        "first-person terms without mentioning internal helpers, sub-agents, or scratch cleanup."
+    )
     return "\n\n".join(lines)
 
 
