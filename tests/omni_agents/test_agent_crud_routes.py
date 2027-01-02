@@ -683,3 +683,15 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
 
     # Chat is now permitted again.
     runtime.enforce_session_budget(thread_conv, user_id=None, message_text="Retry now")
+
+    # 5) Opening "Chat about this task" advances the unblocked queued task to running.
+    chat_open = client.post(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat")
+    assert chat_open.status_code == 200
+    running_one = runtime.store.get_task(task_id)
+    assert running_one is not None and running_one.state == TaskLifecycleState.RUNNING
+
+    # 6) Explicitly marking even a still-queued task done succeeds via the state machine.
+    completed_two, _ = runtime.state_machine.transition_task(
+        task_two_id, TaskLifecycleState.DONE, change_summary="Marked done"
+    )
+    assert completed_two.state == TaskLifecycleState.DONE

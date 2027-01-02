@@ -7,21 +7,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as FactoryApi from "@/lib/factoryApi";
 import { type FactoryStage, factoryKeys } from "@/lib/factoryApi";
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import type * as GlobalTasksApi from "@/lib/globalTasksApi";
+import { type GlobalTask, globalTaskKeys } from "@/lib/globalTasksApi";
 
 import { TaskList, TaskRow } from "./TaskList";
 import { usePrefetchTaskRowMoves } from "./TaskRowMenu";
 import { groupTasks } from "./taskGrouping";
 
-const { getFactorySettings, updateTicket, toast } = vi.hoisted(() => ({
+const { getFactorySettings, updateTicket, transitionGlobalTask, toast } = vi.hoisted(() => ({
   getFactorySettings: vi.fn(),
   updateTicket: vi.fn(),
+  transitionGlobalTask: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
   getFactorySettings,
   updateTicket,
+}));
+vi.mock("@/lib/globalTasksApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof GlobalTasksApi>()),
+  transitionGlobalTask,
 }));
 vi.mock("sonner", () => ({ toast }));
 
@@ -85,6 +91,7 @@ async function openMenu(row: GlobalTask) {
 beforeEach(() => {
   getFactorySettings.mockResolvedValue(settings(EDIT));
   updateTicket.mockResolvedValue({});
+  transitionGlobalTask.mockResolvedValue({});
 });
 afterEach(() => {
   cleanup();
@@ -331,5 +338,62 @@ describe("TaskRowMenu", () => {
     expect(await screen.findByRole("dialog", { name: "Cancel this task?" })).toBeInTheDocument();
     expect(updateTicket).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("completes a queued or budget-paused agent lifecycle task via transitionGlobalTask and invalidates list + detail", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const row = task({
+      id: "omni-task-1",
+      project_id: "agent-1",
+      agent_id: "agent-1",
+      lifecycle_state: "queued",
+      started: false,
+      stage: { id: "queued", name: "Queued", is_complete: false, outcome: null },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await openMenu(row);
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Mark done/ }));
+    await waitFor(() =>
+      expect(transitionGlobalTask).toHaveBeenCalledWith("omni-task-1", {
+        state: "done",
+        change_summary: "Marked done",
+      }),
+    );
+    expect(updateTicket).not.toHaveBeenCalled();
+    expect(getFactorySettings).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("Marked done", undefined);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: globalTaskKeys.all });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: globalTaskKeys.detail("omni-task-1"),
+    });
+  });
+
+  it("shows a recoverable inline alert when Mark done is rejected by the server", async () => {
+    transitionGlobalTask.mockRejectedValueOnce(new Error("Task transition rejected"));
+    const row = task({
+      id: "omni-task-err",
+      project_id: "agent-1",
+      agent_id: "agent-1",
+      lifecycle_state: "paused_budget",
+      stage: { id: "paused_budget", name: "Paused", is_complete: false, outcome: null },
+    });
+    renderRow(row);
+    await openMenu(row);
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Mark done/ }));
+
+    const alert = await screen.findByTestId("task-row-move-error-omni-task-err");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(alert).toHaveTextContent("Task transition rejected");
+    expect(toast.error).toHaveBeenCalledWith("Task transition rejected");
+
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("task-row-move-error-omni-task-err")).toBeNull();
   });
 });

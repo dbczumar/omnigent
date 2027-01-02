@@ -148,6 +148,8 @@ def _dump_task(task: TaskLifecycle, goals_by_id: dict[str, Any] | None = None) -
     data = dataclasses.asdict(task)
     data["lifecycle_state"] = task.state.value
     data["stage"] = _task_stage(task.state)
+    data["started"] = task.state != TaskLifecycleState.QUEUED
+    data["paused"] = "budget" if task.state == TaskLifecycleState.PAUSED_BUDGET else None
     data["canceled"] = task.state == TaskLifecycleState.CANCELED
     data["needs_you"] = task.state in (
         TaskLifecycleState.WAITING_ON_USER,

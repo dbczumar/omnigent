@@ -9,25 +9,40 @@ from omnigent.omni_agents.records import normalized_tokens
 
 _State = TaskLifecycleState
 
-# Changes out of each state. A non-terminal state may also stay put to report progress.
+# Changes out of each state. A non-terminal state may also stay put to report progress,
+# and any non-terminal state may be explicitly finished (done or canceled).
 TASK_TRANSITIONS: dict[TaskLifecycleState, frozenset[TaskLifecycleState]] = {
     _State.QUEUED: frozenset(
         {_State.RUNNING, _State.WAITING_ON_DEPENDENCY, _State.PAUSED_BUDGET, _State.STUCK}
-        | {_State.CANCELED}
+        | {_State.DONE, _State.CANCELED}
     ),
     _State.RUNNING: frozenset(
         {_State.QUEUED, _State.WAITING_ON_USER, _State.WAITING_ON_DEPENDENCY}
         | {_State.PAUSED_BUDGET, _State.STUCK, _State.DONE, _State.CANCELED}
     ),
     _State.WAITING_ON_USER: frozenset(
-        {_State.RUNNING, _State.QUEUED, _State.PAUSED_BUDGET, _State.STUCK, _State.CANCELED}
+        {
+            _State.RUNNING,
+            _State.QUEUED,
+            _State.PAUSED_BUDGET,
+            _State.STUCK,
+            _State.DONE,
+            _State.CANCELED,
+        }
     ),
     _State.WAITING_ON_DEPENDENCY: frozenset(
-        {_State.RUNNING, _State.QUEUED, _State.PAUSED_BUDGET, _State.STUCK, _State.CANCELED}
+        {
+            _State.RUNNING,
+            _State.QUEUED,
+            _State.PAUSED_BUDGET,
+            _State.STUCK,
+            _State.DONE,
+            _State.CANCELED,
+        }
     ),
-    _State.PAUSED_BUDGET: frozenset({_State.QUEUED, _State.CANCELED}),
+    _State.PAUSED_BUDGET: frozenset({_State.QUEUED, _State.DONE, _State.CANCELED}),
     _State.STUCK: frozenset(
-        {_State.QUEUED, _State.RUNNING, _State.PAUSED_BUDGET, _State.CANCELED}
+        {_State.QUEUED, _State.RUNNING, _State.PAUSED_BUDGET, _State.DONE, _State.CANCELED}
     ),
     _State.DONE: frozenset(),
     _State.CANCELED: frozenset(),
