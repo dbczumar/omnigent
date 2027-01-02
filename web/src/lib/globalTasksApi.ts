@@ -574,6 +574,7 @@ export interface GlobalTaskNeedsYouItem {
 
 export interface GlobalTaskDetail {
   task: GlobalTask & {
+    description?: string | null;
     change_summary?: string | null;
     result_summary?: string | null;
     ticket_id?: string | null;

@@ -309,6 +309,10 @@ def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Pat
     assert filed.json()["project_id"] == agent_id
     assert filed.json()["priority"] == 2
     assert filed.json()["labels"] == []
+    stored_task = app.state.omni_agents.store.get_task(task_id)
+    assert stored_task is not None
+    assert stored_task.description == "Check Grafana dashboard"
+    assert stored_task.requester_session_id == c1.id
 
     # Mark task running in the orchestration state machine and verify /working reflects it.
     app.state.omni_agents.state_machine.transition_task(

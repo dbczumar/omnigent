@@ -285,6 +285,7 @@ def register(
         state_machine,
         dispatcher=dispatcher,
         card_sink=card_sink,
+        conversation_store=conversation_store,
     )
 
     if factory_runtime is not None and hasattr(factory_runtime, "register_extension"):

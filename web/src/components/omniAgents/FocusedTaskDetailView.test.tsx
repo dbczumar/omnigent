@@ -50,6 +50,7 @@ describe("FocusedTaskDetailView", () => {
         project_id: "agent-1",
         project_name: "Release QA",
         title: "Confirm rollout window before tagging v2.4",
+        description: "Verify staging health and confirm the v2.4 release window.",
         latest_update: "Staging verification completed; awaiting release window confirmation.",
         change_summary: "Staging verification completed.",
         result_summary: "All smoke checks passed.",
@@ -125,6 +126,9 @@ describe("FocusedTaskDetailView", () => {
     );
     expect(screen.getByTestId("focused-task-result").textContent).toContain(
       "All smoke checks passed.",
+    );
+    expect(screen.getByTestId("focused-task-description").textContent).toContain(
+      "Verify staging health and confirm the v2.4 release window.",
     );
     expect(screen.queryByText(/Could not load full task details/i)).toBeNull();
     expect(screen.queryByText(/No tasks yet/i)).toBeNull();

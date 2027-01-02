@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from omnigent.omni_agents.agent_threads import OmniAgentThreads
     from omnigent.stores.conversation_store import ConversationStore
     from omnigent.stores.permission_store import PermissionStore
+    from omnigent.stores.project_store import ProjectStore
 
 WorkerTurnDeliverer = Callable[[TaskLifecycle, str, str], bool | None]
 
@@ -65,12 +66,36 @@ def _worker_title(task: TaskLifecycle) -> str:
     return f"Task: {task.title}"[: _TITLE_MAX_CHARS - len(suffix)] + suffix
 
 
-def _worker_prompt(task: TaskLifecycle) -> str:
+def _worker_prompt(task: TaskLifecycle, *, agent_name: str | None = None) -> str:
     """Build the initial prompt delivered to a plain-task worker session."""
-    parts = [f"Complete the following task:\n\nTitle: {task.title}"]
-    if task.change_summary:
-        parts.append(f"Context: {task.change_summary}")
-    return "\n\n".join(parts)
+    lines = ["Complete the following task directly and return your concise final answer."]
+    if agent_name:
+        lines.append(f"Assigned agent: {agent_name} ({task.agent_id})")
+    else:
+        lines.append(f"Assigned agent ID: {task.agent_id}")
+    lines.append(f"Task ID: {task.id}")
+    lines.append(f"Title: {task.title}")
+    description = (task.description or "").strip()
+    if description:
+        lines.append(f"Description / What done looks like:\n{description}")
+    elif task.change_summary:
+        lines.append(f"Context: {task.change_summary}")
+    return "\n\n".join(lines)
+
+
+def _resolve_agent_name(
+    project_store: ProjectStore | None, agent_id: str, owner_user_id: str | None
+) -> str | None:
+    if project_store is None:
+        return None
+    try:
+        project = project_store.get(agent_id, user_id=owner_user_id or None)
+    except Exception:  # noqa: BLE001 - best-effort label lookup must never block dispatch
+        return None
+    if project is None:
+        return None
+    name = getattr(project, "name", None)
+    return name.strip() if isinstance(name, str) and name.strip() else None
 
 
 def _resolve_source_conversation(
@@ -154,6 +179,7 @@ def build_ephemeral_worker_launcher(
     launch_defaults: LaunchDefaults | None = None,
     turn_deliverer: WorkerTurnDeliverer | None = None,
     threads: OmniAgentThreads | None = None,
+    project_store: ProjectStore | None = None,
 ) -> WorkerLauncher:
     """Build a launcher that starts each task on its own ephemeral sub-agent session.
 
@@ -217,23 +243,30 @@ def build_ephemeral_worker_launcher(
                     )
                 raise
 
+        requester_session_id = task.requester_session_id or (
+            source.id if source is not None else None
+        )
         if turn_deliverer is None:
             return WorkerLaunchResult(
                 worker_session_id=conversation.id,
                 host_id=conversation.host_id,
+                requester_session_id=requester_session_id,
             )
 
         if not conversation.host_id:
             return WorkerLaunchResult(
                 worker_session_id=conversation.id,
                 host_id=None,
+                requester_session_id=requester_session_id,
                 turn_delivered=False,
             )
 
-        prompt = _worker_prompt(task)
+        agent_name = _resolve_agent_name(project_store, task.agent_id, task.owner_user_id)
+        prompt = _worker_prompt(task, agent_name=agent_name)
         return WorkerLaunchResult(
             worker_session_id=conversation.id,
             host_id=conversation.host_id,
+            requester_session_id=requester_session_id,
             turn_delivered=True,
             start_turn=lambda: turn_deliverer(task, conversation.id, prompt),
         )

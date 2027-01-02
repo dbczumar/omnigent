@@ -343,6 +343,7 @@ def create_omni_agents_router(
             agent_id=body.agent_id,
             project_id=body.project_id,
             title=body.title,
+            description=body.description,
             change_summary=body.change_summary,
             parent_task_id=body.parent_task_id,
             goal_id=body.goal_id,

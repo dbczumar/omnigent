@@ -91,7 +91,7 @@ function normalizeGlobalTaskDetail(detail: GlobalTaskDetail): NormalizedTaskDeta
     askQuestion,
     latestUpdate,
     resultSummary,
-    description: null,
+    description: task.description?.trim() || null,
   };
 }
 
