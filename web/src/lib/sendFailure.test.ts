@@ -1,6 +1,10 @@
 // How a failed send reads, including a 429's calm "not sent" text with or without a wait.
 import { describe, expect, it } from "vitest";
-import { describeSendFailure } from "./sendFailure";
+import {
+  describeSendFailure,
+  sanitizeSendFailureMessage,
+  WRONG_REPLICA_USER_MESSAGE,
+} from "./sendFailure";
 import { ApiError } from "./sessionsApi";
 
 describe("describeSendFailure", () => {
@@ -35,5 +39,23 @@ describe("describeSendFailure", () => {
   it("leaves other failures unthrottled", () => {
     const error = new ApiError("Session not found", 404, "not_found");
     expect(describeSendFailure(error)).toEqual({ message: "Session not found", code: "not_found" });
+  });
+
+  it("scrubs internal replica and header instructions from wrong_replica errors", () => {
+    const error = new ApiError(
+      "host is on another replica; resend with header X-Databricks-Omnigent-Slice-Key: host_123",
+      400,
+      "wrong_replica",
+    );
+    expect(describeSendFailure(error)).toEqual({
+      message: WRONG_REPLICA_USER_MESSAGE,
+      code: "wrong_replica",
+    });
+    expect(
+      sanitizeSendFailureMessage(
+        "resend without the X-Databricks-Omnigent-Slice-Key header or omnigent_slice_key query parameter",
+        "",
+      ),
+    ).toBe(WRONG_REPLICA_USER_MESSAGE);
   });
 });

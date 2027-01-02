@@ -694,6 +694,26 @@ async function _wrongReplicaResendKey(res: Response): Promise<string | null> {
   return typeof sliceKey === "string" && sliceKey !== "" ? sliceKey : null;
 }
 
+/**
+ * Inspect an explicit `slice_key` directive on a 400 `wrong_replica` response.
+ *
+ * Returns `{ hasSliceKey: true, sliceKey: string | null }` only when the server
+ * explicitly included the `slice_key` property (pointing either to a host key or
+ * `null` for the keyless default replica), so legacy/test refusals without a
+ * `slice_key` property keep their existing handling.
+ */
+async function _wrongReplicaDirective(
+  res: Response,
+): Promise<{ hasSliceKey: true; sliceKey: string | null } | null> {
+  const err = await _wrongReplicaError(res);
+  if (err === null || !("slice_key" in err)) return null;
+  if (err.slice_key === null) return { hasSliceKey: true, sliceKey: null };
+  if (typeof err.slice_key === "string" && err.slice_key !== "") {
+    return { hasSliceKey: true, sliceKey: err.slice_key };
+  }
+  return null;
+}
+
 /** A request through `authenticatedFetch`, with an optional upload-progress listener. */
 export interface AuthenticatedRequestInit extends RequestInit {
   /** Told how much of the body each request this call sends has uploaded. */
@@ -1033,28 +1053,42 @@ async function fetchWithIdentity(
     { unkeyed, onUploadProgress },
   );
 
-  // After a host switch this page can still key a session by its old host, which
-  // neither that key nor the default replica reaches; follow the host the refusal
-  // names. A managed launch stays keyed by the new host it launches.
-  const resendKey =
+  // After a host switch (or on a multi-replica standalone deployment where the
+  // initial request landed on another replica), follow the explicit `slice_key`
+  // directive the 400 `wrong_replica` refusal names — either re-addressing to
+  // the named host key or retrying keyless when `slice_key` is `null`. A managed
+  // launch stays keyed by the new host it launches.
+  const wrongReplicaDirective =
     retryRouting &&
-    isDatabricksWorkspace() &&
+    isHostRoutingEnabled() &&
     !callerKeyed &&
     recoverySessionId !== null &&
     !isManagedLaunchRequest(url, init?.body)
-      ? await _wrongReplicaResendKey(res)
+      ? await _wrongReplicaDirective(res)
       : null;
+  const resendKey =
+    wrongReplicaDirective !== null && wrongReplicaDirective.sliceKey !== null
+      ? wrongReplicaDirective.sliceKey
+      : retryRouting &&
+          isDatabricksWorkspace() &&
+          !callerKeyed &&
+          recoverySessionId !== null &&
+          !isManagedLaunchRequest(url, init?.body)
+        ? await _wrongReplicaResendKey(res)
+        : null;
   const sentKey = unkeyed ? null : headers.get(SLICE_KEY_HEADER);
-  if (recoverySessionId !== null && resendKey !== null && resendKey !== sentKey) {
+  if (resendKey !== null && resendKey !== sentKey) {
     init?.signal?.throwIfAborted();
-    // Correct only the original owner, preserving newer host and ancestry observations.
-    const currentRouting = getSessionHostRouting(recoverySessionId);
-    if (
-      sentRouting !== null &&
-      currentRouting.revision === sentRouting.revision &&
-      currentRouting.ownerId === sentRouting.ownerId
-    ) {
-      setSessionHost(sentRouting.ownerId ?? recoverySessionId, resendKey);
+    if (recoverySessionId !== null) {
+      // Correct only the original owner, preserving newer host and ancestry observations.
+      const currentRouting = getSessionHostRouting(recoverySessionId);
+      if (
+        sentRouting !== null &&
+        currentRouting.revision === sentRouting.revision &&
+        currentRouting.ownerId === sentRouting.ownerId
+      ) {
+        setSessionHost(sentRouting.ownerId ?? recoverySessionId, resendKey);
+      }
     }
     // A keyless miss shows the default replica doesn't hold this host; don't retry it.
     if (sentKey === null) clearHostKeyless(resendKey);
@@ -1065,6 +1099,22 @@ async function fetchWithIdentity(
     derivedHostId = resendKey;
     stampedSliceKey = sentKey !== null;
     unkeyed = false;
+  } else if (
+    wrongReplicaDirective !== null &&
+    wrongReplicaDirective.sliceKey === null &&
+    sentKey !== null &&
+    !isDatabricksWorkspace()
+  ) {
+    init?.signal?.throwIfAborted();
+    const retryHeaders = new Headers(headers);
+    retryHeaders.delete(SLICE_KEY_HEADER);
+    res = await retryAttempt(
+      { ...init, headers: retryHeaders, cache: "no-store" },
+      { unkeyed: true },
+    );
+    if (derivedHostId && res.ok) {
+      markHostKeyless(derivedHostId);
+    }
   }
 
   // Wrong-replica fallback: a keyed request that reached the wrong replica comes
