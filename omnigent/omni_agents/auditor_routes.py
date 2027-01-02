@@ -27,7 +27,9 @@ from omnigent.omni_agents.auditor import (
     AuditActionStatus,
     AuditActionStore,
     RevertFn,
+    TroubleSignal,
 )
+from omnigent.omni_agents.auditor_passes import record_trouble_signal
 from omnigent.omni_agents.learning_triggers import LearningLayer
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_READ, RESERVED_USER_LOCAL, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
@@ -146,6 +148,11 @@ def create_omni_auditor_router(
                 actor_user_id=caller,
                 revert_fn=revert_for(request, agent_id),
                 authorize=authorize,
+            )
+            record_trouble_signal(
+                agent_id,
+                TroubleSignal.STOP_OR_UNDO,
+                detail=f"Human undid self-edit {action_id}",
             )
             return audit_action_view(updated, can_undo=True)
 

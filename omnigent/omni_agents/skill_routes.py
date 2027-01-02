@@ -160,6 +160,15 @@ def create_omni_skill_router(
                 choice=str(choice or ""),
                 level=level,
             )
+            if status == "discarded":
+                from omnigent.omni_agents.auditor import TroubleSignal
+                from omnigent.omni_agents.auditor_passes import record_trouble_signal
+
+                record_trouble_signal(
+                    agent_id,
+                    TroubleSignal.NEEDLESS_CARD,
+                    detail=f"User discarded skill save {save_id}",
+                )
             return {"status": status, **(skill_view(skill) if skill is not None else {})}
 
         return await asyncio.to_thread(run)

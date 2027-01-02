@@ -11507,6 +11507,15 @@ async def _apply_pending_policy_ask_writes(
                                 _mcp_arguments_digest(declined.reviewed_arguments),
                             )
                         ] = turn_marker
+                if conv.project_id:
+                    from omnigent.omni_agents.auditor import TroubleSignal
+                    from omnigent.omni_agents.auditor_passes import record_trouble_signal
+
+                    record_trouble_signal(
+                        conv.project_id,
+                        TroubleSignal.NEEDLESS_CARD,
+                        detail=f"User declined {declined_tool}",
+                    )
         return
     # Non-MCP relay path: claim the entry atomically (no await between
     # the get above and this pop, so duplicate verdicts — a client
