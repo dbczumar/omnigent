@@ -34,6 +34,7 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents import auditor_passes
 from omnigent.omni_agents.auditor import AuditActionRecord, AuditActionStatus
 from omnigent.omni_agents.guidance import GuidanceAudience
+from omnigent.omni_agents.learning_app_mount import _project_file_exists
 from omnigent.omni_agents.learning_server_wiring import (
     SHARED_MEMORY_PATH_MAX_BYTES,
     SHARED_MEMORY_TEXT_MAX_BYTES,
@@ -442,6 +443,33 @@ def test_a_cited_file_counts_only_in_its_own_project(live: Live) -> None:
     assert exists(live.agent, "ticket", ticket["id"]) is False
     assert exists(other, "file", "runbook.md") is False
     assert exists(other, "file", file_id) is False
+
+
+class _LookupSpyFileStore(SqlAlchemyFileStore):
+    """The real store, counting name lookups and refusing to be paged through."""
+
+    name_lookups = 0
+
+    def find_by_filename(self, session_id: str, filename: str) -> Any:
+        self.name_lookups += 1
+        return super().find_by_filename(session_id, filename)
+
+    def list(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a cited file name is looked up directly, never by paging")
+
+
+def test_a_cited_file_name_is_one_direct_lookup(db_uri: str) -> None:
+    from omnigent.factory.file_lifecycle import scope
+
+    agent = uuid.uuid4().hex
+    files = _LookupSpyFileStore(db_uri)
+    stored = files.create(filename="runbook.md", bytes=1, session_id=scope(agent))
+    assert _project_file_exists(files, agent, "runbook.md") is True
+    assert _project_file_exists(files, agent, "missing.md") is False
+    assert _project_file_exists(files, uuid.uuid4().hex, "runbook.md") is False
+    assert files.name_lookups == 3
+    assert _project_file_exists(files, agent, stored.id) is True
+    assert files.name_lookups == 3
 
 
 # ── Sessions ────────────────────────────────────────────────────────────────

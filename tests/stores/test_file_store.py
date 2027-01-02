@@ -599,3 +599,22 @@ def test_merge_file_metadata_changes_one_nested_dict_of_a_session_file(
     with pytest.raises(ValueError, match="too large"):
         _merge(file_store, saved.id, session_id, "factory", {"folder": "x" * 100}, max_bytes=50)
     assert file_store.get(saved.id) == top
+
+
+def test_find_by_filename_returns_the_sessions_newest_match(
+    file_store: SqlAlchemyFileStore,
+) -> None:
+    other_session = uuid.uuid4().hex
+    older = file_store.create(filename="runbook.md", bytes=1, session_id=_SID)
+    newer = file_store.create(filename="runbook.md", bytes=2, session_id=_SID)
+    file_store.create(filename="notes.md", bytes=3, session_id=_SID)
+    file_store.create(filename="elsewhere.md", bytes=4, session_id=other_session)
+
+    found = file_store.find_by_filename(_SID, "runbook.md")
+    # Newest by the same (created_at, id) order the listing uses.
+    newest_first = [f.id for f in file_store.list(session_id=_SID).data]
+    assert found is not None
+    assert found.id == min((older.id, newer.id), key=newest_first.index)
+    assert file_store.find_by_filename(_SID, "RUNBOOK.md") is None
+    assert file_store.find_by_filename(_SID, "elsewhere.md") is None
+    assert file_store.find_by_filename(other_session, "runbook.md") is None

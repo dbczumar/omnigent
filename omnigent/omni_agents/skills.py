@@ -23,6 +23,7 @@ from typing import Any, Protocol
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.memory import DocStore
+from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 _logger = logging.getLogger(__name__)
@@ -40,7 +41,6 @@ SKILL_MAX_BYTES = 64 * 1024
 SKILLS_MAX = 100
 _PAGE = 50
 _VERSION = 1
-_SAVE_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _invalid(message: str) -> OmnigentError:
@@ -520,7 +520,7 @@ def save_card(
 
 
 def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None:
-    if not _SAVE_ID.fullmatch(save_id or ""):
+    if not HEX_ID_PATTERN.fullmatch(save_id or ""):
         return None
     doc = docs.get_doc(agent_id, SAVE_KIND, save_id)
     if doc is None:

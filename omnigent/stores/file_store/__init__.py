@@ -120,6 +120,17 @@ class FileStore(ABC):
         ...
 
     @abstractmethod
+    def find_by_filename(self, session_id: str, filename: str) -> StoredFile | None:
+        """
+        Return the newest of a session's files named *filename*, or ``None``.
+
+        :param session_id: Owning session whose files to search.
+        :param filename: Exact original filename, e.g. ``"runbook.md"``.
+        :returns: The newest matching :class:`StoredFile`, otherwise ``None``.
+        """
+        ...
+
+    @abstractmethod
     def list(
         self,
         session_id: str,

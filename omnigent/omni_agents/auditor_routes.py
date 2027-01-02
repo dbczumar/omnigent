@@ -22,7 +22,6 @@ from fastapi import APIRouter, Query, Request
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.auditor import (
-    ACTION_ID_PATTERN,
     AuditActionRecord,
     AuditActionStatus,
     AuditActionStore,
@@ -31,6 +30,7 @@ from omnigent.omni_agents.auditor import (
 )
 from omnigent.omni_agents.auditor_passes import record_trouble_signal
 from omnigent.omni_agents.learning_triggers import LearningLayer
+from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_READ, RESERVED_USER_LOCAL, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes.scheduled_task_permissions import request_from_agent
@@ -130,7 +130,7 @@ def create_omni_auditor_router(
 
         def run() -> dict[str, Any]:
             caller, held = _caller(request, agent_id)
-            if not ACTION_ID_PATTERN.fullmatch(action_id):
+            if not HEX_ID_PATTERN.fullmatch(action_id):
                 raise _edit_not_found()
 
             def authorize(record: AuditActionRecord) -> None:
