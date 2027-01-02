@@ -1,9 +1,10 @@
 // An automation change's review on its approval card. A pending update shows what it changes
-// in the task as stored now; anything else shows its instructions folded to a few lines.
+// in the task as stored now; anything else shows a concise sanitized preview with full text on demand.
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 import { taskMachineLabel } from "@/components/scheduled/taskMachineLabel";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useHosts } from "@/hooks/useHosts";
@@ -24,6 +25,105 @@ import { ElicitationMessage } from "./ElicitationMessage";
 const INSTRUCTIONS_BOX = "rounded bg-muted px-2 py-1";
 const INSTRUCTIONS_TEXT = "font-mono text-sm text-foreground whitespace-pre-wrap break-words";
 
+const PREVIEW_MAX_LINES = 3;
+const PREVIEW_MAX_CHARS = 220;
+const FALLBACK_INSTRUCTIONS_PREVIEW = "Automated task instructions (expand to view details).";
+
+const INTERNAL_TOOL_PATTERN =
+  /\b(?:sys_[a-z0-9_]+|mcp__[a-z0-9_]+|_omnigent_factory__[a-z0-9_]+)\b/i;
+const HEX_32_PATTERN = /\b[0-9a-f]{32}\b/i;
+const UUID_PATTERN = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const PLACEHOLDER_TASK_PATTERN =
+  /(?:<task[_ -]?id>|\{\{?\s*task[_ -]?id\s*\}?\}|\[task[_ -]?id\]|\$\{task[_ -]?id\}|\b(?:TODO|PLACEHOLDER)_TASK_ID\b|\bT-(?:XX+|000+|TBD|PLACEHOLDER)\b)/i;
+const ROUTING_KV_PATTERN =
+  /\b(?:project_id|session_id|conversation_id|routing_id|target_session_id|thread_id|host_id|workflow_id)\s*[:=]\s*["'`]?[^\s,;"'`)]+["'`]?/i;
+
+function lineHasInternalPlumbing(line: string): boolean {
+  return (
+    INTERNAL_TOOL_PATTERN.test(line) ||
+    HEX_32_PATTERN.test(line) ||
+    UUID_PATTERN.test(line) ||
+    PLACEHOLDER_TASK_PATTERN.test(line) ||
+    ROUTING_KV_PATTERN.test(line)
+  );
+}
+
+/** Remove internal tool names, placeholder task refs, and 32-char routing IDs from instructions. */
+export function sanitizeScheduledInstructions(text: string): string {
+  const cleanLines: string[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (lineHasInternalPlumbing(rawLine)) continue;
+    if (
+      rawLine.trim() === "" &&
+      (cleanLines.length === 0 || cleanLines[cleanLines.length - 1] === "")
+    ) {
+      continue;
+    }
+    cleanLines.push(rawLine);
+  }
+  while (cleanLines.length > 0 && cleanLines[cleanLines.length - 1] === "") {
+    cleanLines.pop();
+  }
+  return cleanLines.join("\n").trim();
+}
+
+/** Short, screen-reader-safe preview for the collapsed instructions box (<= 3 lines, <= 220 chars). */
+export function summarizeScheduledInstructions(
+  text: string,
+  options: { hideInternals?: boolean } = {},
+): string {
+  const { hideInternals = true } = options;
+  const source = hideInternals ? sanitizeScheduledInstructions(text) : text.trim();
+  if (!source) return FALLBACK_INSTRUCTIONS_PREVIEW;
+  const nonEmptyLines = source
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const slicedLines = nonEmptyLines.slice(0, PREVIEW_MAX_LINES);
+  let preview = slicedLines.join("\n");
+  const truncatedByLines = nonEmptyLines.length > PREVIEW_MAX_LINES;
+  if (preview.length > PREVIEW_MAX_CHARS) {
+    const cut = preview.slice(0, PREVIEW_MAX_CHARS);
+    const lastSpace = cut.lastIndexOf(" ");
+    preview = `${(lastSpace > PREVIEW_MAX_CHARS * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+  } else if (truncatedByLines) {
+    preview = `${preview}…`;
+  }
+  return preview;
+}
+
+/** Strip internal 32-char hex / UUID routing identifiers from the rendered summary lines. */
+export function sanitizeScheduledSummary(summary: string): string {
+  const lines: string[] = [];
+  for (const line of summary.split(/\r?\n/)) {
+    if (line.startsWith("Settings: ")) {
+      const entries = line
+        .slice("Settings: ".length)
+        .split(", ")
+        .filter((entry) => {
+          if (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry)) return false;
+          if (
+            /^(?:project_id|session_id|routing_id|conversation_id|host_id)=/.test(entry) &&
+            (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry))
+          ) {
+            return false;
+          }
+          return true;
+        });
+      if (entries.length > 0) {
+        lines.push(`Settings: ${entries.join(", ")}`);
+      }
+      continue;
+    }
+    const cleaned = line
+      .replace(/\b[0-9a-f]{32}\b/gi, "")
+      .replace(/\s{2,}/g, " ")
+      .trimEnd();
+    lines.push(cleaned);
+  }
+  return lines.join("\n");
+}
+
 export function ScheduledTaskChangeReview({
   review,
   pending,
@@ -33,12 +133,29 @@ export function ScheduledTaskChangeReview({
 }) {
   // Kept here so the full text stays open when the stored task arrives and the view changes.
   const [showFull, setShowFull] = useState(false);
+  const hideInternals = useOmniChatStrictAllowlist();
+
+  // Collapse expanded instructions once the approval is answered (Approved / Rejected).
+  useEffect(() => {
+    if (!pending) setShowFull(false);
+  }, [pending]);
+
   // Once answered, the stored task may already hold the new text, so only a pending update compares.
   const taskId = pending && review.storedAsIs ? review.taskId : null;
-  const instructions = { text: review.instructions, open: showFull, onOpenChange: setShowFull };
+  const previewText = summarizeScheduledInstructions(review.instructions, { hideInternals });
+  const expandedText = hideInternals
+    ? sanitizeScheduledInstructions(review.instructions) || FALLBACK_INSTRUCTIONS_PREVIEW
+    : review.instructions;
+  const instructions = {
+    previewText,
+    expandedText,
+    open: showFull,
+    onOpenChange: setShowFull,
+  };
+  const displaySummary = hideInternals ? sanitizeScheduledSummary(review.summary) : review.summary;
   return (
     <>
-      <ElicitationMessage message={review.summary} className="whitespace-pre-line" />
+      <ElicitationMessage message={displaySummary} className="whitespace-pre-line" />
       {taskId === null ? (
         <Instructions {...instructions} folded />
       ) : (
@@ -49,7 +166,8 @@ export function ScheduledTaskChangeReview({
 }
 
 interface InstructionsProps {
-  text: string;
+  previewText: string;
+  expandedText: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -139,9 +257,10 @@ function StoredTaskChanges({
   );
 }
 
-/** The full instructions on demand, below their first lines when *folded*. */
+/** The full instructions on demand, below a concise sanitized preview when *folded*. */
 function Instructions({
-  text,
+  previewText,
+  expandedText,
   open,
   onOpenChange,
   folded,
@@ -159,7 +278,7 @@ function Instructions({
             className={`line-clamp-3 ${INSTRUCTIONS_TEXT}`}
             data-testid="scheduled-task-instructions-start"
           >
-            {text}
+            {previewText}
           </pre>
         </div>
       )}
@@ -168,9 +287,11 @@ function Instructions({
         Show full instructions
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <pre className={`max-h-64 overflow-y-auto ${INSTRUCTIONS_BOX} ${INSTRUCTIONS_TEXT}`}>
-          {text}
-        </pre>
+        {open ? (
+          <pre className={`max-h-64 overflow-y-auto ${INSTRUCTIONS_BOX} ${INSTRUCTIONS_TEXT}`}>
+            {expandedText}
+          </pre>
+        ) : null}
       </CollapsibleContent>
     </Collapsible>
   );
