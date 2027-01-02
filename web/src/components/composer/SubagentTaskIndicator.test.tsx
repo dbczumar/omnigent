@@ -20,6 +20,8 @@ function child(overrides: Partial<ChildSessionInfo>): ChildSessionInfo {
     tool: overrides.tool ?? null,
     session_name: overrides.session_name ?? null,
     labels: overrides.labels ?? {},
+    created_at: overrides.created_at ?? null,
+    updated_at: overrides.updated_at ?? null,
     current_task_status: overrides.current_task_status ?? null,
     last_task_error: overrides.last_task_error ?? null,
     busy: overrides.busy ?? false,
@@ -156,6 +158,95 @@ describe("SubagentTaskIndicator", () => {
     expect(pill).toHaveAttribute("data-state", "parked");
     expect(pill).toHaveClass("text-warning");
     expect(pill).toHaveAccessibleName("1 sub-agent: 1 awaiting input");
+  });
+
+  it("excludes superseded disconnected workers while replacement workers run and after they finish", () => {
+    const interrupted = [1, 2, 3, 4].map((n) =>
+      child({
+        id: `old-${n}`,
+        created_at: 1_000,
+        updated_at: 1_050,
+        current_task_status: "failed",
+        last_task_error: { code: "runner_disconnected", message: "Host restarted" },
+      }),
+    );
+    const runningReplacements = [1, 2, 3, 4].map((n) =>
+      child({
+        id: `new-${n}`,
+        created_at: 1_060,
+        updated_at: 1_065,
+        busy: true,
+        current_task_status: "in_progress",
+      }),
+    );
+    setChildren([...interrupted, ...runningReplacements]);
+    const { rerender } = renderIndicator();
+
+    const pill = screen.getByTestId("subagent-task-pill");
+    expect(pill).toHaveTextContent("4");
+    expect(pill).toHaveAttribute("data-state", "active");
+    expect(pill).toHaveAccessibleName("4 sub-agents: 4 active");
+
+    const completedReplacements = runningReplacements.map((r) => ({
+      ...r,
+      busy: false,
+      current_task_status: "completed",
+      updated_at: 1_120,
+    }));
+    setChildren([...interrupted, ...completedReplacements]);
+    rerender(
+      <MemoryRouter initialEntries={["/"]}>
+        <SubagentTaskIndicator conversationId="conv-1" />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId("subagent-task-pill")).not.toBeInTheDocument();
+  });
+
+  it("keeps a disconnected worker visible when only a same-wave peer completed", () => {
+    setChildren([
+      child({
+        id: "peer-done",
+        created_at: 1_000,
+        updated_at: 1_080,
+        current_task_status: "completed",
+      }),
+      child({
+        id: "peer-disconnected",
+        created_at: 1_000,
+        updated_at: 1_050,
+        current_task_status: "failed",
+        last_task_error: { code: "runner_disconnected", message: "Runner tunnel dropped" },
+      }),
+    ]);
+    renderIndicator();
+
+    const pill = screen.getByTestId("subagent-task-pill");
+    expect(pill).toHaveTextContent("1");
+    expect(pill).toHaveAccessibleName("1 sub-agent: 1 disconnected");
+  });
+
+  it("keeps genuine non-disconnect failures visible even after newer workers finish", () => {
+    setChildren([
+      child({
+        id: "failed",
+        created_at: 1_000,
+        updated_at: 1_050,
+        current_task_status: "failed",
+        last_task_error: { code: "tool_error", message: "Tool failed" },
+      }),
+      child({
+        id: "later-done",
+        created_at: 1_060,
+        updated_at: 1_120,
+        current_task_status: "completed",
+      }),
+    ]);
+    renderIndicator();
+
+    const pill = screen.getByTestId("subagent-task-pill");
+    expect(pill).toHaveTextContent("1");
+    expect(pill).toHaveAttribute("data-state", "error");
+    expect(pill).toHaveAccessibleName("1 sub-agent: 1 needs attention");
   });
 
   describe("with sub-agents opening in the Workspace panel", () => {
