@@ -100,11 +100,10 @@ UNPROMPTED_OMNIGENT_TOOLS: tuple[str, ...] = (
 )
 """The Omnigent tools native sessions run without a default prompt."""
 
-#: Claude Code runs these without a default prompt only through its memory hook, which
-#: checks the name is the session's own memory tool. Codex pre-approves the same tools
-#: in its generated config (``CODEX_UNPROMPTED_MEMORY_TOOLS``).
-UNPROMPTED_MEMORY_TOOLS: frozenset[str] = frozenset({"memory_get", "memory_list", "memory_write"})
-
-#: The session's own memory tools that Codex pre-approves in its generated config.
+#: The session's own memory tools pre-approved without a default prompt.
+#: Codex pre-approves them in its generated config; Claude Code runs them
+#: through its memory hook (which checks ownership and plan mode).
 #: ``memory_delete`` and ``memory_search`` stay off it.
 CODEX_UNPROMPTED_MEMORY_TOOLS: tuple[str, ...] = ("memory_get", "memory_list", "memory_write")
+
+UNPROMPTED_MEMORY_TOOLS: frozenset[str] = frozenset(CODEX_UNPROMPTED_MEMORY_TOOLS)
