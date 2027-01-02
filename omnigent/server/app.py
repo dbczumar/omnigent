@@ -94,6 +94,11 @@ from omnigent.harness_plugins import (
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import module as omni_agents_module
+from omnigent.omni_agents.live_adapters import (
+    build_ephemeral_worker_launcher,
+    build_progress_card_sink,
+    build_prompt_answer_sink,
+)
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -6533,6 +6538,9 @@ def create_app(
             enabled_for=factory_enabled_for,
             # A server without permissions has one user, so there is no other owner.
             session_owner=omni_session_owner if permission_store is not None else None,
+            worker_launcher=build_ephemeral_worker_launcher(conversation_store, permission_store),
+            card_sink=build_progress_card_sink(conversation_store),
+            prompt_answer_sink=build_prompt_answer_sink(),
             project_store=project_store,
             conversation_store=conversation_store,
             permission_store=permission_store,

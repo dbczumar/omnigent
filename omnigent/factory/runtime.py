@@ -350,6 +350,7 @@ class SessionTurnEnd:
     owner_id: str | None
     status: str
     failure_code: str | None = None
+    result_summary: str | None = None
 
 
 class FactoryToolProvider(Protocol):
@@ -1369,6 +1370,9 @@ class FactoryRuntime:
         owner_id: str | None,
         status: str,
         store: ConversationStore,
+        *,
+        failure_code: str | None = None,
+        result_summary: str | None = None,
     ) -> None:
         """Resolve the current owner while retaining the captured transcript boundary."""
         if (
@@ -1385,7 +1389,13 @@ class FactoryRuntime:
         with account_authority_scope(
             owner.user_id if owner else None, owner.generation if owner else None
         ):
-            self.turn_end(conversation, owner.user_id if owner else None, status)
+            self.turn_end(
+                conversation,
+                owner.user_id if owner else None,
+                status,
+                failure_code=failure_code,
+                result_summary=result_summary,
+            )
 
     def _observes_turn_ends(self) -> bool:
         """Whether anything (remote sender, callback, or extension) listens for turn ends."""
@@ -1398,7 +1408,15 @@ class FactoryRuntime:
             )
         )
 
-    def turn_end(self, conversation: Conversation, owner_id: str | None, status: str) -> None:
+    def turn_end(
+        self,
+        conversation: Conversation,
+        owner_id: str | None,
+        status: str,
+        *,
+        failure_code: str | None = None,
+        result_summary: str | None = None,
+    ) -> None:
         """Check the project gate under the event owner's authority on the hook worker."""
         with account_authority_scope(owner_id, account_generation(owner_id) if owner_id else None):
             if (
@@ -1426,7 +1444,14 @@ class FactoryRuntime:
                     )
                 else:
                     self._run_hooks(
-                        self._turn_callbacks, SessionTurnEnd(conversation, owner_id, status)
+                        self._turn_callbacks,
+                        SessionTurnEnd(
+                            conversation,
+                            owner_id,
+                            status,
+                            failure_code=failure_code,
+                            result_summary=result_summary,
+                        ),
                     )
             if (
                 self._extensions
@@ -1434,7 +1459,15 @@ class FactoryRuntime:
                 and self.may_be_enabled()
                 and self.session_active(conversation, owner_id)
             ):
-                self._extensions.emit_turn_ended(SessionTurnEnd(conversation, owner_id, status))
+                self._extensions.emit_turn_ended(
+                    SessionTurnEnd(
+                        conversation,
+                        owner_id,
+                        status,
+                        failure_code=failure_code,
+                        result_summary=result_summary,
+                    )
+                )
 
     @property
     def extensions(self) -> FactoryExtensionRegistry:
