@@ -427,15 +427,11 @@ class MandateHistory:
         return found
 
 
-#: What :func:`edit_fingerprint` returns: a lowercase SHA-256 hex digest, the key format
-#: the self-auditor's persistent do-not-redo records use.
-EDIT_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{64}")
-
-
 def edit_fingerprint(edit: MandateEdit) -> str:
     """A stable key for *edit*: the same change, however it is spaced or cased.
 
-    It matches :data:`EDIT_FINGERPRINT_PATTERN`, so the self-auditor can store it as is.
+    It matches :data:`~omnigent.omni_agents.text_patterns.EDIT_FINGERPRINT_PATTERN`, so the
+    self-auditor can store it as is.
     """
     parts = [edit.operation, edit.section, edit.bullet, edit.text]
     payload = json.dumps([p if p is None else _normalized(p) for p in parts])

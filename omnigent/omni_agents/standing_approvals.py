@@ -29,6 +29,7 @@ from typing import Any
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.memory import DocStore, StoredDoc
+from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 
 _logger = logging.getLogger(__name__)
 
@@ -66,7 +67,6 @@ _RULE_TYPES: dict[Harness, frozenset[RuleType]] = {
 # spaces, so a stored name can't widen into a rule with its own specifier.
 _TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _HOST = re.compile(r"[a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\]")
-_HEX32 = re.compile(r"[0-9a-f]{32}")
 _PREFIX_PARTS_MAX = 16
 _PART_MAX = 256
 _COMMAND_MAX = 1_000
@@ -191,7 +191,7 @@ def _key_for_id(approval_id: str) -> str | None:
     if not approval_id.startswith(ID_PREFIX) or len(digits) != 64:
         return None
     owner, rule = digits[:32], digits[32:]
-    if not (_HEX32.fullmatch(owner) and _HEX32.fullmatch(rule)):
+    if not (HEX_ID_PATTERN.fullmatch(owner) and HEX_ID_PATTERN.fullmatch(rule)):
         return None
     return f"{owner}:{rule}"
 

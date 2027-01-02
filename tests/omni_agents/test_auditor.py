@@ -23,6 +23,7 @@ from omnigent.omni_agents.auditor import (
     AUDITOR_SECTION,
     AuditActionRecord,
     AuditActionStatus,
+    AuditDocKind,
     AuditEditRefusedError,
     DocAuditActionStore,
     InMemoryAuditActionStore,
@@ -246,7 +247,8 @@ def test_edit_fingerprint_is_full_sha256_hex_and_validated() -> None:
         edit_fingerprint=given,
     )
     assert explicit.edit_fingerprint == given
-    for bad in ("fp-error-triage-step2", "A" * 32, "a" * 31, "a" * 65):
+    # Only a full SHA-256 digest: a 32-digit id is not a fingerprint.
+    for bad in ("fp-error-triage-step2", "A" * 64, "a" * 32, "a" * 63, "a" * 65):
         with pytest.raises(ValueError):
             store.record_action(
                 AGENT,
@@ -274,17 +276,17 @@ def test_personal_preferences_edit_requires_an_owner() -> None:
 
 
 class FlakyBackend(InMemoryAuditDocBackend):
-    """A backend whose next write to a key with *fail_prefix* fails once."""
+    """A backend whose next write of *fail_kind* fails once."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.fail_prefix: str | None = None
+        self.fail_kind: AuditDocKind | None = None
 
-    def put(self, agent_id: str, key: str, payload: dict[str, Any]) -> None:
-        if self.fail_prefix is not None and key.startswith(self.fail_prefix):
-            self.fail_prefix = None
+    def put(self, agent_id: str, kind: AuditDocKind, key: str, payload: dict[str, Any]) -> None:
+        if kind is self.fail_kind:
+            self.fail_kind = None
             raise RuntimeError("store write failed")
-        super().put(agent_id, key, payload)
+        super().put(agent_id, kind, key, payload)
 
 
 def _flaky_store() -> tuple[DocAuditActionStore, FlakyBackend, Layers, AuditActionRecord]:
@@ -293,16 +295,18 @@ def _flaky_store() -> tuple[DocAuditActionStore, FlakyBackend, Layers, AuditActi
     return store, backend, Layers(), _record(store)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("fail_prefix", ["blocked:", "action:"])
-def test_undo_store_failure_never_reverts_or_leaves_redo_unblocked(fail_prefix: str) -> None:
+@pytest.mark.parametrize("fail_kind", list(AuditDocKind))
+def test_undo_store_failure_never_reverts_or_leaves_redo_unblocked(
+    fail_kind: AuditDocKind,
+) -> None:
     store, backend, layers, record = _flaky_store()
-    backend.fail_prefix = fail_prefix
+    backend.fail_kind = fail_kind
     with pytest.raises(RuntimeError):
         store.undo_action(AGENT, record.id, actor_user_id="manager", revert_fn=layers.revert)
     # Nothing was reverted, so the record is rightly still applied and a retry is safe.
     assert layers.reverts == []
     assert store.get_action(AGENT, record.id).status is AuditActionStatus.APPLIED
-    if fail_prefix == "action:":
+    if fail_kind is AuditDocKind.ACTION:
         # The block went first: the auditor can't reapply what the person asked to undo.
         with pytest.raises(AuditEditRefusedError):
             _record(store)  # type: ignore[arg-type]
@@ -332,7 +336,7 @@ def test_undo_with_failing_revert_rolls_back_and_retries_once() -> None:
 
 def test_verify_store_failure_does_not_revert() -> None:
     store, backend, layers, record = _flaky_store()
-    backend.fail_prefix = "action:"
+    backend.fail_kind = AuditDocKind.ACTION
     with pytest.raises(RuntimeError):
         store.verify_action(AGENT, record.id, improved=False, revert_fn=layers.revert, evidence="")
     assert layers.reverts == []
@@ -345,10 +349,26 @@ def test_version_mismatched_record_is_skipped_with_a_warning(
     backend = InMemoryAuditDocBackend()
     store = DocAuditActionStore(backend)
     record = _record(store)  # type: ignore[arg-type]
-    backend.put(AGENT, f"action:{'f' * 32}", {"v": 99, "id": "f" * 32})
+    backend.put(AGENT, AuditDocKind.ACTION, "f" * 32, {"v": 99, "id": "f" * 32})
     with caplog.at_level(logging.WARNING, logger="omnigent.omni_agents.auditor"):
         assert [r.id for r in store.list_actions(AGENT)] == [record.id]
     assert any("payload version" in message for message in caplog.messages)
+
+
+def test_documents_are_dispatched_by_their_kind_not_their_key() -> None:
+    backend = InMemoryAuditDocBackend()
+    store = DocAuditActionStore(backend)
+    record = _record(store)  # type: ignore[arg-type]
+    # A do-not-redo document under the same bare key a history document could have.
+    lookalike = "e" * 32
+    backend.put(AGENT, AuditDocKind.DO_NOT_REDO, lookalike, {"v": 1, "id": "e" * 32})
+    assert backend.get(AGENT, AuditDocKind.ACTION, lookalike) is None
+    assert backend.get(AGENT, AuditDocKind.DO_NOT_REDO, lookalike) is not None
+    assert store.get_action(AGENT, "e" * 32) is None
+    assert [r.id for r in store.list_actions(AGENT)] == [record.id]
+    assert [doc["id"] for doc in backend.list(AGENT, AuditDocKind.DO_NOT_REDO, limit=10)] == [
+        "e" * 32
+    ]
 
 
 def test_get_action_with_malformed_id_is_none() -> None:

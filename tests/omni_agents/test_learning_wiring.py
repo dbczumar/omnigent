@@ -8,10 +8,8 @@ from typing import Any, get_type_hints
 
 from omnigent.factory.beta.kinds import DOC_KINDS, check_doc_kinds
 from omnigent.omni_agents.auditor import (
-    AUDIT_ACTION_KIND,
-    AUDIT_DO_NOT_REDO_KIND,
+    AuditDocKind,
     InMemoryAuditActionStore,
-    audit_doc_kind,
     compute_edit_fingerprint,
 )
 from omnigent.omni_agents.guidance import GuidanceAudience
@@ -58,8 +56,7 @@ def test_learning_beta_doc_kinds_are_registered_and_valid() -> None:
         "agent_skill",
         "agent_skill_save",
         "standing_approval",
-        AUDIT_ACTION_KIND,
-        AUDIT_DO_NOT_REDO_KIND,
+        *AuditDocKind,
     ):
         assert kind_name in DOC_KINDS
     assert DOC_KINDS["agent_skill"].key.matches("kpi-triage")
@@ -68,18 +65,17 @@ def test_learning_beta_doc_kinds_are_registered_and_valid() -> None:
 
 
 def test_audit_history_and_do_not_redo_blocks_are_separate_kinds() -> None:
-    history, blocks = DOC_KINDS[AUDIT_ACTION_KIND], DOC_KINDS[AUDIT_DO_NOT_REDO_KIND]
+    history, blocks = DOC_KINDS[AuditDocKind.ACTION], DOC_KINDS[AuditDocKind.DO_NOT_REDO]
     assert (history.code, history.cap, history.ttl_days) == (161, 2_000, 90)
     # A person's Undo never expires and never competes with the history's cap.
     assert (blocks.code, blocks.cap, blocks.ttl_days) == (162, 10_000, None)
     fingerprint = compute_edit_fingerprint(LearningLayer.MANDATE, "mandate", "after")
-    action_key, blocked_key = f"action:{'c' * 32}", f"blocked:{fingerprint}"
-    assert history.key.matches(action_key) and not history.key.matches(blocked_key)
-    assert blocks.key.matches(blocked_key) and not blocks.key.matches(action_key)
-    assert blocks.key.matches(f"blocked:{'d' * 32}")
-    assert not blocks.key.matches("blocked:fp-error-triage-step2")
-    assert audit_doc_kind(action_key) == AUDIT_ACTION_KIND
-    assert audit_doc_kind(blocked_key) == AUDIT_DO_NOT_REDO_KIND
+    # Keys are bare ids: the kind alone says which document family a key belongs to.
+    assert history.key.matches("c" * 32) and not history.key.matches(fingerprint)
+    assert blocks.key.matches(fingerprint) and blocks.key.matches("d" * 32)
+    assert not history.key.matches(f"action:{'c' * 32}")
+    assert not blocks.key.matches(f"blocked:{fingerprint}")
+    assert not blocks.key.matches("fp-error-triage-step2")
 
 
 def test_beta_kinds_never_import_omni_agents() -> None:

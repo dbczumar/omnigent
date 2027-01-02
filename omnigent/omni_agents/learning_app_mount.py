@@ -23,6 +23,7 @@ from omnigent.omni_agents.guidance import (
     SessionGuidanceTarget,
 )
 from omnigent.omni_agents.learning_server_wiring import (
+    ArtifactExistsFn,
     LayerRevertDispatcher,
     OmniLearningRuntime,
     _preferences_memory,
@@ -49,6 +50,7 @@ from omnigent.omni_agents.skill_tools import (
     SkillWriteMode,
 )
 from omnigent.omni_agents.startup_text import ActiveGoal
+from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.omni_agents.work_tools import OmniWorkTools
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
@@ -64,18 +66,6 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-#: Whether ``(agent_id, kind, ref)`` names an artifact in the agent's project that everyone
-#: with access to the agent can see. The server's stores answer it; private or missing
-#: artifacts are ``False``.
-ArtifactExistsFn = Callable[[str, str, str], bool]
-
-#: The source kinds a cited shared source may be.
-SHARED_SOURCE_KINDS = frozenset({"file", "ticket", "artifact"})
-#: The longest ref checked; a longer one is refused unread.
-SHARED_SOURCE_REF_MAX_CHARS = 500
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
-
-
 # ── The live server ─────────────────────────────────────────────────────────
 #
 # Everything below reaches Factory through the server's ``FactoryRuntime`` object, never
@@ -90,10 +80,6 @@ AgentSessionsGate = Callable[[str], bool]
 AuditorProjectsFn = Callable[[], Sequence[str]]
 
 
-#: Most project files read while looking a cited file up by name.
-_FILE_LOOKUP_PAGES = 5
-_FILE_LOOKUP_PAGE = 100
-_HEX_ID = re.compile(r"[0-9a-f]{32}")
 _TICKET_NUMBER = re.compile(r"(?:T-|#)?([1-9][0-9]{0,8})", re.IGNORECASE)
 
 
@@ -175,7 +161,7 @@ class FactoryAgentAccess:
     def project(self, agent_id: str) -> Project | None:
         """The agent's project while its beta gate is open, else ``None``."""
         factory = self._factory
-        if not isinstance(agent_id, str) or not _HEX_ID.fullmatch(agent_id):
+        if not isinstance(agent_id, str) or not HEX_ID_PATTERN.fullmatch(agent_id):
             return None
         if not factory.may_be_enabled() or not factory.beta_ready():
             return None
@@ -223,7 +209,7 @@ def _memory_store_for(
 
 def _ticket_exists(factory: Any, agent_id: str, ref: str) -> bool:
     tickets = factory.tickets
-    if _HEX_ID.fullmatch(ref):
+    if HEX_ID_PATTERN.fullmatch(ref):
         return tickets.get_ticket(agent_id, ref) is not None
     number = _TICKET_NUMBER.fullmatch(ref)
     return number is not None and (
@@ -235,17 +221,9 @@ def _project_file_exists(file_store: FileStore, agent_id: str, ref: str) -> bool
     from omnigent.factory.file_lifecycle import scope
 
     files_scope = scope(agent_id)
-    if _HEX_ID.fullmatch(ref):
+    if HEX_ID_PATTERN.fullmatch(ref):
         return file_store.get(ref, session_id=files_scope) is not None
-    after: str | None = None
-    for _ in range(_FILE_LOOKUP_PAGES):
-        page = file_store.list(files_scope, limit=_FILE_LOOKUP_PAGE, after=after, order="desc")
-        if any(stored.filename == ref for stored in page.data):
-            return True
-        if not page.has_more or page.last_id is None:
-            return False
-        after = page.last_id
-    return False
+    return file_store.find_by_filename(files_scope, ref) is not None
 
 
 def build_artifact_exists_fn(
@@ -384,7 +362,7 @@ def _default_omni_agent_sessions_gate(factory: Any) -> AgentSessionsGate:
     """Default gate: active Omni Agent projects (non-deleted ``omni_agent`` config)."""
 
     def _is_active_omni_agent(agent_id: str) -> bool:
-        if not isinstance(agent_id, str) or not _HEX_ID.fullmatch(agent_id):
+        if not isinstance(agent_id, str) or not HEX_ID_PATTERN.fullmatch(agent_id):
             return False
         project = factory.project(agent_id)
         if project is None:

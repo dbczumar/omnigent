@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import re
 import threading
 import time
 import uuid
@@ -26,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.learning_triggers import LearningLayer
+from omnigent.omni_agents.text_patterns import EDIT_FINGERPRINT_PATTERN, HEX_ID_PATTERN
 from omnigent.stores.project_store import FACTORY_CONFIG_KEY
 from omnigent.stores.project_store.factory_seal import open_factory_settings
 
@@ -139,12 +139,6 @@ RevertFn = Callable[[AuditActionRecord], None]
 AuthorizeFn = Callable[[AuditActionRecord], None]
 
 
-#: What an edit fingerprint may be; the ``audit_do_not_redo`` key holds it as is.
-EDIT_FINGERPRINT_PATTERN = re.compile(r"[0-9a-f]{32,64}")
-#: What an action id is.
-ACTION_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
-
-
 def compute_edit_fingerprint(layer: LearningLayer, target_id: str, after_snapshot: str) -> str:
     """A stable id for "this edit to this target", the same however often it is proposed.
 
@@ -161,7 +155,7 @@ def _edit_fingerprint(
         return compute_edit_fingerprint(layer, target_id, after_snapshot)
     if not EDIT_FINGERPRINT_PATTERN.fullmatch(given):
         raise ValueError(
-            "An edit fingerprint is 32 to 64 lowercase hex digits; use compute_edit_fingerprint()"
+            "An edit fingerprint is 64 lowercase hex digits; use compute_edit_fingerprint()"
         )
     return given
 
@@ -207,57 +201,53 @@ class AuditActionStore(Protocol):
     ) -> AuditActionRecord: ...
 
 
-#: The beta document kind of ``action:<id>`` keys: the self-edit history, kept 90 days.
-AUDIT_ACTION_KIND = "audit_action"
-#: The beta document kind of ``blocked:<fingerprint>`` keys, which never expire.
-AUDIT_DO_NOT_REDO_KIND = "audit_do_not_redo"
-_ACTION_PREFIX = "action:"
-_BLOCKED_PREFIX = "blocked:"
+class AuditDocKind(StrEnum):
+    """The beta document kind each auditor document is stored and read under.
 
+    Every read and write names its kind; the key is only the bare id within it.
+    """
 
-def audit_doc_kind(key: str) -> str:
-    """The beta document kind an :class:`AuditDocBackend` key is stored under."""
-    if key.startswith(_BLOCKED_PREFIX):
-        return AUDIT_DO_NOT_REDO_KIND
-    if key.startswith(_ACTION_PREFIX):
-        return AUDIT_ACTION_KIND
-    raise ValueError(f"Not an audit document key: {key!r}")
+    #: The self-edit history, keyed by action id and kept 90 days.
+    ACTION = "audit_action"
+    #: Do-not-redo blocks, keyed by edit fingerprint; they never expire.
+    DO_NOT_REDO = "audit_do_not_redo"
 
 
 class AuditDocBackend(Protocol):
-    """Keyed JSON documents per agent, the shape of a beta document kind.
+    """Keyed JSON documents per agent and :class:`AuditDocKind`, the shape of a beta kind.
 
-    Payloads carry ``{"v": 1}``; keys are ``action:<id>`` and ``blocked:<fingerprint>``,
-    stored under the kinds :func:`audit_doc_kind` names. Action ids sort by time, so
-    :meth:`list` returns the greatest keys first: newest first.
+    Payloads carry ``{"v": 1}``. Action ids sort by time, so :meth:`list` returns the
+    greatest keys first: newest first.
     """
 
-    def get(self, agent_id: str, key: str) -> dict[str, Any] | None: ...
+    def get(self, agent_id: str, kind: AuditDocKind, key: str) -> dict[str, Any] | None: ...
 
-    def put(self, agent_id: str, key: str, payload: dict[str, Any]) -> None: ...
+    def put(
+        self, agent_id: str, kind: AuditDocKind, key: str, payload: dict[str, Any]
+    ) -> None: ...
 
-    def list(self, agent_id: str, prefix: str, *, limit: int) -> list[dict[str, Any]]: ...
+    def list(self, agent_id: str, kind: AuditDocKind, *, limit: int) -> list[dict[str, Any]]: ...
 
 
 class InMemoryAuditDocBackend:
     """An :class:`AuditDocBackend` held in this process, for tests and local servers."""
 
     def __init__(self) -> None:
-        self._docs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._docs: dict[tuple[str, AuditDocKind, str], dict[str, Any]] = {}
 
-    def get(self, agent_id: str, key: str) -> dict[str, Any] | None:
-        doc = self._docs.get((agent_id, key))
+    def get(self, agent_id: str, kind: AuditDocKind, key: str) -> dict[str, Any] | None:
+        doc = self._docs.get((agent_id, kind, key))
         return dict(doc) if doc is not None else None
 
-    def put(self, agent_id: str, key: str, payload: dict[str, Any]) -> None:
-        self._docs[(agent_id, key)] = dict(payload)
+    def put(self, agent_id: str, kind: AuditDocKind, key: str, payload: dict[str, Any]) -> None:
+        self._docs[(agent_id, kind, key)] = dict(payload)
 
-    def list(self, agent_id: str, prefix: str, *, limit: int) -> list[dict[str, Any]]:
+    def list(self, agent_id: str, kind: AuditDocKind, *, limit: int) -> list[dict[str, Any]]:
         keys = sorted(
-            (key for agent, key in self._docs if agent == agent_id and key.startswith(prefix)),
+            (key for agent, doc_kind, key in self._docs if (agent, doc_kind) == (agent_id, kind)),
             reverse=True,
         )
-        return [dict(self._docs[(agent_id, key)]) for key in keys[:limit]]
+        return [dict(self._docs[(agent_id, kind, key)]) for key in keys[:limit]]
 
 
 _PAYLOAD_VERSION = 1
@@ -300,17 +290,18 @@ class DocAuditActionStore:
 
     def _save(self, record: AuditActionRecord) -> None:
         payload = {"v": _PAYLOAD_VERSION, **record.model_dump(mode="json")}
-        self._backend.put(record.agent_id, f"{_ACTION_PREFIX}{record.id}", payload)
+        self._backend.put(record.agent_id, AuditDocKind.ACTION, record.id, payload)
 
     def _block(self, record: AuditActionRecord, actor_user_id: str) -> None:
         self._backend.put(
             record.agent_id,
-            f"{_BLOCKED_PREFIX}{record.edit_fingerprint}",
+            AuditDocKind.DO_NOT_REDO,
+            record.edit_fingerprint,
             {"v": _PAYLOAD_VERSION, "action_id": record.id, "by": actor_user_id},
         )
 
     def _blocked(self, agent_id: str, fingerprint: str) -> bool:
-        return self._backend.get(agent_id, f"{_BLOCKED_PREFIX}{fingerprint}") is not None
+        return self._backend.get(agent_id, AuditDocKind.DO_NOT_REDO, fingerprint) is not None
 
     @staticmethod
     def _load(doc: Mapping[str, Any] | None) -> AuditActionRecord | None:
@@ -344,7 +335,7 @@ class DocAuditActionStore:
             omitted.
         :param owner: The person whose Preferences a ``PERSONAL_PREFERENCES`` edit changed.
         :raises AuditEditRefusedError: when a person undid the same edit before.
-        :raises ValueError: on a fingerprint that isn't 32-64 lowercase hex digits, or a
+        :raises ValueError: on a fingerprint that isn't 64 lowercase hex digits, or a
             personal edit without its owner.
         """
         fingerprint = _edit_fingerprint(edit_fingerprint, layer, target_id, after_snapshot)
@@ -367,14 +358,14 @@ class DocAuditActionStore:
         return record
 
     def get_action(self, agent_id: str, action_id: str) -> AuditActionRecord | None:
-        if not ACTION_ID_PATTERN.fullmatch(action_id):
+        if not HEX_ID_PATTERN.fullmatch(action_id):
             return None
-        return self._load(self._backend.get(agent_id, f"{_ACTION_PREFIX}{action_id}"))
+        return self._load(self._backend.get(agent_id, AuditDocKind.ACTION, action_id))
 
     def list_actions(self, agent_id: str, *, limit: int = 50) -> list[AuditActionRecord]:
         """The agent's self-edits, newest first."""
         bounded = max(1, min(limit, LIST_ACTIONS_MAX))
-        docs = self._backend.list(agent_id, _ACTION_PREFIX, limit=bounded)
+        docs = self._backend.list(agent_id, AuditDocKind.ACTION, limit=bounded)
         return [record for record in map(self._load, docs) if record is not None]
 
     def _require(self, agent_id: str, action_id: str) -> AuditActionRecord:
