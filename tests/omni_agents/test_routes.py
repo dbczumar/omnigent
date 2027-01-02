@@ -806,3 +806,29 @@ def test_needs_you_excludes_deleted_agent_banners_and_items(
         assert [b["group_key"] for b in feed["systemic_banners"]] == [f"budget:agent:{AGENT}"]
         assert feed["systemic_banners"][0]["affected_task_ids"] == [active_task["id"]]
         assert feed["open_count"] == 1
+
+
+def test_list_tasks_excludes_deleted_agent_tasks(
+    store: SqlAlchemyOmniOrchestrationStore, machine: TaskStateMachine
+) -> None:
+    deleted_agent = "a" * 32
+    active_agents = {AGENT}
+
+    with TestClient(_app(store, machine, active_agent_ids=lambda _owner: active_agents)) as client:
+        active_task = _create(client, title="Active task", agent_id=AGENT)
+        _create(client, title="Deleted agent task", agent_id=deleted_agent)
+
+        listing = client.get("/v1/factory/tasks", headers=ALICE).json()
+        assert [t["id"] for t in listing["tasks"]] == [active_task["id"]]
+        assert listing["total_count"] == 1
+
+        deleted_listing = client.get(
+            f"/v1/factory/tasks?agent_id={deleted_agent}", headers=ALICE
+        ).json()
+        assert deleted_listing["tasks"] == []
+        assert deleted_listing["total_count"] == 0
+
+        active_agents.clear()
+        empty_listing = client.get("/v1/factory/tasks", headers=ALICE).json()
+        assert empty_listing["tasks"] == []
+        assert empty_listing["total_count"] == 0

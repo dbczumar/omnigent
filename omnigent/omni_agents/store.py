@@ -9,7 +9,7 @@ optional ``session`` so the state machine can compose writes in one transaction.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from itertools import batched
 
 from sqlalchemy import Engine, select
@@ -157,13 +157,20 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
         query: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        active_agent_ids: Collection[str] | None = None,
     ) -> TaskPage:
         """An owner's tasks, most recently updated first, read on the narrowest index.
 
         A goal or agent filter reads that index one state at a time and merges the
-        pages; otherwise the owner's index serves the read. Priority and the text
-        query filter each page in Python, since titles are opaque envelopes.
+        pages; otherwise the owner's index serves the read. Priority, active-agent
+        membership, and the text query filter each page in Python, since titles are
+        opaque envelopes.
         """
+        active_agents = set(active_agent_ids) if active_agent_ids is not None else None
+        if active_agents is not None and (
+            not active_agents or (agent_id is not None and agent_id not in active_agents)
+        ):
+            return TaskPage(tasks=[], next_cursor=None)
         model = SqlOmniTaskLifecycle
         state_codes = sorted({TASK_STATE.encode(state) for state in states}) if states else None
         if goal_id is not None:
@@ -179,6 +186,7 @@ class SqlAlchemyOmniOrchestrationStore(NoticeFeedStore):
         def keep(row: SqlOmniTaskLifecycle) -> bool:
             return (
                 row.owner_user_id == owner_user_id
+                and (active_agents is None or row.agent_id in active_agents)
                 and (agent_id is None or row.agent_id == agent_id)
                 and (priority_code is None or row.priority == priority_code)
                 and query_tokens <= normalized_tokens(f"{row.title} {row.change_summary}")
