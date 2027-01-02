@@ -16,6 +16,7 @@ from omnigent.omni_agents.models import (
     TERMINAL_TASK_STATES,
     ExecutionMode,
     ProgressCardPayload,
+    SystemNoticeKind,
     TaskLifecycle,
     TaskLifecycleState,
 )
@@ -23,11 +24,18 @@ from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 
 __all__ = [
+    "BudgetGuard",
     "PlainTaskDispatcher",
     "ProgressCardSink",
     "WorkerLaunchResult",
     "WorkerLauncher",
 ]
+
+
+class BudgetGuard(Protocol):
+    """Returns ``(spent_micros, limit_micros)`` if *task*'s agent exceeded its monthly limit."""
+
+    def __call__(self, task: TaskLifecycle) -> tuple[int, int] | None: ...
 
 
 @dataclass(frozen=True)
@@ -60,12 +68,14 @@ class PlainTaskDispatcher:
         store: SqlAlchemyOmniOrchestrationStore | None = None,
         worker_launcher: WorkerLauncher | None = None,
         card_sink: ProgressCardSink | None = None,
+        budget_guard: BudgetGuard | None = None,
     ) -> None:
         self._state_machine = state_machine
         # The state machine's store is the one every transition commits to.
         self._store = store if store is not None else state_machine.store
         self._worker_launcher = worker_launcher
         self._card_sink = card_sink
+        self._budget_guard = budget_guard
 
     @property
     def can_launch(self) -> bool:
@@ -105,6 +115,41 @@ class PlainTaskDispatcher:
             and not allow_restart
         ):
             raise InvalidTransitionError(f"task {task_id} already has a running worker")
+        if self._budget_guard is not None:
+            exceeded = self._budget_guard(task)
+            if exceeded is not None:
+                spent_micros, limit_micros = exceeded
+                spent_usd = spent_micros / 1_000_000
+                limit_usd = limit_micros / 1_000_000
+                title = "Monthly spend limit reached"
+                message = (
+                    f"This agent reached its monthly spend limit "
+                    f"(${spent_usd:.2f} / ${limit_usd:.2f}). Raise the limit in agent settings "
+                    f"or wait until next month, then retry."
+                )
+                self._state_machine.record_systemic_blocker(
+                    task.owner_user_id,
+                    SystemNoticeKind.BUDGET_EXHAUSTED,
+                    f"budget:agent:{task.agent_id}",
+                    title,
+                    message,
+                    [task.id],
+                    agent_id=task.agent_id,
+                    target_state=TaskLifecycleState.PAUSED_BUDGET,
+                )
+                paused = self._store.get_task(task.id) or task
+                card = ProgressCardPayload(
+                    task_id=paused.id,
+                    state=paused.state,
+                    change_summary=title,
+                    card_hash=paused.last_card_hash or "",
+                    emitted_at=paused.updated_at,
+                    requester_session_id=paused.requester_session_id,
+                    result_summary=paused.result_summary,
+                )
+                if self._card_sink is not None:
+                    self._card_sink(paused, card)
+                return paused, card
         if worker_session_id is None:
             if self._worker_launcher is None:
                 raise ValueError("a worker_session_id or a worker launcher is required")
