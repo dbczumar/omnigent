@@ -129,6 +129,41 @@ describe("AgentTasksPanel", () => {
       expect(screen.getByText("Unrelated ad-hoc cleanup")).toBeInTheDocument();
     });
   });
+
+  it("hides global paused-work banners when a brand-new agent has no affected tasks", async () => {
+    listTasksMock.mockResolvedValue({ data: [], projects: [], truncated: false });
+    getNeedsYouFeedMock.mockResolvedValue({
+      items: [],
+      open_count: 1,
+      systemic_banners: [
+        {
+          id: "stalled:other-agent",
+          kind: "stalled",
+          title: "Tasks stopped making progress",
+          detail: "These tasks made no progress for a while.",
+          affected_task_ids: ["task-on-other-agent"],
+          affected_count: 1,
+          action_label: "Retry",
+          action_url: null,
+          can_bulk_unblock: true,
+        },
+      ],
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentTasksPanel agentId="brand-new-agent" projectId="brand-new-agent" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(listTasksMock).toHaveBeenCalled();
+    });
+    expect(screen.queryByText("Tasks stopped making progress")).toBeNull();
+  });
 });
 
 describe("TaskFocusTray", () => {
