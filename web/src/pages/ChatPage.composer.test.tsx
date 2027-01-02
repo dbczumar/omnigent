@@ -1979,7 +1979,7 @@ describe("Composer native goal state", () => {
       const { rerender } = renderWithTooltips(<Composer {...props} />);
       await act(async () => {});
       /* oxlint-disable no-await-in-loop */
-      for (const delay of [10_000, 20_000, 40_000]) {
+      for (const delay of [4_000, 8_000, 16_000]) {
         await act(() => vi.advanceTimersByTimeAsync(delay));
       }
       /* oxlint-enable no-await-in-loop */
@@ -2000,13 +2000,13 @@ describe("Composer native goal state", () => {
       }
       await act(async () => {});
       expect(mockGetGoal).toHaveBeenCalledTimes(5);
-      await act(() => vi.advanceTimersByTimeAsync(4_999));
+      await act(() => vi.advanceTimersByTimeAsync(1_999));
       expect(mockGetGoal).toHaveBeenCalledTimes(5);
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(mockGetGoal).toHaveBeenCalledTimes(6);
 
       mockGetGoal.mockResolvedValue({ goal });
-      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
 
       expect(screen.getByTestId("composer-goal-mode")).toHaveAccessibleName(
         `Goal active: ${goal.objective}`,
