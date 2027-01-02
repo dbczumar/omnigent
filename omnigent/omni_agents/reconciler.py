@@ -251,6 +251,29 @@ class OmniOrchestrationReconciler(FactoryExtension):
                     ),
                 )
                 return
+            if self._dispatcher.can_launch and task.stall_restart_count < MAX_STALL_RESTARTS:
+                try:
+                    self._dispatcher.dispatch(
+                        task.id, allow_restart=True, count_stall_restart=True
+                    )
+                except (RuntimeError, ValueError):
+                    _logger.warning(
+                        "Could not auto-retry task %s after %s turn (%s); marking stuck",
+                        task.id,
+                        status,
+                        failure_code or kind,
+                        exc_info=True,
+                    )
+                else:
+                    _logger.info(
+                        "Auto-retrying task %s after %s turn (%s; attempt %d/%d)",
+                        task.id,
+                        status,
+                        failure_code or kind,
+                        task.stall_restart_count + 1,
+                        MAX_STALL_RESTARTS,
+                    )
+                    return
             ended = "failed" if status == TURN_FAILED else "stopped before finishing"
             self._hold(
                 task,
