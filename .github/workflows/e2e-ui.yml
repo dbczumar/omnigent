@@ -60,8 +60,9 @@ permissions:
   contents: read
 
 concurrency:
-  # PRs key by number, dispatch by ref (so re-runs cancel), and schedule by SHA.
-  group: e2e-ui-${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref) || github.sha }}
+  # PRs key by number, dispatch and omni-agents-v2 pushes by ref (so superseded
+  # runs cancel), and main/release pushes and schedules by SHA.
+  group: e2e-ui-${{ github.workflow }}-${{ github.event.pull_request.number || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2')) && github.ref) || github.sha }}
   cancel-in-progress: true
 
 env:
