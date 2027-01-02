@@ -29,13 +29,21 @@ interface MemoryWriteUndoEvent {
 }
 
 const undoListeners = new Set<(event: MemoryWriteUndoEvent) => void>();
+const inFlightUndoKeys = new Set<string>();
+const inFlightUndoPaths = new Set<string>();
 
 function notifyMemoryWriteUndoState(event: MemoryWriteUndoEvent): void {
   for (const listener of undoListeners) listener(event);
 }
 
 function makeUndoKey(callId: string | undefined, path: string): string {
-  return callId ? `call:${callId}` : `path:${path}`;
+  return callId ? `call:${callId}` : `path:${normalizeMemoryPath(path)}`;
+}
+
+function isUndoInFlight(undoKey: string | null, path: string): boolean {
+  if (undoKey && inFlightUndoKeys.has(undoKey)) return true;
+  const normalized = normalizeMemoryPath(path);
+  return Boolean(normalized) && inFlightUndoPaths.has(normalized);
 }
 
 function readUndoneKeys(): string[] {
@@ -114,18 +122,31 @@ export function MemoryWriteUndoCard({
 }) {
   const details = parseMemoryWriteResult(args, output);
   const hasDetails = details !== null;
-  const undoKey = details ? makeUndoKey(callId, details.path) : null;
-  const [status, setStatus] = useState<UndoStatus>(() =>
-    undoKey && hasPersistedUndo(undoKey) ? "undone" : "saved",
-  );
-
   const path = details?.path ?? "";
+  const undoKey = details ? makeUndoKey(callId, details.path) : null;
+  const [status, setStatus] = useState<UndoStatus>(() => {
+    if (undoKey && hasPersistedUndo(undoKey)) return "undone";
+    if (hasDetails && isUndoInFlight(undoKey, path)) return "pending";
+    return "saved";
+  });
+
   const content = details?.content ?? null;
   const description = details?.description ?? null;
   const existed = details?.existed ?? false;
   const previousContent = details?.previousContent ?? null;
   const previousDescription = details?.previousDescription ?? null;
   const restoresPrevious = existed && previousContent !== null;
+
+  useEffect(() => {
+    if (!hasDetails) return;
+    if (undoKey && hasPersistedUndo(undoKey)) {
+      setStatus("undone");
+      return;
+    }
+    if (isUndoInFlight(undoKey, path)) {
+      setStatus((prev) => (prev === "undone" ? "undone" : "pending"));
+    }
+  }, [hasDetails, path, undoKey]);
 
   useEffect(() => {
     if (!hasDetails || status !== "saved") return;
@@ -207,6 +228,9 @@ export function MemoryWriteUndoCard({
 
   const handleUndo = async () => {
     const deleted = !restoresPrevious;
+    const normalizedPath = normalizeMemoryPath(path);
+    if (undoKey) inFlightUndoKeys.add(undoKey);
+    if (normalizedPath) inFlightUndoPaths.add(normalizedPath);
     setStatus("pending");
     notifyMemoryWriteUndoState({ path, content, status: "pending", deleted });
     try {
@@ -225,7 +249,8 @@ export function MemoryWriteUndoCard({
             method: "DELETE",
             retryRateLimited: false,
           });
-      if (!response.ok) {
+      const alreadyDeleted = deleted && response.status === 404;
+      if (!response.ok && !alreadyDeleted) {
         notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
         setStatus("error");
         return;
@@ -236,6 +261,9 @@ export function MemoryWriteUndoCard({
     } catch {
       notifyMemoryWriteUndoState({ path, content, status: "saved", deleted });
       setStatus("error");
+    } finally {
+      if (undoKey) inFlightUndoKeys.delete(undoKey);
+      if (normalizedPath) inFlightUndoPaths.delete(normalizedPath);
     }
   };
 
