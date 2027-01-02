@@ -91,6 +91,14 @@ APPROVAL_SKIPPING_PERMISSION_MODES: frozenset[str] = frozenset(
     }
 )
 
+# Modes that enforce read-only execution in the harness itself.
+READONLY_PERMISSION_MODES: frozenset[str] = frozenset(
+    {
+        "read-only",  # codex-native (--sandbox read-only)
+        "plan",  # claude-native, cursor-native (--permission-mode plan / --mode plan)
+    }
+)
+
 
 def created_session_launch_args(harness: str | None, mode: str) -> list[str] | None:
     """
