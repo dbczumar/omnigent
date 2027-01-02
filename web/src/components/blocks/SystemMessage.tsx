@@ -25,6 +25,7 @@ const KIND_ICON: Record<
   terminal_idle: TerminalIcon,
   interrupted: BanIcon,
   reminder: AlarmClockIcon,
+  host_note: InfoIcon,
   generic: InfoIcon,
 };
 
@@ -62,7 +63,7 @@ export function SystemMessageView({ message }: SystemMessageViewProps) {
   // reminder's title and local fire time instead.
   const label = message.kind === "reminder" ? reminderLabel(message) : message.label;
   const labelContent =
-    message.kind === "reminder" ? (
+    message.kind === "reminder" || message.kind === "host_note" ? (
       label
     ) : (
       <>

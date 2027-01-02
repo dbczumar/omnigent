@@ -256,6 +256,25 @@ describe("parseSystemMessage", () => {
     expect(parseSystemMessage("[Reminder: no time here]")).toBeNull();
     expect(parseSystemMessage("[Reminder set for 2026-11-12 23:00 PST]")).toBeNull();
   });
+
+  it("classifies a host restart note without exposing internal recovery instructions", () => {
+    const raw =
+      "[Host note: cut by a restart. A host update restarted this session's host at 03:52Z and stopped what was running here, such as a turn or a background command, and no notification for it will come. Check its output, rerun it if it still matters, then carry on.]";
+    expect(parseSystemMessage(raw)).toEqual({
+      kind: "host_note",
+      label: "Host restarted — resuming interrupted work",
+      body: "",
+    });
+  });
+
+  it("classifies other host notes concisely and does not match mid-sentence quotes", () => {
+    expect(parseSystemMessage("[Host note: maintenance completed.]")).toEqual({
+      kind: "host_note",
+      label: "Host updated",
+      body: "",
+    });
+    expect(parseSystemMessage("Why did it say [Host note: cut by a restart.]?")).toBeNull();
+  });
 });
 
 describe("isSystemUserContent", () => {
@@ -263,6 +282,16 @@ describe("isSystemUserContent", () => {
 
   it("flags a [System: …] marker as a system (non-turn) message", () => {
     expect(isSystemUserContent(text("[System: timer t1 fired]"))).toBe(true);
+  });
+
+  it("flags a [Host note: …] marker as a system (non-turn) message", () => {
+    expect(
+      isSystemUserContent(
+        text(
+          "[Host note: cut by a restart. A host update restarted this session's host at 03:52Z. Check its output, rerun it if it still matters, then carry on.]",
+        ),
+      ),
+    ).toBe(true);
   });
 
   it("flags a fired reminder as a system (non-turn) message", () => {

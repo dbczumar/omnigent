@@ -58,6 +58,7 @@ export type SystemMessageKind =
   | "subagent_wake"
   | "interrupted"
   | "reminder"
+  | "host_note"
   | "generic";
 
 export interface ParsedSystemMessage {
@@ -73,6 +74,10 @@ export interface ParsedSystemMessage {
 }
 
 const HEADER_RE = /^\[System: (.+)\]$/;
+// Host supervisor notices injected on role=user so the model can recover after
+// a host restart or update. Keep the raw model-facing recovery instructions out
+// of the user transcript while still surfacing a concise status marker.
+const HOST_NOTE_PREFIX = "[Host note: ";
 // Claude Code's own interrupt record (Escape), mirrored from its transcript.
 // Not a `[System: ...]` marker, but we re-classify it the same way: a muted
 // "Interrupted" indicator instead of a raw user bubble. Keep this exact so a
@@ -114,6 +119,16 @@ export function parseSystemMessage(text: string): ParsedSystemMessage | null {
 
   if (INTERRUPT_RE.test(firstLine)) {
     return { kind: "interrupted", label: "Interrupted", body: "" };
+  }
+
+  if (firstLine.startsWith(HOST_NOTE_PREFIX)) {
+    const isRestart =
+      /^\[Host note:\s*cut by a restart\b/i.test(firstLine) || /\brestarted\b/i.test(text);
+    return {
+      kind: "host_note",
+      label: isRestart ? "Host restarted — resuming interrupted work" : "Host updated",
+      body: "",
+    };
   }
 
   const reminder = parseReminderHeader(text);
