@@ -1,4 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@/lib/routing";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { agentOfChat, listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { useFactorySessionProjectSharePath } from "@/projectHome/useFactorySessionRole";
 import { createPortal } from "react-dom";
 import type { CSSProperties, ReactNode } from "react";
@@ -617,6 +620,20 @@ export function ChatHeader({
   // for the owner-managed top-level row — a sub-agent's folder stays static so
   // the title keeps its back-to-parent role. `null` falls back to the static
   // folder icon in the breadcrumb.
+  const factoryAvailable = info !== "loading" && info.factory_available === true;
+  const activeAgentId =
+    factoryAvailable && actionConversation
+      ? agentOfChat(actionConversation.labels, actionConversation.project_id)
+      : null;
+  const omniAgentsQuery = useQuery({
+    queryKey: OMNI_AGENTS_QUERY_KEY,
+    queryFn: ({ signal }) => listOmniAgents(signal),
+    enabled: activeAgentId !== null,
+    staleTime: 15_000,
+  });
+  const activeAgent = activeAgentId
+    ? ((omniAgentsQuery.data ?? []).find((a) => a.id === activeAgentId) ?? null)
+    : null;
   const projectTag =
     pending && !isMobile && !projectName ? (
       <div className="hidden min-w-0 shrink-0 items-center gap-1.5 text-ui md:flex">
@@ -632,6 +649,18 @@ export function ChatHeader({
         <span aria-hidden className="shrink-0 text-muted-foreground opacity-40">
           /
         </span>
+      </div>
+    ) : !pending && !isMobile && activeAgent && !isChildSession ? (
+      <div
+        data-testid="chat-header-agent-identity"
+        className="hidden shrink-0 items-center md:flex"
+      >
+        <AgentAvatar
+          icon={activeAgent.icon}
+          builtin={activeAgent.builtin}
+          size={16}
+          className="size-4"
+        />
       </div>
     ) : !pending &&
       !isMobile &&
