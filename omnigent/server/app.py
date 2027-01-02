@@ -6498,6 +6498,16 @@ def create_app(
             prefix="/v1",
             tags=["projects"],
         )
+        from omnigent.omni_agents.server_wiring import register_omni_goals_from_project_store
+
+        register_omni_goals_from_project_store(
+            app,
+            auth_provider=auth_provider,
+            project_store=project_store,
+            project_access_provider=app.state.project_access_provider,
+            factory_enabled_for=app.state.factory_enabled_for,
+            scheduled_task_store=scheduled_task_store,
+        )
     # Mounted on every server; each Factory route answers 404 while Factory is gated off.
     factory_module.register(
         app,
@@ -6526,6 +6536,7 @@ def create_app(
             project_store=project_store,
             conversation_store=conversation_store,
             permission_store=permission_store,
+            agent_store=agent_store,
         )
     # Each beta route answers 404 while Factory is off for the caller or the project.
     if app.state.factory is not None:

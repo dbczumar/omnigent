@@ -16,10 +16,19 @@ vi.mock("@/lib/CapabilitiesContext", () => ({
 const apiMocks = vi.hoisted(() => ({
   listOmniAgents: vi.fn(),
   getOmniAgentThread: vi.fn(),
+  updateOmniAgent: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...apiMocks,
+}));
+
+const extrasMocks = vi.hoisted(() => ({
+  deleteOmniAgent: vi.fn(),
+}));
+vi.mock("@/lib/omniAgentExtrasApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...extrasMocks,
 }));
 
 function makeAgent(overrides: Partial<OmniAgent> = {}): OmniAgent {
@@ -82,6 +91,8 @@ describe("SidebarAgentsSection", () => {
     serverInfoState.value = { factory_available: true };
     apiMocks.listOmniAgents.mockReset();
     apiMocks.getOmniAgentThread.mockReset();
+    apiMocks.updateOmniAgent.mockReset();
+    extrasMocks.deleteOmniAgent.mockReset();
   });
 
   afterEach(() => {
@@ -184,5 +195,51 @@ describe("SidebarAgentsSection", () => {
       expect(screen.getByTestId("location-probe").textContent).toBe(NEW_AGENT_CHAT_PATH);
     });
     expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("renames and deletes non-builtin agents via the agent API without showing actions on Omni", async () => {
+    const customAgent = makeAgent({ id: "agent-custom", name: "Release Bot", builtin: null });
+    apiMocks.listOmniAgents.mockResolvedValue([
+      makeAgent({ id: "omni", name: "Omni", builtin: "omni", icon: "starfish" }),
+      customAgent,
+    ]);
+    apiMocks.updateOmniAgent.mockResolvedValue({ ...customAgent, name: "Deploy Bot" });
+    extrasMocks.deleteOmniAgent.mockResolvedValue({ id: "agent-custom", deleted: true });
+
+    renderSection({ initialEntry: "/?agent=agent-custom&project=Release%20Bot" });
+    await screen.findByTestId("sidebar-agent-agent-custom");
+
+    expect(screen.queryByTestId("sidebar-agent-actions-omni")).toBeNull();
+    const actionsTrigger = screen.getByTestId("sidebar-agent-actions-agent-custom");
+    expect(actionsTrigger.className).toContain("mobile-touch-target");
+    expect(actionsTrigger.className).toContain("min-h-[44px]");
+    expect(actionsTrigger.className).toContain("min-w-[44px]");
+
+    // Rename flow via PATCH /v1/omni-agents/{id}
+    fireEvent.pointerDown(actionsTrigger);
+    fireEvent.click(actionsTrigger);
+    fireEvent.click(await screen.findByTestId("sidebar-agent-rename-agent-custom"));
+
+    const renameInput = await screen.findByTestId("rename-agent-input");
+    fireEvent.change(renameInput, { target: { value: "Deploy Bot" } });
+    fireEvent.click(screen.getByTestId("rename-agent-submit"));
+
+    await waitFor(() => {
+      expect(apiMocks.updateOmniAgent).toHaveBeenCalledWith("agent-custom", {
+        name: "Deploy Bot",
+      });
+    });
+
+    // Delete flow via DELETE /v1/omni-agents/{id}
+    fireEvent.pointerDown(actionsTrigger);
+    fireEvent.click(actionsTrigger);
+    fireEvent.click(await screen.findByTestId("sidebar-agent-delete-agent-custom"));
+
+    fireEvent.click(await screen.findByTestId("delete-agent-confirm"));
+
+    await waitFor(() => {
+      expect(extrasMocks.deleteOmniAgent).toHaveBeenCalledWith("agent-custom");
+      expect(screen.getByTestId("location-probe").textContent).toBe("/");
+    });
   });
 });

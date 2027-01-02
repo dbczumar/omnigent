@@ -140,9 +140,19 @@ describe("AgentWorkspaceHost", () => {
     expect(screen.getByTestId("mock-agent-tasks-panel")).toHaveAttribute("data-agent", "agent-1");
     expect(screen.queryByTestId("task-focus-tray")).toBeNull();
 
+    const mobileBar = screen.getByTestId("agent-tasks-mobile-bar");
+    expect(mobileBar.className).toContain("pt-20");
+
     const mobileTrigger = screen.getByTestId("agent-tasks-mobile-trigger");
     expect(mobileTrigger.className).toContain("mobile-touch-target");
     expect(mobileTrigger.className).toContain("min-h-[44px]");
+
+    fireEvent.click(mobileTrigger);
+    const closeButton = screen.getByRole("button", { name: "Close" });
+    expect(closeButton.className).toContain("mobile-touch-target");
+    expect(closeButton.className).toContain("min-h-[44px]");
+    expect(closeButton.className).toContain("min-w-[44px]");
+    fireEvent.click(closeButton);
 
     fireEvent.click(screen.getByTestId("agent-tasks-collapse"));
     expect(screen.queryByTestId("agent-workspace-panel")).toBeNull();

@@ -34,13 +34,20 @@ def _make_client(
     tmp_path: Path, *, multi_user: bool = False
 ) -> tuple[TestClient, FastAPI, SqlAlchemyConversationStore]:
     db_uri = f"sqlite:///{tmp_path / 'omni_agents_crud.db'}"
+    agent_store = SqlAlchemyAgentStore(db_uri)
+    default_agent_id = uuid.uuid4().hex
+    agent_store.create(
+        agent_id=default_agent_id,
+        name="claude-native",
+        bundle_location=f"{default_agent_id}/bundle.tar.gz",
+    )
     project_store = SqlAlchemyProjectStore(db_uri)
     conversation_store = SqlAlchemyConversationStore(db_uri)
     permission_store = SqlAlchemyPermissionStore(db_uri) if multi_user else None
     auth_provider = _HeaderAuthProvider() if multi_user else None
     artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
     app = create_app(
-        agent_store=SqlAlchemyAgentStore(db_uri),
+        agent_store=agent_store,
         file_store=SqlAlchemyFileStore(db_uri),
         conversation_store=conversation_store,
         artifact_store=artifacts,
@@ -84,10 +91,16 @@ def test_list_provisions_builtin_omni_and_composer_create_flow(tmp_path: Path) -
     assert second_res.status_code == 200
     assert second_res.json()["name"] == "New agent 2"
 
-    # Thread endpoint exists and returns null before first claim.
+    # Thread endpoint returns the persistent conversation created for the agent and stays stable.
     thread_res = client.get(f"/v1/omni-agents/{created['id']}/thread")
     assert thread_res.status_code == 200
-    assert thread_res.json() == {"agent_id": created["id"], "conversation_id": None}
+    thread_id = thread_res.json()["conversation_id"]
+    assert isinstance(thread_id, str) and len(thread_id) == 32
+    assert client.get(f"/v1/omni-agents/{created['id']}/thread").json() == {
+        "agent_id": created["id"],
+        "conversation_id": thread_id,
+    }
+    assert client.get(f"/v1/sessions/{thread_id}").status_code == 200
 
     # Newly created agents appear in the list after Omni.
     listed_after = client.get("/v1/omni-agents").json()["data"]
@@ -182,8 +195,13 @@ def test_warm_lifecycle_update_order_and_soft_delete_restore_purge(tmp_path: Pat
 
 def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Path) -> None:
     client, app, conv_store = _make_client(tmp_path)
-    agent = client.post("/v1/omni-agents", json={"name": "Ops Owner"}).json()
+    # Warm agents do not pre-create a thread, allowing explicit claim-thread deduplication.
+    agent = client.post("/v1/omni-agents", json={"warm": True}).json()
     agent_id = agent["id"]
+    assert client.get(f"/v1/omni-agents/{agent_id}/thread?peek=true").json() == {
+        "agent_id": agent_id,
+        "conversation_id": None,
+    }
 
     c1 = conv_store.create_conversation(
         conversation_id=uuid.uuid4().hex,
@@ -216,6 +234,25 @@ def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Pat
     }
     c2_after = conv_store.get_conversation(c2.id)
     assert c2_after is not None and c2_after.archived is True
+
+    # Manually started unlabeled conversation in an agent project is adopted on GET /thread.
+    warm_manual = client.post("/v1/omni-agents", json={"warm": True}).json()
+    manual_conv = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=warm_manual["id"],
+        title="Manual conversation",
+    )
+    adopted = client.get(f"/v1/omni-agents/{warm_manual['id']}/thread")
+    assert adopted.status_code == 200
+    assert adopted.json() == {
+        "agent_id": warm_manual["id"],
+        "conversation_id": manual_conv.id,
+    }
+    # Re-selecting returns the exact same conversation id.
+    assert client.get(f"/v1/omni-agents/{warm_manual['id']}/thread").json() == {
+        "agent_id": warm_manual["id"],
+        "conversation_id": manual_conv.id,
+    }
 
     # Task filing + working feed + task chat open (including "medium" priority from frontend).
     filed = client.post(
