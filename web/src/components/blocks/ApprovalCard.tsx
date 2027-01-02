@@ -99,10 +99,12 @@ import {
   schemaFields,
 } from "./ElicitationSchemaForm";
 import { ExitPlanModeReview } from "./ExitPlanModeReview";
+import { OmniShellApprovalSummary } from "./OmniShellApprovalSummary";
 import { ScheduledTaskChangeReview } from "./ScheduledTaskChangeReview";
 import { FileEditDiffView } from "./FileEditBody";
 import { ToolValueView } from "./ToolValueView";
 import { FilePathAwareMessageResponse, SessionMentionPill } from "./ChatMarkdown";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 
 const AUTO_RESOLVED_DETAIL =
   "This request was answered outside this view, for example in the " +
@@ -720,7 +722,11 @@ export function ApprovalCard({
   // approvals get a dedicated command render below, so showing the
   // transport JSON would expose unrelated ids and duplicate details.
   // A Bash prompt shows its command as text with real line breaks, not as the JSON preview.
+  const strictOmniChat = useOmniChatStrictAllowlist();
   const shellCommand = useMemo(() => bashCommandOf(contentPreview), [contentPreview]);
+  const isOmniShellApproval = strictOmniChat && (shellCommand !== null || isCodexCommandApproval);
+  const shellDescription =
+    shellCommand?.fields.find((field) => field.name === "description")?.value ?? null;
   const formattedPreview =
     isAskUserQuestion ||
     isExitPlanMode ||
@@ -759,17 +765,20 @@ export function ApprovalCard({
   ) : null;
   const acceptedRemember = response?.content?.remember === true;
   const acceptedPersist = response?.["_meta"]?.persist;
-  // Persistent "don't ask again" affordance: label by the WebFetch
-  // domain when present, else the tool name. Drives the third binary
-  // button and the responded-state pill.
-  const rememberTarget = rememberScope ? (rememberScope.host ?? rememberScope.tool) : null;
+  // In normal Omni Agent chats, suppress broad tool-wide "don't ask again"
+  // grants (such as for all Bash calls); keep host-scoped grants (e.g. WebFetch host).
+  const effectiveRememberScope =
+    strictOmniChat && rememberScope && !rememberScope.host ? null : rememberScope;
+  const rememberTarget = effectiveRememberScope
+    ? (effectiveRememberScope.host ?? effectiveRememberScope.tool)
+    : null;
   // Tooltip spelling out the scope — the tool-wide case (no host) is a
   // broad grant (every call to the tool), so make that explicit rather
   // than letting the short button label imply a narrower scope.
-  const rememberTitle = rememberScope
-    ? rememberScope.host
-      ? `Won't ask again for ${rememberScope.host} for the rest of this session`
-      : `Won't ask again for any ${rememberScope.tool} call for the rest of this session`
+  const rememberTitle = effectiveRememberScope
+    ? effectiveRememberScope.host
+      ? `Won't ask again for ${effectiveRememberScope.host} for the rest of this session`
+      : `Won't ask again for any ${effectiveRememberScope.tool} call for the rest of this session`
     : undefined;
   const binaryButtons = (
     <div className={cn("flex flex-wrap gap-2 pt-1", MOBILE_CHOICE_LIST_CLASS)}>
@@ -784,7 +793,7 @@ export function ApprovalCard({
           Approve
         </Button>
       </KeyboardShortcutTooltip>
-      {agyPermission?.alwaysAllowPattern && (
+      {!strictOmniChat && agyPermission?.alwaysAllowPattern && (
         <>
           <CommandPrefixButton
             lead="Allow commands starting with"
@@ -805,7 +814,7 @@ export function ApprovalCard({
           />
         </>
       )}
-      {codexPersistModes.includes("session") && (
+      {!strictOmniChat && codexPersistModes.includes("session") && (
         <Button
           size="sm"
           variant="outline"
@@ -817,7 +826,7 @@ export function ApprovalCard({
           Approve for this session
         </Button>
       )}
-      {codexPersistModes.includes("always") && (
+      {!strictOmniChat && codexPersistModes.includes("always") && (
         <Button
           size="sm"
           variant="outline"
@@ -841,7 +850,7 @@ export function ApprovalCard({
           Approve &amp; allow directories for this session
         </Button>
       )}
-      {!hasPermissionDirectories && allowAutoMode && (
+      {!strictOmniChat && !hasPermissionDirectories && allowAutoMode && (
         <Button
           size="sm"
           variant="outline"
@@ -910,7 +919,7 @@ export function ApprovalCard({
           Approve
         </Button>
       </KeyboardShortcutTooltip>
-      {execPolicyPrefix && codexCommand?.requestFingerprint && (
+      {!strictOmniChat && execPolicyPrefix && codexCommand?.requestFingerprint && (
         <CommandPrefixButton
           lead="Approve and remember commands starting with"
           prefix={execPolicyPrefix}
@@ -1149,12 +1158,20 @@ export function ApprovalCard({
         <AlertTitle className="flex items-center gap-2 text-ui">
           {icon}
           {label}
-          {policyLabel && <span className="text-muted-foreground text-sm">· {policyLabel}</span>}
+          {policyLabel && !isOmniShellApproval && (
+            <span className="text-muted-foreground text-sm">· {policyLabel}</span>
+          )}
         </AlertTitle>
         {hasBody && (
           <AlertDescription className="flex flex-col gap-1 text-sm">
             {requesterLine}
-            {isCodexCommandApproval ? (
+            {isOmniShellApproval ? (
+              <OmniShellApprovalSummary
+                command={isCodexCommandApproval ? codexCommand.command : shellCommand!.command}
+                description={isCodexCommandApproval ? codexCommand.reason : shellDescription}
+                pending={false}
+              />
+            ) : isCodexCommandApproval ? (
               <>
                 {codexCommand.reason && <span>{codexCommand.reason}</span>}
                 <pre className="max-h-64 overflow-auto rounded bg-muted px-2 py-1 font-mono text-sm whitespace-pre-wrap">
@@ -1238,21 +1255,25 @@ export function ApprovalCard({
         ) : (
           <MessageCircleQuestionMark className="size-4 text-yellow-600 dark:text-yellow-400" />
         )}
-        {isCodexCommandApproval
-          ? "Command approval"
-          : isExitPlanMode
-            ? "Plan review"
-            : isAskUserQuestion
-              ? askUserQuestionTitle
-              : isMultiChoice
-                ? "Choose an option"
-                : "Approval required"}
-        {policyLabel && !isAskUserQuestion && !isExitPlanMode && (
+        {isOmniShellApproval
+          ? "Approve action"
+          : isCodexCommandApproval
+            ? "Command approval"
+            : isExitPlanMode
+              ? "Plan review"
+              : isAskUserQuestion
+                ? askUserQuestionTitle
+                : isMultiChoice
+                  ? "Choose an option"
+                  : "Approval required"}
+        {policyLabel && !isAskUserQuestion && !isExitPlanMode && !isOmniShellApproval && (
           <span className="text-muted-foreground text-sm">· {policyLabel}</span>
         )}
-        {showPhase && !isMultiChoice && !isAskUserQuestion && !isExitPlanMode && (
-          <span className="text-muted-foreground text-sm">({phase})</span>
-        )}
+        {showPhase &&
+          !isMultiChoice &&
+          !isAskUserQuestion &&
+          !isExitPlanMode &&
+          !isOmniShellApproval && <span className="text-muted-foreground text-sm">({phase})</span>}
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         {requesterLine}
@@ -1293,48 +1314,79 @@ export function ApprovalCard({
           )
         ) : isCodexCommandApproval ? (
           <>
-            <span>{`${nativePolicyDisplayName(policyName) ?? "Codex"} wants to run this command.`}</span>
-            {codexCommand.reason && <span className="text-foreground">{codexCommand.reason}</span>}
-            <pre className="max-h-64 overflow-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap">
-              {codexCommand.command}
-            </pre>
-            {codexCommand.cwd && (
-              <span className="text-sm">
-                cwd:{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono">{codexCommand.cwd}</code>
-              </span>
+            {isOmniShellApproval ? (
+              <OmniShellApprovalSummary
+                command={codexCommand.command}
+                description={codexCommand.reason}
+                cwd={codexCommand.cwd}
+                pending
+              />
+            ) : (
+              <>
+                <span>{`${nativePolicyDisplayName(policyName) ?? "Codex"} wants to run this command.`}</span>
+                {codexCommand.reason && (
+                  <span className="text-foreground">{codexCommand.reason}</span>
+                )}
+                <pre className="max-h-64 overflow-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap">
+                  {codexCommand.command}
+                </pre>
+                {codexCommand.cwd && (
+                  <span className="text-sm">
+                    cwd:{" "}
+                    <code className="rounded bg-muted px-1 py-0.5 font-mono">
+                      {codexCommand.cwd}
+                    </code>
+                  </span>
+                )}
+              </>
             )}
             {readOnly ? readOnlyNotice : codexCommandButtons}
           </>
         ) : (
           <>
-            {scheduledTaskReview ? (
-              <ScheduledTaskChangeReview review={scheduledTaskReview} pending />
+            {isOmniShellApproval ? (
+              <OmniShellApprovalSummary
+                command={shellCommand!.command}
+                description={shellDescription}
+                cwd={cwd}
+                sandboxDisabled={shellCommand!.sandboxDisabled}
+                commandTruncated={shellCommand!.commandTruncated}
+                pending
+              />
             ) : (
-              <ElicitationMessage message={displayMessage} className="whitespace-pre-line" />
+              <>
+                {scheduledTaskReview ? (
+                  <ScheduledTaskChangeReview review={scheduledTaskReview} pending />
+                ) : (
+                  <ElicitationMessage message={displayMessage} className="whitespace-pre-line" />
+                )}
+                {agyPermission?.actionDescription && (
+                  <span
+                    className="text-sm text-muted-foreground"
+                    data-testid="agy-action-description"
+                  >
+                    {agyPermission.actionDescription}
+                  </span>
+                )}
+                {agyPermission?.alwaysAllowPattern && (
+                  <span className="text-sm text-muted-foreground">
+                    Always allow saves a rule for this Omnigent session. New sessions have separate
+                    rules.
+                  </span>
+                )}
+                {shellCommand !== null ? (
+                  <ShellCommandView subject={shellCommand} preview={formattedPreview} />
+                ) : scheduledTaskReview && formattedPreview ? (
+                  // The review cuts long settings; the request holds them whole.
+                  <ShowRequest>
+                    <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
+                  </ShowRequest>
+                ) : (
+                  formattedPreview && <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
+                )}
+                {cwd && <WorkingDirectory cwd={cwd} />}
+              </>
             )}
-            {agyPermission?.actionDescription && (
-              <span className="text-sm text-muted-foreground" data-testid="agy-action-description">
-                {agyPermission.actionDescription}
-              </span>
-            )}
-            {agyPermission?.alwaysAllowPattern && (
-              <span className="text-sm text-muted-foreground">
-                Always allow saves a rule for this Omnigent session. New sessions have separate
-                rules.
-              </span>
-            )}
-            {shellCommand !== null ? (
-              <ShellCommandView subject={shellCommand} preview={formattedPreview} />
-            ) : scheduledTaskReview && formattedPreview ? (
-              // The review cuts long settings; the request holds them whole.
-              <ShowRequest>
-                <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
-              </ShowRequest>
-            ) : (
-              formattedPreview && <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
-            )}
-            {cwd && <WorkingDirectory cwd={cwd} />}
             {fileEditDiff && fileEdit && (
               <FileEditApproval diff={fileEditDiff} toolInput={fileEdit.toolInput} />
             )}

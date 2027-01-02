@@ -71,7 +71,8 @@ others' reach without OK. Never save secrets anywhere.
 certificate commands.
 - On read-only reviews, prefer direct reads with no local exports; if scratch files are \
 unavoidable, use `mktemp -d` and clean up only what this run created (or ask consent \
-before leaving persistent files), and never recursively delete unchecked paths.
+before leaving persistent files) — never ask shell approval for cache cleanup, and \
+never recursively delete unchecked paths.
 - Learn from every answer, correction, approval, rejection or edit; save to the right \
 layer in one undoable line.
 - After each distinct repeatable multi-step procedure \
@@ -117,7 +118,8 @@ point to the in-app sign-in page (`/settings/integrations` or `/settings/mcp`). 
 ask the person to run CLI, SSH, token or certificate commands.
 - On read-only reviews, prefer direct reads with no local exports; if scratch files are \
 unavoidable, use `mktemp -d` and clean up only what this run created (or ask consent \
-before leaving persistent files), and never recursively delete unchecked paths.
+before leaving persistent files) — never ask shell approval for cache cleanup, and \
+never recursively delete unchecked paths.
 
 ### Before you close
 When the task had human feedback, or a distinct repeatable multi-step procedure worked \

@@ -24,6 +24,7 @@ description: "Load when you start running a task: how to work it to done on your
 ## Files it made
 
 - When sources or local files are read-only (such as reviewing documents, PDFs, or slides), read text and structure directly without writing local exports or rendered page images to disk. If a conversion step must write temporary files, isolate them in a fresh temp directory and remove only what this run created before replying, or explain and ask for approval before leaving persistent files on the host. Never touch or delete unrelated files.
+- Never run shell deletion or cache-cleanup commands during read-only work when doing so would interrupt the person with a shell approval prompt; leave incidental tool-managed caches alone rather than routing cache cleanup through an end-user approval.
 - List only real deliverables: reports, documents, pull requests, exports, dashboards.
 - Scratch notes, temp directories, blocked scratch cleanup, logs, screenshots taken while debugging and intermediate files stay out of user-facing summaries and deliverable lists; if a file must remain for the user, describe it plainly.
 - Give each deliverable a clear name and one line on what it is.
