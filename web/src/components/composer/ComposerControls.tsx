@@ -1,3 +1,4 @@
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 import {
   forwardRef,
   useEffect,
@@ -268,6 +269,7 @@ export function ComposerPermissionPicker({
   /** Opens the menu each time this changes to a new nonzero value. */
   openNonce?: number;
 }) {
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
   const inert = disabled || (loading && !interactiveWhileLoading);
   const [open, setOpen] = useState(false);
   const appliedOpenNonce = useRef(openNonce);
@@ -276,6 +278,11 @@ export function ComposerPermissionPicker({
     appliedOpenNonce.current = openNonce;
     if (!inert) setOpen(true);
   }, [openNonce, inert]);
+  // Avoid flashing the unhydrated "Permission mode" placeholder while a fresh
+  // Omni Agent thread is still initializing its runner configuration.
+  if (strictOmniAllowlist && !selectedValue && value === label) {
+    return null;
+  }
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       {/* The wrapper takes the hover: a disabled button may not emit pointer events. */}

@@ -17,7 +17,9 @@
 //    folds narration too (Codex commentary, else all but the last message).
 
 import type { ReactNode, RefObject } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
+import { isAllowlistedOmniRenderItem } from "@/lib/omniChatAllowlist";
 import { ChevronRightIcon } from "lucide-react";
 import { LIVE_ITEM_PREFIX } from "@/lib/blocks";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
@@ -226,7 +228,7 @@ export function rendersOnlyWorkedFold(inputs: FoldInputs): boolean {
 }
 
 export function BlockRenderer({
-  items,
+  items: rawItems,
   sessionStatus,
   turnLifecycle,
   workedForS,
@@ -239,6 +241,11 @@ export function BlockRenderer({
   foldNarration = false,
   onRetryError,
 }: BlockRendererProps) {
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
+  const items = useMemo(
+    () => (strictOmniAllowlist ? rawItems.filter(isAllowlistedOmniRenderItem) : rawItems),
+    [rawItems, strictOmniAllowlist],
+  );
   const { isOwnTurnLive, possiblyLive, isTurnLive } = turnLiveness({
     sessionStatus,
     turnLifecycle,
@@ -363,6 +370,8 @@ export function BlockRenderer({
   const answerReveal = sectionKey
     ? { key: sectionKey, ref: answerRef, waiting, streaming }
     : undefined;
+
+  if (items.length === 0) return null;
 
   if (showFold) {
     const rendered: ReactNode[] = [];

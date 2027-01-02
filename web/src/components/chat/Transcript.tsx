@@ -93,6 +93,8 @@ import {
 } from "@/components/chat/chatBubbleParts";
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
+import { isAllowlistedOmniBubble } from "@/lib/omniChatAllowlist";
 import { SCROLL_RESTORE_BUDGET_MS } from "@/shell/useScrollRestore";
 
 export interface TranscriptProps {
@@ -229,14 +231,19 @@ export function buildTranscriptTurns(
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
  */
-export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages = false): Bubble[] {
+export function visibleTranscriptBubbles(
+  bubbles: Bubble[],
+  hideSessionMessages = false,
+  strictOmniAllowlist = false,
+): Bubble[] {
   let visible: Bubble[] | null = null;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
     if (
       isEmptyAssistantBubble(bubble) ||
       isHiddenControlSystemBubble(bubble) ||
-      (hideSessionMessages && isSessionMessageBubble(bubble))
+      (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      (strictOmniAllowlist && !isAllowlistedOmniBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
     } else {
@@ -387,13 +394,15 @@ function TranscriptImpl({
   const showsUncommitted = useMemo(() => showsUncommittedBelowReply(bubbles), [bubbles]);
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
   const streamBubbles = useMemo(
     () =>
       visibleTranscriptBubbles(
         pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
         hideSessionMessages,
+        strictOmniAllowlist,
       ),
-    [bubbles, pendingElicitations.length, hideSessionMessages],
+    [bubbles, pendingElicitations.length, hideSessionMessages, strictOmniAllowlist],
   );
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
