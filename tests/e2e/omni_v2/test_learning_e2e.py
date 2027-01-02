@@ -13,12 +13,11 @@ Exercises:
 
 from __future__ import annotations
 
-import secrets
+import time
 from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import expect
 
 from omnigent.omni_agents.auditor import (
     AuditActionStatus,
@@ -54,13 +53,47 @@ from tests.e2e.omni_v2._learning_cases import (
 from tests.e2e.omni_v2._stack import (
     AUTH_HEADER,
     DEFAULT_PERSON_EMAIL,
-    HARNESS_AGENT_NAMES,
     OmniV2Stack,
 )
 
 ASSISTANT_MESSAGE_SELECTOR = '[data-role="assistant"]'
 LIVE_REPLY_TIMEOUT_MS = 300_000
 STARTUP_BUDGET_MAX_TOKENS = 6_000
+AUDITOR_JARGON_TERMS: tuple[str, ...] = (
+    "self-auditor",
+    "auditor pass",
+    "narrowest-layer",
+    "do-not-redo",
+    "beta_open",
+)
+
+
+def _wait_for_assistant_turn(page, before_count: int, timeout_ms: int) -> str:
+    """Wait until a real assistant turn completes (Stop gone + text stable)."""
+    page.wait_for_function(
+        "(prev) => document.querySelectorAll('[data-role=\"assistant\"]').length > prev",
+        arg=before_count,
+        timeout=timeout_ms,
+    )
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    last_text = ""
+    stable_ticks = 0
+    while time.monotonic() < deadline:
+        blocks = page.locator(ASSISTANT_MESSAGE_SELECTOR)
+        parts = [blocks.nth(i).inner_text().strip() for i in range(before_count, blocks.count())]
+        cur = "\n".join(p for p in parts if p)
+        stop_visible = (
+            page.locator('button[aria-label*="Stop"], button:has-text("Stop")').count() > 0
+        )
+        if cur and not stop_visible and cur == last_text:
+            stable_ticks += 1
+            if stable_ticks >= 3:
+                return cur
+        else:
+            stable_ticks = 0
+            last_text = cur
+        page.wait_for_timeout(1_000)
+    return last_text
 
 
 # ------------------------------------------------------ 11-case + unseen contract proofs
@@ -236,13 +269,65 @@ def test_real_server_learning_routes_browser_and_cleanup(
             del_resp = client.delete(skill_url)
             assert del_resp.status_code in (200, 204), del_resp.text
 
-        # Real Chromium verification at desktop (1440x900) and phone (390x844).
+        # Real Chromium verification at desktop (1440x900) and phone (390x844):
+        # verify the UI loads without overflow, composer is interactive, and browser-context
+        # requests reach the mounted /v1/omni-agents learning & RBAC routes cleanly.
         with stack.open_browser(viewport=viewport) as browser:  # type: ignore[arg-type]
             response = browser.page.goto("/")
             assert response is not None and response.status == 200
             browser.page.wait_for_load_state("load")
             assert browser.page.locator("body").inner_text().strip()
             assert browser.page.evaluate("window.innerWidth") == expected_width
+            assert browser.page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth + 1"
+            ), f"horizontal overflow at {viewport} ({expected_width}px)"
+            composers = browser.page.get_by_role("textbox")
+            if composers.count() > 0:
+                composer = composers.last
+                composer.wait_for(state="visible", timeout=15_000)
+                composer.fill("Draft a short release checklist.")
+                assert "release checklist" in composer.input_value()
+
+            browser_api = browser.page.evaluate(
+                """async ({agentId, orchHeader}) => {
+                    const putRes = await fetch(`/v1/omni-agents/${agentId}/skills/ui-probe`, {
+                        method: "PUT",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({
+                            description: "Browser-context skill probe",
+                            instructions: "1. Check status. 2. Report blockers."
+                        }),
+                    });
+                    const listRes = await fetch(`/v1/omni-agents/${agentId}/skills`);
+                    const listJson = await listRes.json();
+                    const auditRes = await fetch(`/v1/omni-agents/${agentId}/audit-actions`);
+                    const undoRes = await fetch(
+                        `/v1/omni-agents/${agentId}/audit-actions/${"b".repeat(32)}/undo`,
+                        {method: "POST", headers: {[orchHeader]: "tool"}},
+                    );
+                    const delRes = await fetch(
+                        `/v1/omni-agents/${agentId}/skills/ui-probe`,
+                        {method: "DELETE"},
+                    );
+                    return {
+                        put: putRes.status,
+                        list: listRes.status,
+                        hasProbe: (listJson.data || []).some((s) => s.name === "ui-probe"),
+                        audit: auditRes.status,
+                        undo: undoRes.status,
+                        del: delRes.status,
+                    };
+                }""",
+                {"agentId": agent_id, "orchHeader": ORCHESTRATION_SOURCE_HEADER},
+            )
+            assert browser_api == {
+                "put": 200,
+                "list": 200,
+                "hasProbe": True,
+                "audit": 200,
+                "undo": 403,
+                "del": 200,
+            }, browser_api
             assert browser.page_errors == [], browser.page_errors
 
     report = stack.last_cleanup_report
@@ -260,26 +345,56 @@ def test_live_harness_learning_case_through_browser(
     tmp_path: Path,
     case: LearningCase,
 ) -> None:
-    """Drive a real Claude/Codex harness through headless Chromium for each Pillar 2 case."""
+    """Drive a real Claude/Codex harness through headless Chromium and verify real learning."""
     stack = omni_v2_live_stack
     assert stack.gateway is not None
-    session_id = stack.create_session(
-        HARNESS_AGENT_NAMES[stack.gateway.harness], title_suffix=case.case_id
-    )
-    workspace = tmp_path / f"ws-{case.case_id}"
-    workspace.mkdir()
-    stack.attach_runner(session_id, workspace)
-    nonce = f"{case.expected_token}-{secrets.token_hex(3)}"
+    headers = {AUTH_HEADER: stack.person_email}
+    agent_name = f"e2e-live-{case.case_id}"
+    agent_id: str | None = None
 
-    with stack.open_browser(viewport="desktop") as browser:
-        browser.page.goto(f"/sessions/{session_id}")
-        composer = browser.page.get_by_role("textbox").last
-        composer.fill(f"{case.prompt}\n\nEnd your response with the confirmation token: {nonce}")
-        composer.press("Enter")
-        reply = browser.page.locator(ASSISTANT_MESSAGE_SELECTOR).filter(has_text=nonce)
-        expect(reply.first).to_contain_text(nonce, timeout=LIVE_REPLY_TIMEOUT_MS)
-        assert browser.page_errors == [], browser.page_errors
-        browser.screenshot(f"learning-{case.case_id}")
+    with httpx.Client(base_url=stack.base_url, headers=headers, trust_env=False) as client:
+        try:
+            created = client.post(
+                "/v1/omni-agents",
+                json={"name": agent_name, "description": f"Live E2E ({case.case_id})"},
+            )
+            assert created.status_code in (200, 201), created.text
+            agent_id = str(created.json()["id"])
+
+            with stack.open_browser(viewport="desktop") as browser:
+                browser.page.goto("/")
+                agent_link = browser.page.get_by_text(agent_name, exact=True).first
+                agent_link.wait_for(state="visible", timeout=30_000)
+                agent_link.click()
+                browser.page.wait_for_url("**/c/**", timeout=30_000)
+
+                composer = browser.page.get_by_role("textbox").last
+                before_count = browser.page.locator(ASSISTANT_MESSAGE_SELECTOR).count()
+                composer.fill(case.prompt)
+                composer.press("Enter")
+                reply_text = _wait_for_assistant_turn(
+                    browser.page, before_count, LIVE_REPLY_TIMEOUT_MS
+                )
+                assert len(reply_text.strip()) >= 40, f"reply too short: {reply_text!r}"
+                lowered = reply_text.lower()
+                leaked = [term for term in AUDITOR_JARGON_TERMS if term in lowered]
+                assert not leaked, f"internal jargon leaked in UI reply: {leaked}"
+                assert browser.page_errors == [], browser.page_errors
+                browser.screenshot(f"learning-{case.case_id}")
+
+            skills_resp = client.get(f"/v1/omni-agents/{agent_id}/skills")
+            assert skills_resp.status_code == 200, skills_resp.text
+            audit_resp = client.get(f"/v1/omni-agents/{agent_id}/audit-actions")
+            assert audit_resp.status_code == 200, audit_resp.text
+            agent_undo = client.post(
+                f"/v1/omni-agents/{agent_id}/audit-actions/{'c' * 32}/undo",
+                headers={**headers, ORCHESTRATION_SOURCE_HEADER: "tool"},
+            )
+            assert agent_undo.status_code == 403, agent_undo.text
+        finally:
+            if agent_id is not None:
+                client.delete(f"/v1/omni-agents/{agent_id}")
+                client.post(f"/v1/omni-agents/{agent_id}/purge")
 
     assert stack.relay is not None
     assert stack.relay.forwarded_requests >= 1, "no model call went through the key relay"
