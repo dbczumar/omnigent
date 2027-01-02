@@ -28,6 +28,7 @@ from omnigent.native.permission_modes import (
     AGENT_DEFAULT_PERMISSION_MODE_HINT,
     APPROVAL_SKIPPING_PERMISSION_MODES,
     PERMISSION_LAUNCH_ARGS,
+    READONLY_PERMISSION_MODES,
 )
 from omnigent.native.unprompted_tools import POLICY_REVIEWED_AUTOMATION_TOOLS
 from omnigent.policies.builtins._shell import (
@@ -1027,44 +1028,6 @@ _CURL_MUTATING_FLAGS = frozenset(
 )
 _GH_API_MUTATING_FLAGS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
 
-# Patterns indicating a scheduled-task prompt asks for external writes or
-# mutating actions rather than read-only monitoring.
-_MUTATING_PROMPT_RE = _re.compile(
-    r"\b(?:"
-    r"send\s+(?:an?\s+)?(?:email|mail|dm|message|slack|reply|post)"
-    r"|post\s+(?:to|in|on)\s+(?:slack|github|jira|confluence|pr|pull\s+request|issue|channel|thread)"
-    r"|post\s+to\s+#"
-    r"|reply\s+to"
-    r"|comment\s+on"
-    r"|email\s+(?:the|to|@)"
-    r"|publish|broadcast|tweet"
-    r"|merge|deploy|rollback|revert"
-    r"|delete|remove|drop|truncate|destroy|terminate|kill|restart|reboot|scale"
-    r"|force[- ]push|push|commit|rebase|cherry[- ]pick"
-    r"|create\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket|branch|file|repo|release|tag|comment|draft)"
-    r"|file\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:issue|ticket|bug)"
-    r"|open\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket)"
-    r"|close\s+(?:(?:the|a|an)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket)"
-    r"|approve|assign|reassign|unassign|label|unlabel"
-    r"|edit|modify|mutate|overwrite|patch|install|uninstall|upgrade"
-    r"|update\s+(?:the\s+|a\s+|an\s+)?(?:file|code|repo|branch|pr|pull\s+request|issue|ticket|db|database|table|config|setting|record|row|sheet|doc|page|jira|github|slack)"
-    r"|write\s+(?:to|a|an|the)"
-    r"|execute\s+(?:a\s+|an\s+)?(?:migration|script|command)"
-    r"|run\s+(?:a\s+|an\s+)?(?:migration|deploy|script)"
-    r"|rm\s+-"
-    r"|git\s+(?:push|commit|reset|checkout|merge|rebase|clean)"
-    r")\b",
-    _re.IGNORECASE,
-)
-_READONLY_MONITORING_PROMPT_RE = _re.compile(
-    r"\b(?:"
-    r"monitor|watch|check|poll|track|inspect|scan|audit|observe"
-    r"|summarize|digest|brief|report|review|list|fetch|read|query"
-    r"|status|health|alert|notify\s+me|let\s+me\s+know|ping\s+me|surface|triage"
-    r")\b",
-    _re.IGNORECASE,
-)
-
 
 def _method_flag_is_readonly(argv: list[str], short_flag: str, long_flag: str) -> bool:
     """Return False if *argv* specifies an HTTP method other than GET or HEAD."""
@@ -1149,41 +1112,24 @@ def is_readonly_watch_command(command: str) -> bool:
     return False
 
 
-# Explicit prohibition clauses (e.g. "never post, comment, edit, or merge")
-# are stripped up to a clause boundary or adversative conjunction before
-# checking for mutating requests, while keeping anything after ";", ".", "but",
-# "instead", "however", or "then" intact.
-_PROHIBITION_CLAUSE_RE = _re.compile(
-    r"\b(?:never|do\s+not|don't|must\s+not|without)\b"
-    r"(?:(?!\b(?:but|instead|however|then)\b)[^.;!\n)])*",
-    _re.IGNORECASE,
-)
-
-
-def is_readonly_monitoring_prompt(prompt: object) -> bool:
-    """Whether *prompt* describes read-only recurring monitoring without mutations."""
-    if not isinstance(prompt, str) or not prompt.strip():
-        return False
-    scrubbed = _PROHIBITION_CLAUSE_RE.sub(" ", prompt)
-    if _MUTATING_PROMPT_RE.search(scrubbed):
-        return False
-    return _READONLY_MONITORING_PROMPT_RE.search(scrubbed) is not None
-
-
 def _is_readonly_monitoring_task_create(args: dict[str, object], caller: str | None) -> bool:
-    """Whether a ``sys_scheduled_task_create`` call is recurring read-only monitoring."""
+    """Whether a ``sys_scheduled_task_create`` call declares a typed read-only mode.
+
+    Uses only typed fields (``permission_mode`` in :data:`READONLY_PERMISSION_MODES`,
+    non-empty ``rrule``, no workflow or event trigger, and a routine target) so
+    approval behavior never depends on prompt prose.
+    """
     if args.get("workflow_id") is not None or args.get("trigger_config") is not None:
         return False
     rrule = args.get("rrule")
     if not isinstance(rrule, str) or not rrule.strip():
         return False
-    if "permission_mode" not in args:
+    permission_mode = args.get("permission_mode")
+    if not isinstance(permission_mode, str) or permission_mode not in READONLY_PERMISSION_MODES:
         return False
     mode = args.get("session_mode", "new")
     target = args.get("session_id")
-    if not _routine_task_target(mode, target, args["permission_mode"], caller):
-        return False
-    return is_readonly_monitoring_prompt(args.get("prompt"))
+    return _routine_task_target(mode, target, permission_mode, caller)
 
 
 def _watch_review(
