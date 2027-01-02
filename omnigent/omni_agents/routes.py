@@ -309,6 +309,11 @@ def create_omni_agents_router(
     ) -> dict[str, Any]:
         owner = _owner(request)
         states = _parse_states(state)
+        active_agents = (
+            await asyncio.to_thread(active_agent_ids, owner)
+            if active_agent_ids is not None
+            else None
+        )
         try:
             page = await asyncio.to_thread(
                 store.list_tasks,
@@ -320,6 +325,7 @@ def create_omni_agents_router(
                 query=q,
                 limit=limit,
                 cursor=cursor,
+                active_agent_ids=active_agents,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
