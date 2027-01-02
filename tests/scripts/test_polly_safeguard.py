@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 import dev.polly_safeguard as safeguard
 
@@ -143,3 +146,64 @@ def test_render_comment_and_status_payload() -> None:
     )
     assert clean_payload["state"] == "success"
     assert clean_payload["context"] == "Omni v2 Polly Safeguard"
+
+
+def test_gateway_surface_url_and_harness_config() -> None:
+    assert (
+        safeguard.gateway_surface_url("https://gateway.example.com", "anthropic")
+        == "https://gateway.example.com/ai-gateway/anthropic"
+    )
+    assert (
+        safeguard.gateway_surface_url("https://gateway.example.com/serving-endpoints", "anthropic")
+        == "https://gateway.example.com/ai-gateway/anthropic"
+    )
+    assert (
+        safeguard.gateway_surface_url("https://ai-gateway.example.com", "codex/v1")
+        == "https://ai-gateway.example.com/codex/v1"
+    )
+    assert (
+        safeguard.gateway_surface_url(
+            "https://gateway.example.com/ai-gateway/anthropic", "anthropic"
+        )
+        == "https://gateway.example.com/ai-gateway/anthropic"
+    )
+    with pytest.raises(ValueError):
+        safeguard.gateway_surface_url("http://insecure.example.com", "anthropic")
+    with pytest.raises(ValueError):
+        safeguard.gateway_surface_url("https://user:pass@gateway.example.com", "anthropic")
+
+    claude_env = safeguard.build_claude_env(
+        {"GATEWAY_BASE_URL": "https://gateway.example.com", "LLM_API_KEY": "sk-test-12345678"}
+    )
+    assert claude_env["ANTHROPIC_BASE_URL"] == "https://gateway.example.com/ai-gateway/anthropic"
+    assert claude_env["ANTHROPIC_AUTH_TOKEN"] == "sk-test-12345678"
+
+    codex_toml = safeguard.build_codex_config_toml("https://gateway.example.com")
+    assert 'base_url = "https://gateway.example.com/ai-gateway/codex/v1"' in codex_toml
+    assert 'approval_policy = "never"' in codex_toml
+
+
+def test_assert_no_secret_leak_blocks_secret_in_output() -> None:
+    env = {"LLM_API_KEY": "secret-token-value-12345"}
+    safeguard.assert_no_secret_leak("Clean review comment.", env=env)
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+        safeguard.assert_no_secret_leak("Leaked secret-token-value-12345 here.", env=env)
+
+
+def test_workflow_targets_omni_agents_v2_and_checks_out_trusted_base() -> None:
+    workflow_path = (
+        Path(__file__).resolve().parents[2] / ".github/workflows/omni-v2-polly-safeguard.yml"
+    )
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    triggers = workflow[True]
+    assert triggers["pull_request"]["branches"] == ["omni-agents-v2"]
+    assert workflow["permissions"]["statuses"] == "write"
+    assert workflow["permissions"]["pull-requests"] == "write"
+
+    job = workflow["jobs"]["safeguard"]
+    assert job["name"] == safeguard.STATUS_CONTEXT
+    assert "!github.event.pull_request.draft" in job["if"]
+
+    checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses", "")))
+    assert "head" not in str(checkout["with"]["ref"])
+    assert "omni-agents-v2" in str(checkout["with"]["ref"])

@@ -25,6 +25,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 STATUS_CONTEXT = "Omni v2 Polly Safeguard"
 BOT_MARKER = "<!-- omni-v2-polly-safeguard-bot -->"
@@ -350,6 +351,61 @@ def build_review_prompt(
 """
 
 
+def gateway_surface_url(base_url: str, protocol: str) -> str:
+    """Resolve an HTTPS gateway base URL to the requested protocol surface."""
+    parsed = urlparse(base_url.strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("GATEWAY_BASE_URL must be an HTTPS URL")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("GATEWAY_BASE_URL must not contain credentials, query, or fragment")
+    if protocol not in {"anthropic", "codex/v1"}:
+        raise ValueError(f"Unsupported gateway protocol: {protocol}")
+    path = parsed.path.rstrip("/")
+    if path.endswith("/serving-endpoints"):
+        path = path.removesuffix("/serving-endpoints")
+    if path.endswith(f"/{protocol}"):
+        return f"https://{parsed.netloc}{path}"
+    if "ai-gateway" in parsed.hostname.split(".") or path.endswith("/ai-gateway"):
+        return f"https://{parsed.netloc}{path}/{protocol}"
+    return f"https://{parsed.netloc}{path}/ai-gateway/{protocol}"
+
+
+def build_claude_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Configure Claude CLI environment when GATEWAY_BASE_URL + LLM_API_KEY are set."""
+    env = dict(os.environ if base_env is None else base_env)
+    gateway = env.get("GATEWAY_BASE_URL", "").strip()
+    api_key = env.get("LLM_API_KEY", "").strip()
+    if gateway and api_key:
+        env.setdefault("ANTHROPIC_BASE_URL", gateway_surface_url(gateway, "anthropic"))
+        env.setdefault("ANTHROPIC_AUTH_TOKEN", api_key)
+        env.setdefault("ANTHROPIC_API_KEY", api_key)
+    return env
+
+
+def build_codex_config_toml(gateway_base_url: str) -> str:
+    """Render a minimal Codex config.toml targeting the configured LLM gateway."""
+    codex_url = gateway_surface_url(gateway_base_url, "codex/v1")
+    return (
+        'model_provider = "gateway"\n'
+        'approval_policy = "never"\n'
+        "\n"
+        "[model_providers.gateway]\n"
+        'name = "Gateway"\n'
+        f'base_url = "{codex_url}"\n'
+        'env_key = "LLM_API_KEY"\n'
+        'wire_api = "responses"\n'
+    )
+
+
+def assert_no_secret_leak(text: str, env: dict[str, str] | None = None) -> None:
+    """Abort comment publication if a configured API secret appears verbatim."""
+    source = os.environ if env is None else env
+    for key in ("LLM_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        secret = source.get(key, "").strip()
+        if len(secret) >= 8 and secret in text:
+            raise RuntimeError(f"Refusing to publish review: output contains {key}")
+
+
 def _extract_claude_json(stdout: str) -> Any:
     """Extract structured_output (or result JSON) from ``claude -p --output-format json``."""
     data = json.loads(stdout)
@@ -392,6 +448,7 @@ def run_claude_reviewer(
     proc = subprocess.run(
         cmd,
         cwd=cwd,
+        env=build_claude_env(),
         capture_output=True,
         text=True,
         timeout=timeout_s,
@@ -422,6 +479,16 @@ def run_codex_reviewer(
         schema_file = tmp / "schema.json"
         out_file = tmp / "output.json"
         schema_file.write_text(json.dumps(SAFEGUARD_SCHEMA), encoding="utf-8")
+        env = dict(os.environ)
+        gateway = env.get("GATEWAY_BASE_URL", "").strip()
+        api_key = env.get("LLM_API_KEY", "").strip()
+        if gateway and api_key:
+            codex_home = tmp / "codex_home"
+            codex_home.mkdir()
+            (codex_home / "config.toml").write_text(
+                build_codex_config_toml(gateway), encoding="utf-8"
+            )
+            env["CODEX_HOME"] = str(codex_home)
         cmd = [
             binary,
             "exec",
@@ -444,6 +511,7 @@ def run_codex_reviewer(
             cmd,
             input=prompt,
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -489,6 +557,7 @@ def post_commit_status(
 
 
 def post_pr_comment(repo: str, pr_number: int, body: str) -> str:
+    assert_no_secret_leak(body)
     resp = _gh_api(
         f"repos/{repo}/issues/{pr_number}/comments",
         method="POST",
