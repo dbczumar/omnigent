@@ -48,6 +48,7 @@ function renderCard() {
 }
 
 beforeEach(() => {
+  api.listDeleteConfirmations.mockResolvedValue([PENDING]);
   api.getDeleteConfirmation.mockResolvedValue(PENDING);
 });
 
@@ -106,9 +107,55 @@ describe("DeleteConfirmationCard", () => {
   });
 
   it("shows an answer given elsewhere instead of live buttons", async () => {
+    api.listDeleteConfirmations.mockResolvedValue([]);
     api.getDeleteConfirmation.mockResolvedValue({ ...PENDING, status: "withdrawn" });
     renderCard();
     expect(await screen.findByText("No longer waiting: goal")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(api.getDeleteConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a waiting confirmation from the shared list without fetching it by id", async () => {
+    renderCard();
+    await screen.findByRole("button", { name: "Delete" });
+    expect(api.listDeleteConfirmations).toHaveBeenCalledTimes(1);
+    expect(api.getDeleteConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("shares one list poll across cards and never polls each card", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.listDeleteConfirmations.mockResolvedValue([PENDING, { ...PENDING, id: "c2" }]);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <DeleteConfirmationCard fence={{ confirmationId: "c1", target: "goal" }} />
+          <DeleteConfirmationCard fence={{ confirmationId: "c2", target: "goal" }} />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findAllByRole("button", { name: "Delete" })).toHaveLength(2);
+      expect(api.listDeleteConfirmations).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(api.listDeleteConfirmations).toHaveBeenCalledTimes(2);
+      expect(api.getDeleteConfirmation).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles a waiting card once the shared list drops it, with a single lookup", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderCard();
+      await screen.findByRole("button", { name: "Delete" });
+      api.listDeleteConfirmations.mockResolvedValue([]);
+      api.getDeleteConfirmation.mockResolvedValue({ ...PENDING, status: "kept" });
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await screen.findByText("Kept: goal")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(api.getDeleteConfirmation).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

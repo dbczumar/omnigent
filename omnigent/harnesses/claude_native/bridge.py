@@ -107,9 +107,9 @@ from omnigent.models.model_metadata import concrete_reported_model
 from omnigent.native.failure_telemetry import FailureContext
 from omnigent.native.mcp_startup_trace import trace as _startup_trace
 from omnigent.native.unprompted_tools import (
+    FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
-    FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     UNPROMPTED_MEMORY_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
 )

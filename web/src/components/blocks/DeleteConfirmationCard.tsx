@@ -1,11 +1,15 @@
 // Inline card for a deletion the agent asked the person to confirm (`sys_goal_delete`).
 // The tool returned at once and deleted nothing; Delete or Keep it here (or in Needs you)
-// settles it. The card loads the confirmation by id, so a reload or the other surface's
-// answer shows the outcome instead of live buttons.
+// settles it. Waiting status comes from the one shared pending list, so any number of cards
+// cost one poll; a confirmation missing from that list is fetched once by id to show its
+// outcome, so a reload or the other surface's answer shows it instead of live buttons.
 import { useQuery } from "@tanstack/react-query";
 import { Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useDecideDeleteConfirmation } from "@/hooks/useDeleteConfirmations";
+import {
+  useDecideDeleteConfirmation,
+  usePendingDeleteConfirmations,
+} from "@/hooks/useDeleteConfirmations";
 import { ApiError } from "@/lib/apiError";
 import {
   deleteConfirmationQueryKey,
@@ -59,21 +63,26 @@ const TOUCH_TARGET_CLASS = "min-h-[44px] sm:min-h-0";
 
 export function DeleteConfirmationCard({ fence }: { fence: DeleteConfirmationFence }) {
   const { confirmationId } = fence;
-  const confirmation = useQuery({
+  const pendingList = usePendingDeleteConfirmations();
+  const waitingItem = pendingList.data?.find((item) => item.id === confirmationId);
+  // Once the shared list has answered without it, the confirmation is settled (or never
+  // listed); read its outcome a single time. No per-card polling.
+  const settledLookup = useQuery({
     queryKey: deleteConfirmationQueryKey(confirmationId),
     queryFn: () => getDeleteConfirmation(confirmationId),
-    // A settled confirmation never changes; a waiting one may be answered elsewhere.
+    enabled: !waitingItem && (pendingList.isSuccess || pendingList.isError),
     staleTime: (query) => (query.state.data?.status === "pending" ? 0 : Infinity),
-    refetchInterval: (query) => (query.state.data?.status === "pending" ? 5_000 : false),
+    refetchInterval: false,
   });
   const decide = useDecideDeleteConfirmation();
 
-  const data = decide.data?.id === confirmationId ? decide.data : confirmation.data;
+  const data =
+    decide.data?.id === confirmationId ? decide.data : (waitingItem ?? settledLookup.data);
   const name = data?.name ?? fence.name ?? "";
   const label = TARGET_LABEL[data?.target ?? fence.target];
   const status = data?.status;
   const gone =
-    confirmation.isError || (decide.error instanceof ApiError && decide.error.status === 404);
+    settledLookup.isError || (decide.error instanceof ApiError && decide.error.status === 404);
   const heading =
     status && status !== "pending"
       ? `${DONE_HEADING[status]}: ${label}`

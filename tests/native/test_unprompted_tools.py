@@ -93,11 +93,17 @@ def test_claude_and_codex_settings_preapprove_omni_skill_proposal_tools(tmp_path
     allow_rules = permissions.get("allow")
     assert isinstance(allow_rules, list)
 
-    for tool in (*FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS, *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS):
+    for tool in (
+        *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+        *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
+    ):
         assert f"mcp__omnigent__{tool}" in allow_rules
 
     approved = framework_approved_tools(routed_spawns=False)
-    for tool in (*FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS, *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS):
+    for tool in (
+        *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
+        *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
+    ):
         assert tool in approved
 
     write_tool = f"{FACTORY_MCP_SERVICE}__{WRITE_TOOL}"

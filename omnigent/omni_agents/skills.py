@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.omni_agents.memory import DocStore
+from omnigent.omni_agents.memory import DocStore, StoredDoc
 from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
@@ -556,6 +556,56 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     doc = docs.get_doc(agent_id, SAVE_KIND, save_id)
     if doc is None:
         return None
+    return _pending_save(
+        doc,
+        lambda name: read_skill(docs, agent_id, name) is not None,
+    )
+
+
+def read_saves(docs: DocStore, agent_id: str, save_ids: Collection[str]) -> dict[str, PendingSave]:
+    """The held saves among *save_ids*, read with one paged scan instead of a read per id.
+
+    Ids that are missing or damaged are left out, as :func:`read_save` returns ``None``.
+    The skill documents are scanned once, and only when a still-open deletion needs to know
+    whether its skill is already gone.
+    """
+    wanted = {save_id for save_id in save_ids if _SAVE_ID.fullmatch(save_id or "")}
+    found: dict[str, StoredDoc] = {}
+    after: str | None = None
+    while wanted - found.keys():
+        page = docs.list_docs(agent_id, SAVE_KIND, after=after, limit=_PAGE)
+        found.update({doc.key: doc for doc in page.items if doc.key in wanted})
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    skill_names: set[str] | None = None
+
+    def skill_exists(name: str) -> bool:
+        nonlocal skill_names
+        if skill_names is None:
+            skill_names = _skill_names(docs, agent_id)
+        return skill_name(name) in skill_names
+
+    saves = {save_id: _pending_save(doc, skill_exists) for save_id, doc in found.items()}
+    return {save_id: save for save_id, save in saves.items() if save is not None}
+
+
+def _skill_names(docs: DocStore, agent_id: str) -> set[str]:
+    names: set[str] = set()
+    after: str | None = None
+    while True:
+        page = docs.list_docs(agent_id, SKILL_KIND, after=after, limit=_PAGE)
+        names.update(
+            skill.name
+            for doc in page.items
+            if (skill := _skill(doc.payload, doc.updated_at)) is not None
+        )
+        if page.next_cursor is None:
+            return names
+        after = page.next_cursor
+
+
+def _pending_save(doc: StoredDoc, skill_exists: Callable[[str], bool]) -> PendingSave | None:
     payload = doc.payload
     flags = {
         flag: bool(payload.get(flag)) for flag in ("delete", "from_task", "proactive", "applied")
@@ -569,14 +619,10 @@ def read_save(docs: DocStore, agent_id: str, save_id: str) -> PendingSave | None
     except (KeyError, TypeError, OmnigentError):
         return None
     resolved_answer = answered if answered in _ANSWERS else None
-    if (
-        flags["delete"]
-        and resolved_answer is None
-        and read_skill(docs, agent_id, change.name) is None
-    ):
+    if flags["delete"] and resolved_answer is None and not skill_exists(change.name):
         resolved_answer = "undone"
     return PendingSave(
-        save_id,
+        doc.key,
         person,
         session_id,
         change,

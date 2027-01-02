@@ -344,3 +344,73 @@ def test_another_person_cannot_read_or_answer_a_skill_confirmation(
         skills.confirmations.decide(BOB, BOB, asked["confirmation_id"], DeleteDecision.APPROVE)
     assert raised.value.code == ErrorCode.NOT_FOUND
     assert read_skill(skills.docs, skills.agent_id, SKILL["name"]) is not None
+
+
+def test_listing_many_open_confirmations_reconciles_in_bulk(tmp_path: Path) -> None:
+    world = _GoalWorld(tmp_path)
+    docs = FakeDocs()
+    skill_tools = OmniSkillTools(
+        _Contexts(
+            SkillSessionContext(world.agent_id, SkillWriteMode.PERSON_CHAT, ALICE, LEVEL_MANAGE)
+        ),
+        docs,
+        confirmations=lambda: world.store,
+    )
+    confirmations = DeleteConfirmations(
+        world.store,
+        goals=StoreGoalDeletes(world.goals, None),
+        skills=DocSkillDeletes(docs, lambda _a, _u: LEVEL_MANAGE),
+    )
+
+    def skill_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return _output(asyncio.run(skill_tools.call(world.conversation, name, arguments, None)))
+
+    goal_ids = [world.goal(f"Goal {index}") for index in range(3)]
+    asked_goals = [world.call("sys_goal_delete", {"goal_id": gid}) for gid in goal_ids]
+    skill_names = ["skill-a", "skill-b", "skill-c"]
+    asked_skills = []
+    for skill_name in skill_names:
+        skill_call(WRITE_TOOL, {**SKILL, "name": skill_name})
+        asked_skills.append(skill_call(DELETE_TOOL, {"name": skill_name}))
+    # One goal was deleted elsewhere, one held save was answered elsewhere.
+    world.goals.delete_goal(goal_ids[0])
+    decide_save(
+        docs, world.agent_id, asked_skills[0]["save"], person=ALICE, choice="discard", level=None
+    )
+
+    single_reads = 0
+    original_get_goal = world.goals.get_goal
+    original_get_doc = docs.get_doc
+
+    def counting_get_goal(*args: Any, **kwargs: Any) -> Any:
+        nonlocal single_reads
+        single_reads += 1
+        return original_get_goal(*args, **kwargs)
+
+    def counting_get_doc(*args: Any, **kwargs: Any) -> Any:
+        nonlocal single_reads
+        single_reads += 1
+        return original_get_doc(*args, **kwargs)
+
+    world.goals.get_goal = counting_get_goal  # type: ignore[method-assign]
+    docs.get_doc = counting_get_doc  # type: ignore[method-assign]
+    try:
+        open_ids = {item.id for item in confirmations.list_open(ALICE)}
+    finally:
+        world.goals.get_goal = original_get_goal  # type: ignore[method-assign]
+        docs.get_doc = original_get_doc  # type: ignore[method-assign]
+
+    assert single_reads == 0
+    assert open_ids == {
+        asked_goals[1]["confirmation_id"],
+        asked_goals[2]["confirmation_id"],
+        asked_skills[1]["confirmation_id"],
+        asked_skills[2]["confirmation_id"],
+    }
+    assert (
+        confirmations.get(ALICE, asked_goals[0]["confirmation_id"]).outcome
+        is DeleteOutcome.WITHDRAWN
+    )
+    assert (
+        confirmations.get(ALICE, asked_skills[0]["confirmation_id"]).outcome is DeleteOutcome.KEPT
+    )

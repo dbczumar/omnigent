@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
@@ -281,6 +281,10 @@ def pending_result(
 class GoalDeletes(Protocol):
     def exists(self, goal_id: str) -> bool: ...
 
+    def existing(self, goal_ids: Collection[str]) -> set[str]:
+        """The subset of *goal_ids* that still exist, read in one query."""
+        ...
+
     def delete(self, user_id: str | None, goal_id: str) -> None:
         """Delete as *user_id*, checking their rights now.
 
@@ -290,6 +294,10 @@ class GoalDeletes(Protocol):
 
 
 class SkillDeletes(Protocol):
+    def answers(self, saves: Collection[tuple[str, str]]) -> dict[tuple[str, str], str | None]:
+        """:meth:`answer` for each ``(agent_id, save_id)``, read in bulk."""
+        ...
+
     def answer(self, agent_id: str, save_id: str) -> str | None:
         """The held save's answer, or ``None`` while it waits; ``"undone"`` when it's gone."""
         ...
@@ -308,6 +316,9 @@ class StoreGoalDeletes:
 
     def exists(self, goal_id: str) -> bool:
         return self._goals.get_goal(goal_id, include_counts=False) is not None
+
+    def existing(self, goal_ids: Collection[str]) -> set[str]:
+        return set(self._goals.get_goals_by_ids(list(goal_ids)))
 
     def delete(self, user_id: str | None, goal_id: str) -> None:
         from omnigent.omni_agents.goal_models import require_goal_write_access
@@ -337,6 +348,20 @@ class DocSkillDeletes:
 
         pending = read_save(self._docs, agent_id, save_id)
         return "undone" if pending is None else pending.answered
+
+    def answers(self, saves: Collection[tuple[str, str]]) -> dict[tuple[str, str], str | None]:
+        from omnigent.omni_agents.skills import read_saves
+
+        by_agent: dict[str, set[str]] = {}
+        for agent_id, save_id in saves:
+            by_agent.setdefault(agent_id, set()).add(save_id)
+        found: dict[tuple[str, str], str | None] = {}
+        for agent_id, save_ids in by_agent.items():
+            held = read_saves(self._docs, agent_id, save_ids)
+            for save_id in save_ids:
+                pending = held.get(save_id)
+                found[(agent_id, save_id)] = "undone" if pending is None else pending.answered
+        return found
 
     def decide(self, user_id: str | None, agent_id: str, save_id: str, *, approve: bool) -> str:
         from omnigent.omni_agents.skills import decide_save
@@ -368,7 +393,13 @@ class DeleteConfirmations:
 
     def list_open(self, owner: str) -> list[DeleteConfirmation]:
         """*owner*'s confirmations still waiting, newest first, after reconciling each."""
-        settled = (self._reconcile(item) for item in _open_confirmations(self._store, owner))
+        open_items = [
+            item
+            for item in _open_confirmations(self._store, owner)
+            if item.outcome is DeleteOutcome.PENDING
+        ]
+        goal_ids, saves = self._reconcile_lookups(open_items)
+        settled = (self._reconcile(item, goal_ids, saves) for item in open_items)
         return [item for item in settled if item.outcome is DeleteOutcome.PENDING]
 
     def get(self, owner: str, confirmation_id: str) -> DeleteConfirmation:
@@ -429,16 +460,54 @@ class DeleteConfirmations:
             raise OmnigentError("Confirmation not found", code=ErrorCode.NOT_FOUND)
         return confirmation
 
-    def _reconcile(self, confirmation: DeleteConfirmation) -> DeleteConfirmation:
-        """Settle a waiting confirmation whose goal or held save was settled elsewhere."""
+    def _reconcile_lookups(
+        self, confirmations: Sequence[DeleteConfirmation]
+    ) -> tuple[set[str] | None, dict[tuple[str, str], str | None] | None]:
+        """Read every referenced goal and held save at once, for reconciling many rows."""
+        goal_ids = {c.target_id for c in confirmations if c.target is DeleteTarget.GOAL}
+        saves = {
+            (c.agent_id, c.target_id)
+            for c in confirmations
+            if c.target is DeleteTarget.SKILL and c.agent_id is not None
+        }
+        try:
+            existing = self._goals.existing(goal_ids) if self._goals and goal_ids else None
+            answers = self._skills.answers(saves) if self._skills and saves else None
+        except OmnigentError:
+            _logger.warning("Couldn't reconcile delete confirmations in bulk")
+            return None, None
+        return existing, answers
+
+    def _reconcile(
+        self,
+        confirmation: DeleteConfirmation,
+        existing_goals: set[str] | None = None,
+        skill_answers: dict[tuple[str, str], str | None] | None = None,
+    ) -> DeleteConfirmation:
+        """Settle a waiting confirmation whose goal or held save was settled elsewhere.
+
+        With the bulk lookups from :meth:`list_open` no storage is read per row; a single
+        confirmation (``get``) reads its own goal or save.
+        """
         if confirmation.outcome is not DeleteOutcome.PENDING:
             return confirmation
         try:
             if confirmation.target is DeleteTarget.GOAL:
-                if self._goals is not None and not self._goals.exists(confirmation.target_id):
+                if existing_goals is not None:
+                    gone = confirmation.target_id not in existing_goals
+                else:
+                    gone = self._goals is not None and not self._goals.exists(
+                        confirmation.target_id
+                    )
+                if gone and (self._goals is not None):
                     return self._settle(confirmation, DeleteOutcome.WITHDRAWN)
             elif self._skills is not None and confirmation.agent_id is not None:
-                answer = self._skills.answer(confirmation.agent_id, confirmation.target_id)
+                key = (confirmation.agent_id, confirmation.target_id)
+                answer = (
+                    skill_answers.get(key)
+                    if skill_answers is not None
+                    else self._skills.answer(*key)
+                )
                 if answer is not None:
                     outcome = _SKILL_ANSWER_OUTCOMES.get(answer, DeleteOutcome.WITHDRAWN)
                     return self._settle(confirmation, outcome)
