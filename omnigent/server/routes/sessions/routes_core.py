@@ -3166,6 +3166,23 @@ def register_core_routes(
                     user_id,
                     user_authored=user_authored,
                 )
+                startup = _initial_input_queue(request)
+                if body.initial_input is not None and startup is not None:
+                    # The caller's bubble needs the saved input's pending id, as a
+                    # reload would read it, so a Stop that cancels it can name it.
+                    # Without it the bubble still shows; only a Stop's label is lost,
+                    # so a failed read must not undo the accepted create.
+                    try:
+                        queued, _ = await startup.snapshot(resp.id)
+                    except Exception:
+                        _logger.exception(
+                            "Unable to read the saved first input of session %s", resp.id
+                        )
+                    else:
+                        known = {item["pending_id"] for item in resp.pending_inputs}
+                        resp.pending_inputs.extend(
+                            item for item in queued if item["pending_id"] not in known
+                        )
                 if (
                     role_session is None
                     and conv is not None

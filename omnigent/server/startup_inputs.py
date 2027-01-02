@@ -141,6 +141,21 @@ class PendingInputRetryResult(NamedTuple):
     waiting: bool
 
 
+class StartupInputCancellation(NamedTuple):
+    """The saved sends a Stop took off the session's queue.
+
+    :param pending_ids: Every saved send it took off, e.g. ``["pending_a1", "pending_b2"]``.
+    :param unsent_pending_ids: The starting turn it cancelled before the agent received
+        it, when it kept the later sends, e.g. ``["pending_b2"]``; otherwise empty.
+    :param kept_later_sends: Whether it cancelled only the starting turn, leaving the
+        sends saved after it for delivery.
+    """
+
+    pending_ids: list[str]
+    unsent_pending_ids: list[str]
+    kept_later_sends: bool = False
+
+
 def catch_up_message(*, since: int, count: int, now: float, on_board: bool) -> str:
     """Replace automatic messages with a reminder to consult their source of truth."""
     minutes = max(1, round((now - since) / 60))
@@ -2393,20 +2408,34 @@ class ManagedStartupInputs:
                 )
         return PendingInputRetryResult(changed=changed, waiting=waiting or changed)
 
-    async def cancel(self, session_id: str) -> list[str]:
-        """Cancel the session's queued inputs; return the pending ids cancelled."""
+    async def cancel(
+        self, session_id: str, *, turn_only: bool = False
+    ) -> StartupInputCancellation:
+        """Cancel the session's queued inputs.
+
+        :param turn_only: While a new chat is still starting, cancel only the turn that
+            would start, as an interrupt does, keeping the inputs sent after it for
+            delivery. Elsewhere every queued input is cancelled.
+        """
         items = await asyncio.to_thread(self.conversations.list_pending_inputs, session_id)
-        # Skip an idle queue. Settlement rechecks the state under lock before
-        # changing any inputs, even if a failure committed after this read.
-        if not items or all(item.status == "failed" for item in items):
+        idle = not items or all(item.status == "failed" for item in items)
+        state = None
+        if idle or turn_only:
             labels = await asyncio.to_thread(
                 self.conversations.get_labels, session_id, (STARTUP_LABEL,)
             )
             state = labels.get(STARTUP_LABEL)
-            if state == "failed" or (not items and state != "pending"):
-                return []
+        # Skip an idle queue. Settlement rechecks the state under lock before
+        # changing any inputs, even if a failure committed after this read.
+        if idle and (state == "failed" or (not items and state != "pending")):
+            return StartupInputCancellation([], [])
+        # Read before settling, since claiming the first input can move the startup on;
+        # an interrupt sent while it was pending still belongs to the startup.
+        turn_only = turn_only and state == "pending"
         key = (current_workspace_id(), session_id)
-        cancellation = await to_thread_joined(self.conversations.cancel_pending_inputs, session_id)
+        cancellation = await to_thread_joined(
+            self.conversations.cancel_pending_inputs, session_id, turn_only=turn_only
+        )
         interrupted = cancellation.submitted
         task = self._deliveries.get(key)
         if task is not None:
@@ -2423,7 +2452,13 @@ class ManagedStartupInputs:
             self._watch_receipt(session_id, item_id)
         if (drain := self._drains.get(key)) is not None:
             drain[1].set()
-        return cancelled_pending_ids
+        # The store cancels everything once a turn was claimed, since it may have run.
+        kept_later_sends = turn_only and not interrupted and bool(cancellation.deleted)
+        return StartupInputCancellation(
+            cancelled_pending_ids,
+            cancelled_pending_ids if kept_later_sends else [],
+            kept_later_sends=kept_later_sends,
+        )
 
     async def _report_failure(
         self,

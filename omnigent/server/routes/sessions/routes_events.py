@@ -404,6 +404,7 @@ from omnigent.server.session_wake import start_session_wake, wake_due, wake_star
 from omnigent.server.startup_inputs import (
     InterruptContext,
     StartupDispatch,
+    StartupInputCancellation,
     StartupInputContext,
     failed_managed_launch_reason,
     session_inputs,
@@ -3497,8 +3498,7 @@ def register_events_routes(
         codex_child = conv.kind == "sub_agent" and _is_codex_native_subagent(conv)
         runner_client = None
         resolved_early = False
-        # Pending ids this Stop cancelled, returned so the client clears only those bubbles.
-        cancelled_pending_ids: list[str] = []
+        startup_cancellation = StartupInputCancellation([], [])
         if body.type in (_INTERRUPT_TYPE, _STOP_SESSION_TYPE):
             if internal_interrupt and not codex_child:
                 # Use the loaded target now and read it fresh after cancelling inputs.
@@ -3527,7 +3527,24 @@ def register_events_routes(
                 await asyncio.to_thread(recoverer.stop_recovery, conv)
             startup = session_inputs(request.app)
             if startup is not None:
-                cancelled_pending_ids = await startup.cancel(session_id)
+                # A lead's interrupt still ends the whole startup.
+                startup_cancellation = await startup.cancel(
+                    session_id, turn_only=body.type == _INTERRUPT_TYPE and not internal_interrupt
+                )
+        # Pending ids this Stop cancelled, returned so the client clears only those bubbles.
+        cancelled_pending_ids = list(startup_cancellation.pending_ids)
+        stop_reply: dict[str, Any] = {
+            "queued": False,
+            "cancelled_pending_ids": cancelled_pending_ids,
+        }
+        if startup_cancellation.unsent_pending_ids:
+            # Of those, the starting turn the agent never received.
+            stop_reply["unsent_pending_ids"] = startup_cancellation.unsent_pending_ids
+        # A startup interrupt kept the later saved sends, so viewers clear only what
+        # it cancelled. Without a list they drop every saved send the agent hadn't taken.
+        published_pending_ids = (
+            cancelled_pending_ids if startup_cancellation.kept_later_sends else None
+        )
         stop_codex_side_chat = (
             body.type == _STOP_SESSION_TYPE
             and _is_codex_native_subagent(conv)
@@ -3537,7 +3554,7 @@ def register_events_routes(
             conv.labels, conv.title, conversation_id=conv.id
         ):
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
+            return stop_reply
         if body.type == _INTERRUPT_TYPE or stop_codex_side_chat:
             target_session_id = session_id
             interrupt_payload: dict[str, Any] = {"type": "interrupt"}
@@ -3570,7 +3587,7 @@ def register_events_routes(
                             {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                         )
                     activity.attributes["outcome"] = "accepted"
-                    return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
+                    return stop_reply
                 if (
                     not isinstance(response_id, str)
                     or not response_id.startswith("codex_")
@@ -3636,7 +3653,7 @@ def register_events_routes(
                     ):
                         # A newer turn started meanwhile; an Escape now would stop it.
                         activity.attributes["outcome"] = "accepted"
-                        return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
+                        return stop_reply
                     stopped_by_hook = stopped_turn_id is not None and current_turn_id is None
                 if internal_interrupt:
                     runner_client = await _get_runner_client(
@@ -3705,13 +3722,28 @@ def register_events_routes(
                 # newer turn is active, since the session-wide event would
                 # finalize that turn's display.
                 if not superseded:
-                    _publish_interrupted(session_id, response_id=stopped_turn_id)
+                    _publish_interrupted(
+                        session_id,
+                        response_id=stopped_turn_id,
+                        cancelled_pending_ids=published_pending_ids,
+                        unsent_pending_ids=startup_cancellation.unsent_pending_ids,
+                    )
             elif not codex_child and not superseded:
                 # Fence left as is: it was set for this Stop (the stopped turn's own end
                 # may have lifted it while its hook's verdict landed).
-                _publish_interrupted(session_id, response_id=stopped_turn_id)
+                # Extended in place: the reply and published list share it.
                 cancelled_pending_ids.extend(
-                    pending_inputs.mark_interrupted(session_id, queued_pending_ids)
+                    pending_id
+                    for pending_id in pending_inputs.mark_interrupted(
+                        session_id, queued_pending_ids
+                    )
+                    if pending_id not in cancelled_pending_ids
+                )
+                _publish_interrupted(
+                    session_id,
+                    response_id=stopped_turn_id,
+                    cancelled_pending_ids=published_pending_ids,
+                    unsent_pending_ids=startup_cancellation.unsent_pending_ids,
                 )
             if not codex_child and not superseded and stopped_elicitation_ids:
                 await _cancel_elicitations_for_interrupt(
@@ -3731,7 +3763,7 @@ def register_events_routes(
                     {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE},
                 )
             activity.attributes["outcome"] = "accepted"
-            return {"queued": False, "cancelled_pending_ids": cancelled_pending_ids}
+            return stop_reply
         if body.type == _STOP_SESSION_TYPE:
             control_runner = await _get_runner_client(
                 session_id, runner_router, conversation=conv, for_control=True

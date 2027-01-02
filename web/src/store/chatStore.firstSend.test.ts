@@ -43,6 +43,7 @@ import {
   isRateLimitHeld,
   hydrateLocalConversation,
   isTempConvId,
+  noteAcceptedFirstInputPendingId,
   releaseConversation,
   retryConversationLoad,
   SESSION_READ_TIMEOUT_MS,
@@ -3105,6 +3106,90 @@ describe("chatStore — cancel first message during session creation", () => {
     expect(useChatStore.getState().failedSendDraft?.text).toBe("cancel saved input");
   });
 
+  it.each([
+    { event: "before the reply", unsent: true },
+    { event: "after the reply", unsent: true },
+    { event: "never", unsent: true },
+    { event: "before the reply", unsent: false },
+    { event: "after the reply", unsent: false },
+    { event: "never", unsent: false },
+  ])(
+    "labels the cancelled first message from the Stop's reply and its event alike (event $event, unsent $unsent)",
+    async ({ event, unsent }) => {
+      // Its own session: a Stop's answer is remembered per session for late send replies.
+      const sessionId = `conv_cold_${event.replaceAll(" ", "_")}_${unsent}`;
+      seedSession(sessionId);
+      // A first turn the agent already received is cancelled but not named unsent.
+      const ids = {
+        cancelledPendingIds: ["pending_count"],
+        ...(unsent ? { unsentPendingIds: ["pending_count"] } : {}),
+      };
+      const publish = () =>
+        handleSessionEvent({ type: "session_interrupted", requestedAt: 0, ...ids }, sessionId);
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === `/v1/sessions/${sessionId}/events` && init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { type: string };
+          if (body.type === "interrupt") {
+            if (event === "before the reply") publish();
+            return Promise.resolve(
+              mockResponse({
+                queued: false,
+                cancelled_pending_ids: ids.cancelledPendingIds,
+                ...(unsent ? { unsent_pending_ids: ["pending_count"] } : {}),
+              }),
+            );
+          }
+          return Promise.resolve(mockResponse({ queued: true, pending_id: "pending_hi" }));
+        }
+        return Promise.resolve(defaultFetchHandler(input, init));
+      });
+      const { tempConvId, pendingMsgTempId } = beginLocalConversation(
+        "Count slowly to 60",
+        undefined,
+      )!;
+      hydrateLocalConversation(
+        tempConvId,
+        sessionId,
+        "agent_xyz",
+        "Count slowly to 60",
+        undefined,
+        pendingMsgTempId,
+        null,
+        () => {},
+        undefined,
+        undefined,
+        true,
+      );
+      // The create's answer names the saved first message.
+      noteAcceptedFirstInputPendingId(sessionId, pendingMsgTempId, "pending_count");
+      await tick();
+      await useChatStore.getState().send("Just say hi", "agent_xyz");
+      await tick();
+
+      useChatStore.getState().stop();
+      await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+      if (event === "after the reply") publish();
+
+      const state = useChatStore.getState();
+      // The message sent after it still waits for the agent.
+      expect(state.pendingUserMessages).toEqual([
+        expect.objectContaining({ content: [{ type: "input_text", text: "Just say hi" }] }),
+      ]);
+      // The cancelled one is no longer waiting; only one the agent never got shows as not sent.
+      expect(state.cancelledInputs).toEqual(
+        unsent
+          ? [
+              expect.objectContaining({
+                pendingId: "pending_count",
+                content: [{ type: "input_text", text: "Count slowly to 60" }],
+              }),
+            ]
+          : [],
+      );
+    },
+  );
+
   it("cancels locally and restores the original text and raw attachments immediately", () => {
     const file = new File(["unfinished instructions"], "instructions.txt", { type: "text/plain" });
     const { tempConvId } = beginLocalConversation("this prompt needs correcting", [file])!;
@@ -4733,13 +4818,29 @@ describe("chatStore — first message during native model startup", () => {
       await settle();
 
       // The page drains the queue whenever the store settles (ChatPage's level-triggered
-      // flush); however the hold ended, that must neither lose the follow-up nor send it first.
+      // flush); however the hold ended, that must not lose the follow-up. Stop cancels only
+      // the first message, so the follow-up goes on its own; a failed launch holds it back.
       useChatStore.getState().maybeFlushQueuedHead();
       await settle();
-      expect(queuedTexts()).toEqual(["follow-up"]);
-      expect(sentTexts()).toEqual(outcome === "ready" ? [original] : []);
+      if (outcome === "stop") {
+        // It is now the first message, held for startup with its bubble in place, and
+        // goes once the agent is ready.
+        expect(queuedTexts()).toEqual([]);
+        expect(useChatStore.getState().pendingUserMessages).toEqual([
+          expect.objectContaining({ content: [{ type: "input_text", text: "follow-up" }] }),
+        ]);
+        expect(sentTexts()).toEqual([]);
+        reportSandbox("ready");
+        await settle();
+        expect(sentTexts()).toEqual(["follow-up"]);
+      } else {
+        expect(queuedTexts()).toEqual(["follow-up"]);
+        expect(sentTexts()).toEqual(outcome === "ready" ? [original] : []);
+      }
       if (outcome !== "ready") {
         expect(useChatStore.getState().failedSendDraft).toMatchObject({ text: original });
+      }
+      if (outcome === "failed launch") {
         expect(useChatStore.getState().queuedMessages[0]?.requiresRetry).toBe(true);
       }
     },

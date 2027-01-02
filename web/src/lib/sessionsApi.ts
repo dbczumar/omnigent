@@ -104,6 +104,8 @@ export interface PostEventResponse {
    * client's own view of which sends were held.
    */
   cancelledPendingIds?: string[];
+  /** Of those, the ones the agent never received, e.g. ``["pending_a1b2c3"]``. */
+  unsentPendingIds?: string[];
 }
 
 /**
@@ -492,6 +494,7 @@ function postEventResponseFromWire(wire: {
   recovery?: PostEventResponse["recovery"];
   session_id?: string;
   cancelled_pending_ids?: string[];
+  unsent_pending_ids?: string[];
 }): PostEventResponse {
   return {
     queued: wire.queued,
@@ -505,6 +508,7 @@ function postEventResponseFromWire(wire: {
     recovery: wire.recovery,
     sessionId: wire.session_id,
     ...(wire.cancelled_pending_ids ? { cancelledPendingIds: wire.cancelled_pending_ids } : {}),
+    ...(wire.unsent_pending_ids ? { unsentPendingIds: wire.unsent_pending_ids } : {}),
   };
 }
 
@@ -2321,6 +2325,7 @@ export async function postEvent(
     recovery?: PostEventResponse["recovery"];
     session_id?: string;
     cancelled_pending_ids?: string[];
+    unsent_pending_ids?: string[];
   };
   return postEventResponseFromWire(body);
 }

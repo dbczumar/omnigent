@@ -439,6 +439,7 @@ export function SideChatPane({
     pendingUserMessages,
     failedUploads,
     failedInputs,
+    cancelledInputs,
     subagentRoutingOverride,
     sessionStatus,
     sessionHarness,
@@ -585,7 +586,10 @@ export function SideChatPane({
         failedInputs,
         author,
         failedUploads,
-        failedInputs.length > 0 ? orderedTranscriptItemIds(loadedItemIds, visibleBlocks) : [],
+        failedInputs.length > 0 || cancelledInputs.length > 0
+          ? orderedTranscriptItemIds(loadedItemIds, visibleBlocks)
+          : [],
+        cancelledInputs,
       ),
       // Sends a rate limit refused wait to go again where they were sent, after the rest.
       ...buildRateLimitedBubbles(
@@ -602,6 +606,7 @@ export function SideChatPane({
     pendingUserMessages,
     failedUploads,
     failedInputs,
+    cancelledInputs,
     allQueuedMessages,
     childId,
     steerQueuedMessage,

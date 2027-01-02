@@ -4182,6 +4182,69 @@ describe("chatStore — handleSessionEvent (session.* events)", () => {
       });
     });
 
+    it("keeps the saved sends a startup Stop did not cancel", () => {
+      useChatStore.setState({
+        pendingUserMessages: [
+          {
+            tempId: "pending_count",
+            replayed: true,
+            content: [{ type: "input_text", text: "Count slowly to 60" }],
+          },
+          {
+            tempId: "pend_hi",
+            pendingId: "pending_hi",
+            posted: true,
+            content: [{ type: "input_text", text: "Just say hi" }],
+          },
+        ],
+      });
+
+      handleSessionEvent({
+        type: "session_interrupted",
+        requestedAt: 0,
+        cancelledPendingIds: ["pending_count"],
+        unsentPendingIds: ["pending_count"],
+      });
+
+      const state = useChatStore.getState();
+      expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_hi"]);
+      expect(state.cancelledInputs).toEqual([
+        expect.objectContaining({
+          pendingId: "pending_count",
+          content: [{ type: "input_text", text: "Count slowly to 60" }],
+        }),
+      ]);
+    });
+
+    it("drops a startup turn the agent received without showing it as not sent", () => {
+      useChatStore.setState({
+        pendingUserMessages: [
+          {
+            tempId: "pending_count",
+            replayed: true,
+            content: [{ type: "input_text", text: "Count slowly to 60" }],
+          },
+          {
+            tempId: "pend_hi",
+            pendingId: "pending_hi",
+            posted: true,
+            content: [{ type: "input_text", text: "Just say hi" }],
+          },
+        ],
+      });
+
+      // It may have run, so its own echo, if any, shows it.
+      handleSessionEvent({
+        type: "session_interrupted",
+        requestedAt: 0,
+        cancelledPendingIds: ["pending_count"],
+      });
+
+      const state = useChatStore.getState();
+      expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_hi"]);
+      expect(state.cancelledInputs).toEqual([]);
+    });
+
     it("is a no-op when there is no active response", () => {
       useChatStore.setState({ activeResponse: null });
       handleSessionEvent({ type: "session_interrupted", requestedAt: 0 });

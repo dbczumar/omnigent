@@ -5372,10 +5372,20 @@ class SessionInterruptedPayload(BaseModel):
     :param response_id: Id of the turn the Stop targeted, when the server
         knew it, e.g. ``"resp_abc123"`` or ``"codex_turn_abc123"``. Clients
         ignore the event for display when it names a different active turn.
+    :param cancelled_pending_ids: The saved inputs this Stop cancelled, when it
+        cancelled only a starting chat's first turn, e.g. ``["pending_a1b2c3"]``.
+        Clients keep the other saved sends, which wait for the agent. Absent,
+        every saved send the agent had not taken was cancelled.
+    :param unsent_pending_ids: With ``cancelled_pending_ids``, the cancelled
+        first turn the agent never received, e.g. ``["pending_a1b2c3"]``, which
+        clients show as not sent. Absent otherwise: what else a Stop cancels may
+        have reached the agent.
     """
 
     requested_at: int
     response_id: str | None = None
+    cancelled_pending_ids: list[str] | None = None
+    unsent_pending_ids: list[str] | None = None
 
     model_config = ConfigDict(extra="ignore")
 

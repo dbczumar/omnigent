@@ -1292,6 +1292,30 @@ _SELECT_PENDING_INPUTS_TO_SETTLE = (
 )
 
 
+def _earliest_pending_input(session: Session, conversation_id: str, item_ids: list[str]) -> str:
+    """The id among *item_ids* that delivery reaches first; ids carry no order, positions do."""
+    return session.execute(
+        select(SqlConversationItem.id)
+        .where(
+            SqlConversationItem.workspace_id == current_workspace_id(),
+            SqlConversationItem.conversation_id == conversation_id,
+            SqlConversationItem.id.in_(item_ids),
+        )
+        .order_by(SqlConversationItem.position, SqlConversationItem.id)
+        .limit(1)
+    ).scalar_one()
+
+
+def _delete_startup_labels(session: Session, conversation_id: str) -> None:
+    session.execute(
+        delete(SqlConversationLabel).where(
+            SqlConversationLabel.workspace_id == current_workspace_id(),
+            SqlConversationLabel.conversation_id == conversation_id,
+            SqlConversationLabel.key.in_((STARTUP_LABEL, *STARTUP_FAILURE_DETAIL_LABEL_KEYS)),
+        )
+    )
+
+
 def _pending_inputs_to_settle(session: Session, conversation_id: str) -> list[SqlConversationItem]:
     """Read at most one queue plus an overflow sentinel under the conversation lock."""
     rows = list(
@@ -5989,11 +6013,13 @@ class SqlAlchemyConversationStore(ConversationStore):
         """Settle startup and queued inputs under the same lock as claims and appends."""
         return self._settle_pending_inputs(conversation_id, cancel=cancel).submitted
 
-    def cancel_pending_inputs(self, conversation_id: str) -> PendingInputCancellation:
-        return self._settle_pending_inputs(conversation_id, cancel=True)
+    def cancel_pending_inputs(
+        self, conversation_id: str, *, turn_only: bool = False
+    ) -> PendingInputCancellation:
+        return self._settle_pending_inputs(conversation_id, cancel=True, turn_only=turn_only)
 
     def _settle_pending_inputs(
-        self, conversation_id: str, *, cancel: bool
+        self, conversation_id: str, *, cancel: bool, turn_only: bool = False
     ) -> PendingInputCancellation:
         def write(session: Session) -> PendingInputCancellation:
             self._lock_conversation(session, conversation_id)
@@ -6013,6 +6039,21 @@ class SqlAlchemyConversationStore(ConversationStore):
                     if row.status == encode_item_status("in_progress"):
                         row.status = encode_item_status("failed")
                 return PendingInputCancellation(submitted, [])
+            if turn_only and not submitted:
+                # A claimed turn falls through and cancels everything: its delivery may
+                # already be under way, so only a stopped startup reliably holds it back.
+                # Nothing has reached the agent, so the turn is the first unsent input; the
+                # ones sent after it wait, as they would behind a running turn.
+                unsent = {
+                    row.id: row for row in rows if row.status == encode_item_status("in_progress")
+                }
+                if not unsent:
+                    return PendingInputCancellation([], [])
+                turn = unsent[_earliest_pending_input(session, conversation_id, list(unsent))]
+                session.delete(turn)
+                if len(rows) == 1:
+                    _delete_startup_labels(session, conversation_id)
+                return PendingInputCancellation([], [turn.id])
             remaining = rows
             deleted: list[str] = []
             if cancel:
@@ -6024,15 +6065,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                         deleted.append(row.id)
                         session.delete(row)
             if not remaining:
-                session.execute(
-                    delete(SqlConversationLabel).where(
-                        SqlConversationLabel.workspace_id == current_workspace_id(),
-                        SqlConversationLabel.conversation_id == conversation_id,
-                        SqlConversationLabel.key.in_(
-                            (STARTUP_LABEL, *STARTUP_FAILURE_DETAIL_LABEL_KEYS)
-                        ),
-                    )
-                )
+                _delete_startup_labels(session, conversation_id)
             else:
                 cancelled = submitted and (
                     cancel or (label is not None and label.value == "cancelled")

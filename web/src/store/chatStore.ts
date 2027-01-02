@@ -605,6 +605,67 @@ function suspendQueuedMessages(conversationId: string): void {
 }
 
 /**
+ * Take the saved sends a Stop cancelled out of the pending bubbles. The ones *unsent*
+ * picks, which the server named as never reaching the agent, stay in the transcript as
+ * not sent, so the person sees which message the Stop cancelled; any other cancelled
+ * send's bubble just goes.
+ */
+function withoutCancelledSends(
+  s: ChatState,
+  cancelled: (p: PendingUserMessage) => boolean,
+  unsent: (p: PendingUserMessage) => boolean,
+): Pick<ChatState, "pendingUserMessages" | "cancelledInputs"> {
+  const gone = s.pendingUserMessages.filter(cancelled).filter(unsent);
+  const pendingUserMessages = s.pendingUserMessages.filter((p) => !cancelled(p));
+  if (gone.length === 0) {
+    return { pendingUserMessages, cancelledInputs: s.cancelledInputs };
+  }
+  // Placed after what the transcript showed when it was cancelled, newest first.
+  const precedingItemIds = orderedTranscriptItemIds(s.loadedItemIds, s.blocks).reverse();
+  return {
+    pendingUserMessages,
+    cancelledInputs: [
+      ...s.cancelledInputs,
+      ...gone.map((p) => ({
+        pendingId: p.pendingId ?? p.tempId,
+        content: p.content,
+        ...(p.author !== undefined ? { createdBy: p.author } : {}),
+        ...(p.origin !== undefined ? { origin: p.origin } : {}),
+        precedingItemIds,
+      })),
+    ],
+  };
+}
+
+/**
+ * Name a first message the create accepted by the id the server saved it under, as a
+ * reload would, so a Stop that cancels it can find its bubble.
+ */
+export function noteAcceptedFirstInputPendingId(
+  conversationId: string,
+  tempId: string,
+  pendingId: string,
+): void {
+  setterFor(conversationId)((s) => {
+    const bubble = s.pendingUserMessages.find((p) => p.tempId === tempId);
+    if (bubble === undefined || bubble.pendingId !== undefined) return {};
+    if (wasCancelledByStop(conversationId, pendingId)) {
+      const unsent = wasUnsentWhenCancelled(conversationId, pendingId);
+      return withoutCancelledSends(
+        s,
+        (p) => p.tempId === tempId,
+        () => unsent,
+      );
+    }
+    return {
+      pendingUserMessages: s.pendingUserMessages.map((p) =>
+        p.tempId === tempId ? { ...p, pendingId } : p,
+      ),
+    };
+  });
+}
+
+/**
  * Hydrate a client-only conversation onto its real server id once
  * `createSession` returns: rekey the registry entry (carrying the optimistic
  * bubble), the send chain, and the sidebar row from `tempConvId` to `realId`;
@@ -1348,6 +1409,11 @@ export interface ConversationState {
    * "Not delivered" bubbles the user can start a new session from.
    */
   failedInputs: PendingInput[];
+  /**
+   * Saved messages a Stop cancelled before the agent took them, shown as
+   * interrupted where they were sent. Client-only: the server forgets them.
+   */
+  cancelledInputs: PendingInput[];
   /**
    * Native MCP startup progress, cleared when startup settles or live
    * assistant text arrives. Failures/cancellations stay in host diagnostics,
@@ -2211,26 +2277,44 @@ const inFlightSends = new Map<string, boolean>();
  * reply lands after that answer still needs them: its bubble was cancelled, not sent.
  */
 const CANCELLED_PENDING_IDS_TTL_MS = 60_000;
-const cancelledPendingIdsBySession = new Map<string, { ids: ReadonlySet<string>; at: number }>();
+const cancelledPendingIdsBySession = new Map<
+  string,
+  { ids: ReadonlySet<string>; unsent: ReadonlySet<string>; at: number }
+>();
 
-function rememberCancelledPendingIds(sessionId: string, ids: readonly string[]): void {
+function rememberCancelledPendingIds(
+  sessionId: string,
+  ids: readonly string[],
+  unsent: readonly string[] = [],
+): void {
   const now = Date.now();
   for (const [key, entry] of cancelledPendingIdsBySession) {
     if (now - entry.at > CANCELLED_PENDING_IDS_TTL_MS) cancelledPendingIdsBySession.delete(key);
   }
   // A second Stop before an earlier send's POST reply must not forget the first Stop's ids.
-  const earlier = cancelledPendingIdsBySession.get(sessionId)?.ids ?? [];
-  cancelledPendingIdsBySession.set(sessionId, { ids: new Set([...earlier, ...ids]), at: now });
+  const earlier = cancelledPendingIdsBySession.get(sessionId);
+  cancelledPendingIdsBySession.set(sessionId, {
+    ids: new Set([...(earlier?.ids ?? []), ...ids]),
+    unsent: new Set([...(earlier?.unsent ?? []), ...unsent]),
+    at: now,
+  });
+}
+
+function rememberedCancellation(sessionId: string) {
+  const entry = cancelledPendingIdsBySession.get(sessionId);
+  if (entry && Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
+    cancelledPendingIdsBySession.delete(sessionId);
+    return undefined;
+  }
+  return entry;
 }
 
 function wasCancelledByStop(sessionId: string, pendingId: string): boolean {
-  const entry = cancelledPendingIdsBySession.get(sessionId);
-  if (!entry) return false;
-  if (Date.now() - entry.at > CANCELLED_PENDING_IDS_TTL_MS) {
-    cancelledPendingIdsBySession.delete(sessionId);
-    return false;
-  }
-  return entry.ids.has(pendingId);
+  return rememberedCancellation(sessionId)?.ids.has(pendingId) ?? false;
+}
+
+function wasUnsentWhenCancelled(sessionId: string, pendingId: string): boolean {
+  return rememberedCancellation(sessionId)?.unsent.has(pendingId) ?? false;
 }
 
 // Sends with no conversation id yet (brand-new chat) serialize together: the
@@ -2983,6 +3067,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   sandboxActionDismissed: null,
   startupPending: false,
   failedInputs: [],
+  cancelledInputs: [],
   mcpStartup: null,
   mcpStartupLaunch: { pending: false, dismissed: false },
   abortController: null,
@@ -4690,8 +4775,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         sendLatchedAt: null,
         failedSendDraft: { ...draft, conversationId: sessionId },
       });
-      // What was queued behind it must not go first; it waits for an explicit retry.
-      suspendQueuedMessages(sessionId);
+      // Stop cancels only the turn that was waiting to start: what was queued behind
+      // it still goes, and waits for the agent like any message sent during startup.
       // A local follow-up must not prevent Interrupt from stopping earlier work.
       if (
         state.activeResponse?.state !== "streaming" &&
@@ -4731,7 +4816,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // The server names the sends it cancelled. Without that (an older server), fall back to
       // the sends that were already posted when Stop was pressed.
       const cancelledIds = reply?.cancelledPendingIds;
-      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds);
+      const unsentIds = new Set(reply?.unsentPendingIds ?? []);
+      if (cancelledIds) rememberCancelledPendingIds(sessionId, cancelledIds, [...unsentIds]);
       else cancelledPendingIdsBySession.delete(sessionId);
       const cancelled = new Set(cancelledIds ?? []);
       const clearedByStop = (p: PendingUserMessage) =>
@@ -4746,7 +4832,12 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         const patch: Partial<ChatState> = {
           // Only the sends the server cancelled are removed. A send still on its way gets there
           // after the Stop, so it stays live and keeps its bubble until it's saved.
-          pendingUserMessages: s.pendingUserMessages.filter((p) => !clearedByStop(p)),
+          ...withoutCancelledSends(
+            s,
+            clearedByStop,
+            // The server names only a starting chat's cancelled first turn, as on the event.
+            (p) => unsentIds.has(p.pendingId ?? p.tempId),
+          ),
           status: "idle",
           sessionStatus: "idle",
           backgroundTaskCount: 0,
@@ -12414,14 +12505,22 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         return;
       }
       // Stop deletes the saved sends the agent has not taken, with no
-      // receipt, so drop their bubbles here (as the Stop tab does).
+      // receipt, so drop their bubbles here (as the Stop tab does). During
+      // startup it cancels only the turn it names; later sends still wait.
+      const cancelledIds = event.cancelledPendingIds;
+      const unsentIds = event.unsentPendingIds ?? [];
+      const cancelledByStop = (p: PendingUserMessage): boolean =>
+        cancelledIds === undefined
+          ? isSavedSend(p)
+          : cancelledIds.includes(p.pendingId ?? p.tempId);
       applyToConversation((s) => {
-        if (s.isNativeTerminalSession || !s.pendingUserMessages.some(isSavedSend)) return {};
-        return {
-          pendingUserMessages: s.pendingUserMessages.filter(
-            (p) => p.initialDraft || !isSavedSend(p),
-          ),
-        };
+        if (s.isNativeTerminalSession || !s.pendingUserMessages.some(cancelledByStop)) return {};
+        // One the agent received may have run, so only a never-sent one is shown as not sent.
+        return withoutCancelledSends(
+          s,
+          (p) => !p.initialDraft && cancelledByStop(p),
+          (p) => unsentIds.includes(p.pendingId ?? p.tempId),
+        );
       });
       if (event.responseId !== undefined) {
         const interruptedResponseId = event.responseId;
