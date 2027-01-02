@@ -356,4 +356,36 @@ describe("AgentWorkspaceHost", () => {
       });
     });
   });
+
+  it("shows a single budget-paused banner with Raise limit recovery action when over limit", async () => {
+    const agent = makeAgent({ id: "agent-1", name: "Omni", monthly_limit_micros: 10_000 });
+    apiMocks.listOmniAgents.mockResolvedValue([agent]);
+    extrasMocks.getOmniAgentSpend.mockResolvedValue({
+      object: "omni_agent.spend",
+      agent_id: "agent-1",
+      unit: "micro_usd",
+      month: "2027-01",
+      tracked: true,
+      spent_micros: 4_280_000,
+      approximation_reasons: [],
+      limit_micros: 10_000,
+      remaining_micros: 0,
+      over_limit: true,
+      tasks: { status: "ready", days: 1, by_task: {} },
+    });
+    sessionState.session = makeSession({
+      id: "conv-1",
+      labels: { [OMNI_AGENT_THREAD_LABEL]: "agent-1" },
+    });
+
+    renderHost("conv-1");
+
+    const banners = await screen.findAllByTestId("agent-budget-paused-banner");
+    expect(banners).toHaveLength(1);
+    expect(banners[0].textContent).toContain("Monthly spend limit reached");
+    expect(banners[0].textContent).toContain("$4.28 of $0.01 this month");
+
+    fireEvent.click(screen.getByTestId("agent-budget-paused-raise-limit"));
+    expect(await screen.findByTestId("agent-settings-dialog")).toBeInTheDocument();
+  });
 });

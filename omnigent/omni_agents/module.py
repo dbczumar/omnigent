@@ -9,14 +9,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from omnigent.db.utils import get_or_create_engine
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.agent_routes import create_omni_agent_crud_router
-from omnigent.omni_agents.agent_service import OmniAgentService
+from omnigent.omni_agents.agent_service import (
+    TASK_CHAT_LABEL_KEY,
+    THREAD_LABEL_KEY,
+    OmniAgentService,
+)
 from omnigent.omni_agents.agent_threads import OmniAgentThreads
+from omnigent.omni_agents.models import (
+    TERMINAL_TASK_STATES,
+    SystemNoticeKind,
+    TaskLifecycleState,
+)
 from omnigent.omni_agents.plain_execution import (
     PlainTaskDispatcher,
     ProgressCardSink,
@@ -31,6 +42,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from sqlalchemy import Engine
 
+    from omnigent.entities import Conversation
     from omnigent.server.auth import AuthProvider
     from omnigent.stores.agent_store import AgentStore
     from omnigent.stores.conversation_store import ConversationStore
@@ -40,6 +52,19 @@ if TYPE_CHECKING:
 __all__ = ["OmniAgentsRuntime", "register"]
 
 _logger = logging.getLogger(__name__)
+_FOCUSED_TASK_TICKET_RE = re.compile(r"\[Focused task:[^\]]*\bticket=([A-Za-z0-9_:-]+)\b[^\]]*\]")
+
+
+def _format_budget_exhausted_message(spent_micros: int, limit_micros: int) -> tuple[str, str]:
+    spent_usd = spent_micros / 1_000_000
+    limit_usd = limit_micros / 1_000_000
+    title = "Monthly spend limit reached"
+    message = (
+        f"This agent reached its monthly spend limit "
+        f"(${spent_usd:.2f} / ${limit_usd:.2f}). Raise the limit in Agent settings "
+        f"or wait until next month, then retry."
+    )
+    return title, message
 
 
 @dataclass(frozen=True)
@@ -51,6 +76,107 @@ class OmniAgentsRuntime:
     dispatcher: PlainTaskDispatcher
     reconciler: OmniOrchestrationReconciler
     agent_service: OmniAgentService | None = None
+    agent_threads: OmniAgentThreads | None = None
+
+    def check_agent_budget(
+        self, agent_id: str, user_id: str | None = None
+    ) -> tuple[int, int] | None:
+        """Return ``(spent_micros, limit_micros)`` if *agent_id* exceeded its monthly cap."""
+        if self.agent_service is None or self.agent_threads is None:
+            return None
+        record = self.agent_service.get_agent(agent_id, user_id)
+        if record is None and user_id is not None:
+            record = self.agent_service.get_agent(agent_id, None)
+        if record is None:
+            return None
+        limit_micros = record.to_dict().get("monthly_limit_micros")
+        if not isinstance(limit_micros, int) or limit_micros <= 0:
+            return None
+        spend = self.agent_threads.monthly_spend(agent_id, limit_micros=limit_micros)
+        if spend.get("over_limit"):
+            return int(spend["spent_micros"]), limit_micros
+        return None
+
+    def enforce_session_budget(
+        self,
+        conv: Conversation,
+        *,
+        user_id: str | None = None,
+        message_text: str | None = None,
+    ) -> None:
+        """Refuse interactive or task-chat turns when *conv*'s Omni Agent hit its monthly cap.
+
+        Any non-terminal task associated with the chat (via ``omni_agent_task_chat`` label
+        or a ``[Focused task: ... ticket=<id>; ...]`` hint) is paused into
+        :attr:`TaskLifecycleState.PAUSED_BUDGET` behind the agent's grouped budget blocker.
+        """
+        if self.agent_service is None or self.agent_threads is None:
+            return
+        labels = conv.labels if isinstance(conv.labels, dict) else {}
+        agent_id = labels.get(THREAD_LABEL_KEY) or conv.project_id
+        if not isinstance(agent_id, str) or not agent_id:
+            return
+        record = self.agent_service.get_agent(agent_id, user_id)
+        if record is None and user_id is not None:
+            record = self.agent_service.get_agent(agent_id, None)
+        if record is None:
+            return
+        exceeded = self.check_agent_budget(agent_id, user_id)
+        if exceeded is None:
+            return
+
+        spent_micros, limit_micros = exceeded
+        title, message = _format_budget_exhausted_message(spent_micros, limit_micros)
+
+        candidate_task_ids: list[str] = []
+        task_chat_id = labels.get(TASK_CHAT_LABEL_KEY)
+        if isinstance(task_chat_id, str) and task_chat_id:
+            candidate_task_ids.append(task_chat_id)
+        if isinstance(message_text, str) and message_text:
+            for match in _FOCUSED_TASK_TICKET_RE.findall(message_text):
+                if match not in candidate_task_ids:
+                    candidate_task_ids.append(match)
+
+        # Group affected tasks by owner so record_systemic_blocker preserves ownership invariants.
+        tasks_by_owner: dict[str, list[str]] = {}
+        for tid in candidate_task_ids:
+            task = self.store.get_task(tid)
+            if (
+                task is None
+                or task.agent_id != agent_id
+                or task.state in TERMINAL_TASK_STATES
+                or task.state == TaskLifecycleState.PAUSED_BUDGET
+            ):
+                continue
+            tasks_by_owner.setdefault(task.owner_user_id, []).append(task.id)
+
+        group_key = f"budget:agent:{agent_id}"
+        if tasks_by_owner:
+            for owner_id, task_ids in tasks_by_owner.items():
+                self.state_machine.record_systemic_blocker(
+                    owner_id,
+                    SystemNoticeKind.BUDGET_EXHAUSTED,
+                    group_key,
+                    title,
+                    message,
+                    task_ids,
+                    agent_id=agent_id,
+                    target_state=TaskLifecycleState.PAUSED_BUDGET,
+                )
+        else:
+            blocker_owner = user_id or record.project.user_id or ""
+            self.state_machine.record_systemic_blocker(
+                blocker_owner,
+                SystemNoticeKind.BUDGET_EXHAUSTED,
+                group_key,
+                title,
+                message,
+                [],
+                agent_id=agent_id,
+                target_state=TaskLifecycleState.PAUSED_BUDGET,
+            )
+
+        raise OmnigentError(message, code=ErrorCode.CONFLICT)
 
     def start_reconciler_loop(
         self,
@@ -189,6 +315,7 @@ def register(
         dispatcher=dispatcher,
         reconciler=reconciler,
         agent_service=agent_service,
+        agent_threads=agent_threads,
     )
     app.state.omni_agents = runtime
     return runtime

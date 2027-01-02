@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { globalTaskKeys } from "@/lib/globalTasksApi";
 import {
   formatUsd,
   getOmniAgentSpend,
@@ -130,6 +131,7 @@ export function AgentSettingsDialog({ agent, open, onOpenChange }: AgentSettings
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: omniAgentSpendQueryKey(agent.id) }),
+        queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
       ]);
       onOpenChange(false);
     } catch (err) {
