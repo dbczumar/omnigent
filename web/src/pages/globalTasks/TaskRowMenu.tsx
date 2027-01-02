@@ -56,8 +56,10 @@ const BOARD_STAGES_FRESH_MS = 5 * 60_000;
 export function usePrefetchTaskRowMoves(tasks: readonly GlobalTask[]) {
   const projectIds = new Set<string>();
   for (const task of tasks) {
-    projectIds.add(task.project_id);
-    for (const subTask of task.sub_tasks ?? []) projectIds.add(subTask.project_id);
+    if (!task.lifecycle_state && task.project_id) projectIds.add(task.project_id);
+    for (const subTask of task.sub_tasks ?? []) {
+      if (!subTask.lifecycle_state && subTask.project_id) projectIds.add(subTask.project_id);
+    }
   }
   useQueries({
     queries: [...projectIds].sort().map((projectId) => ({
@@ -69,6 +71,20 @@ export function usePrefetchTaskRowMoves(tasks: readonly GlobalTask[]) {
   });
 }
 
+function lifecycleTaskMoves(task: GlobalTask, viewerId: string | null): TicketStateMove[] {
+  const state = task.lifecycle_state;
+  if (!state || state === "done" || state === "canceled") return [];
+  const moves: TicketStateMove[] = [{ kind: "done", stageId: "done" }];
+  const canCancel =
+    viewerId === null ||
+    task.requested_by == null ||
+    task.requested_by === viewerId ||
+    task.owner_id === viewerId ||
+    task.mine;
+  if (canCancel) moves.push({ kind: "cancel", stageId: "canceled" });
+  return moves;
+}
+
 /**
  * The ⋯ beside a task row. Hidden until hover on a wide list, as the Spaces list's row menu is,
  * and always shown in the narrow layout, at the end of the row's second line. Clicks in it never
@@ -78,18 +94,31 @@ export function TaskRowMenu({
   task,
   viewerId,
   className,
+  onMoveError,
 }: {
   task: GlobalTask;
   viewerId: string | null;
   className?: string;
+  onMoveError?: (message: string | null) => void;
 }) {
+  const isLifecycleTask = Boolean(task.lifecycle_state);
   const [menuOpen, setMenuOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelStageId, setCancelStageId] = useState<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
   // The menu hands focus to the cancel confirm, rather than back to its trigger.
   const handOffFocus = useRef(false);
 
+  function reportError(message: string | null) {
+    if (onMoveError) {
+      onMoveError(message);
+    } else {
+      setInlineError(message);
+    }
+  }
+
   function startCancel(stageId: string) {
+    reportError(null);
     handOffFocus.current = true;
     setCancelStageId(stageId);
     setCancelOpen(true);
@@ -105,6 +134,7 @@ export function TaskRowMenu({
         projectId={task.project_id}
         ticketId={task.id}
         cancelStageId={cancelStageId}
+        isLifecycleTask={isLifecycleTask}
         open={cancelOpen}
         onOpenChange={setCancelOpen}
       >
@@ -139,12 +169,23 @@ export function TaskRowMenu({
                   }
                 }}
               >
-                <TaskRowMoves task={task} viewerId={viewerId} onCancel={startCancel} />
+                <TaskRowMoves
+                  task={task}
+                  viewerId={viewerId}
+                  isLifecycleTask={isLifecycleTask}
+                  onCancel={startCancel}
+                  onMoveError={reportError}
+                />
               </DropdownMenuContent>
             </DropdownMenu>
           </span>
         </PopoverAnchor>
       </FactoryTicketCancel>
+      {!onMoveError && inlineError ? (
+        <span role="alert" className="sr-only" data-testid={`task-row-move-error-${task.id}`}>
+          {inlineError}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -153,62 +194,78 @@ export function TaskRowMenu({
 function TaskRowMoves({
   task,
   viewerId,
+  isLifecycleTask,
   onCancel,
+  onMoveError,
 }: {
   task: GlobalTask;
   viewerId: string | null;
+  isLifecycleTask: boolean;
   onCancel: (stageId: string) => void;
+  onMoveError: (message: string | null) => void;
 }) {
   const settings = useQuery({
     ...settingsQuery(task.project_id),
     staleTime: BOARD_STAGES_FRESH_MS,
+    enabled: !isLifecycleTask,
   });
-  const stateMove = useTicketStateMove(task.project_id, task.id);
+  const stateMove = useTicketStateMove(task.project_id, task.id, { isLifecycleTask });
   // The row's stage only catches up after the write, so the moves wait for it.
   const writing =
     useIsMutating({ mutationKey: ticketStateMutationKey(task.project_id, task.id) }) > 0;
   const stageId = task.stage?.id ?? "";
-  const moves = settings.data
-    ? ticketStateMoves(
-        { stageId, requestedBy: task.requested_by },
-        settings.data.stages.stages,
-        viewerId,
-        canEditBoard(settings.data.permission_level ?? 0),
-      )
-    : [];
+  const moves = isLifecycleTask
+    ? lifecycleTaskMoves(task, viewerId)
+    : settings.data
+      ? ticketStateMoves(
+          { stageId, requestedBy: task.requested_by },
+          settings.data.stages.stages,
+          viewerId,
+          canEditBoard(settings.data.permission_level ?? 0),
+        )
+      : [];
 
   function choose(move: TicketStateMove) {
     if (move.kind === "cancel") {
       onCancel(move.stageId);
       return;
     }
+    onMoveError(null);
     // Undo goes back to the stage the row was in, whatever group the row is in by then.
     const previousStageId = stageId;
     // Async, so the toast still lands if the task has moved to another group by the time it does.
-    stateMove.mutateAsync({ stageId: move.stageId }).then(
+    stateMove.mutateAsync({ stageId: move.stageId, moveKind: move.kind }).then(
       () =>
         toast(
           TOAST_TEXT[move.kind],
-          previousStageId
+          !isLifecycleTask && previousStageId
             ? {
                 action: {
                   label: "Undo",
                   onClick: () =>
                     void stateMove
                       .mutateAsync({ stageId: previousStageId })
-                      .catch((error: unknown) => toast.error(writeErrorMessage(error))),
+                      .catch((error: unknown) => {
+                        const message = writeErrorMessage(error);
+                        onMoveError(message);
+                        toast.error(message);
+                      }),
                 },
               }
             : undefined,
         ),
-      (error: unknown) => toast.error(writeErrorMessage(error)),
+      (error: unknown) => {
+        const message = writeErrorMessage(error);
+        onMoveError(message);
+        toast.error(message);
+      },
     );
   }
 
   if (writing) return <DropdownMenuItem disabled>Saving…</DropdownMenuItem>;
   // Stages already read still give the moves, even if a later read failed. A read that failed
   // ahead of the tap is tried again here, so it shows as loading till then.
-  if (!settings.data) {
+  if (!isLifecycleTask && !settings.data) {
     if (settings.isError && !settings.isFetching)
       return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
     return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;

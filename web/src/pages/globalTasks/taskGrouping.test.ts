@@ -601,4 +601,26 @@ describe("the Source filter", () => {
     expect(groups.active.flatMap((g) => g.tasks).map((t) => t.id)).toEqual(["open"]);
     expect(groups.done.map((t) => t.id)).toEqual(["finished"]);
   });
+
+  it("groups queued lifecycle tasks under To do rather than In progress, matching detail status", () => {
+    const queuedOmittedStarted = task("queued-omitted", {
+      lifecycle_state: "queued",
+      stage: { id: "queued", name: "Queued", is_complete: false, outcome: null },
+    });
+    const queuedExplicit = task("queued-explicit", {
+      lifecycle_state: "queued",
+      started: false,
+      stage: { id: "queued", name: "Queued", is_complete: false, outcome: null },
+    });
+    const running = task("running", {
+      lifecycle_state: "running",
+      started: true,
+      stage: { id: "running", name: "In progress", is_complete: false, outcome: null },
+    });
+    const groups = groupTasks([queuedOmittedStarted, queuedExplicit, running], "state");
+    const inProgress = groups.active.find((g) => g.state === "in-progress");
+    const toDo = groups.active.find((g) => g.state === "to-do");
+    expect(inProgress?.tasks.map((t) => t.id)).toEqual(["running"]);
+    expect(toDo?.tasks.map((t) => t.id).sort()).toEqual(["queued-explicit", "queued-omitted"]);
+  });
 });

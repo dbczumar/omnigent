@@ -270,12 +270,20 @@ export function handOffStatus(task: GlobalTask): string | null {
  * handed off and its worker hasn't started. Such a task is to-do work, not in progress.
  */
 export function isNotStarted(
-  task: Pick<GlobalTask, "started" | "hand_off"> & { state?: GlobalTask["state"] },
+  task: Pick<GlobalTask, "started" | "hand_off" | "lifecycle_state"> & {
+    state?: GlobalTask["state"];
+  },
 ): boolean {
-  if (task.state === "done") return false;
+  if (
+    task.state === "done" ||
+    task.lifecycle_state === "done" ||
+    task.lifecycle_state === "canceled"
+  )
+    return false;
   const handOff = task.hand_off;
   if (handOff && !handOff.their_task && handOff.started !== null) return !handOff.started;
-  return task.started === false;
+  if (task.started === false) return true;
+  return task.started == null && task.lifecycle_state === "queued";
 }
 
 /**
@@ -588,6 +596,30 @@ export async function getGlobalTask(
     task: body.task,
     needs_you: Array.isArray(body.needs_you) ? body.needs_you : [],
   };
+}
+
+export interface TransitionGlobalTaskBody {
+  state: TaskLifecycleState;
+  change_summary?: string;
+  result_summary?: string;
+}
+
+/** Transition an agent lifecycle task via ``PATCH /v1/factory/tasks/{task_id}``. */
+export async function transitionGlobalTask(
+  taskId: string,
+  body: TransitionGlobalTaskBody,
+): Promise<GlobalTask> {
+  const res = await authenticatedFetch(`/v1/factory/tasks/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    retryRateLimited: true,
+    replaces: `factory-task:${taskId}:state`,
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const payload = (await res.json()) as { task?: GlobalTask };
+  if (!payload.task) throw new Error("Task transition response missing task payload");
+  return payload.task;
 }
 
 export interface NewTask {

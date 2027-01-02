@@ -20,6 +20,7 @@ export function FactoryTicketCancel({
   projectId,
   ticketId,
   cancelStageId,
+  isLifecycleTask = false,
   open,
   onOpenChange,
   children,
@@ -28,6 +29,7 @@ export function FactoryTicketCancel({
   ticketId: string;
   /** The board's cancelled end stage, or null when the viewer can't cancel this task. */
   cancelStageId: string | null;
+  isLifecycleTask?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   children: ReactNode;
@@ -45,6 +47,7 @@ export function FactoryTicketCancel({
           projectId={projectId}
           ticketId={ticketId}
           cancelStageId={cancelStageId}
+          isLifecycleTask={isLifecycleTask}
           onDone={() => onOpenChange(false)}
           onWritingChange={setWriting}
         />
@@ -57,17 +60,19 @@ function CancelTaskForm({
   projectId,
   ticketId,
   cancelStageId,
+  isLifecycleTask,
   onDone,
   onWritingChange,
 }: {
   projectId: string;
   ticketId: string;
   cancelStageId: string | null;
+  isLifecycleTask: boolean;
   onDone: () => void;
   onWritingChange: (writing: boolean) => void;
 }) {
   const [reason, setReason] = useState("");
-  const cancel = useTicketStateMove(projectId, ticketId);
+  const cancel = useTicketStateMove(projectId, ticketId, { isLifecycleTask });
   useEffect(() => onWritingChange(cancel.isPending), [cancel.isPending, onWritingChange]);
 
   function submit(event: FormEvent) {
@@ -78,6 +83,7 @@ function CancelTaskForm({
     cancel
       .mutateAsync({
         stageId: cancelStageId,
+        moveKind: "cancel",
         // The comment tells whoever works on it to stop, and why.
         comment: why ? `Canceled by its requester: ${why}` : "Canceled by its requester.",
       })

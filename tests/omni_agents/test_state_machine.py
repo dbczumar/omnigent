@@ -51,7 +51,15 @@ _TABLES = (SqlOmniTaskLifecycle, SqlOmniHandoff, SqlOmniSystemNotice, SqlOmniNee
 
 # The lifecycle graph, written out independently of the implementation.
 EXPECTED_EDGES = {
-    S.QUEUED: {S.QUEUED, S.RUNNING, S.WAITING_ON_DEPENDENCY, S.PAUSED_BUDGET, S.STUCK, S.CANCELED},
+    S.QUEUED: {
+        S.QUEUED,
+        S.RUNNING,
+        S.WAITING_ON_DEPENDENCY,
+        S.PAUSED_BUDGET,
+        S.STUCK,
+        S.DONE,
+        S.CANCELED,
+    },
     # A running task may move anywhere, including staying put to report progress.
     S.RUNNING: set(S),
     S.WAITING_ON_USER: {
@@ -60,6 +68,7 @@ EXPECTED_EDGES = {
         S.QUEUED,
         S.PAUSED_BUDGET,
         S.STUCK,
+        S.DONE,
         S.CANCELED,
     },
     S.WAITING_ON_DEPENDENCY: {
@@ -68,10 +77,11 @@ EXPECTED_EDGES = {
         S.QUEUED,
         S.PAUSED_BUDGET,
         S.STUCK,
+        S.DONE,
         S.CANCELED,
     },
-    S.PAUSED_BUDGET: {S.PAUSED_BUDGET, S.QUEUED, S.CANCELED},
-    S.STUCK: {S.STUCK, S.QUEUED, S.RUNNING, S.PAUSED_BUDGET, S.CANCELED},
+    S.PAUSED_BUDGET: {S.PAUSED_BUDGET, S.QUEUED, S.DONE, S.CANCELED},
+    S.STUCK: {S.STUCK, S.QUEUED, S.RUNNING, S.PAUSED_BUDGET, S.DONE, S.CANCELED},
     S.DONE: set(),
     S.CANCELED: set(),
 }
