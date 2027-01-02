@@ -3,6 +3,7 @@ DELETE /auth/users/{user_id} [omnigent.server.routes.accounts_auth:create_accoun
 DELETE /auth/users/{user_id} [omnigent.server.routes.accounts_auth:create_accounts_auth_router.delete_user] | omnigent.server.accounts_store:_revoke_durable_authority | omnigent_conversation_metadata[project_id]
 DELETE /auth/users/{user_id} [omnigent.server.routes.accounts_auth:create_accounts_auth_router.delete_user] | omnigent.server.accounts_store:_revoke_durable_authority | projects
 DELETE /auth/users/{user_id} [omnigent.server.routes.accounts_auth:create_accounts_auth_router.delete_user] | omnigent.server.accounts_store:_revoke_durable_authority | scheduled_tasks
+DELETE /v1/goals/{goal_id} [omnigent.omni_agents.goal_routes:create_omni_goals_router.delete_goal] | omnigent.omni_agents.goals:GoalStore.delete_goal._unlink | omni_task_lifecycles
 DELETE /v1/goals/{goal_id} [omnigent.omni_agents.goal_routes:create_omni_goals_router.delete_goal] | omnigent.omni_agents.goals:GoalStore.delete_goal._unlink | project_tickets
 DELETE /v1/goals/{goal_id} [omnigent.omni_agents.goal_routes:create_omni_goals_router.delete_goal] | omnigent.omni_agents.goals:GoalStore.delete_goal._unlink | projects
 DELETE /v1/goals/{goal_id} [omnigent.omni_agents.goal_routes:create_omni_goals_router.delete_goal] | omnigent.omni_agents.goals:GoalStore.delete_goal._unlink | scheduled_tasks

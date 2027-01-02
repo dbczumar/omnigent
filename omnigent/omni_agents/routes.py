@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from collections.abc import Callable
-from typing import Annotated, Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:
+    from omnigent.omni_agents.goals import GoalStore
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.db.omni_agents_models import SqlOmniSystemNotice
@@ -259,7 +262,7 @@ def create_omni_agents_router(
     # ── Tasks ──────────────────────────────────────────
 
     def _readable_goals_by_id(request: Request, owner: str, goal_ids: list[str]) -> dict[str, Any]:
-        goal_store = getattr(request.app.state, "goal_store", None)
+        goal_store: GoalStore | None = getattr(request.app.state, "goal_store", None)
         if goal_store is None or not goal_ids or not hasattr(goal_store, "get_goals_by_ids"):
             return {}
         raw: dict[str, Any] = goal_store.get_goals_by_ids(goal_ids)
