@@ -160,7 +160,13 @@ class _SideEffectRecorder:
     ) -> None:
         self.published.append(item.id)
 
-    def drive(self, session_id: str, persisted: ConversationItem) -> None:
+    def drive(
+        self,
+        session_id: str,
+        persisted: ConversationItem,
+        *,
+        elicitation_resolution: object = None,
+    ) -> None:
         self.driven.append(persisted.id)
 
     def patch(self):

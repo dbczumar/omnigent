@@ -269,6 +269,7 @@ class DrainedInput:
     predecessor_gap_ms: int | None = None
     queued_behind: int = 0
     state_at_submit: str | None = None
+    host_restart_replayed: bool = False
 
 
 @dataclass
@@ -361,6 +362,7 @@ class _Entry:
     predecessor_gap_ms: int | None = None
     queued_behind: int = 0
     state_at_submit: str | None = None
+    host_restart_replayed: bool = False
 
 
 # Per-conversation mapping conversation_id → {pending_id: entry}. The
@@ -1099,6 +1101,7 @@ def restore(conversation_id: str, drained: DrainedInput) -> None:
         predecessor_gap_ms=drained.predecessor_gap_ms,
         queued_behind=drained.queued_behind,
         state_at_submit=drained.state_at_submit,
+        host_restart_replayed=drained.host_restart_replayed,
     )
     with _lock:
         entries = _pending.get(conversation_id, {})
@@ -1406,7 +1409,55 @@ def _drained_input(entry: _Entry) -> DrainedInput:
         predecessor_gap_ms=entry.predecessor_gap_ms,
         queued_behind=entry.queued_behind,
         state_at_submit=entry.state_at_submit,
+        host_restart_replayed=entry.host_restart_replayed,
     )
+
+
+def claim_host_restart_replay(
+    conversation_id: str,
+    target_pending_ids: Iterable[str] | None = None,
+) -> list[DrainedInput]:
+    """Claim queued entries for an exactly-once replay after a host restart.
+
+    Marks each eligible entry as ``host_restart_replayed = True`` under the
+    queue lock and refreshes its TTL and ``delivery_attempt_id`` while leaving
+    the entry in place so its subsequent transcript mirror drains the original
+    ``pending_id`` cleanly without duplicate bubbles or false undelivered errors.
+
+    :param conversation_id: Conversation/session id, e.g. ``"conv_abc123"``.
+    :param target_pending_ids: Optional FIFO-ordered subset of ``pending_id``s
+        to claim; when ``None``, claims all active unheld entries in FIFO order.
+    :returns: Claimed entries in FIFO order.
+    """
+    with _lock:
+        now = _now()
+        _evict_stale_locked(conversation_id, now)
+        entries = _pending.get(conversation_id)
+        if not entries:
+            return []
+        if target_pending_ids is None:
+            candidates = [entry for entry in entries.values() if not entry.held]
+        else:
+            candidates = [
+                entries[pid]
+                for pid in target_pending_ids
+                if pid in entries and not entries[pid].held
+            ]
+        claimed: list[DrainedInput] = []
+        for entry in candidates:
+            if (
+                entry.interrupted
+                or entry.uncertain
+                or entry.retired
+                or entry.host_restart_replayed
+            ):
+                continue
+            entry.host_restart_replayed = True
+            entry.created_at = now
+            entry.delivery_attempt_id = uuid.uuid4().hex
+            entry.last_delivery_stage = "host_restart_replaying"
+            claimed.append(_drained_input(entry))
+        return claimed
 
 
 def _content_text(content: list[dict[str, Any]]) -> str:

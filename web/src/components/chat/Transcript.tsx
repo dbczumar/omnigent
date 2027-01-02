@@ -121,13 +121,22 @@ export interface TranscriptProps {
   readOnly?: boolean;
 }
 
-function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
+function isHiddenControlSystemBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
   const first = bubble.content[0];
-  if (!first || !isTextBlock(first) || !first.text.startsWith("[System: sub-agent ")) return false;
+  if (
+    !first ||
+    !isTextBlock(first) ||
+    (!first.text.startsWith("[System: sub-agent ") &&
+      !first.text.startsWith("[System: background task "))
+  ) {
+    return false;
+  }
   if (!bubble.content.every(isTextBlock)) return false;
   const parsed = parseSystemMessage(extractUserText(bubble.content));
-  return parsed?.kind === "subagent_wake" && parsed.body === "";
+  if (!parsed) return false;
+  if (parsed.kind === "subagent_wake") return parsed.body === "";
+  return parsed.kind === "background_task_completed";
 }
 
 /** Whether *bubble* holds the task marker *markerId*, as a notice of its own or beside its work. */
@@ -225,7 +234,7 @@ export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages 
     const bubble = bubbles[index]!;
     if (
       isEmptyAssistantBubble(bubble) ||
-      isHiddenSubagentWakeBubble(bubble) ||
+      isHiddenControlSystemBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);

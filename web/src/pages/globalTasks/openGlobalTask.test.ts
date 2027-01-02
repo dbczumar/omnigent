@@ -147,6 +147,7 @@ describe("openGlobalTask", () => {
     const handed = {
       ...TASK,
       agent: "Agent board",
+      requester_session_id: "chat_origin_99",
       hand_off: { agent: "Tester", agent_id: "agent-2", since: 0, started: true, stalled: false },
     } as GlobalTask;
     await openGlobalTask(handed, navigate);
@@ -389,5 +390,43 @@ describe("openTaskChat", () => {
     vi.mocked(openOmniAgentTaskChat).mockRejectedValue(new ApiError("Forbidden", 403, null));
     await expect(openTaskChat(AGENT, FOCUSED, vi.fn())).rejects.toBeInstanceOf(ApiError);
     expect(getFocusedTask("chat_new")).toBeNull();
+  });
+
+  it("routes a chat-originated task directly back to its requester_session_id", async () => {
+    const navigate = vi.fn();
+    await openGlobalTask(
+      {
+        id: "t-chat-1",
+        number: null,
+        project_id: "agent-1",
+        project_name: "Agent board",
+        title: "Initial investigation: trace checkout timeouts",
+        latest_update: "Started in chat",
+        stage: { id: "open", name: "Open", is_complete: false, outcome: null },
+        state: "in_progress",
+        lifecycle_state: "queued",
+        canceled: false,
+        requested_by: null,
+        owner_id: null,
+        agent: "Agent board",
+        agent_id: "agent-1",
+        target_date: null,
+        created_at: 1,
+        updated_at: 1,
+        ask: null,
+        needs_you: false,
+        needs_human: null,
+        mine: true,
+        requester_session_id: "chat_origin_42",
+      },
+      navigate,
+    );
+    expect(navigate).toHaveBeenCalledWith("/c/chat_origin_42");
+    expect(getFocusedTask("chat_origin_42")).toEqual({
+      projectId: "agent-1",
+      ticketId: "t-chat-1",
+      number: null,
+      title: "Initial investigation: trace checkout timeouts",
+    });
   });
 });

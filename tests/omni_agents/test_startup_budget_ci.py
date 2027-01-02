@@ -103,6 +103,16 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_enforces_fresh_temp_dir_and_forbids_unchecked_recursive_delete(
+    text: str,
+) -> None:
+    lower = text.lower()
+    assert "mktemp -d" in lower
+    assert "never recursively delete unchecked paths" in lower
+    assert "clean up only what this run created" in lower
+
+
 def test_over_budget_guidance_raises_when_enforced() -> None:
     text = assemble_startup_text(
         StartupContext(identity_and_hard_rules="x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
@@ -426,7 +436,7 @@ def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> 
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
     assert "omni_mandate_edit" not in body
     # Only tools sessions really have may appear in backticks with an underscore.
-    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search"}
+    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search", "omni_skill_write"}
     assert "Editors and Managers, through the skill save card" in body
     assert "Viewers can't save skills" in body
     assert "only a Manager or the person who last changed a skill" in body
@@ -434,3 +444,13 @@ def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> 
     assert "needs a Manager's approval" in body
     assert "until the Manager who undid it" in body
     assert "Anyone who uses you" not in body
+
+
+def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
+    """Front-chat agents must offer to save repeatable multi-step procedures as skills."""
+    assert "repeatable multi-step procedure" in OMNI_GUIDANCE.lower()
+    assert "reusable skill" in OMNI_GUIDANCE.lower()
+    body = system_skill("omni-learning").body  # type: ignore[union-attr]
+    assert "omni_skill_write" in body
+    assert "proactive: true" in body
+    assert "in chat or on a task" in body

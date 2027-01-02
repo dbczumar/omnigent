@@ -4,7 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/apiError";
-import { type SkillSaveApi, type SkillSaveDetail, SkillSaveCard } from "./SkillSaveCard";
+import {
+  isSkillSaveToolName,
+  parseSkillSaveCard,
+  type SkillSaveApi,
+  type SkillSaveDetail,
+  SkillSaveCard,
+} from "./SkillSaveCard";
 
 afterEach(cleanup);
 
@@ -73,5 +79,28 @@ describe("SkillSaveCard", () => {
     };
     renderCard(api);
     expect(await screen.findByText("No longer waiting")).toBeTruthy();
+  });
+
+  it("parses proactive omni_skill_write card results and matches MCP-prefixed tool names", () => {
+    expect(isSkillSaveToolName("omni_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent__omni_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent__omnigent_factory__omni_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent___omnigent_factory__omni_skill_delete")).toBe(true);
+    expect(isSkillSaveToolName("memory_write")).toBe(false);
+
+    expect(
+      parseSkillSaveCard(
+        JSON.stringify({
+          status: "needs_ok",
+          save: "save_42",
+          name: "cohort-comparison",
+          card: { type: "omni_skill_save", agent: "agent_7", save: "save_42" },
+          reply: "That worked; want me to save it as the `cohort-comparison` skill?",
+        }),
+      ),
+    ).toEqual({ agentId: "agent_7", saveId: "save_42" });
+
+    expect(parseSkillSaveCard(JSON.stringify({ error: "denied" }))).toBeNull();
+    expect(parseSkillSaveCard(JSON.stringify({ status: "created", name: "direct" }))).toBeNull();
   });
 });

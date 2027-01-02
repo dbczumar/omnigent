@@ -12408,7 +12408,8 @@ function makeClientErrorBlock(message: string, code: string): ErrorBlock {
 /**
  * Append a client-only error block while collapsing consecutive duplicates
  * (same code + message) so repeated failed send attempts never stack identical
- * error banners in the conversation.
+ * error banners in the conversation. Distinct unanswered sends keep their own
+ * card so each native mirror retracts only the send it accounts for.
  */
 function appendClientErrorBlock(blocks: AnyBlock[], card: ErrorBlock): AnyBlock[] {
   const last = blocks[blocks.length - 1];
@@ -12416,7 +12417,10 @@ function appendClientErrorBlock(blocks: AnyBlock[], card: ErrorBlock): AnyBlock[
     last?.type === "error" &&
     last.ctx.responseId === "" &&
     last.code === card.code &&
-    last.message === card.message
+    last.message === card.message &&
+    (last.unansweredSend === undefined ||
+      card.unansweredSend === undefined ||
+      last.unansweredSend.stableId === card.unansweredSend.stableId)
   ) {
     return [...blocks.slice(0, -1), card];
   }

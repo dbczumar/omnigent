@@ -147,9 +147,13 @@ function sourceWhen(source: GlobalTaskSource): string | null {
 /** A GitHub pull request's page, or one of its tabs, rather than an issue's. */
 const GITHUB_PULL_REQUEST_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#]|$)/i;
 
+/** Safe in-app chat link (e.g. `/c/<session_id>`). */
+const IN_APP_CHAT_PATH = /^\/c\/[a-zA-Z0-9_-]+$/;
+
 /** "Open in Slack", "Open issue", "Open PR": what the source's button opens at *url*. */
 export function sourceOpenLabel(kind: string, url?: string | null): string {
   if (kind === "github" && url && GITHUB_PULL_REQUEST_URL.test(url)) return "Open PR";
+  if (kind === "chat" && url && IN_APP_CHAT_PATH.test(url.trim())) return "Open chat";
   switch (kind) {
     case "slack":
       return "Open in Slack";
@@ -166,6 +170,12 @@ export function sourceOpenLabel(kind: string, url?: string | null): string {
     default:
       return "Open message";
   }
+}
+
+function inAppChatPath(source: GlobalTaskSource): string | null {
+  if (!source.url) return null;
+  const trimmed = source.url.trim();
+  return IN_APP_CHAT_PATH.test(trimmed) ? trimmed : null;
 }
 
 /** Only web links open; any other scheme, or a link that doesn't parse, isn't a link at all. */
@@ -226,6 +236,18 @@ function SourceQuote({ quote, testId }: { quote: string; testId: string }) {
 }
 
 function SourceOpen({ source, testId }: { source: GlobalTaskSource; testId: string }) {
+  const chatPath = inAppChatPath(source);
+  if (chatPath != null) {
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        <Button asChild variant="outline" size="sm" className="shrink-0">
+          <a href={chatPath} data-testid={testId}>
+            {sourceOpenLabel(source.kind, chatPath)}
+          </a>
+        </Button>
+      </div>
+    );
+  }
   const url = webUrl(source);
   if (url == null) return null;
   return (

@@ -11,7 +11,10 @@ from __future__ import annotations
 import hashlib as _hashlib
 import json as _json
 import logging as _logging
+import os as _os
+import posixpath as _posixpath
 import re as _re
+import shlex as _shlex
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -27,6 +30,27 @@ from omnigent.native.permission_modes import (
     PERMISSION_LAUNCH_ARGS,
 )
 from omnigent.native.unprompted_tools import POLICY_REVIEWED_AUTOMATION_TOOLS
+from omnigent.policies.builtins._shell import (
+    MAX_SHELL_NESTING as _MAX_SHELL_NESTING,
+)
+from omnigent.policies.builtins._shell import (
+    SHELL_TOOLS as _SHELL_TOOLS,
+)
+from omnigent.policies.builtins._shell import (
+    UnsupportedShellSyntax as _UnsupportedShellSyntax,
+)
+from omnigent.policies.builtins._shell import (
+    real_invocation_tokens as _real_invocation_tokens,
+)
+from omnigent.policies.builtins._shell import (
+    spawns_gated_command_as_child as _spawns_gated_command_as_child,
+)
+from omnigent.policies.builtins._shell import (
+    split_command_segments as _split_command_segments,
+)
+from omnigent.policies.builtins._shell import (
+    unwrap_shell_command as _unwrap_shell_command,
+)
 from omnigent.policies.schema import (
     PolicyCallable,
     PolicyEvent,
@@ -1827,6 +1851,325 @@ def deny_pii_in_llm_request(
     return evaluate
 
 
+_MKTEMP_ASSIGN_RE = _re.compile(
+    r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=\s*"
+    r"(?:\$\(\s*mktemp\b[^)]*-d\b[^)]*\)|`[^`]*\bmktemp\b[^`]*-d\b[^`]*`)\s*$"
+)
+_ANY_ASSIGN_RE = _re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+_VAR_REF_RE = _re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$")
+_DYNAMIC_OR_GLOB_RE = _re.compile(r"[\$`*?\[~]")
+_SHELL_CONTROL_KEYWORDS = frozenset(
+    {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "("}
+)
+_RECURSIVE_RM_PATTERN = _re.compile(r"\brm\b[^\n]*(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive)\b")
+_CHILD_DESTRUCTIVE_PATTERN = _re.compile(
+    r"\b(?:shutil\.)?rmtree\b|\brmSync\b|\brm\b[^\n]*(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive)\b"
+)
+
+
+def _split_simple_shell_segments(command: str) -> list[str]:
+    """Split a shell command on unquoted ``&&``, ``||``, ``;``, ``|``, or newline."""
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    paren_depth = 0
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            buf.append(ch)
+        elif ch == "\\" and i + 1 < n:
+            buf.append(command[i : i + 2])
+            i += 2
+            continue
+        elif in_double:
+            if ch == '"':
+                in_double = False
+            buf.append(ch)
+        elif ch == "'":
+            in_single = True
+            buf.append(ch)
+        elif ch == '"':
+            in_double = True
+            buf.append(ch)
+        elif ch == "$" and i + 1 < n and command[i + 1] == "(":
+            paren_depth += 1
+            buf.append("$(")
+            i += 2
+            continue
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+            buf.append(ch)
+        elif paren_depth == 0 and command[i : i + 2] in ("&&", "||"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 2
+            continue
+        elif paren_depth == 0 and ch in (";", "|", "\n"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _strip_leading_shell_keywords(tokens: list[str]) -> list[str]:
+    """Drop leading shell control-flow tokens (``then``, ``do``, ``(``, ``{``, ``!``)."""
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in _SHELL_CONTROL_KEYWORDS:
+            idx += 1
+            continue
+        stripped = tok.lstrip("({!")
+        if stripped != tok:
+            if not stripped:
+                idx += 1
+                continue
+            return [stripped, *tokens[idx + 1 :]]
+        break
+    return tokens[idx:]
+
+
+def _is_recursive_rm_tokens(tokens: list[str]) -> tuple[bool, list[str]]:
+    """Return ``(is_recursive, targets)`` for a tokenized ``rm`` invocation."""
+    if not tokens:
+        return False, []
+    cmd = _os.path.basename(tokens[0])
+    if cmd != "rm":
+        return False, []
+    recursive = False
+    targets: list[str] = []
+    after_double_dash = False
+    for tok in tokens[1:]:
+        if after_double_dash:
+            targets.append(tok)
+            continue
+        if tok == "--":
+            after_double_dash = True
+            continue
+        if tok.startswith("--"):
+            if tok == "--recursive":
+                recursive = True
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            if "r" in tok[1:] or "R" in tok[1:]:
+                recursive = True
+            continue
+        targets.append(tok)
+    return recursive, targets
+
+
+def _validate_allowed_prefixes(allowed_prefixes: list[str] | None) -> tuple[str, ...]:
+    """Validate and normalize ``allowed_prefixes``, rejecting root or shallow paths."""
+    result: list[str] = []
+    for raw in allowed_prefixes or []:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(f"allowed_prefixes entries must be non-empty paths, got {raw!r}")
+        if not raw.startswith("/") or ".." in raw.split("/"):
+            raise ValueError(
+                f"allowed_prefixes entries must be absolute paths without '..', got {raw!r}"
+            )
+        norm = _posixpath.normpath(raw)
+        parts = [part for part in norm.split("/") if part]
+        if len(parts) < 2:
+            raise ValueError(
+                f"allowed_prefixes entry {raw!r} is too broad; require at least two path segments"
+            )
+        result.append(norm)
+    return tuple(result)
+
+
+def _target_within_allowed_prefixes(target: str, prefixes: tuple[str, ...]) -> bool:
+    """Return True iff *target* is a literal path strictly under an allowed prefix."""
+    if not prefixes or not target or _DYNAMIC_OR_GLOB_RE.search(target):
+        return False
+    if ".." in target.split("/"):
+        return False
+    norm = _posixpath.normpath(target)
+    return any(norm == prefix or norm.startswith(prefix.rstrip("/") + "/") for prefix in prefixes)
+
+
+def _target_is_safe_recursive_delete(
+    target: str,
+    *,
+    mktemp_vars: set[str],
+    allowed_prefixes: tuple[str, ...],
+) -> bool:
+    """Return True only when *target* is a fresh ``mktemp -d`` var or allowed prefix."""
+    cleaned = target.strip().strip('"').strip("'")
+    if not cleaned:
+        return False
+    var_match = _VAR_REF_RE.match(cleaned)
+    if var_match:
+        var_name = var_match.group(1) or var_match.group(2)
+        return bool(var_name and var_name in mktemp_vars)
+    return _target_within_allowed_prefixes(cleaned, allowed_prefixes)
+
+
+def block_unchecked_recursive_delete(
+    *,
+    allowed_prefixes: list[str] | None = None,
+    action: Literal["deny", "ask"] = "deny",
+    shell_tools: list[str] | None = None,
+) -> PolicyCallable:
+    """Block recursive deletion of unchecked pre-existing local paths in shell commands.
+
+    Allows cleaning up a fresh unique temporary directory created via ``mktemp -d``
+    in the same command (e.g., ``tmp=$(mktemp -d) && ... && rm -rf "$tmp"``) or
+    literal paths strictly inside ``allowed_prefixes``. Blocks ``rm -rf`` / ``rm -r``
+    / ``find ... -delete`` / ``find ... -exec rm`` / ``xargs rm -r`` / ``shutil.rmtree``
+    / ``fs.rmSync`` targeting unchecked paths.
+
+    :param allowed_prefixes: Optional list of normalized absolute directory prefixes
+        (at least two path segments deep, e.g. ``"/tmp/run-abc"``) that may be
+        recursively removed.
+    :param action: ``"deny"`` (default) or ``"ask"``.
+    :param shell_tools: Optional override of shell tool names to inspect.
+    """
+    if action not in ("deny", "ask"):
+        raise ValueError(f"action must be 'deny' or 'ask', got {action!r}")
+    norm_prefixes = _validate_allowed_prefixes(allowed_prefixes)
+    tool_names = frozenset(shell_tools) if shell_tools is not None else _SHELL_TOOLS
+    result_kind: Literal["DENY", "ASK"] = "DENY" if action == "deny" else "ASK"
+
+    def _violation(detail: str) -> PolicyResponse:
+        clipped = detail if len(detail) <= 80 else detail[:77] + "..."
+        return {
+            "result": result_kind,
+            "reason": (
+                f"Blocked: {clipped} recursively deletes an unchecked local path. "
+                "Create a fresh unique directory (e.g., mktemp -d) and limit cleanup "
+                "to paths created in this run."
+            ),
+        }
+
+    def _eval_command(
+        command: str,
+        mktemp_vars: set[str],
+        _depth: int = 0,
+    ) -> PolicyResponse | None:
+        if _depth > _MAX_SHELL_NESTING:
+            return _violation("shell command exceeds nesting limit")
+        try:
+            segments = _split_command_segments(command)
+        except _UnsupportedShellSyntax:
+            segments = _split_simple_shell_segments(command)
+            if not segments and _RECURSIVE_RM_PATTERN.search(command):
+                return _violation("unparseable recursive rm command")
+        except ValueError:
+            if _RECURSIVE_RM_PATTERN.search(command):
+                return _violation("unparseable recursive rm command")
+            return None
+
+        for segment in segments:
+            stripped = segment.strip()
+            if not stripped:
+                continue
+            mk_match = _MKTEMP_ASSIGN_RE.match(stripped)
+            if mk_match and not _re.search(r"(?:^|\s)(?:-u|--dry-run)(?:\s|$|\)|`)", stripped):
+                mktemp_vars.add(mk_match.group(1))
+                continue
+            assign_match = _ANY_ASSIGN_RE.match(stripped)
+            if assign_match:
+                mktemp_vars.discard(assign_match.group(1))
+            # Strip inline env assignments with command substitutions (e.g.
+            # ``T=$(mktemp -d) rm -rf /x``) so shlex does not split inside ``$(...)``.
+            normalized_segment = _re.sub(
+                r"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:\$\([^)]*\)|`[^`]*`)\s+)+",
+                "",
+                stripped,
+            )
+            try:
+                raw_tokens = _shlex.split(normalized_segment)
+            except ValueError:
+                if _RECURSIVE_RM_PATTERN.search(stripped):
+                    return _violation(f"'{stripped}'")
+                continue
+            tokens = _strip_leading_shell_keywords(_real_invocation_tokens(raw_tokens))
+            if not tokens:
+                continue
+
+            unwrapped = _unwrap_shell_command(tokens)
+            if unwrapped is not None:
+                # Never trust outer mktemp vars across nested shell invocations.
+                nested = _eval_command(unwrapped, set(), _depth + 1)
+                if nested is not None:
+                    return nested
+                continue
+
+            head = _os.path.basename(tokens[0])
+            if head == "find" and (
+                "-delete" in tokens[1:]
+                or (
+                    ("-exec" in tokens[1:] or "-execdir" in tokens[1:])
+                    and _RECURSIVE_RM_PATTERN.search(stripped)
+                )
+            ):
+                return _violation(f"'{stripped}'")
+
+            if head == "xargs" and _RECURSIVE_RM_PATTERN.search(stripped):
+                return _violation(f"'{stripped}'")
+
+            if _spawns_gated_command_as_child(tokens) and _CHILD_DESTRUCTIVE_PATTERN.search(
+                stripped
+            ):
+                return _violation(f"'{stripped}'")
+
+            if head in (
+                "node",
+                "deno",
+                "bun",
+                "python",
+                "python3",
+            ) and _CHILD_DESTRUCTIVE_PATTERN.search(stripped):
+                return _violation(f"'{stripped}'")
+
+            is_rec, targets = _is_recursive_rm_tokens(tokens)
+            if is_rec:
+                if not targets:
+                    return _violation(f"'{stripped}'")
+                for target in targets:
+                    if not _target_is_safe_recursive_delete(
+                        target,
+                        mktemp_vars=mktemp_vars,
+                        allowed_prefixes=norm_prefixes,
+                    ):
+                        return _violation(f"'rm -r {target}'")
+        return None
+
+    def evaluator(event: PolicyEvent) -> PolicyResponse:
+        if event.get("type") != "tool_call":
+            return _ALLOW
+        data = event.get("data")
+        if not isinstance(data, dict):
+            return _ALLOW
+        raw_tool = event.get("target") or data.get("name")
+        if raw_tool not in tool_names:
+            return _ALLOW
+        args = data.get("arguments")
+        if not isinstance(args, dict):
+            return _ALLOW
+        command = args.get("command") or args.get("cmd")
+        if not isinstance(command, str) or not command.strip():
+            return _ALLOW
+        decision = _eval_command(command, set())
+        return decision if decision is not None else _ALLOW
+
+    return evaluator
+
+
 # ── Registry ─────────────────────────────────────────────────────────────────
 
 POLICY_REGISTRY: list[dict[str, object]] = [
@@ -1982,6 +2325,30 @@ POLICY_REGISTRY: list[dict[str, object]] = [
                     "enum": ["DENY", "ASK"],
                     "description": "Action when PII is detected",
                     "default": "DENY",
+                },
+            },
+        },
+    },
+    {
+        "handler": "omnigent.policies.builtins.safety.block_unchecked_recursive_delete",
+        "kind": "factory",
+        "name": "Block Unchecked Recursive Delete",
+        "description": "Blocks shell commands that recursively delete unchecked pre-existing "
+        "local paths (e.g., rm -rf /tmp/repo before cloning). Allows cleanup of fresh "
+        "mktemp -d directories created in the same command or explicit allowed prefixes.",
+        "params_schema": {
+            "type": "object",
+            "properties": {
+                "allowed_prefixes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional directory prefixes permitted for recursive cleanup",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["deny", "ask"],
+                    "description": "Action when an unchecked recursive delete is detected",
+                    "default": "deny",
                 },
             },
         },

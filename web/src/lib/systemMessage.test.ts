@@ -334,14 +334,14 @@ describe("Claude background-task notifications", () => {
     "</task-notification>",
   ].join("\n");
 
-  it("re-labels a notification as a marker whose header parses as a completed task", () => {
+  it("re-labels a notification as a marker whose header parses as a completed background task", () => {
     const marker = claudeTaskNotificationMarker(notification);
     expect(marker).toBe(
       "[System: background task b3f9a2c1d completed]\n" +
         'Background command "air run" completed (exit code 0)',
     );
     expect(parseSystemMessage(marker!)).toEqual({
-      kind: "task_completed",
+      kind: "background_task_completed",
       label: "Background task completed",
       body: 'Background command "air run" completed (exit code 0)',
     });
@@ -349,7 +349,7 @@ describe("Claude background-task notifications", () => {
     expect(isSystemUserContent([{ type: "input_text", text: marker! }])).toBe(true);
   });
 
-  it("maps failed and unknown statuses to the matching marker kinds", () => {
+  it("maps failed, cancelled, and finished statuses to the matching marker kinds", () => {
     expect(
       parseSystemMessage(
         claudeTaskNotificationMarker(
@@ -360,10 +360,21 @@ describe("Claude background-task notifications", () => {
     expect(
       parseSystemMessage(
         claudeTaskNotificationMarker(
+          "<task-notification>\n<task-id>t3</task-id>\n<status>cancelled</status>\n</task-notification>",
+        )!,
+      ),
+    ).toEqual({ kind: "task_cancelled", label: "Background task cancelled", body: "" });
+    expect(
+      parseSystemMessage(
+        claudeTaskNotificationMarker(
           "<task-notification>\n<task-id>t2</task-id>\n<summary>Monitor event</summary>\n</task-notification>",
         )!,
       ),
-    ).toEqual({ kind: "generic", label: "Background task finished", body: "Monitor event" });
+    ).toEqual({
+      kind: "background_task_completed",
+      label: "Background task finished",
+      body: "Monitor event",
+    });
   });
 
   it("falls back to an 'unknown' id when the task-id is empty or contains whitespace", () => {
@@ -372,7 +383,7 @@ describe("Claude background-task notifications", () => {
         `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`,
       );
       expect(marker).toBe("[System: background task unknown completed]");
-      expect(parseSystemMessage(marker!)?.kind).toBe("task_completed");
+      expect(parseSystemMessage(marker!)?.kind).toBe("background_task_completed");
     }
   });
 

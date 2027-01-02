@@ -34,8 +34,15 @@ import { useFinalAnswerReveal } from "./useFinalAnswerReveal";
 import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { ElicitationCard } from "./ApprovalCard";
 import { ReasoningView } from "./ReasoningView";
+import { answerOmniSkillSave, getOmniSkillSave } from "@/lib/omniAgentExtrasApi";
 import { MemoryWriteUndoCard, parseMemoryWriteResult } from "./MemoryWriteUndoCard";
 import { OutboundSessionMessageCard } from "./SessionMessageCard";
+import {
+  isSkillSaveToolName,
+  parseSkillSaveCard,
+  type SkillSaveApi,
+  SkillSaveCard,
+} from "./SkillSaveCard";
 import { SlashCommandCard } from "./SlashCommandCard";
 import { SmartRoutingCard } from "./SmartRoutingCard";
 import { renderFactoryFenceCard } from "./factoryFenceCards";
@@ -805,6 +812,11 @@ const ADVISE_MODELS_NAMES = new Set(["sys_advise_models", "mcp__omnigent__sys_ad
 const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_session_send"]);
 const MEMORY_WRITE_NAMES = new Set(["memory_write", "mcp__omnigent__memory_write"]);
 
+const SKILL_SAVE_API: SkillSaveApi = {
+  load: getOmniSkillSave,
+  answer: answerOmniSkillSave,
+};
+
 function isMemoryWriteUndoCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
@@ -814,12 +826,22 @@ function isMemoryWriteUndoCard(item: RenderItem): boolean {
   );
 }
 
+function isSkillSaveCard(item: RenderItem): boolean {
+  return (
+    item.kind === "tool" &&
+    isSkillSaveToolName(item.execution.name) &&
+    item.state === "output-available" &&
+    parseSkillSaveCard(item.output) !== null
+  );
+}
+
 function isPersistentToolCard(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
     (ADVISE_MODELS_NAMES.has(item.execution.name) ||
       SESSION_SEND_NAMES.has(item.execution.name) ||
       isMemoryWriteUndoCard(item) ||
+      isSkillSaveCard(item) ||
       outboundSessionMessage(item) !== null)
   );
 }
@@ -932,6 +954,13 @@ function renderItem(
             output={item.output}
           />
         );
+      }
+      // A held reusable-skill offer renders the interactive Save/Discard card right in chat.
+      if (isSkillSaveCard(item)) {
+        const skillSaveFence = parseSkillSaveCard(item.output);
+        if (skillSaveFence !== null) {
+          return <SkillSaveCard key={key} fence={skillSaveFence} api={SKILL_SAVE_API} />;
+        }
       }
       // A message to another session reads "To @recipient", once, in place of its call.
       const outbound = outboundSessionMessage(item);

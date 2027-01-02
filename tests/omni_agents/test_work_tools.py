@@ -1,0 +1,527 @@
+"""Tests for OmniWorkTools (omni_goal_* + omni_task_*) and Goals & Tasks chat wiring."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from omnigent.db.db_models import (
+    DEFAULT_WORKSPACE_ID,
+    SqlGoal,
+    SqlProject,
+    SqlProjectTicket,
+    SqlScheduledTask,
+    workspace_scope,
+)
+from omnigent.db.omni_agents_models import (
+    SqlOmniHandoff,
+    SqlOmniNeedsYouItem,
+    SqlOmniSystemNotice,
+    SqlOmniTaskLifecycle,
+)
+from omnigent.entities import Conversation
+from omnigent.omni_agents.goals import GoalStore
+from omnigent.omni_agents.routes import create_omni_agents_router
+from omnigent.omni_agents.state_machine import TaskStateMachine
+from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
+from omnigent.omni_agents.work_tools import GOAL_TOOL_NAMES, TASK_TOOL_NAMES, OmniWorkTools
+from omnigent.util.uuid import nonsecret_uuid4_hex
+
+ALICE = "alice@example.com"
+BOB = "bob@example.com"
+
+
+class _HeaderAuth:
+    def get_user_id(self, request: Any) -> str | None:
+        return request.headers.get("X-Forwarded-Email")
+
+
+def _conversation(
+    *,
+    conv_id: str | None = None,
+    project_id: str | None = None,
+) -> Conversation:
+    now = int(time.time())
+    cid = conv_id or nonsecret_uuid4_hex()
+    return Conversation(
+        id=cid,
+        root_conversation_id=cid,
+        title="Open-ended investigation",
+        created_at=now,
+        updated_at=now,
+        project_id=project_id,
+    )
+
+
+def _build_stores(
+    tmp_path: Path,
+) -> tuple[GoalStore, SqlAlchemyOmniOrchestrationStore, TaskStateMachine]:
+    engine = create_engine(f"sqlite:///{tmp_path / 'work_tools.db'}")
+    for model in (
+        SqlGoal,
+        SqlProject,
+        SqlProjectTicket,
+        SqlScheduledTask,
+        SqlOmniTaskLifecycle,
+        SqlOmniHandoff,
+        SqlOmniSystemNotice,
+        SqlOmniNeedsYouItem,
+    ):
+        model.__table__.create(engine, checkfirst=True)
+    goal_store = GoalStore(engine=engine)
+    orch_store = SqlAlchemyOmniOrchestrationStore(engine)
+    state_machine = TaskStateMachine(orch_store)
+    return goal_store, orch_store, state_machine
+
+
+@pytest.mark.asyncio
+async def test_work_tools_advertise_only_for_agent_sessions(tmp_path: Path) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+    )
+
+    agent_conv = _conversation(project_id=nonsecret_uuid4_hex())
+    plain_conv = _conversation(project_id=None)
+
+    assert provider.applies(agent_conv) is True
+    assert provider.applies(plain_conv) is False
+
+    tool_names = {t["name"] for t in provider.tools()}
+    assert tool_names == GOAL_TOOL_NAMES | TASK_TOOL_NAMES
+    for spec in provider.tools():
+        assert "inputSchema" in spec and isinstance(spec["inputSchema"], dict)
+
+    rejected = await provider.call(plain_conv, "omni_goal_list", {})
+    assert rejected["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_delete(
+    tmp_path: Path,
+) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+    )
+    agent_id = nonsecret_uuid4_hex()
+    chat_id = nonsecret_uuid4_hex()
+    conv = _conversation(conv_id=chat_id, project_id=agent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        created_goal = await provider.call(
+            conv,
+            "omni_goal_create",
+            {
+                "title": "Eliminate flaky checkout timeouts",
+                "description": "Root-cause and fix timeout spikes across checkout.",
+                "priority": "high",
+            },
+        )
+        assert created_goal["isError"] is False, created_goal
+        goal_id = json.loads(created_goal["result"]["output"])["goal"]["id"]
+
+        created_task = await provider.call(
+            conv,
+            "omni_task_create",
+            {
+                "title": "Initial investigation: trace checkout timeout logs",
+                "goal_id": goal_id,
+                "change_summary": "Started tracing p99 checkout failures from chat.",
+                "priority": "high",
+            },
+        )
+        assert created_task["isError"] is False, created_task
+        task_payload = json.loads(created_task["result"]["output"])["task"]
+        task_id = task_payload["id"]
+        assert task_payload["goal_id"] == goal_id
+        assert task_payload["requester_session_id"] == chat_id
+        assert task_payload["source_url"] == f"/c/{chat_id}"
+        assert task_payload["chat_url"] == f"/c/{chat_id}"
+
+        # GoalCounts must include standalone omni_task_lifecycles rows.
+        goal_with_counts = goal_store.get_goal(goal_id)
+        assert goal_with_counts is not None
+        assert goal_with_counts.counts is not None
+        assert goal_with_counts.counts.active_tasks == 1
+        assert goal_with_counts.counts.done_tasks == 0
+
+        # Transition queued -> running -> done and verify counts follow.
+        running = await provider.call(
+            conv,
+            "omni_task_update",
+            {
+                "task_id": task_id,
+                "state": "running",
+                "change_summary": "Isolated slow lock in payment webhook",
+            },
+        )
+        assert running["isError"] is False, running
+        done = await provider.call(
+            conv,
+            "omni_task_update",
+            {
+                "task_id": task_id,
+                "state": "done",
+                "change_summary": "Documented root cause and follow-up plan",
+                "result_summary": "Retry lock contention causes 5s stalls.",
+            },
+        )
+        assert done["isError"] is False, done
+
+        goal_after_done = goal_store.get_goal(goal_id)
+        assert goal_after_done is not None and goal_after_done.counts is not None
+        assert goal_after_done.counts.active_tasks == 0
+        assert goal_after_done.counts.done_tasks == 1
+
+        # Deleting the Goal unlinks omni_task_lifecycles without deleting the task.
+        deleted = await provider.call(conv, "omni_goal_delete", {"goal_id": goal_id})
+        assert deleted["isError"] is False, deleted
+        delete_body = json.loads(deleted["result"]["output"])
+        assert delete_body["deleted"] is True
+        assert delete_body["unlinked_tasks"] == 1
+
+        listed = await provider.call(conv, "omni_task_list", {})
+        assert listed["isError"] is False
+        tasks = json.loads(listed["result"]["output"])["tasks"]
+        assert [t["id"] for t in tasks] == [task_id]
+        assert tasks[0]["goal_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_task_create_rejects_cross_agent_and_other_users_personal_goals(
+    tmp_path: Path,
+) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+    )
+    agent_a = nonsecret_uuid4_hex()
+    agent_b = nonsecret_uuid4_hex()
+    conv_a = _conversation(project_id=agent_a)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        other_agent_goal = goal_store.create_goal(title="Agent B goal", agent_id=agent_b)
+        other_user_goal = goal_store.create_goal(title="Bob personal goal", owner_user_id=BOB)
+
+        r1 = await provider.call(
+            conv_a,
+            "omni_task_create",
+            {"title": "Sneaky link", "goal_id": other_agent_goal.id},
+        )
+        assert r1["isError"] is True
+        assert "another agent" in r1["result"]["output"]
+
+        r2 = await provider.call(
+            conv_a,
+            "omni_task_create",
+            {"title": "Sneaky personal link", "goal_id": other_user_goal.id},
+        )
+        assert r2["isError"] is True
+        assert "another user" in r2["result"]["output"]
+
+
+@pytest.mark.asyncio
+async def test_factory_tasks_route_enriches_goal_and_chat_source(tmp_path: Path) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+    )
+    agent_id = nonsecret_uuid4_hex()
+    chat_id = nonsecret_uuid4_hex()
+    conv = _conversation(conv_id=chat_id, project_id=agent_id)
+
+    app = FastAPI()
+    app.state.goal_store = goal_store
+    app.include_router(
+        create_omni_agents_router(
+            store=orch_store,
+            state_machine=state_machine,
+            auth_provider=_HeaderAuth(),  # type: ignore[arg-type]
+        ),
+        prefix="/v1",
+    )
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        g_res = await provider.call(
+            conv,
+            "omni_goal_create",
+            {"title": "Stabilize ingestion pipeline"},
+        )
+        goal_id = json.loads(g_res["result"]["output"])["goal"]["id"]
+
+        t_res = await provider.call(
+            conv,
+            "omni_task_create",
+            {
+                "title": "Audit ingestion lag alerts",
+                "goal_id": goal_id,
+                "change_summary": "Checking broker consumer lag metrics",
+            },
+        )
+        task_id = json.loads(t_res["result"]["output"])["task"]["id"]
+
+        client = TestClient(app)
+        resp = client.get(
+            "/v1/factory/tasks",
+            params={"agent_id": agent_id, "goal_id": goal_id},
+            headers={"X-Forwarded-Email": ALICE},
+        )
+        assert resp.status_code == 200, resp.text
+        tasks = resp.json()["tasks"]
+        assert len(tasks) == 1
+        row = tasks[0]
+        assert row["id"] == task_id
+        assert row["lifecycle_state"] == "queued"
+        assert row["stage"] == {
+            "id": "queued",
+            "name": "Queued",
+            "is_complete": False,
+            "outcome": None,
+        }
+        assert row["canceled"] is False
+        assert row["needs_you"] is False
+        assert row["latest_update"] == "Checking broker consumer lag metrics"
+        assert row["goal"] == {
+            "id": goal_id,
+            "title": "Stabilize ingestion pipeline",
+            "status": "active",
+        }
+        assert row["source"]["kind"] == "chat"
+        assert row["source"]["name"] == "Chat"
+        assert row["source"]["url"] == f"/c/{chat_id}"
+        assert row["requester_session_id"] == chat_id
+
+        detail = client.get(
+            f"/v1/factory/tasks/{task_id}",
+            headers={"X-Forwarded-Email": ALICE},
+        )
+        assert detail.status_code == 200
+        assert detail.json()["task"]["goal"]["id"] == goal_id
+        assert detail.json()["task"]["source"]["url"] == f"/c/{chat_id}"
+
+
+def test_app_goals_context_provider_loads_agent_and_personal_goals_with_iso_target_date(
+    tmp_path: Path,
+) -> None:
+    from omnigent.omni_agents.guidance import (
+        GuidanceAudience,
+        OmniGuidanceProvider,
+        SessionGuidanceTarget,
+    )
+    from omnigent.omni_agents.learning_app_mount import _AppGoalsContextProvider
+
+    goal_store, _orch_store, _state_machine = _build_stores(tmp_path)
+    app = FastAPI()
+    app.state.goal_store = goal_store
+    agent_id = nonsecret_uuid4_hex()
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        goal_store.create_goal(
+            title="Reduce deploy time",
+            agent_id=agent_id,
+            description="Under 5 minutes p95",
+            target_date=1777593600,  # 2026-05-01T00:00:00Z
+        )
+        goal_store.create_goal(
+            title="Weekly Q2 audit",
+            owner_user_id=ALICE,
+        )
+        goal_store.create_goal(
+            title="Bob secret goal",
+            owner_user_id=BOB,
+        )
+
+        provider = _AppGoalsContextProvider(app)
+        active = provider.active_goals(agent_id, person=ALICE)
+        titles = [g.title for g in active]
+        assert "Reduce deploy time" in titles
+        assert "Weekly Q2 audit" in titles
+        assert "Bob secret goal" not in titles
+        deploy_goal = next(g for g in active if g.title == "Reduce deploy time")
+        assert deploy_goal.target_date == "2026-05-01"
+
+        conv = _conversation(project_id=agent_id)
+        guidance = OmniGuidanceProvider(
+            target_for=lambda _c: SessionGuidanceTarget(
+                audience=GuidanceAudience.FRONT_CHAT, agent_id=agent_id, person=ALICE
+            ),
+            goals=provider,
+        )
+        rendered = guidance.current_instructions(conv)
+        assert rendered is not None
+        assert "Reduce deploy time" in rendered
+        assert "2026-05-01" in rendered
+
+
+def test_reconciler_skips_chat_tracked_running_tasks_without_worker_session(
+    tmp_path: Path,
+) -> None:
+    from omnigent.omni_agents.models import TaskLifecycleState
+    from omnigent.omni_agents.plain_execution import PlainTaskDispatcher
+    from omnigent.omni_agents.reconciler import OmniOrchestrationReconciler
+
+    _goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    launched: list[str] = []
+
+    class _RecordingLauncher:
+        def launch(self, task: object, **_kwargs: object) -> object:
+            launched.append(getattr(task, "id", ""))
+            raise AssertionError("Reconciler must not launch a worker for a chat-tracked task")
+
+    dispatcher = PlainTaskDispatcher(
+        state_machine,
+        store=orch_store,
+        worker_launcher=_RecordingLauncher(),  # type: ignore[arg-type]
+    )
+    reconciler = OmniOrchestrationReconciler(orch_store, state_machine, dispatcher=dispatcher)
+    agent_id = nonsecret_uuid4_hex()
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        task = state_machine.create_task(
+            owner_user_id=ALICE,
+            agent_id=agent_id,
+            project_id=agent_id,
+            title="Chat-tracked investigation",
+            change_summary="Started in chat",
+        )
+        state_machine.transition_task(
+            task.id,
+            TaskLifecycleState.RUNNING,
+            change_summary="Checking metrics in chat",
+        )
+        report = reconciler.reconcile_once(now=task.last_progress_at + 86_400)
+        assert report.scanned == 0
+        assert report.restarted_task_ids == []
+        assert report.stuck_task_ids == []
+        assert launched == []
+        refreshed = orch_store.get_task(task.id)
+        assert refreshed is not None and refreshed.state == TaskLifecycleState.RUNNING
+
+
+@pytest.mark.asyncio
+async def test_work_tools_do_not_bind_another_users_session_as_requester(
+    tmp_path: Path,
+) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: BOB,
+    )
+    agent_id = nonsecret_uuid4_hex()
+    bobs_chat = _conversation(project_id=agent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        res = await provider.call(
+            bobs_chat,
+            "omni_task_create",
+            {"title": "Alice action in Bob shared chat"},
+            actor={"run_as": ALICE},
+        )
+        assert res["isError"] is False, res
+        task = json.loads(res["result"]["output"])["task"]
+        assert task["owner_user_id"] == ALICE
+        assert task["requester_session_id"] is None
+        assert task["source_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_work_tools_enforce_level_cap_side_chat_and_session_gate(
+    tmp_path: Path,
+) -> None:
+    from omnigent.factory.notifications import LEVEL_CAP_ACTOR_KEY
+    from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+
+    class _FakeSessions:
+        def __init__(self, active_agent_id: str) -> None:
+            self._active = active_agent_id
+
+        def agent(self, conversation: Conversation) -> tuple[str, bool, str | None] | None:
+            if conversation.project_id == self._active:
+                return (self._active, False, ALICE)
+            return None
+
+        def level(self, agent_id: str, person: str | None) -> int | None:
+            del agent_id, person
+            return LEVEL_EDIT
+
+    active_agent = nonsecret_uuid4_hex()
+    plain_project = nonsecret_uuid4_hex()
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+        sessions=_FakeSessions(active_agent),
+    )
+
+    assert provider.applies(_conversation(project_id=active_agent)) is True
+    assert provider.applies(_conversation(project_id=plain_project)) is False
+
+    conv = _conversation(project_id=active_agent)
+    side_chat = Conversation(
+        id=nonsecret_uuid4_hex(),
+        root_conversation_id=conv.id,
+        parent_conversation_id=conv.id,
+        project_id=active_agent,
+        labels={PROJECT_IDENTITY_LABEL_KEY: "lead"},
+        created_at=0,
+        updated_at=0,
+    )
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        # Plain Factory project (not an active Omni Agent) is refused on call too.
+        not_agent = await provider.call(
+            _conversation(project_id=plain_project), "omni_goal_list", {}
+        )
+        assert not_agent["isError"] is True
+
+        # Capped to Editor: cannot create Goals (requires Manager), can still create Tasks.
+        capped_goal = await provider.call(
+            conv,
+            "omni_goal_create",
+            {"title": "Should fail under cap"},
+            actor={"run_as": ALICE, LEVEL_CAP_ACTOR_KEY: str(LEVEL_EDIT)},
+        )
+        assert capped_goal["isError"] is True
+        assert "authority cap" in capped_goal["result"]["output"]
+
+        # Capped to Read: cannot create Tasks either.
+        capped_task = await provider.call(
+            conv,
+            "omni_task_create",
+            {"title": "Should fail under read cap"},
+            actor={"run_as": ALICE, LEVEL_CAP_ACTOR_KEY: str(LEVEL_READ)},
+        )
+        assert capped_task["isError"] is True
+        assert "authority cap" in capped_task["result"]["output"]
+
+        # Role side chat cannot create Goals or Tasks.
+        side_goal = await provider.call(side_chat, "omni_goal_create", {"title": "Side chat goal"})
+        assert side_goal["isError"] is True
+        side_task = await provider.call(side_chat, "omni_task_create", {"title": "Side chat task"})
+        assert side_task["isError"] is True

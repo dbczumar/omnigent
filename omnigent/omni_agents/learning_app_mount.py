@@ -47,6 +47,8 @@ from omnigent.omni_agents.skill_tools import (
     SkillSessionContext,
     SkillWriteMode,
 )
+from omnigent.omni_agents.startup_text import ActiveGoal
+from omnigent.omni_agents.work_tools import OmniWorkTools
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.session_instructions import register_session_instructions_provider
@@ -494,6 +496,7 @@ def mount_omni_learning_app(
         dispatcher(None, None).check(record)
 
     artifact_exists = build_artifact_exists_fn(access, factory, file_store=file_store)
+    goals_provider = _AppGoalsContextProvider(app)
     runtime = build_omni_learning_runtime(
         auth_provider=auth_provider,
         docs=docs,
@@ -506,6 +509,7 @@ def mount_omni_learning_app(
         revert_for=revert_for,
         check_revert=check_revert,
         guidance_target_for=sessions.guidance_target,
+        goals=goals_provider,
         preference_contexts=sessions,
         preference_reader=memory_preference_reader(memory_for),
         pass_host=_PassHost(
@@ -528,8 +532,67 @@ def mount_omni_learning_app(
     return wired
 
 
+class _AppGoalsContextProvider:
+    """Reads active Goals for an agent (and optional caller) from ``app.state.goal_store``."""
+
+    def __init__(self, app: FastAPI) -> None:
+        self._app = app
+
+    def active_goals(self, agent_id: str, *, person: str | None) -> Sequence[ActiveGoal]:
+        from datetime import UTC, datetime
+
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from omnigent.errors import OmnigentError
+
+        goal_store = getattr(self._app.state, "goal_store", None)
+        if goal_store is None:
+            return ()
+        try:
+            page = goal_store.list_agent_goals_page(agent_id, status="active", limit=20)
+            goals = list(page.goals)
+            if person:
+                personal = goal_store.list_global_goals_page(
+                    user_id=person,
+                    accessible_agent_ids=(),
+                    status="active",
+                    limit=10,
+                )
+                seen = {g.id for g in goals}
+                goals.extend(g for g in personal.goals if g.id not in seen)
+        except (SQLAlchemyError, OmnigentError):
+            _logger.warning("Could not load active goals for agent %s", agent_id, exc_info=True)
+            return ()
+        out: list[ActiveGoal] = []
+        for g in goals:
+            counts = getattr(g, "counts", None)
+            progress = None
+            if counts is not None:
+                parts = [f"{counts.active_tasks} active"]
+                if counts.done_tasks:
+                    parts.append(f"{counts.done_tasks} done")
+                if counts.needs_you_count:
+                    parts.append(f"{counts.needs_you_count} needs you")
+                progress = ", ".join(parts)
+            target_date: str | None = None
+            if isinstance(g.target_date, int):
+                target_date = datetime.fromtimestamp(g.target_date, tz=UTC).strftime("%Y-%m-%d")
+            elif isinstance(g.target_date, str):
+                target_date = g.target_date
+            out.append(
+                ActiveGoal(
+                    goal_id=g.id,
+                    title=g.title,
+                    success_criteria=g.description or None,
+                    progress=progress,
+                    target_date=target_date,
+                )
+            )
+        return tuple(out)
+
+
 def start_omni_learning(app: FastAPI) -> None:
-    """Register the learning layers, skill tools, and auditor passes, on the running loop.
+    """Register the learning layers, skill/work tools, and auditor passes, on the running loop.
 
     Does nothing on a server without :func:`mount_omni_learning_app`.
     """
@@ -548,6 +611,19 @@ def start_omni_learning(app: FastAPI) -> None:
     factory = getattr(app.state, "factory", None)
     if factory is not None:
         unregister.append(factory.register_tool_provider(runtime.skill_tools))
+        goal_store = getattr(app.state, "goal_store", None)
+        goal_resolver = getattr(app.state, "goal_access_resolver", None)
+        omni_agents = getattr(app.state, "omni_agents", None)
+        if goal_store is not None or omni_agents is not None:
+            work_tools = OmniWorkTools(
+                goal_store=goal_store,
+                goal_access_resolver=goal_resolver,
+                orchestration_store=getattr(omni_agents, "store", None),
+                state_machine=getattr(omni_agents, "state_machine", None),
+                session_owner=getattr(factory, "owner_of_session", None),
+                sessions=app.state.omni_learning_sessions,
+            )
+            unregister.append(factory.register_tool_provider(work_tools))
     runtime.auditor_passes.start()
     auditor_passes_module.install(runtime.auditor_passes)
 
