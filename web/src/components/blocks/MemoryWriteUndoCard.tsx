@@ -22,6 +22,46 @@ type UndoStatus = "saved" | "pending" | "undone" | "error";
 const UNDONE_STORAGE_KEY = "omnigent:memory-write-undone:v1";
 const MAX_STORED_UNDO_KEYS = 200;
 
+interface MemoryWriteUndoEvent {
+  path: string;
+  content: string | null;
+}
+
+const undoListeners = new Set<(event: MemoryWriteUndoEvent) => void>();
+
+function notifyMemoryWriteUndone(event: MemoryWriteUndoEvent): void {
+  for (const listener of undoListeners) listener(event);
+}
+
+/**
+ * Collapse duplicate completed `memory_write` cards in the same assistant turn
+ * (same path and summary, with matching or omitted content). Preserves the first
+ * occurrence so its pre-change snapshot remains intact for Undo.
+ */
+export function dedupeMemoryWriteCards<T>(
+  items: readonly T[],
+  getDetails: (item: T) => MemoryWriteUndoDetails | null,
+): T[] {
+  const seen: MemoryWriteUndoDetails[] = [];
+  return items.filter((item) => {
+    const details = getDetails(item);
+    if (!details) return true;
+    const path = details.path.trim();
+    const desc = (details.description ?? "").trim();
+    const content = (details.content ?? "").trim();
+    const isDuplicate = seen.some((prev) => {
+      if (prev.path.trim() !== path) return false;
+      const prevDesc = (prev.description ?? "").trim();
+      const prevContent = (prev.content ?? "").trim();
+      if (prevDesc !== desc) return false;
+      return prevContent === content || !prevContent || !content;
+    });
+    if (isDuplicate) return false;
+    seen.push(details);
+    return true;
+  });
+}
+
 function makeUndoKey(callId: string | undefined, path: string): string {
   return callId ? `call:${callId}` : `path:${path}`;
 }
@@ -196,6 +236,22 @@ export function MemoryWriteUndoCard({
     undoKey,
   ]);
 
+  useEffect(() => {
+    if (!hasDetails) return;
+    const onUndone = (event: MemoryWriteUndoEvent) => {
+      if (event.path.trim() !== path.trim()) return;
+      const sameContent =
+        (event.content ?? "").trim() === (content ?? "").trim() || !event.content || !content;
+      if (!sameContent) return;
+      if (undoKey) persistUndo(undoKey);
+      setStatus("undone");
+    };
+    undoListeners.add(onUndone);
+    return () => {
+      undoListeners.delete(onUndone);
+    };
+  }, [content, hasDetails, path, undoKey]);
+
   if (!details) return null;
 
   const handleUndo = async () => {
@@ -222,6 +278,7 @@ export function MemoryWriteUndoCard({
       }
       if (undoKey) persistUndo(undoKey);
       setStatus("undone");
+      notifyMemoryWriteUndone({ path, content });
     } catch {
       setStatus("error");
     }
