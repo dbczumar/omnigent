@@ -53,6 +53,7 @@ from tests.e2e.omni_v2._learning_cases import (
 from tests.e2e.omni_v2._stack import (
     AUTH_HEADER,
     DEFAULT_PERSON_EMAIL,
+    REPO_ROOT,
     OmniV2Stack,
 )
 
@@ -270,23 +271,28 @@ def test_real_server_learning_routes_browser_and_cleanup(
             assert del_resp.status_code in (200, 204), del_resp.text
 
         # Real Chromium verification at desktop (1440x900) and phone (390x844):
-        # verify the UI loads without overflow, composer is interactive, and browser-context
-        # requests reach the mounted /v1/omni-agents learning & RBAC routes cleanly.
+        # verify rendered UI DOM state without overflow, unconditionally exercise the
+        # composer when the SPA bundle is built, and drive browser-context fetch calls
+        # against the mounted /v1/omni-agents learning & RBAC routes.
+        spa_built = (REPO_ROOT / "web" / "dist" / "index.html").is_file()
         with stack.open_browser(viewport=viewport) as browser:  # type: ignore[arg-type]
             response = browser.page.goto("/")
             assert response is not None and response.status == 200
             browser.page.wait_for_load_state("load")
-            assert browser.page.locator("body").inner_text().strip()
+            body_text = browser.page.locator("body").inner_text().strip()
+            assert body_text
             assert browser.page.evaluate("window.innerWidth") == expected_width
             assert browser.page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth + 1"
             ), f"horizontal overflow at {viewport} ({expected_width}px)"
-            composers = browser.page.get_by_role("textbox")
-            if composers.count() > 0:
-                composer = composers.last
+            if spa_built:
+                composer = browser.page.get_by_role("textbox").last
                 composer.wait_for(state="visible", timeout=15_000)
                 composer.fill("Draft a short release checklist.")
                 assert "release checklist" in composer.input_value()
+            else:
+                assert "omnigent" in body_text.lower()
+                assert browser.page.evaluate("document.querySelectorAll('a, h1, h2').length > 0")
 
             browser_api = browser.page.evaluate(
                 """async ({agentId, orchHeader}) => {
@@ -379,11 +385,41 @@ def test_live_harness_learning_case_through_browser(
                 lowered = reply_text.lower()
                 leaked = [term for term in AUDITOR_JARGON_TERMS if term in lowered]
                 assert not leaked, f"internal jargon leaked in UI reply: {leaked}"
+                missing = [kw for kw in case.expected_keywords if kw.lower() not in lowered]
+                assert not missing, f"{case.case_id} reply missing expected terms {missing}"
+
+                if case.follow_up_prompt:
+                    follow_before = browser.page.locator(ASSISTANT_MESSAGE_SELECTOR).count()
+                    composer.fill(case.follow_up_prompt)
+                    composer.press("Enter")
+                    follow_reply = _wait_for_assistant_turn(
+                        browser.page, follow_before, LIVE_REPLY_TIMEOUT_MS
+                    )
+                    assert len(follow_reply.strip()) >= 30, (
+                        f"follow-up too short: {follow_reply!r}"
+                    )
+                    follow_lower = follow_reply.lower()
+                    follow_leaked = [t for t in AUDITOR_JARGON_TERMS if t in follow_lower]
+                    assert not follow_leaked, f"jargon leaked on follow-up: {follow_leaked}"
+                    follow_missing = [
+                        kw for kw in case.follow_up_keywords if kw.lower() not in follow_lower
+                    ]
+                    assert not follow_missing, (
+                        f"{case.case_id} follow-up did not apply learned rule: {follow_missing}"
+                    )
+                    forbidden_hit = [
+                        bad for bad in case.follow_up_forbidden if bad.lower() in follow_lower
+                    ]
+                    assert not forbidden_hit, (
+                        f"{case.case_id} follow-up violated learned constraint: {forbidden_hit}"
+                    )
+
                 assert browser.page_errors == [], browser.page_errors
                 browser.screenshot(f"learning-{case.case_id}")
 
             skills_resp = client.get(f"/v1/omni-agents/{agent_id}/skills")
             assert skills_resp.status_code == 200, skills_resp.text
+            assert isinstance(skills_resp.json().get("data"), list)
             audit_resp = client.get(f"/v1/omni-agents/{agent_id}/audit-actions")
             assert audit_resp.status_code == 200, audit_resp.text
             agent_undo = client.post(
