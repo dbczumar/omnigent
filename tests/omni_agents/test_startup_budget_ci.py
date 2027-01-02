@@ -436,7 +436,7 @@ def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> 
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
     assert "omni_mandate_edit" not in body
     # Only tools sessions really have may appear in backticks with an underscore.
-    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search", "omni_skill_write"}
+    assert set(re.findall(r"`([a-z]+_[a-z_]+)`", body)) <= {"memory_search", "sys_skill_write"}
     assert "Editors and Managers, through the skill save card" in body
     assert "Viewers can't save skills" in body
     assert "only a Manager or the person who last changed a skill" in body
@@ -450,7 +450,12 @@ def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
     """Front-chat agents must offer to save repeatable multi-step procedures as skills."""
     assert "repeatable multi-step procedure" in OMNI_GUIDANCE.lower()
     assert "reusable skill" in OMNI_GUIDANCE.lower()
+    assert "sys_skill_write" in OMNI_GUIDANCE
+    assert "never write local skill.md" in OMNI_GUIDANCE.lower()
+    assert "sys_skill_write" in skills.SKILLS_HEADER
+    assert "never write local skill.md" in skills.SKILLS_HEADER.lower()
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
-    assert "omni_skill_write" in body
+    assert "sys_skill_write" in body
     assert "proactive: true" in body
     assert "in chat or on a task" in body
+    assert "never write `skill.md` files directly to local disk" in body.lower()

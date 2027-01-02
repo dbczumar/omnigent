@@ -548,13 +548,13 @@ INDEX_DESCRIPTION_MAX_CHARS = 120
 #: The index's two-line header: where skills rank, and their one trigger.
 SKILLS_HEADER = (
     "## Skills (shared procedures, below the mandate)\n"
-    "When one fits the task, read it with `omni_skill_read` and follow it; when one was "
-    "wrong, fix that skill with `omni_skill_write`."
+    "Read a matching skill with `sys_skill_read`; create or update skills only with "
+    "`sys_skill_write` (never write local SKILL.md files on disk)."
 )
 
 
 def _more_line(count: int) -> str:
-    return f"- …and {count} more: call `omni_skill_list`."
+    return f"- …and {count} more: call `sys_skill_list`."
 
 
 def skills_index(skills: Sequence[AgentSkill]) -> str:

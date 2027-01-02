@@ -430,7 +430,7 @@ def test_two_primitive_specialization_and_zero_hidden_internal_roles(
             tools = GoalToolSet(store)
             tool_goal_title = f"{prefix}-Zero-secret-leaks"
             created = tools.call(
-                "omni_goal_create",
+                "sys_goal_create",
                 {
                     "title": tool_goal_title,
                     "description": "Catch leaked tokens before merge.",
@@ -443,7 +443,7 @@ def test_two_primitive_specialization_and_zero_hidden_internal_roles(
             created_id = created["goal"]["id"]
             cleanup.track_goal(created_id)
             tools.call(
-                "omni_goal_update",
+                "sys_goal_update",
                 {
                     "goal_id": created_id,
                     "description": (

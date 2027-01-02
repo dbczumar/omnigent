@@ -114,4 +114,18 @@ describe("SystemMessageView", () => {
     expect(row.textContent).toBe("Host restarted — resuming interrupted work");
     expect(screen.queryByRole("button")).toBeNull();
   });
+
+  it("hides peer-message wake control notices", () => {
+    const { container } = render(
+      <SystemMessageView
+        message={{
+          kind: "peer_message_wake",
+          label: "Message from another session",
+          body: "",
+        }}
+      />,
+    );
+
+    expect(container.firstChild).toBeNull();
+  });
 });

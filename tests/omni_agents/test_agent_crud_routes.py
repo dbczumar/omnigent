@@ -481,3 +481,103 @@ def test_projects_isolation_order_transfer_and_warm_race_guards(tmp_path: Path) 
     )
     assert client.post(f"/v1/omni-agents/{warm['id']}/discard-warm").status_code == 204
     assert client.get(f"/v1/omni-agents/{warm['id']}").status_code == 200
+
+
+def test_agent_spend_aggregates_monthly_sessions_and_task_chats(tmp_path: Path) -> None:
+    client, _app, conv_store = _make_client(tmp_path)
+    agent = client.post("/v1/omni-agents", json={"name": "Budgeted Agent"}).json()
+    agent_id = agent["id"]
+
+    # Coordination ($0.25) + task chat ($0.50) + archived ($0.10) + unpriced session.
+    coord = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Coordination",
+    )
+    conv_store.set_session_usage(coord.id, {"total_cost_usd": 0.25, "input_tokens": 500})
+
+    task_conv = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Task chat",
+    )
+    conv_store.set_labels(task_conv.id, {"omni_agent_task_chat": "task-42"})
+    conv_store.set_session_usage(task_conv.id, {"by_model": {"m1": {"cost_usd": 0.50}}})
+
+    archived = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Archived this month",
+    )
+    conv_store.set_session_usage(archived.id, {"total_cost_usd": 0.10})
+    conv_store.update_conversation(archived.id, archived=True)
+
+    unpriced = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Unpriced tokens",
+    )
+    conv_store.set_session_usage(unpriced.id, {"input_tokens": 1200, "output_tokens": 300})
+
+    # Set a $0.80 monthly limit (800_000 micros); total spend is $0.85 -> over_limit=True.
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 800_000},
+        ).status_code
+        == 200
+    )
+
+    spend = client.get(f"/v1/omni-agents/{agent_id}/spend").json()
+    assert spend["tracked"] is True
+    assert spend["spent_micros"] == 850_000
+    assert spend["limit_micros"] == 800_000
+    assert spend["remaining_micros"] == 0
+    assert spend["over_limit"] is True
+    assert "unpriced_sessions" in spend["approximation_reasons"]
+    assert spend["tasks"]["status"] == "ready"
+    assert spend["tasks"]["days"] >= 1
+    assert spend["tasks"]["by_task"] == {"task-42": 500_000}
+    assert spend["tasks"]["coordination_micros"] == 350_000
+
+
+def test_plain_dispatch_pauses_with_budget_exhausted_when_monthly_limit_exceeded(
+    tmp_path: Path,
+) -> None:
+    client, app, conv_store = _make_client(tmp_path)
+    agent = client.post("/v1/omni-agents", json={"name": "Capped Agent"}).json()
+    agent_id = agent["id"]
+
+    # Record $1.00 spent this month and set limit to $0.50.
+    conv = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Prior turn",
+    )
+    conv_store.set_session_usage(conv.id, {"total_cost_usd": 1.00})
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 500_000},
+        ).status_code
+        == 200
+    )
+
+    # Dispatching a plain task pauses cleanly without launching a worker.
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Run nightly report", "description": "Read-only summary"},
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    runtime = app.state.omni_agents
+    paused, card = runtime.dispatcher.dispatch(task_id, worker_session_id="should-not-launch")
+    assert paused.state == TaskLifecycleState.PAUSED_BUDGET
+    assert paused.worker_session_id is None
+    assert card is not None and card.state == TaskLifecycleState.PAUSED_BUDGET
+
+    notices, _ = runtime.store.list_system_notices("")
+    budget_notices = [n for n in notices if n.notice_kind.value == "budget_exhausted"]
+    assert len(budget_notices) == 1
+    assert "monthly spend limit" in budget_notices[0].message.lower()

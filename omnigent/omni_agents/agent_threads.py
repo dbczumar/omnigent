@@ -9,6 +9,8 @@ archive any duplicate.
 
 from __future__ import annotations
 
+import datetime
+import math
 from typing import TYPE_CHECKING, Any
 
 from omnigent.entities import Conversation
@@ -25,6 +27,49 @@ __all__ = ["OmniAgentThreads"]
 
 _THREAD_SCAN_PAGE = 200
 _THREAD_SCAN_MAX_PAGES = 10
+_MICROS_PER_USD = 1_000_000
+
+
+def _finite_non_negative_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0:
+        return None
+    return fval
+
+
+def _extract_session_cost_micros(usage: Any) -> tuple[int, bool]:
+    """Return ``(micro_usd, is_unpriced)`` from a conversation's ``session_usage`` blob."""
+    if not isinstance(usage, dict) or not usage:
+        return 0, False
+    total = _finite_non_negative_float(usage.get("total_cost_usd"))
+    if total is not None:
+        return round(total * _MICROS_PER_USD), False
+
+    by_model = usage.get("by_model")
+    if isinstance(by_model, dict):
+        summed = 0.0
+        saw_priced = False
+        for bucket in by_model.values():
+            if not isinstance(bucket, dict):
+                continue
+            cost = _finite_non_negative_float(
+                bucket.get("total_cost_usd")
+                if "total_cost_usd" in bucket
+                else bucket.get("cost_usd")
+            )
+            if cost is not None:
+                summed += cost
+                saw_priced = True
+        if saw_priced:
+            return round(summed * _MICROS_PER_USD), False
+
+    has_tokens = any(
+        (_finite_non_negative_float(usage.get(k)) or 0.0) > 0
+        for k in ("input_tokens", "output_tokens", "total_tokens")
+    )
+    return 0, has_tokens
 
 
 class OmniAgentThreads:
@@ -286,3 +331,90 @@ class OmniAgentThreads:
     def count_agent_sessions(self, agent_id: str, user_id: str | None) -> int:
         """Count non-archived sessions belonging to *agent_id* for deletion preview."""
         return len(self._project_live_conversations(agent_id=agent_id, user_id=user_id))
+
+    def monthly_spend(
+        self,
+        agent_id: str,
+        *,
+        limit_micros: int | None,
+        now: datetime.datetime | None = None,
+    ) -> dict[str, Any]:
+        """Compute this UTC month's spend for *agent_id* from its project sessions.
+
+        Archived sessions updated or created during the current UTC month still count
+        toward the monthly total so archiving a chat cannot bypass a spend cap.
+        """
+        resolved_now = (
+            now.astimezone(datetime.UTC)
+            if now is not None
+            else datetime.datetime.now(datetime.UTC)
+        )
+        month = resolved_now.strftime("%Y-%m")
+        month_start_ts = datetime.datetime(
+            resolved_now.year, resolved_now.month, 1, tzinfo=datetime.UTC
+        ).timestamp()
+
+        by_task: dict[str, int] = {}
+        coordination_micros = 0
+        approximation_reasons: list[str] = []
+        saw_unpriced = False
+        truncated = False
+        cursor: str | None = None
+
+        for page_index in range(_THREAD_SCAN_MAX_PAGES):
+            ids = self._conversations.list_project_conversation_ids_page(
+                agent_id, after=cursor, limit=_THREAD_SCAN_PAGE
+            )
+            if not ids:
+                break
+            by_id = self._conversations.get_conversations(ids)
+            for cid in ids:
+                conv = by_id.get(cid)
+                if conv is None:
+                    continue
+                activity_ts = max(conv.updated_at or 0, conv.created_at or 0)
+                if activity_ts < month_start_ts:
+                    continue
+                micros, is_unpriced = _extract_session_cost_micros(conv.session_usage)
+                if is_unpriced:
+                    saw_unpriced = True
+                task_id = (
+                    conv.labels.get(TASK_CHAT_LABEL_KEY) if isinstance(conv.labels, dict) else None
+                )
+                if isinstance(task_id, str) and task_id:
+                    by_task[task_id] = by_task.get(task_id, 0) + micros
+                else:
+                    coordination_micros += micros
+            if len(ids) < _THREAD_SCAN_PAGE:
+                break
+            if page_index == _THREAD_SCAN_MAX_PAGES - 1:
+                truncated = True
+            cursor = ids[-1]
+
+        if saw_unpriced:
+            approximation_reasons.append("unpriced_sessions")
+        if truncated:
+            approximation_reasons.append("truncated_session_scan")
+
+        spent_micros = coordination_micros + sum(by_task.values())
+        remaining_micros = None if limit_micros is None else max(0, limit_micros - spent_micros)
+        over_limit = limit_micros is not None and spent_micros >= limit_micros
+
+        return {
+            "object": "omni_agent.spend",
+            "agent_id": agent_id,
+            "unit": "micro_usd",
+            "month": month,
+            "tracked": True,
+            "spent_micros": spent_micros,
+            "approximation_reasons": approximation_reasons,
+            "limit_micros": limit_micros,
+            "remaining_micros": remaining_micros,
+            "over_limit": over_limit,
+            "tasks": {
+                "status": "ready",
+                "days": resolved_now.day,
+                "by_task": by_task,
+                "coordination_micros": coordination_micros,
+            },
+        }

@@ -162,7 +162,7 @@ class GoalDeleteInput(BaseModel):
 
 
 class GoalLinkFields(BaseModel):
-    """Reusable ``goal_id`` mixin for ``omni_task_record`` and ``omni_task_scale_up``."""
+    """Reusable ``goal_id`` mixin for ``sys_task_record`` and ``sys_task_scale_up``."""
 
     model_config = ConfigDict(extra="forbid")
     goal_id: str | None = Field(default=None, max_length=64)
@@ -287,7 +287,7 @@ async def _maybe_await(value: Any) -> Any:
 
 
 class GoalToolSet:
-    """Typed tool definitions and sync/async dispatch for ``omni_goal_*`` agent tools.
+    """Typed tool definitions and sync/async dispatch for ``sys_goal_*`` agent tools.
 
     Without ``access_resolver`` the toolset only reaches the session's own agent
     (``current_agent_id``). With it, every agent-scoped read and write is decided
@@ -296,22 +296,22 @@ class GoalToolSet:
 
     _TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
         (
-            "omni_goal_list",
+            "sys_goal_list",
             "List active (or filtered) goals for the current agent and optional personal goals.",
             GoalListInput,
         ),
         (
-            "omni_goal_create",
+            "sys_goal_create",
             "Create a persistent Goal for an agent or as a personal cross-agent goal.",
             GoalCreateInput,
         ),
         (
-            "omni_goal_update",
+            "sys_goal_update",
             "Update a Goal's title, success criteria, status, priority, or target date.",
             GoalUpdateInput,
         ),
         (
-            "omni_goal_delete",
+            "sys_goal_delete",
             "Delete a Goal while keeping historical tasks intact (unlinks goal_id).",
             GoalDeleteInput,
         ),
@@ -327,7 +327,7 @@ class GoalToolSet:
         self._access_resolver = access_resolver
 
     def tool_definitions(self) -> list[dict[str, Any]]:
-        """Return JSON-schema tool specifications for all ``omni_goal_*`` tools."""
+        """Return JSON-schema tool specifications for all ``sys_goal_*`` tools."""
         return [
             {
                 "name": name,
@@ -458,9 +458,9 @@ class GoalToolSet:
         current_agent_id: str | None,
         can_manage_agent: bool,
     ) -> dict[str, Any]:
-        """Synchronously validate and dispatch an ``omni_goal_*`` tool call."""
+        """Synchronously validate and dispatch an ``sys_goal_*`` tool call."""
         payload = dict(arguments or {})
-        if name == "omni_goal_list":
+        if name == "sys_goal_list":
             inp = GoalListInput.model_validate(payload)
             target, accessible = self._check_list_scope(
                 inp, caller_user_id=caller_user_id, current_agent_id=current_agent_id
@@ -490,7 +490,7 @@ class GoalToolSet:
                 )
             return _merge_goals(agent_goals, personal_goals)
 
-        if name == "omni_goal_create":
+        if name == "sys_goal_create":
             inp = GoalCreateInput.model_validate(payload)
             target = self._create_target(inp, current_agent_id)
             self._check_create_target(
@@ -502,7 +502,7 @@ class GoalToolSet:
             kwargs = _create_kwargs(inp, caller_user_id=caller_user_id, target_agent_id=target)
             return {"goal": _serialize_goal(self._store.create_goal(**kwargs))}
 
-        if name == "omni_goal_update":
+        if name == "sys_goal_update":
             inp = GoalUpdateInput.model_validate(payload)
             existing = self._store.get_goal(inp.goal_id)
             if existing is None:
@@ -516,7 +516,7 @@ class GoalToolSet:
             updated = self._store.update_goal(inp.goal_id, **_update_kwargs(inp))
             return {"goal": _serialize_goal(updated)}
 
-        if name == "omni_goal_delete":
+        if name == "sys_goal_delete":
             inp = GoalDeleteInput.model_validate(payload)
             existing = self._store.get_goal(inp.goal_id)
             if existing is None:
@@ -540,9 +540,9 @@ class GoalToolSet:
         current_agent_id: str | None,
         can_manage_agent: bool,
     ) -> dict[str, Any]:
-        """Asynchronously validate and dispatch an ``omni_goal_*`` tool call."""
+        """Asynchronously validate and dispatch an ``sys_goal_*`` tool call."""
         payload = dict(arguments or {})
-        if name == "omni_goal_list":
+        if name == "sys_goal_list":
             inp = GoalListInput.model_validate(payload)
             target, accessible = self._check_list_scope(
                 inp, caller_user_id=caller_user_id, current_agent_id=current_agent_id
@@ -576,7 +576,7 @@ class GoalToolSet:
                 )
             return _merge_goals(agent_goals, personal_goals)
 
-        if name == "omni_goal_create":
+        if name == "sys_goal_create":
             inp = GoalCreateInput.model_validate(payload)
             target = self._create_target(inp, current_agent_id)
             self._check_create_target(
@@ -589,7 +589,7 @@ class GoalToolSet:
             created = await _maybe_await(self._store.create_goal(**kwargs))
             return {"goal": _serialize_goal(created)}
 
-        if name == "omni_goal_update":
+        if name == "sys_goal_update":
             inp = GoalUpdateInput.model_validate(payload)
             existing = await _maybe_await(self._store.get_goal(inp.goal_id))
             if existing is None:
@@ -605,7 +605,7 @@ class GoalToolSet:
             )
             return {"goal": _serialize_goal(updated)}
 
-        if name == "omni_goal_delete":
+        if name == "sys_goal_delete":
             inp = GoalDeleteInput.model_validate(payload)
             existing = await _maybe_await(self._store.get_goal(inp.goal_id))
             if existing is None:
