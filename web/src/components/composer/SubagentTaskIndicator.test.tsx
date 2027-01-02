@@ -413,5 +413,41 @@ describe("SubagentTaskIndicator", () => {
         ),
       ).toBe("Background worker");
     });
+
+    it("renders mobile variant with >= 44px touch targets and hides opaque worker IDs", () => {
+      setChildren([
+        child({
+          id: "conv_mobile_worker",
+          busy: true,
+          tool: "Explore",
+          session_name: HEX_17,
+          title: `Explore:${HEX_17}`,
+          labels: {
+            [WRAPPER_LABEL_KEY]: CLAUDE_NATIVE_SUBAGENT_WRAPPER,
+            [CLAUDE_NATIVE_DESCRIPTION_LABEL_KEY]: "Check mobile layout",
+          },
+        }),
+      ]);
+
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <OmniChatViewContext.Provider value={OMNI_STRICT_ALLOWLIST}>
+            <SubagentTaskIndicator
+              conversationId="conv-1"
+              variant="mobile"
+              triggerTestId="agent-subagent-mobile-trigger"
+            />
+          </OmniChatViewContext.Provider>
+        </MemoryRouter>,
+      );
+
+      const trigger = screen.getByTestId("agent-subagent-mobile-trigger");
+      expect(trigger).toHaveClass("min-h-[44px]", "min-w-[44px]");
+      fireEvent.click(trigger);
+
+      const link = screen.getByRole("link", { name: /Check mobile layout.*Working.*Explore/ });
+      expect(link).toHaveClass("min-h-[44px]");
+      expect(document.body.textContent ?? "").not.toContain(HEX_17);
+    });
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { SubagentTaskIndicator } from "@/components/composer/SubagentTaskIndicator";
 import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
 import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
 import { AgentSettingsDialog } from "@/components/omniAgents/AgentSettingsDialog";
@@ -134,15 +135,6 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
     setSettingsOpen(false);
   }, [serverConversationId, agentId]);
 
-  const omniChatView = useMemo(
-    () => ({
-      isOmniAgentChat: agentId !== null,
-      showInternals,
-      setShowInternals,
-    }),
-    [agentId, showInternals],
-  );
-
   const agentsQuery = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
@@ -163,6 +155,16 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
   const spend = spendQuery.data;
   const budgetPaused = Boolean(spend?.over_limit);
   const canEditBudget = Boolean(agent && canEditOmniAgent(agent));
+
+  const omniChatView = useMemo(
+    () => ({
+      isOmniAgentChat: agentId !== null,
+      showInternals,
+      setShowInternals,
+      budgetPaused,
+    }),
+    [agentId, showInternals, budgetPaused],
+  );
 
   // Close the phone sheet when switching conversations.
   useEffect(() => {
@@ -240,6 +242,15 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 showTaskTray ? "pt-2" : "pt-20",
               )}
             >
+              {serverConversationId ? (
+                <div className="mr-auto flex items-center empty:hidden">
+                  <SubagentTaskIndicator
+                    conversationId={serverConversationId}
+                    variant="mobile"
+                    triggerTestId="agent-subagent-mobile-trigger"
+                  />
+                </div>
+              ) : null}
               {agent ? (
                 <Button
                   type="button"

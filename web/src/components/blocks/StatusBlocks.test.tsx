@@ -5,6 +5,7 @@ import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
@@ -1561,6 +1562,56 @@ describe("ErrorBanner — info level", () => {
     render(<ErrorBanner message="boom" source="execution" code="runner_error" />);
     expect(screen.getByTestId("error-pill")).toHaveAttribute("data-level", "error");
     expect(screen.getByTestId("error-headline")).toHaveClass("text-destructive");
+  });
+});
+
+const OMNI_BUDGET_PAUSED_VIEW = {
+  isOmniAgentChat: true,
+  showInternals: false,
+  setShowInternals: () => {},
+  budgetPaused: true,
+};
+
+const OMNI_ACTIVE_BUDGET_VIEW = {
+  isOmniAgentChat: true,
+  showInternals: false,
+  setShowInternals: () => {},
+  budgetPaused: false,
+};
+
+describe("ErrorBanner monthly spend limit deduplication", () => {
+  const MONTHLY_LIMIT_409_MESSAGE =
+    "This agent reached its monthly spend limit ($0.02 / $0.01). Raise the limit in Agent settings or wait until next month, then retry.";
+
+  it("suppresses the redundant 409 error pill when the calm amber budget banner is already active", () => {
+    render(
+      <OmniChatViewContext.Provider value={OMNI_BUDGET_PAUSED_VIEW}>
+        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="conflict" />
+      </OmniChatViewContext.Provider>,
+    );
+    expect(screen.queryByTestId("error-pill")).toBeNull();
+    expect(screen.queryByText(/Something went wrong/i)).toBeNull();
+  });
+
+  it("still renders unrelated errors even while budgetPaused is true", () => {
+    render(
+      <OmniChatViewContext.Provider value={OMNI_BUDGET_PAUSED_VIEW}>
+        <ErrorBanner message="Host unreachable" source="execution" code="runner_error" />
+      </OmniChatViewContext.Provider>,
+    );
+    expect(screen.getByTestId("error-pill")).toBeInTheDocument();
+  });
+
+  it("renders a calm neutral Monthly spend limit reached headline if budgetPaused is not yet active", () => {
+    render(
+      <OmniChatViewContext.Provider value={OMNI_ACTIVE_BUDGET_VIEW}>
+        <ErrorBanner message={MONTHLY_LIMIT_409_MESSAGE} source="" code="conflict" />
+      </OmniChatViewContext.Provider>,
+    );
+    const headline = screen.getByTestId("error-headline");
+    expect(headline).toHaveTextContent("Monthly spend limit reached");
+    expect(headline).not.toHaveTextContent("Something went wrong");
+    expect(headline).not.toHaveClass("text-destructive");
   });
 });
 

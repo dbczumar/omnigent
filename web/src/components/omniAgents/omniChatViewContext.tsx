@@ -11,12 +11,15 @@ export interface OmniChatViewState {
   /** True only after a Manager explicitly toggles "Open internals". */
   showInternals: boolean;
   setShowInternals: (next: boolean) => void;
+  /** True when the workspace is already showing the calm amber monthly spend limit banner. */
+  budgetPaused?: boolean;
 }
 
 const DEFAULT_OMNI_CHAT_VIEW: OmniChatViewState = {
   isOmniAgentChat: false,
   showInternals: false,
   setShowInternals: () => {},
+  budgetPaused: false,
 };
 
 export const OmniChatViewContext = createContext<OmniChatViewState>(DEFAULT_OMNI_CHAT_VIEW);
@@ -29,4 +32,10 @@ export function useOmniChatView(): OmniChatViewState {
 export function useOmniChatStrictAllowlist(): boolean {
   const { isOmniAgentChat, showInternals } = useContext(OmniChatViewContext);
   return isOmniAgentChat && !showInternals;
+}
+
+/** True when the Omni Agent workspace already renders the amber monthly spend limit banner. */
+export function useOmniChatBudgetPaused(): boolean {
+  const { isOmniAgentChat, budgetPaused } = useContext(OmniChatViewContext);
+  return isOmniAgentChat && Boolean(budgetPaused);
 }
