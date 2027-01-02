@@ -99,6 +99,25 @@ export function parseMemoryWriteResult(
   return { path, content, description, existed, previousContent, previousDescription };
 }
 
+/** Plain-language scope label for a private memory path, without exposing internal paths or IDs. */
+export function memoryScopeLabel(path: string): string {
+  const normalized = path.trim().replace(/^\/+/, "").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  const last = segments[segments.length - 1] ?? "";
+  if (
+    last === "preferences" ||
+    last === "preference" ||
+    segments.includes("preferences") ||
+    segments[0] === "user"
+  ) {
+    return "Private preference";
+  }
+  if (segments[0] === "feedback") return "Personal feedback";
+  if (segments[0] === "projects") return "Project note";
+  if (segments[0] === "reference") return "Saved reference";
+  return "Private note";
+}
+
 /** Phone buttons meet the 44px touch floor; desktop stays compact. */
 const TOUCH_TARGET_CLASS = "min-h-[44px] sm:min-h-0";
 
@@ -224,7 +243,7 @@ export function MemoryWriteUndoCard({
             <span className="font-medium">
               {status === "undone" ? "Undone (private memory)" : "Saved privately (only you)"}
             </span>
-            <code className="text-xs break-all text-muted-foreground">{path}</code>
+            <span className="text-xs text-muted-foreground">{memoryScopeLabel(path)}</span>
           </div>
           {description && <p className="m-0 mt-0.5 text-xs text-muted-foreground">{description}</p>}
           {status === "undone" && (

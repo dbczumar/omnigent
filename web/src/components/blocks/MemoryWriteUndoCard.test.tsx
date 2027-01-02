@@ -58,7 +58,8 @@ describe("MemoryWriteUndoCard", () => {
     );
 
     expect(screen.getByText("Saved privately (only you)")).toBeTruthy();
-    expect(screen.getByText("/user/updates")).toBeTruthy();
+    expect(screen.getByText("Private preference")).toBeTruthy();
+    expect(screen.queryByText("/user/updates")).toBeNull();
     expect(screen.getByText("Keep updates to 2 bullets")).toBeTruthy();
 
     const undoButton = screen.getByTestId("memory-write-undo-button");
@@ -242,5 +243,54 @@ describe("MemoryWriteUndoCard", () => {
       expect(screen.getByRole("status").textContent).toContain("restored previous private note");
     });
     expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+  });
+
+  it("replaces internal agent preference paths with plain-language scope in both saved and undone states", async () => {
+    const internalPath = "/agents/88c1e75e9f4a4c11b0d2/preferences";
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ deleted: true }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: internalPath,
+          content: "Use concise status bullets.",
+          description: "Concise status bullets",
+        }),
+      });
+    });
+
+    const { container } = render(
+      <MemoryWriteUndoCard
+        callId="call-agent-pref-1"
+        arguments={{ path: internalPath, content: "Use concise status bullets." }}
+        output={JSON.stringify({
+          path: internalPath,
+          content: "Use concise status bullets.",
+          description: "Concise status bullets",
+          existed: false,
+          previous_content: null,
+          previous_description: null,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Saved privately (only you)")).toBeTruthy();
+    expect(screen.getByText("Private preference")).toBeTruthy();
+    expect(container.innerHTML).not.toContain("/agents/");
+    expect(container.innerHTML).not.toContain("88c1e75e9f4a4c11b0d2");
+
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(container.innerHTML).not.toContain("/agents/");
+    expect(container.innerHTML).not.toContain("88c1e75e9f4a4c11b0d2");
   });
 });
