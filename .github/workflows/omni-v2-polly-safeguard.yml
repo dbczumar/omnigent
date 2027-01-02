@@ -1,0 +1,120 @@
+name: Omni v2 Polly Safeguard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - omni-agents-v2
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: string
+      force:
+        description: Re-review even if the current head SHA was already reviewed
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: omni-v2-polly-safeguard-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  safeguard:
+    name: Omni v2 Polly Safeguard
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Resolve PR metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PR_NUMBER:-}" ]; then
+            echo "::error::PR number could not be resolved."
+            exit 1
+          fi
+          head_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')"
+          base_ref="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref')"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
+          echo "base_ref=${base_ref}" >> "$GITHUB_OUTPUT"
+
+      # Always check out the trusted target base branch — never PR head — so PR
+      # diffs cannot tamper with docs/OMNI_AGENTS_SAFEGUARDS.md or
+      # dev/polly_safeguard.py.
+      - name: Check out trusted base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref || steps.meta.outputs.base_ref || 'omni-agents-v2' }}
+          persist-credentials: false
+
+      - name: Validate LLM gateway secrets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GATEWAY_BASE_URL:-}" ] || [ -z "${LLM_API_KEY:-}" ]; then
+            gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" \
+              -f state=failure \
+              -f context="Omni v2 Polly Safeguard" \
+              -f description="Missing GATEWAY_BASE_URL or LLM_API_KEY repository secret"
+            echo "::error::Missing required repository secrets GATEWAY_BASE_URL and/or LLM_API_KEY. Configure both in repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "::add-mask::${LLM_API_KEY}"
+          echo "::add-mask::${GATEWAY_BASE_URL}"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install Claude Code CLI
+        uses: ./.github/actions/setup-harness-cli
+        with:
+          harness: claude
+
+      - name: Install Codex CLI
+        uses: ./.github/actions/setup-harness-cli
+        with:
+          harness: codex
+
+      - name: Run Omni v2 Polly Safeguard review
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          FORCE_REVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          OMNI_SAFEGUARD_CLAUDE_MODEL: ${{ vars.OMNIGENT_CI_REVIEW_ANTHROPIC_MODEL || vars.OMNIGENT_CI_ANTHROPIC_MODEL || 'databricks-claude-sonnet-5-5' }}
+          OMNI_SAFEGUARD_CODEX_MODEL: ${{ vars.OMNIGENT_CI_OPENAI_MODEL || 'databricks-gpt-6-astra' }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "$REPO"
+            --pr "$PR_NUMBER"
+            --reviewers claude,codex
+            --claude-model "$OMNI_SAFEGUARD_CLAUDE_MODEL"
+            --codex-model "$OMNI_SAFEGUARD_CODEX_MODEL"
+          )
+          if [ "${FORCE_REVIEW}" = "true" ]; then
+            args+=(--force)
+          fi
+          python3 dev/polly_safeguard.py "${args[@]}"
