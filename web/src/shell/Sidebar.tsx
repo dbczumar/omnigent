@@ -1734,7 +1734,7 @@ function SidebarImpl({
       setHasScrolled(false);
       const activeAgent = list.querySelector<HTMLElement>('[data-agent-active="true"]');
       if (activeAgent && typeof activeAgent.scrollIntoView === "function") {
-        activeAgent.scrollIntoView({ block: "center" });
+        activeAgent.scrollIntoView({ block: "nearest" });
       }
     }
     const active = document.activeElement;
@@ -1746,6 +1746,22 @@ function SidebarImpl({
       active.blur();
     }
   }, [open, overlayOpen]);
+  // Reset stale scroll offset when crossing the mobile/desktop breakpoint:
+  // row heights change between touch targets and compact desktop rows, so a
+  // carried-over phone scrollTop leaves top agents clipped behind primary nav.
+  const prevMobileLayoutRef = useRef(mobileLayout);
+  useLayoutEffect(() => {
+    if (prevMobileLayoutRef.current === mobileLayout) return;
+    prevMobileLayoutRef.current = mobileLayout;
+    const list = scrollContainerRef.current;
+    if (!list) return;
+    list.scrollTop = 0;
+    setHasScrolled(false);
+    const activeAgent = list.querySelector<HTMLElement>('[data-agent-active="true"]');
+    if (activeAgent && typeof activeAgent.scrollIntoView === "function") {
+      activeAgent.scrollIntoView({ block: "nearest" });
+    }
+  }, [mobileLayout]);
   // The iOS shell disables WebKit's focus reveal: while that padding shrinks the list,
   // center a focused row (an inline rename) when the keyboard opens and on later focus.
   // Centered rather than nearest so the floating Settings action can't cover it.
@@ -2069,7 +2085,7 @@ function SidebarImpl({
 
             <div
               className={cn(
-                "flex flex-col gap-px px-2 pt-2 pb-0 max-md:pt-0",
+                "flex shrink-0 flex-col gap-px px-2 pt-2 pb-0 max-md:pt-0",
                 SIDEBAR_ROW_MOBILE_INSET,
               )}
               data-testid="sidebar-primary-nav"

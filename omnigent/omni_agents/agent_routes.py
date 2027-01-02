@@ -482,8 +482,10 @@ def create_omni_agent_crud_router(
 
         def _run() -> dict[str, Any]:
             record = _require_agent(agent_id, user_id)
-            month = datetime.datetime.now(datetime.UTC).strftime("%Y-%m")
             limit_micros = record.to_dict()["monthly_limit_micros"]
+            if threads is not None:
+                return threads.monthly_spend(agent_id, limit_micros=limit_micros)
+            month = datetime.datetime.now(datetime.UTC).strftime("%Y-%m")
             return {
                 "object": "omni_agent.spend",
                 "agent_id": agent_id,

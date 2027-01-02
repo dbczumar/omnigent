@@ -5687,6 +5687,52 @@ describe("Sidebar resize edge", () => {
   });
 });
 
+describe("Sidebar scroll reset on viewport resize", () => {
+  it("resets stale scrollTop when widening from a scrolled phone viewport to desktop", () => {
+    let isMobile = true;
+    const listeners = new Set<() => void>();
+    const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          media: query,
+          get matches() {
+            return query === "(max-width: 1180.98px)" ? isMobile : false;
+          },
+          onchange: null,
+          addEventListener: (_type: string, cb: () => void) => {
+            if (query === "(max-width: 1180.98px)") listeners.add(cb);
+          },
+          removeEventListener: (_type: string, cb: () => void) => {
+            listeners.delete(cb);
+          },
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => true,
+        }) as unknown as MediaQueryList,
+    );
+
+    try {
+      mockConversations(THREE_TYPE_CONVERSATIONS);
+      renderSidebar(true);
+      const nav = screen.getByRole("navigation");
+      nav.scrollTop = 180;
+      fireEvent.scroll(nav, { target: { scrollTop: 180 } });
+      expect(nav.scrollTop).toBe(180);
+      expect(screen.getByTestId("sidebar-scroll-divider")).toHaveClass("opacity-100");
+
+      act(() => {
+        isMobile = false;
+        for (const cb of listeners) cb();
+      });
+
+      expect(nav.scrollTop).toBe(0);
+      expect(screen.getByTestId("sidebar-scroll-divider")).toHaveClass("opacity-0");
+    } finally {
+      matchMedia.mockRestore();
+    }
+  });
+});
+
 describe("Sidebar collapsed marker", () => {
   // The dark-mode glass rule in index.css keys its border/blur on
   // :not([data-collapsed]) — NOT on aria-hidden, which Radix also toggles

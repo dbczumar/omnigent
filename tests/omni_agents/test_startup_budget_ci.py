@@ -450,7 +450,12 @@ def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
     """Front-chat agents must offer to save repeatable multi-step procedures as skills."""
     assert "repeatable multi-step procedure" in OMNI_GUIDANCE.lower()
     assert "reusable skill" in OMNI_GUIDANCE.lower()
+    assert "omni_skill_write" in OMNI_GUIDANCE
+    assert "never write local skill.md" in OMNI_GUIDANCE.lower()
+    assert "omni_skill_write" in skills.SKILLS_HEADER
+    assert "never write local skill.md" in skills.SKILLS_HEADER.lower()
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
     assert "omni_skill_write" in body
     assert "proactive: true" in body
     assert "in chat or on a task" in body
+    assert "never write `skill.md` files directly to local disk" in body.lower()

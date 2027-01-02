@@ -379,9 +379,19 @@ class _GatedGuidanceProvider:
         return self._provider.current_instructions(conversation)
 
 
-def _no_agents(agent_id: str) -> bool:
-    del agent_id
-    return False
+def _default_omni_agent_sessions_gate(factory: Any) -> AgentSessionsGate:
+    """Default gate: active Omni Agent projects (non-deleted ``omni_agent`` config)."""
+
+    def _is_active_omni_agent(agent_id: str) -> bool:
+        if not isinstance(agent_id, str) or not _HEX_ID.fullmatch(agent_id):
+            return False
+        project = factory.project(agent_id)
+        if project is None:
+            return False
+        omni_block = project.config.get("omni_agent")
+        return isinstance(omni_block, dict) and omni_block.get("deleted_at") is None
+
+    return _is_active_omni_agent
 
 
 class _PassHost:
@@ -456,7 +466,7 @@ def mount_omni_learning_app(
     audit_store = build_beta_audit_store(proxy)
     access = FactoryAgentAccess(factory, docs)
     if not hasattr(app.state, "omni_agent_sessions_gate"):
-        app.state.omni_agent_sessions_gate = _no_agents
+        app.state.omni_agent_sessions_gate = _default_omni_agent_sessions_gate(factory)
     if not hasattr(app.state, "omni_auditor_projects"):
         app.state.omni_auditor_projects = tuple
     sessions = _FactoryAgentSessions(
