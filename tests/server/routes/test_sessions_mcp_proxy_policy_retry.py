@@ -1120,7 +1120,8 @@ async def test_rejected_watch_approval_does_not_reprompt_in_same_turn(
         )
         assert forged_accept["error"]["message"] == "Elicitation not found or already resolved"
 
-        # 4. The runner's legitimate MRTR decline retry gets "Tool call denied by user".
+        # 4. The runner's legitimate MRTR decline retry gets a clear user-denial error
+        #    instructing the model not to retry or re-ask for the declined action in prose.
         decline_retry = await call_mcp(
             3,
             {
@@ -1130,10 +1131,11 @@ async def test_rejected_watch_approval_does_not_reprompt_in_same_turn(
                 "inputResponses": {eid1: {"action": "decline"}},
             },
         )
-        assert decline_retry["error"] == {
-            "code": -32000,
-            "message": "Tool call denied by user",
-        }
+        assert decline_retry["error"]["code"] == -32000
+        decline_msg = decline_retry["error"]["message"]
+        assert decline_msg.startswith("Tool call denied by user")
+        assert "do not retry" in decline_msg.lower()
+        assert "ask again in prose" in decline_msg.lower()
 
         # 5. Agent immediately retries identical watch in the same turn -> denied, NO second card!
         duplicate_same_turn = await call_mcp(
@@ -1141,7 +1143,9 @@ async def test_rejected_watch_approval_does_not_reprompt_in_same_turn(
         )
         assert "error" in duplicate_same_turn
         assert duplicate_same_turn["error"]["code"] == -32000
-        assert "denied by user" in duplicate_same_turn["error"]["message"].lower()
+        dup_msg = duplicate_same_turn["error"]["message"].lower()
+        assert "denied by user" in dup_msg
+        assert "ask again in prose" in dup_msg
 
         # 6. Different arguments in the same turn still prompt normally.
         different_args = await call_mcp(

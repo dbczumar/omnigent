@@ -568,9 +568,9 @@ async def test_lead_interrupt_matches_a_persons_stop(
                                 elif state in ("ask-moved", "remote-unsupported"):
                                     assert "running on another server" in result.get("error", "")
                                 else:
-                                    assert result.get("error") in (
-                                        "Tool call denied by user",
-                                        "Elicitation not found or already resolved",
+                                    err_text = result.get("error", "")
+                                    assert err_text.startswith("Tool call denied by user") or (
+                                        err_text == "Elicitation not found or already resolved"
                                     )
                                 assert not turn.done()
                                 assert store.get_item(target, saved.id) == (
