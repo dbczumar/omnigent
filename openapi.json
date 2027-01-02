@@ -1265,6 +1265,44 @@
         "title": "CancelledEvent",
         "type": "object"
       },
+      "CategoryDiscoverFields": {
+        "additionalProperties": false,
+        "properties": {
+          "category_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Category Name",
+            "type": "string"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "recurrence_count": {
+            "default": 1,
+            "format": "int64",
+            "minimum": 1.0,
+            "title": "Recurrence Count",
+            "type": "integer"
+          },
+          "source": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category_name",
+          "source"
+        ],
+        "title": "CategoryDiscoverFields",
+        "type": "object"
+      },
       "CategoryDiscoveryState": {
         "description": "Where a newly noticed category sits in the ask-once flow.",
         "enum": [
@@ -6323,6 +6361,54 @@
         ],
         "title": "LiveWatchState",
         "type": "string"
+      },
+      "LiveWatchUpdateFields": {
+        "additionalProperties": false,
+        "description": "Editable scope and cadence fields for an active live watch.",
+        "properties": {
+          "check_interval_seconds": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "maximum": 120.0,
+                "minimum": 15.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Interval Seconds"
+          },
+          "target_ref": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Ref"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "LiveWatchUpdateFields",
+        "type": "object"
       },
       "LocalImportRequest": {
         "description": "Request to import local harness sessions from a host.\n\nUnlike `/imports` (the CLI posts already-normalized items), the server\nasks the chosen host to read + normalize its own transcripts over the\ntunnel \u2014 the transcripts live on the caller's machine, not the server. A\nsupplied `session_id` loads that exact session without enumerating local\nhistory.",
@@ -25014,6 +25100,71 @@
         ]
       }
     },
+    "/v1/omni-agents/proactive/watches": {
+      "get": {
+        "operationId": "list_workspace_watches_v1_omni_agents_proactive_watches_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/LiveWatchState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "active",
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Workspace Watches V1 Omni Agents Proactive Watches Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Workspace Watches",
+        "tags": [
+          "omni_proactive",
+          "proactive"
+        ]
+      }
+    },
     "/v1/omni-agents/{agent_id}/goals": {
       "get": {
         "operationId": "list_agent_goals_v1_omni_agents__agent_id__goals_get",
@@ -25232,6 +25383,59 @@
           }
         },
         "summary": "List Discoveries",
+        "tags": [
+          "omni_proactive",
+          "proactive"
+        ]
+      },
+      "post": {
+        "operationId": "create_discovery_v1_omni_agents__agent_id__proactive_discoveries_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryDiscoverFields"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Discovery V1 Omni Agents  Agent Id  Proactive Discoveries Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Discovery",
         "tags": [
           "omni_proactive",
           "proactive"
@@ -25802,6 +26006,70 @@
           }
         },
         "summary": "Create Watch",
+        "tags": [
+          "omni_proactive",
+          "proactive"
+        ]
+      }
+    },
+    "/v1/omni-agents/{agent_id}/proactive/watches/{watch_id}": {
+      "patch": {
+        "operationId": "update_watch_v1_omni_agents__agent_id__proactive_watches__watch_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "watch_id",
+            "required": true,
+            "schema": {
+              "title": "Watch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveWatchUpdateFields"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Watch V1 Omni Agents  Agent Id  Proactive Watches  Watch Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Watch",
         "tags": [
           "omni_proactive",
           "proactive"

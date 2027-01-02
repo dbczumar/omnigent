@@ -248,6 +248,35 @@ class ProactiveStore:
         )
         return self._write("record_live_watch_check", lambda s: _affected(s, stmt) == 1)
 
+    def update_live_watch(
+        self,
+        watch_id: str,
+        *,
+        title: str | None = None,
+        target_ref: str | None = None,
+        check_interval_seconds: int | None = None,
+    ) -> LiveWatchRecord | None:
+        """Update editable fields on an active watch and return the updated record."""
+        changes: dict[str, Any] = {}
+        if title is not None:
+            changes["title"] = title
+        if target_ref is not None:
+            changes["target_ref"] = target_ref
+        if check_interval_seconds is not None:
+            changes["check_interval_seconds"] = check_interval_seconds
+
+        def write(session: Session) -> LiveWatchRecord | None:
+            if changes:
+                stmt = update(SqlLiveWatch).where(*_active_watch(watch_id)).values(**changes)
+                if _affected(session, stmt) != 1:
+                    return None
+            row = session.scalars(
+                select(SqlLiveWatch).where(*_active_watch(watch_id))
+            ).one_or_none()
+            return _to_model(LiveWatchRecord, row) if row is not None else None
+
+        return self._write("update_live_watch", write)
+
     def transition_live_watch(
         self,
         watch_id: str,

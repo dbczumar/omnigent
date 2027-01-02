@@ -9462,6 +9462,7 @@ def create_runner_app(
                                         _agent_id_for_dispatch = cast(
                                             str | None, body.get("agent_id")
                                         )
+                                        _project_id_for_dispatch = body.get("project_id")
                                         _caller_user_id = body.get("caller_user_id")
                                         _dispatch_mcp = ProxyMcpManager(
                                             conv_id,
@@ -9507,6 +9508,13 @@ def create_runner_app(
                                                     conversation_id=conv_id,
                                                     task_id=_omnigent_task_id or _response_id,
                                                     agent_id=_agent_id_for_dispatch,
+                                                    project_id=(
+                                                        _project_id_for_dispatch
+                                                        if isinstance(
+                                                            _project_id_for_dispatch, str
+                                                        )
+                                                        else None
+                                                    ),
                                                     agent_name=cast(str | None, body.get("model")),
                                                     runner_workspace=_dispatch_workspace,
                                                     local_tool_workdir=_local_tool_workdir,

@@ -102,6 +102,16 @@ class LiveWatchResolveFields(_Strict):
     resolution_summary: str | None = Field(default=None, max_length=4000)
 
 
+class LiveWatchUpdateFields(_Strict):
+    """Editable scope and cadence fields for an active live watch."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=256)
+    target_ref: str | None = Field(default=None, min_length=1, max_length=512)
+    check_interval_seconds: int | None = Field(
+        default=None, ge=15, le=LIVE_WATCH_MAX_INTERVAL_SECONDS
+    )
+
+
 class LiveWatchListFields(_Strict):
     goal_id: str | None = Field(default=None, max_length=128)
     state: LiveWatchState | None = None

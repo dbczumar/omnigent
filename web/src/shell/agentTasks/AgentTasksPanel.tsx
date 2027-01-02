@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 
 import { AgentGoalsSection } from "@/components/omniAgents/AgentGoalsSection";
 import { GoalChip } from "@/components/omniAgents/GoalChip";
+import { ProactiveWatchesSection } from "@/components/omniAgents/ProactiveWatchesSection";
 import { SystemicBlockersBanner } from "@/components/omniAgents/SystemicBlockersBanner";
 import { useAgentGoals } from "@/hooks/useGoals";
 import { useBulkUnblock, useNeedsYouFeed } from "@/hooks/useNeedsYou";
@@ -125,6 +126,8 @@ export function AgentTasksPanel({
         selectedGoalId={filters.goal}
         onSelectGoal={(goalId) => setFilters((prev) => ({ ...prev, goal: goalId }))}
       />
+
+      <ProactiveWatchesSection agentId={agentId} />
 
       <div className="border-t border-border/60 pt-3">
         {systemicBlockers.length > 0 ? (

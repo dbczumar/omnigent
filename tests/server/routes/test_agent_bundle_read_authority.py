@@ -554,6 +554,81 @@ def test_only_an_older_runner_loading_the_spec_gets_the_tool_group_opt_out_dropp
         clear_engine_cache()
 
 
+def test_a_runner_without_proactive_gets_that_group_dropped_and_keeps_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``proactive`` is a negotiated group: a runner that does not accept it gets the key
+    taken out of the spec it loads, while a group it does accept is left as the author wrote it."""
+    import yaml
+
+    from omnigent.automations_availability import ACCEPTED_TOOL_GROUPS_HEADER
+    from omnigent.mcp_selection import MCP_SELECTION_HEADER
+
+    monkeypatch.setattr(routes_agent, "local_single_user_enabled", lambda: False)
+    uri = f"sqlite:///{tmp_path / 'agent-bundle.db'}"
+    conversations = SqlAlchemyConversationStore(uri)
+    permissions = SqlAlchemyPermissionStore(uri)
+    agents = SqlAlchemyAgentStore(uri)
+    artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
+    agent = agents.create("c" * 32, "proactive-opt-in", "agents/proactive-opt-in.tar.gz")
+    config = json.dumps(
+        {
+            "spec_version": 1,
+            "name": agent.name,
+            "instructions": "Help.",
+            "executor": {"type": "omnigent", "config": {"harness": "cursor"}},
+            "tool_groups": {"proactive": True, "spaces": False},
+        }
+    ).encode()
+    source = io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w:gz") as archive:
+        member = tarfile.TarInfo("config.yaml")
+        member.size = len(config)
+        archive.addfile(member, io.BytesIO(config))
+    bundle = source.getvalue()
+    artifacts.put(agent.bundle_location, bundle)
+    conversation = conversations.create_conversation(agent_id=agent.id)
+    permissions.grant("author@example.com", conversation.id, LEVEL_EDIT)
+
+    router = APIRouter()
+    register_agent_routes(
+        router,
+        conversation_store=conversations,
+        agent_store=agents,
+        artifact_store=artifacts,
+        auth_provider=UnifiedAuthProvider(source="header", local_single_user=False),
+        permission_store=permissions,
+    )
+    app = FastAPI()
+    app.include_router(router, prefix="/v1")
+
+    def tool_groups(content: bytes) -> object:
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as archive:
+            data = archive.extractfile("config.yaml")
+            assert data is not None
+            return yaml.safe_load(data).get("tool_groups")
+
+    path = f"/v1/sessions/{conversation.id}/agent/contents"
+    try:
+        with TestClient(app, headers={"X-Forwarded-Email": "author@example.com"}) as client:
+            # A runner that accepts only spaces predates proactive.
+            older = client.get(
+                path, headers={MCP_SELECTION_HEADER: "1", ACCEPTED_TOOL_GROUPS_HEADER: "spaces"}
+            )
+            current = client.get(
+                path,
+                headers={
+                    MCP_SELECTION_HEADER: "1",
+                    ACCEPTED_TOOL_GROUPS_HEADER: "spaces,proactive",
+                },
+            )
+        assert older.status_code == 200, older.text
+        assert tool_groups(older.content) == {"spaces": False}
+        assert current.content == bundle
+    finally:
+        clear_engine_cache()
+
+
 @pytest.mark.parametrize(
     "executing_actor,target_actor,same_session,expected_redacted",
     [
