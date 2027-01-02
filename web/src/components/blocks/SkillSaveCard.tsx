@@ -13,7 +13,7 @@ export interface SkillSaveFence {
   saveId: string;
 }
 
-const SKILL_SAVE_TOOL_LEAVES = new Set(["omni_skill_write", "omni_skill_delete"]);
+const SKILL_SAVE_TOOL_LEAVES = new Set(["sys_skill_write", "sys_skill_delete"]);
 
 /** Whether a tool call name (with or without MCP prefix) can emit a skill save card. */
 export function isSkillSaveToolName(name: string): boolean {
@@ -38,7 +38,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-/** Extract the held skill-save reference from an `omni_skill_write`/`omni_skill_delete` result. */
+/** Extract the held skill-save reference from an `sys_skill_write`/`sys_skill_delete` result. */
 export function parseSkillSaveCard(output: unknown): SkillSaveFence | null {
   const out = asRecord(output);
   if (!out || typeof out.error === "string") return null;

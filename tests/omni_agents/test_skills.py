@@ -470,7 +470,7 @@ def test_the_index_is_compact_and_capped() -> None:
     big = skills_index(_skills(100, "é" * 500))
     assert len(big.encode("utf-8")) <= SKILL_INDEX_MAX_BYTES
     assert big.splitlines()[-1].startswith("- …and ")
-    assert "omni_skill_list" in big.splitlines()[-1]
+    assert "sys_skill_list" in big.splitlines()[-1]
 
 
 def test_the_index_provider_fences_only_the_index() -> None:

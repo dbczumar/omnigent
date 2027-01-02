@@ -493,7 +493,7 @@ def test_goal_tools_context_and_specialist_end_to_end_on_real_store(tmp_path) ->
 
     # Agent creates a second urgent goal via GoalToolSet against the real GoalStore.
     created = tools.call(
-        "omni_goal_create",
+        "sys_goal_create",
         {
             "title": "Eliminate top 5xx regression",
             "description": "Zero sustained 5xx spikes > 0.5%",
@@ -506,9 +506,9 @@ def test_goal_tools_context_and_specialist_end_to_end_on_real_store(tmp_path) ->
     assert created["goal"]["created_by"] == "agent"
     assert created["goal"]["agent_id"] == specialist.id
 
-    # Verify omni_goal_list works end-to-end against real GoalStore (including personal + agent).
+    # Verify sys_goal_list works end-to-end against real GoalStore (including personal + agent).
     listed_tools = tools.call(
-        "omni_goal_list",
+        "sys_goal_list",
         {"include_personal": True},
         caller_user_id="owner@example.com",
         current_agent_id=specialist.id,

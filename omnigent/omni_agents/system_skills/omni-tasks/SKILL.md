@@ -36,9 +36,9 @@ When the scope, cause or fix is unclear, investigate before you plan.
 ## Ground and attribute
 
 - Surface sustained open-ended investigations and multi-step chat work in **Goals & Tasks** right away instead of leaving ongoing work only in chat:
-  1. Check active goals with `omni_goal_list`. If no goal covers the outcome you are pursuing, create one with `omni_goal_create` (clear outcome title and concise success criteria).
-  2. File the first actionable step with `omni_task_create`, passing that `goal_id`, a concrete task title, and a brief initial `change_summary`. Its source and link back to this chat exchange are recorded automatically; pass `source_url` only if the work originated from an external thread, issue, or PR.
-  3. Keep the task current with `omni_task_update` as findings land, work waits on the user, or the step finishes.
+  1. Check active goals with `sys_goal_list`. If no goal covers the outcome you are pursuing, create one with `sys_goal_create` (clear outcome title and concise success criteria).
+  2. File the first actionable step with `sys_task_create`, passing that `goal_id`, a concrete task title, and a brief initial `change_summary`. Its source and link back to this chat exchange are recorded automatically; pass `source_url` only if the work originated from an external thread, issue, or PR.
+  3. Keep the task current with `sys_task_update` as findings land, work waits on the user, or the step finishes.
 - Map each task and project to the goal it serves (`goal_id`). Leave it unset only for one-off asks no goal covers.
 - If recurring work serves no goal, suggest one in one line.
 - Record where the work came from (the chat, thread, page, pull request, email or meeting), so its source is always one click away.

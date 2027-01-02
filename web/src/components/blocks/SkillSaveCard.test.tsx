@@ -81,11 +81,11 @@ describe("SkillSaveCard", () => {
     expect(await screen.findByText("No longer waiting")).toBeTruthy();
   });
 
-  it("parses proactive omni_skill_write card results and matches MCP-prefixed tool names", () => {
-    expect(isSkillSaveToolName("omni_skill_write")).toBe(true);
-    expect(isSkillSaveToolName("mcp__omnigent__omni_skill_write")).toBe(true);
-    expect(isSkillSaveToolName("mcp__omnigent__omnigent_factory__omni_skill_write")).toBe(true);
-    expect(isSkillSaveToolName("mcp__omnigent___omnigent_factory__omni_skill_delete")).toBe(true);
+  it("parses proactive sys_skill_write card results and matches MCP-prefixed tool names", () => {
+    expect(isSkillSaveToolName("sys_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent__sys_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent__omnigent_factory__sys_skill_write")).toBe(true);
+    expect(isSkillSaveToolName("mcp__omnigent___omnigent_factory__sys_skill_delete")).toBe(true);
     expect(isSkillSaveToolName("memory_write")).toBe(false);
 
     expect(

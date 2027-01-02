@@ -1,4 +1,4 @@
-"""Tests for OmniWorkTools (omni_goal_* + omni_task_*) and Goals & Tasks chat wiring."""
+"""Tests for OmniWorkTools (sys_goal_* + sys_task_*) and Goals & Tasks chat wiring."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ async def test_work_tools_advertise_only_for_agent_sessions(tmp_path: Path) -> N
     for spec in provider.tools():
         assert "inputSchema" in spec and isinstance(spec["inputSchema"], dict)
 
-    rejected = await provider.call(plain_conv, "omni_goal_list", {})
+    rejected = await provider.call(plain_conv, "sys_goal_list", {})
     assert rejected["isError"] is True
 
 
@@ -124,7 +124,7 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
     with workspace_scope(DEFAULT_WORKSPACE_ID):
         created_goal = await provider.call(
             conv,
-            "omni_goal_create",
+            "sys_goal_create",
             {
                 "title": "Eliminate flaky checkout timeouts",
                 "description": "Root-cause and fix timeout spikes across checkout.",
@@ -136,7 +136,7 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
 
         created_task = await provider.call(
             conv,
-            "omni_task_create",
+            "sys_task_create",
             {
                 "title": "Initial investigation: trace checkout timeout logs",
                 "goal_id": goal_id,
@@ -162,7 +162,7 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
         # Transition queued -> running -> done and verify counts follow.
         running = await provider.call(
             conv,
-            "omni_task_update",
+            "sys_task_update",
             {
                 "task_id": task_id,
                 "state": "running",
@@ -172,7 +172,7 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
         assert running["isError"] is False, running
         done = await provider.call(
             conv,
-            "omni_task_update",
+            "sys_task_update",
             {
                 "task_id": task_id,
                 "state": "done",
@@ -188,13 +188,13 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
         assert goal_after_done.counts.done_tasks == 1
 
         # Deleting the Goal unlinks omni_task_lifecycles without deleting the task.
-        deleted = await provider.call(conv, "omni_goal_delete", {"goal_id": goal_id})
+        deleted = await provider.call(conv, "sys_goal_delete", {"goal_id": goal_id})
         assert deleted["isError"] is False, deleted
         delete_body = json.loads(deleted["result"]["output"])
         assert delete_body["deleted"] is True
         assert delete_body["unlinked_tasks"] == 1
 
-        listed = await provider.call(conv, "omni_task_list", {})
+        listed = await provider.call(conv, "sys_task_list", {})
         assert listed["isError"] is False
         tasks = json.loads(listed["result"]["output"])["tasks"]
         assert [t["id"] for t in tasks] == [task_id]
@@ -222,7 +222,7 @@ async def test_task_create_rejects_cross_agent_and_other_users_personal_goals(
 
         r1 = await provider.call(
             conv_a,
-            "omni_task_create",
+            "sys_task_create",
             {"title": "Sneaky link", "goal_id": other_agent_goal.id},
         )
         assert r1["isError"] is True
@@ -230,7 +230,7 @@ async def test_task_create_rejects_cross_agent_and_other_users_personal_goals(
 
         r2 = await provider.call(
             conv_a,
-            "omni_task_create",
+            "sys_task_create",
             {"title": "Sneaky personal link", "goal_id": other_user_goal.id},
         )
         assert r2["isError"] is True
@@ -264,14 +264,14 @@ async def test_factory_tasks_route_enriches_goal_and_chat_source(tmp_path: Path)
     with workspace_scope(DEFAULT_WORKSPACE_ID):
         g_res = await provider.call(
             conv,
-            "omni_goal_create",
+            "sys_goal_create",
             {"title": "Stabilize ingestion pipeline"},
         )
         goal_id = json.loads(g_res["result"]["output"])["goal"]["id"]
 
         t_res = await provider.call(
             conv,
-            "omni_task_create",
+            "sys_task_create",
             {
                 "title": "Audit ingestion lag alerts",
                 "goal_id": goal_id,
@@ -435,7 +435,7 @@ async def test_work_tools_do_not_bind_another_users_session_as_requester(
     with workspace_scope(DEFAULT_WORKSPACE_ID):
         res = await provider.call(
             bobs_chat,
-            "omni_task_create",
+            "sys_task_create",
             {"title": "Alice action in Bob shared chat"},
             actor={"run_as": ALICE},
         )
@@ -496,14 +496,14 @@ async def test_work_tools_enforce_level_cap_side_chat_and_session_gate(
     with workspace_scope(DEFAULT_WORKSPACE_ID):
         # Plain Factory project (not an active Omni Agent) is refused on call too.
         not_agent = await provider.call(
-            _conversation(project_id=plain_project), "omni_goal_list", {}
+            _conversation(project_id=plain_project), "sys_goal_list", {}
         )
         assert not_agent["isError"] is True
 
         # Capped to Editor: cannot create Goals (requires Manager), can still create Tasks.
         capped_goal = await provider.call(
             conv,
-            "omni_goal_create",
+            "sys_goal_create",
             {"title": "Should fail under cap"},
             actor={"run_as": ALICE, LEVEL_CAP_ACTOR_KEY: str(LEVEL_EDIT)},
         )
@@ -513,7 +513,7 @@ async def test_work_tools_enforce_level_cap_side_chat_and_session_gate(
         # Capped to Read: cannot create Tasks either.
         capped_task = await provider.call(
             conv,
-            "omni_task_create",
+            "sys_task_create",
             {"title": "Should fail under read cap"},
             actor={"run_as": ALICE, LEVEL_CAP_ACTOR_KEY: str(LEVEL_READ)},
         )
@@ -521,7 +521,7 @@ async def test_work_tools_enforce_level_cap_side_chat_and_session_gate(
         assert "authority cap" in capped_task["result"]["output"]
 
         # Role side chat cannot create Goals or Tasks.
-        side_goal = await provider.call(side_chat, "omni_goal_create", {"title": "Side chat goal"})
+        side_goal = await provider.call(side_chat, "sys_goal_create", {"title": "Side chat goal"})
         assert side_goal["isError"] is True
-        side_task = await provider.call(side_chat, "omni_task_create", {"title": "Side chat task"})
+        side_task = await provider.call(side_chat, "sys_task_create", {"title": "Side chat task"})
         assert side_task["isError"] is True

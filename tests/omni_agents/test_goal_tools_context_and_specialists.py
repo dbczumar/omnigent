@@ -401,10 +401,10 @@ def test_goal_tool_definitions_and_store_protocol() -> None:
     defs = toolset.tool_definitions()
     names = [d["name"] for d in defs]
     assert names == [
-        "omni_goal_list",
-        "omni_goal_create",
-        "omni_goal_update",
-        "omni_goal_delete",
+        "sys_goal_list",
+        "sys_goal_create",
+        "sys_goal_update",
+        "sys_goal_delete",
     ]
     for spec in defs:
         assert spec["description"]
@@ -416,7 +416,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
     toolset = GoalToolSet(store)
 
     created = toolset.call(
-        "omni_goal_create",
+        "sys_goal_create",
         {
             "title": "Keep test latency under 1s",
             "description": "Measure p90 on /v1/factory/tasks",
@@ -435,7 +435,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
 
     # Also create a personal goal (explicit empty agent_id -> None)
     personal = toolset.call(
-        "omni_goal_create",
+        "sys_goal_create",
         {"title": "Personal cross-agent goal", "agent_id": ""},
         caller_user_id="user-1",
         current_agent_id="agent-1",
@@ -445,7 +445,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
     assert personal["goal"]["created_by"] == "agent"
 
     listed = toolset.call(
-        "omni_goal_list",
+        "sys_goal_list",
         {"include_personal": True},
         caller_user_id="user-1",
         current_agent_id="agent-1",
@@ -456,7 +456,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
     assert listed_ids == {goal["id"], personal["goal"]["id"]}
 
     listed_agent_only = toolset.call(
-        "omni_goal_list",
+        "sys_goal_list",
         {"include_personal": False},
         caller_user_id="user-1",
         current_agent_id="agent-1",
@@ -466,7 +466,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
     assert listed_agent_only["goals"][0]["id"] == goal["id"]
 
     updated = toolset.call(
-        "omni_goal_update",
+        "sys_goal_update",
         {"goal_id": goal["id"], "status": "paused", "priority": "urgent"},
         caller_user_id="user-1",
         current_agent_id="agent-1",
@@ -477,7 +477,7 @@ def test_goal_toolset_crud_and_created_by_agent() -> None:
 
     store.unlink_counts[goal["id"]] = (3, 1)
     deleted = toolset.call(
-        "omni_goal_delete",
+        "sys_goal_delete",
         {"goal_id": goal["id"]},
         caller_user_id="user-1",
         current_agent_id="agent-1",
@@ -508,7 +508,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(GoalPermissionError):
         toolset.call(
-            "omni_goal_create",
+            "sys_goal_create",
             {"title": "Unauthorized create"},
             caller_user_id="editor-1",
             current_agent_id="agent-shared",
@@ -517,7 +517,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(GoalPermissionError):
         toolset.call(
-            "omni_goal_update",
+            "sys_goal_update",
             {"goal_id": shared.id, "title": "Hacked"},
             caller_user_id="editor-1",
             current_agent_id="agent-shared",
@@ -526,7 +526,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(GoalPermissionError):
         toolset.call(
-            "omni_goal_delete",
+            "sys_goal_delete",
             {"goal_id": shared.id},
             caller_user_id="editor-1",
             current_agent_id="agent-shared",
@@ -535,7 +535,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(GoalPermissionError):
         toolset.call(
-            "omni_goal_update",
+            "sys_goal_update",
             {"goal_id": other_personal.id, "status": "paused"},
             caller_user_id="editor-1",
             current_agent_id="agent-shared",
@@ -544,7 +544,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(GoalNotFoundError):
         toolset.call(
-            "omni_goal_update",
+            "sys_goal_update",
             {"goal_id": "missing-id", "status": "achieved"},
             caller_user_id="manager-1",
             current_agent_id="agent-shared",
@@ -553,7 +553,7 @@ def test_goal_toolset_enforces_manager_permissions_and_errors() -> None:
 
     with pytest.raises(ValueError, match="Unknown goal tool"):
         toolset.call(
-            "omni_goal_unknown",
+            "sys_goal_unknown",
             {},
             caller_user_id="manager-1",
             current_agent_id="agent-shared",
@@ -567,7 +567,7 @@ async def test_goal_toolset_async_dispatch() -> None:
     toolset = GoalToolSet(async_store)  # type: ignore[arg-type]
 
     created = await toolset.acall(
-        "omni_goal_create",
+        "sys_goal_create",
         {"title": "Async created goal"},
         caller_user_id="user-1",
         current_agent_id="agent-async",
@@ -577,7 +577,7 @@ async def test_goal_toolset_async_dispatch() -> None:
     assert created["goal"]["created_by"] == "agent"
 
     listed = await toolset.acall(
-        "omni_goal_list",
+        "sys_goal_list",
         {"include_personal": False},
         caller_user_id="user-1",
         current_agent_id="agent-async",
@@ -587,7 +587,7 @@ async def test_goal_toolset_async_dispatch() -> None:
     assert listed["goals"][0]["id"] == goal_id
 
     updated = await toolset.acall(
-        "omni_goal_update",
+        "sys_goal_update",
         {"goal_id": goal_id, "status": "achieved"},
         caller_user_id="user-1",
         current_agent_id="agent-async",
@@ -596,7 +596,7 @@ async def test_goal_toolset_async_dispatch() -> None:
     assert updated["goal"]["status"] == "achieved"
 
     deleted = await toolset.acall(
-        "omni_goal_delete",
+        "sys_goal_delete",
         {"goal_id": goal_id},
         caller_user_id="user-1",
         current_agent_id="agent-async",
@@ -799,7 +799,7 @@ def test_partial_update_changing_only_status_preserves_description_and_target_da
     toolset = GoalToolSet(sqlite_goal_store)
     created = _call(
         toolset,
-        "omni_goal_create",
+        "sys_goal_create",
         {
             "title": "Ship the release",
             "description": "Keep p90 under 1s",
@@ -809,7 +809,7 @@ def test_partial_update_changing_only_status_preserves_description_and_target_da
     goal_id = created["goal"]["id"]
     expected_epoch = int(datetime(2027, 3, 1, tzinfo=UTC).timestamp())
 
-    _call(toolset, "omni_goal_update", {"goal_id": goal_id, "status": "paused"})
+    _call(toolset, "sys_goal_update", {"goal_id": goal_id, "status": "paused"})
 
     stored = sqlite_goal_store.get_goal(goal_id)
     assert stored is not None
@@ -823,12 +823,12 @@ def test_partial_update_preserves_fields_on_protocol_double() -> None:
     toolset = GoalToolSet(store)
     created = _call(
         toolset,
-        "omni_goal_create",
+        "sys_goal_create",
         {"title": "Double", "description": "Kept text", "target_date": "2027-03-01"},
     )
     goal_id = created["goal"]["id"]
 
-    _call(toolset, "omni_goal_update", {"goal_id": goal_id, "priority": "urgent"})
+    _call(toolset, "sys_goal_update", {"goal_id": goal_id, "priority": "urgent"})
 
     stored = store.goals[goal_id]
     assert stored.priority == "urgent"
@@ -838,11 +838,11 @@ def test_partial_update_preserves_fields_on_protocol_double() -> None:
 
 def test_explicit_null_description_clears_on_real_store(sqlite_goal_store: GoalStore) -> None:
     toolset = GoalToolSet(sqlite_goal_store)
-    goal_id = _call(toolset, "omni_goal_create", {"title": "Clearable", "description": "temp"})[
+    goal_id = _call(toolset, "sys_goal_create", {"title": "Clearable", "description": "temp"})[
         "goal"
     ]["id"]
 
-    _call(toolset, "omni_goal_update", {"goal_id": goal_id, "description": None})
+    _call(toolset, "sys_goal_update", {"goal_id": goal_id, "description": None})
 
     stored = sqlite_goal_store.get_goal(goal_id)
     assert stored is not None
@@ -862,7 +862,7 @@ def test_create_iso_target_date_stores_epoch_seconds(
 ) -> None:
     toolset = GoalToolSet(sqlite_goal_store)
 
-    created = _call(toolset, "omni_goal_create", {"title": "Dated", "target_date": raw})
+    created = _call(toolset, "sys_goal_create", {"title": "Dated", "target_date": raw})
 
     view = GoalView.model_validate(created["goal"])
     assert view.target_date == int(expected.timestamp())
@@ -881,7 +881,7 @@ def test_invalid_target_date_raises_validation_error(
     with pytest.raises(ValidationError):
         GoalCreateInput.model_validate({"title": "Bad date", "target_date": raw})
     with pytest.raises(ValidationError):
-        _call(toolset, "omni_goal_create", {"title": "Bad date", "target_date": raw})
+        _call(toolset, "sys_goal_create", {"title": "Bad date", "target_date": raw})
     assert sqlite_goal_store.list_global_goals(user_id=_USER) == []
 
 
@@ -900,9 +900,9 @@ def test_description_limit_matches_store_limit() -> None:
 
 def test_delete_response_matches_goal_delete_view(sqlite_goal_store: GoalStore) -> None:
     toolset = GoalToolSet(sqlite_goal_store)
-    goal_id = _call(toolset, "omni_goal_create", {"title": "Doomed"})["goal"]["id"]
+    goal_id = _call(toolset, "sys_goal_create", {"title": "Doomed"})["goal"]["id"]
 
-    deleted = _call(toolset, "omni_goal_delete", {"goal_id": goal_id})
+    deleted = _call(toolset, "sys_goal_delete", {"goal_id": goal_id})
 
     assert set(deleted) == {
         "id",
@@ -928,7 +928,7 @@ def test_list_rejects_other_agent_goals(
     toolset = GoalToolSet(sqlite_goal_store, access_resolver=resolver)
 
     with pytest.raises(GoalPermissionError):
-        _call(toolset, "omni_goal_list", {"agent_id": _OTHER_AGENT})
+        _call(toolset, "sys_goal_list", {"agent_id": _OTHER_AGENT})
 
 
 def test_list_allows_other_agent_goals_only_with_read_grant(
@@ -938,9 +938,7 @@ def test_list_allows_other_agent_goals_only_with_read_grant(
     resolver = _StubAccessResolver({(_USER, _OTHER_AGENT): LEVEL_READ})
     toolset = GoalToolSet(sqlite_goal_store, access_resolver=resolver)
 
-    listed = _call(
-        toolset, "omni_goal_list", {"agent_id": _OTHER_AGENT, "include_personal": False}
-    )
+    listed = _call(toolset, "sys_goal_list", {"agent_id": _OTHER_AGENT, "include_personal": False})
 
     assert [g["title"] for g in listed["goals"]] == ["Shared read"]
 
@@ -951,7 +949,7 @@ def test_global_list_includes_other_agent_goals_only_when_resolver_grants_access
     sqlite_goal_store.create_goal(title="Other agent goal", agent_id=_OTHER_AGENT)
     sqlite_goal_store.create_goal(title="My personal goal", owner_user_id=_USER)
 
-    without_resolver = _call(GoalToolSet(sqlite_goal_store), "omni_goal_list", {"agent_id": None})
+    without_resolver = _call(GoalToolSet(sqlite_goal_store), "sys_goal_list", {"agent_id": None})
     assert [g["title"] for g in without_resolver["goals"]] == ["My personal goal"]
 
     resolver = _StubAccessResolver(
@@ -959,7 +957,7 @@ def test_global_list_includes_other_agent_goals_only_when_resolver_grants_access
     )
     with_resolver = _call(
         GoalToolSet(sqlite_goal_store, access_resolver=resolver),
-        "omni_goal_list",
+        "sys_goal_list",
         {"agent_id": None},
     )
     assert sorted(g["title"] for g in with_resolver["goals"]) == [
@@ -976,7 +974,7 @@ def test_create_rejects_other_agent_target(
     toolset = GoalToolSet(sqlite_goal_store, access_resolver=resolver)
 
     with pytest.raises(GoalPermissionError):
-        _call(toolset, "omni_goal_create", {"title": "Planted", "agent_id": _OTHER_AGENT})
+        _call(toolset, "sys_goal_create", {"title": "Planted", "agent_id": _OTHER_AGENT})
 
     assert sqlite_goal_store.list_agent_goals(_OTHER_AGENT) == []
 
@@ -987,7 +985,7 @@ def test_create_on_other_agent_allowed_with_manage_grant(sqlite_goal_store: Goal
 
     created = _call(
         toolset,
-        "omni_goal_create",
+        "sys_goal_create",
         {"title": "Managed", "agent_id": _OTHER_AGENT},
         can_manage_agent=False,
     )
@@ -1000,7 +998,7 @@ def test_create_on_other_agent_allowed_with_manage_grant(sqlite_goal_store: Goal
     [None, {}, {(_USER, _OTHER_AGENT): LEVEL_READ}],
     ids=["no-resolver", "resolver-denies", "resolver-read-only"],
 )
-@pytest.mark.parametrize("tool", ["omni_goal_update", "omni_goal_delete"])
+@pytest.mark.parametrize("tool", ["sys_goal_update", "sys_goal_delete"])
 def test_update_and_delete_reject_other_agent_goal(
     sqlite_goal_store: GoalStore, resolver_grants: Any, tool: str
 ) -> None:
@@ -1009,7 +1007,7 @@ def test_update_and_delete_reject_other_agent_goal(
     toolset = GoalToolSet(sqlite_goal_store, access_resolver=resolver)
     args = (
         {"goal_id": victim.id, "title": "Hacked"}
-        if tool == "omni_goal_update"
+        if tool == "sys_goal_update"
         else {"goal_id": victim.id}
     )
 
@@ -1028,9 +1026,9 @@ def test_update_and_delete_allowed_on_other_agent_with_manage_grant(
     resolver = _StubAccessResolver({(_USER, _OTHER_AGENT): LEVEL_MANAGE})
     toolset = GoalToolSet(sqlite_goal_store, access_resolver=resolver)
 
-    updated = _call(toolset, "omni_goal_update", {"goal_id": victim.id, "status": "achieved"})
+    updated = _call(toolset, "sys_goal_update", {"goal_id": victim.id, "status": "achieved"})
     assert updated["goal"]["status"] == "achieved"
-    deleted = _call(toolset, "omni_goal_delete", {"goal_id": victim.id})
+    deleted = _call(toolset, "sys_goal_delete", {"goal_id": victim.id})
     assert deleted["deleted"] is True
 
 
@@ -1042,15 +1040,15 @@ def test_update_and_delete_reject_foreign_agent_goal_without_resolver(
     toolset = GoalToolSet(sqlite_goal_store)
 
     with pytest.raises(GoalPermissionError):
-        _call(toolset, "omni_goal_update", {"goal_id": victim.id, "status": "paused"})
+        _call(toolset, "sys_goal_update", {"goal_id": victim.id, "status": "paused"})
     with pytest.raises(GoalPermissionError):
-        _call(toolset, "omni_goal_delete", {"goal_id": victim.id})
+        _call(toolset, "sys_goal_delete", {"goal_id": victim.id})
 
 
 # -- ownerless personal goals -----------------------------------------------
 
 
-@pytest.mark.parametrize("tool", ["omni_goal_update", "omni_goal_delete"])
+@pytest.mark.parametrize("tool", ["sys_goal_update", "sys_goal_delete"])
 def test_ownerless_personal_goal_cannot_be_mutated_by_authenticated_user(
     sqlite_goal_store: GoalStore, tool: str
 ) -> None:
@@ -1058,7 +1056,7 @@ def test_ownerless_personal_goal_cannot_be_mutated_by_authenticated_user(
     toolset = GoalToolSet(sqlite_goal_store)
     args = (
         {"goal_id": unowned.id, "status": "paused"}
-        if tool == "omni_goal_update"
+        if tool == "sys_goal_update"
         else {"goal_id": unowned.id}
     )
 
@@ -1078,7 +1076,7 @@ def test_ownerless_personal_goal_is_mutable_without_authenticated_user(
 
     updated = _call(
         toolset,
-        "omni_goal_update",
+        "sys_goal_update",
         {"goal_id": unowned.id, "status": "paused"},
         caller_user_id=None,
     )
@@ -1090,7 +1088,7 @@ def test_other_users_personal_goal_cannot_be_mutated(sqlite_goal_store: GoalStor
     toolset = GoalToolSet(sqlite_goal_store)
 
     with pytest.raises(GoalPermissionError):
-        _call(toolset, "omni_goal_delete", {"goal_id": owned.id})
+        _call(toolset, "sys_goal_delete", {"goal_id": owned.id})
 
 
 # -- data-fenced context rendering ------------------------------------------

@@ -1,4 +1,4 @@
-"""MCP tool provider exposing ``omni_goal_*`` and ``omni_task_*`` to Omni Agent sessions.
+"""MCP tool provider exposing ``sys_goal_*`` and ``sys_task_*`` to Omni Agent sessions.
 
 Adapts :class:`~omnigent.omni_agents.goal_tools.GoalToolSet` and the Omni Agents
 orchestration store/state machine to :class:`~omnigent.factory.runtime.FactoryToolProvider`
@@ -49,15 +49,15 @@ __all__ = [
 ]
 
 GOAL_TOOL_NAMES: frozenset[str] = frozenset(
-    {"omni_goal_list", "omni_goal_create", "omni_goal_update", "omni_goal_delete"}
+    {"sys_goal_list", "sys_goal_create", "sys_goal_update", "sys_goal_delete"}
 )
 GOAL_WRITE_TOOL_NAMES: frozenset[str] = frozenset(
-    {"omni_goal_create", "omni_goal_update", "omni_goal_delete"}
+    {"sys_goal_create", "sys_goal_update", "sys_goal_delete"}
 )
 TASK_TOOL_NAMES: frozenset[str] = frozenset(
-    {"omni_task_list", "omni_task_create", "omni_task_update"}
+    {"sys_task_list", "sys_task_create", "sys_task_update"}
 )
-TASK_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"omni_task_create", "omni_task_update"})
+TASK_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"sys_task_create", "sys_task_update"})
 
 _NO_AGENT = "This session does not belong to an Omni Agent."
 
@@ -71,7 +71,7 @@ class WorkSessionContexts(Protocol):
 
 
 class OmniTaskListInput(BaseModel):
-    """Input schema for ``omni_task_list``."""
+    """Input schema for ``sys_task_list``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -82,7 +82,7 @@ class OmniTaskListInput(BaseModel):
 
 
 class OmniTaskCreateInput(BaseModel):
-    """Input schema for ``omni_task_create``."""
+    """Input schema for ``sys_task_create``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -108,7 +108,7 @@ class OmniTaskCreateInput(BaseModel):
 
 
 class OmniTaskUpdateInput(BaseModel):
-    """Input schema for ``omni_task_update``."""
+    """Input schema for ``sys_task_update``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -120,19 +120,19 @@ class OmniTaskUpdateInput(BaseModel):
 
 _TASK_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
     (
-        "omni_task_list",
+        "sys_task_list",
         "List tasks in this Omni Agent's Goals & Tasks panel, optionally filtered by goal_id "
         "or state.",
         OmniTaskListInput,
     ),
     (
-        "omni_task_create",
+        "sys_task_create",
         "Create an actionable Task in this Omni Agent's Goals & Tasks panel, linked to an "
         "optional goal_id and automatically attributed to this chat exchange.",
         OmniTaskCreateInput,
     ),
     (
-        "omni_task_update",
+        "sys_task_update",
         "Update the lifecycle state and progress summary of a Task owned by this Omni Agent.",
         OmniTaskUpdateInput,
     ),
@@ -161,7 +161,7 @@ def _chat_source_url(conversation: Conversation) -> str | None:
 
 
 class OmniWorkTools:
-    """FactoryToolProvider serving ``omni_goal_*`` and ``omni_task_*`` to Omni Agent sessions."""
+    """FactoryToolProvider serving ``sys_goal_*`` and ``sys_task_*`` to Omni Agent sessions."""
 
     def __init__(
         self,
@@ -229,7 +229,7 @@ class OmniWorkTools:
         *,
         request: Any = None,
     ) -> dict[str, Any]:
-        """Dispatch an ``omni_goal_*`` or ``omni_task_*`` call for *conversation*."""
+        """Dispatch an ``sys_goal_*`` or ``sys_task_*`` call for *conversation*."""
         del request
         if name not in self._names:
             return _err(f"Unknown Omni work tool {name!r}")
@@ -328,7 +328,7 @@ class OmniWorkTools:
             return _err("Task tools are not enabled on this server.")
         owner = caller_user_id or "local"
 
-        if name == "omni_task_list":
+        if name == "sys_task_list":
             inp = OmniTaskListInput.model_validate(arguments)
             goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
             page = self._store.list_tasks(
@@ -341,7 +341,7 @@ class OmniWorkTools:
             )
             return _ok({"tasks": [_serialize_task(t) for t in page.tasks]})
 
-        if name == "omni_task_create":
+        if name == "sys_task_create":
             inp = OmniTaskCreateInput.model_validate(arguments)
             goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
             if goal_id is not None and self._goal_store is not None:
@@ -383,7 +383,7 @@ class OmniWorkTools:
             )
             return _ok({"task": _serialize_task(task)})
 
-        if name == "omni_task_update":
+        if name == "sys_task_update":
             inp = OmniTaskUpdateInput.model_validate(arguments)
             task_id = self._parse_optional_id(inp.task_id, "task_id")
             assert task_id is not None

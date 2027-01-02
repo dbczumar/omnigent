@@ -1,6 +1,6 @@
 """Enforce the Omni Agents architecture boundaries.
 
-Two rules, both scoped to the repository tree passed in as ``root``:
+Three rules, all scoped to the repository tree passed in as ``root``:
 
 * One-way dependency: ``omnigent.factory`` is the lower layer and must never
   import ``omnigent.omni_agents``. The dependency runs the other way.
@@ -9,6 +9,8 @@ Two rules, both scoped to the repository tree passed in as ``root``:
   such rules belongs in data supplied at runtime. Only Python identifiers are
   inspected, so comments, docstrings, and Markdown prose that state the policy
   are not flagged.
+* Built-in/MCP tool prefix: registered Omni Agents tool names must use the
+  ``sys_`` prefix, never ``omni_``.
 """
 
 from __future__ import annotations
@@ -22,7 +24,23 @@ RULE_NAME = "omni-agents-architecture"
 HINT = (
     "omnigent.factory must not import omnigent.omni_agents: invert the dependency through an "
     "interface that omni_agents implements or injects. Seniority, rank, and send-policy rules "
-    "must be configuration supplied at runtime, not hardcoded in omnigent/omni_agents."
+    "must be configuration supplied at runtime, not hardcoded in omnigent/omni_agents. "
+    "Built-in/MCP tools must use the sys_ prefix rather than omni_."
+)
+
+# Non-tool string literals that legitimately start with ``omni_`` (DB table
+# names and persisted chat card discriminators).
+ALLOWED_OMNI_NON_TOOL_STRINGS = frozenset(
+    {
+        "omni_task_lifecycles",
+        "omni_sweep_outcomes",
+        "omni_live_watches",
+        "omni_category_discoveries",
+        "omni_skill_save",
+    }
+)
+FORBIDDEN_OMNI_TOOL_RE = re.compile(
+    r"^omni_(?:goal|task|skill|sweep|live_watch|category)_[a-z0-9_]+$"
 )
 
 FACTORY_PACKAGE = "omnigent.factory"
@@ -149,7 +167,79 @@ def hardcoded_rank_rules(root: Path) -> list[str]:
     return violations
 
 
+def _registered_omni_tool_literals(tree: ast.AST) -> Iterator[tuple[str, int]]:
+    """Yield ``(tool_name, lineno)`` for any registered ``omni_*`` tool name."""
+    seen: set[tuple[str, int]] = set()
+
+    def _emit(value: str, lineno: int) -> Iterator[tuple[str, int]]:
+        key = (value, lineno)
+        if key not in seen:
+            seen.add(key)
+            yield key
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            is_tool_const = any(
+                isinstance(target, ast.Name) and "TOOL" in target.id.upper()
+                for target in node.targets
+            )
+            if (
+                is_tool_const
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+                and node.value.value.startswith("omni_")
+                and node.value.value not in ALLOWED_OMNI_NON_TOOL_STRINGS
+            ):
+                yield from _emit(node.value.value, node.value.lineno)
+        elif isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                    and kw.value.value.startswith("omni_")
+                    and kw.value.value not in ALLOWED_OMNI_NON_TOOL_STRINGS
+                ):
+                    yield from _emit(kw.value.value, kw.value.lineno)
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value not in ALLOWED_OMNI_NON_TOOL_STRINGS
+            and FORBIDDEN_OMNI_TOOL_RE.match(node.value)
+        ):
+            yield from _emit(node.value, node.lineno)
+
+
+def forbidden_omni_tool_names(root: Path) -> list[str]:
+    """Flag any ``omni_*`` built-in/MCP tool registration under ``omnigent/omni_agents``."""
+    product = root / PRODUCT_SUBTREE
+    if not product.is_dir():
+        return []
+    violations: list[str] = []
+    for path in sorted(product.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(root)
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as error:
+            violations.append(
+                f"{relative}:{error.lineno or 1}: {RULE_NAME}: cannot parse ({error.msg})"
+            )
+            continue
+        for name, line in sorted(_registered_omni_tool_literals(tree), key=lambda item: item[1]):
+            violations.append(
+                f"{relative}:{line}: {RULE_NAME}: built-in tool name '{name}' must use the "
+                "'sys_' prefix instead of 'omni_'"
+            )
+    return violations
+
+
 def check() -> list[str]:
     """Return one ``path:line: message`` per boundary violation in this checkout."""
     root = Path(__file__).resolve().parents[2]
-    return factory_imports_omni_agents(root) + hardcoded_rank_rules(root)
+    return (
+        factory_imports_omni_agents(root)
+        + hardcoded_rank_rules(root)
+        + forbidden_omni_tool_names(root)
+    )

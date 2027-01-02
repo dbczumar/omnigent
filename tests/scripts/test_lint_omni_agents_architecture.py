@@ -225,6 +225,41 @@ def test_pycache_is_skipped(tmp_path: Path) -> None:
     assert lint.hardcoded_rank_rules(tmp_path) == []
 
 
+# --- Rule 3: built-in/MCP tool names must use sys_ instead of omni_ -------------
+
+
+def test_sys_prefixed_tools_and_table_names_are_clean(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "omnigent/omni_agents/tools.py",
+        (
+            'LIST_TOOL = "sys_goal_list"\n'
+            'TABLE_NAME = "omni_task_lifecycles"\n'
+            'CARD_TYPE = "omni_skill_save"\n'
+            'def spec():\n    return dict(name="sys_task_create")\n'
+        ),
+    )
+    assert lint.forbidden_omni_tool_names(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'LIST_TOOL = "omni_goal_list"\n',
+        'TOOL_CUSTOM = "omni_custom_action"\n',
+        'def spec():\n    return dict(name="omni_custom_tool")\n',
+        'def dispatch(name):\n    return name == "omni_skill_write"\n',
+    ],
+)
+def test_omni_prefixed_tool_names_are_flagged(tmp_path: Path, source: str) -> None:
+    _write(tmp_path, "omnigent/omni_agents/tools.py", source)
+
+    violations = lint.forbidden_omni_tool_names(tmp_path)
+
+    assert len(violations) == 1
+    assert "must use the 'sys_' prefix instead of 'omni_'" in violations[0]
+
+
 # --- Wiring ---------------------------------------------------------------------
 
 
