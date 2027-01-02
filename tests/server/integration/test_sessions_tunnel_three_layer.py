@@ -3042,6 +3042,369 @@ async def test_runner_disconnect_holds_turn_while_host_offline(
                 await reconnect.wait(timeout=budget(2.0))
 
 
+class _HostProcess:
+    """A host daemon over the real host tunnel that launches in-process runners.
+
+    Each :meth:`start` connects a new host process; each launched runner gets a
+    tunnel pumped into the shared runner app.
+    """
+
+    def __init__(self, ap_app: FastAPI, runner_app: FastAPI, host_id: str) -> None:
+        self.ap_app = ap_app
+        self.runner_app = runner_app
+        self.host_id = host_id
+        self.launched_runners: list[str] = []
+        self.runner_tunnels: list[ApplicationCommunicator] = []
+        self._forwarders: list[asyncio.Task[None]] = []
+        self._connection: tuple[ApplicationCommunicator, asyncio.Task[None]] | None = None
+
+    async def start(self, *, process_age_ms: int | None) -> None:
+        from omnigent.host.frames import HostHelloFrame, encode_host_frame
+
+        host = ApplicationCommunicator(
+            self.ap_app, _websocket_scope(f"/v1/hosts/{self.host_id}/tunnel")
+        )
+        await host.send_input({"type": "websocket.connect"})
+        accepted = await host.receive_output(timeout=budget(2.0))
+        assert accepted["type"] == "websocket.accept"
+        hello = HostHelloFrame(
+            version="0.1.0-test",
+            frame_protocol_version=1,
+            name="test-host",
+            runners=[],
+            process_age_ms=process_age_ms,
+        )
+        await host.send_input({"type": "websocket.receive", "text": encode_host_frame(hello)})
+        self._connection = (host, asyncio.create_task(self._serve(host)))
+        registry = self.ap_app.state.host_registry
+        while registry.get(self.host_id) is None:
+            await asyncio.sleep(0.01)
+
+    async def stop(self) -> None:
+        assert self._connection is not None
+        host, serve_task = self._connection
+        self._connection = None
+        serve_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await serve_task
+        await host.send_input({"type": "websocket.disconnect", "code": 1001})
+        with contextlib.suppress(asyncio.TimeoutError, Exception):
+            await host.wait(timeout=budget(2.0))
+
+    async def close(self) -> None:
+        if self._connection is not None:
+            await self.stop()
+        for task in self._forwarders:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        for tunnel in self.runner_tunnels:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await tunnel.send_input({"type": "websocket.disconnect", "code": 1000})
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await tunnel.wait(timeout=budget(2.0))
+
+    async def _serve(self, host: ApplicationCommunicator) -> None:
+        from omnigent.host.frames import (
+            HostLaunchRunnerFrame,
+            HostLaunchRunnerResultFrame,
+            HostRunnerStatusFrame,
+            HostRunnerStatusResultFrame,
+            HostStopRunnerFrame,
+            HostStopRunnerResultFrame,
+            decode_host_frame,
+            encode_host_frame,
+        )
+        from omnigent.runner.identity import token_bound_runner_id
+
+        while True:
+            output = await host.receive_output(timeout=None)
+            if output["type"] == "websocket.close":
+                return
+            if output["type"] != "websocket.send":
+                continue
+            frame = decode_host_frame(output["text"])
+            reply: (
+                HostStopRunnerResultFrame
+                | HostLaunchRunnerResultFrame
+                | HostRunnerStatusResultFrame
+            )
+            if isinstance(frame, HostRunnerStatusFrame):
+                # This process knows only the runners it launched.
+                alive = frame.runner_id in self.launched_runners
+                reply = HostRunnerStatusResultFrame(
+                    request_id=frame.request_id, status="alive" if alive else "unknown"
+                )
+                await host.send_input(
+                    {"type": "websocket.receive", "text": encode_host_frame(reply)}
+                )
+            elif isinstance(frame, HostStopRunnerFrame):
+                reply = HostStopRunnerResultFrame(request_id=frame.request_id, status="stopped")
+                await host.send_input(
+                    {"type": "websocket.receive", "text": encode_host_frame(reply)}
+                )
+            elif isinstance(frame, HostLaunchRunnerFrame):
+                runner_id = token_bound_runner_id(frame.binding_token)
+                self.launched_runners.append(runner_id)
+                reply = HostLaunchRunnerResultFrame(
+                    request_id=frame.request_id, status="launched", runner_id=runner_id
+                )
+                await host.send_input(
+                    {"type": "websocket.receive", "text": encode_host_frame(reply)}
+                )
+                tunnel = await _connect_runner_tunnel(self.ap_app, runner_id)
+                self.runner_tunnels.append(tunnel)
+                await _send_hello_and_wait(
+                    tunnel, self.ap_app, runner_id, harnesses=[_TEST_HARNESS_NAME]
+                )
+                self._forwarders.append(
+                    asyncio.create_task(_forward_requests_to_runner(tunnel, self.runner_app))
+                )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_isolated_session_status_cache")
+@pytest.mark.parametrize("tunnel_three_layer_stack", ["hosts"], indirect=True)
+async def test_host_restart_mid_turn_settles_promptly_and_continues_once(
+    tunnel_three_layer_stack: _TunnelStack,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host restarting under a turn fails it at once and continues it exactly once.
+
+    The grace is far longer than the test, so only the restarted host's first
+    hello can settle the turn. The continuation is then interrupted by a second
+    restart, which settles and relaunches again without another continuation.
+    """
+    import time
+
+    from omnigent.entities import MessageData, NewConversationItem
+    from omnigent.runtime import get_conversation_store
+    from omnigent.server import host_restart_continuation
+    from omnigent.server.routes import sessions as sessions_module
+    from omnigent.session_recovery import RECOVERY_PROMPT
+    from tests._helpers.polling import poll_until_async
+
+    stack = tunnel_three_layer_stack
+    ap_app = stack.ap_app
+    grace = 120.0
+    monkeypatch.setattr(sessions_module, "RUNNER_DISCONNECT_GRACE_S", grace)
+    monkeypatch.setattr(sessions_module, "HOST_OFFLINE_RECHECK_S", 0.05)
+    real_resolver = ap_app.state.runner_router.client_for_session_resources
+    real_ensure_relay = sessions_module._ensure_runner_relay
+    _stub_connect_hook_for_pumpless_ws(ap_app, monkeypatch)
+
+    response = await stack.ap_client.post(
+        "/v1/sessions",
+        data={"metadata": json.dumps({})},
+        files={"bundle": ("agent.tar.gz", _build_harness_agent_bundle(), "application/gzip")},
+    )
+    assert response.status_code == 201, response.text
+    session_id = response.json()["session_id"]
+    host_id = "fedcba9876543210fedcba9876543210"
+    first_runner = "runner-before-host-restart"
+    store = get_conversation_store()
+    store.replace_runner_id(session_id, first_runner)
+    store.set_host_id(session_id, host_id, workspace="/tmp/host-restart")
+    original_input = store.append(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="interrupted-turn",
+                stable_id="c" * 32,
+                data=MessageData(
+                    role="user", content=[{"type": "input_text", "text": "read the logs"}]
+                ),
+            )
+        ],
+    )[0]
+
+    executed_inputs: list[str] = []
+    release_turn = asyncio.Event()
+
+    async def record_turn(self: Any, request: Any, ctx: Any) -> None:
+        executed_inputs.append(json.dumps(request.input or []))
+        # The continuation itself is interrupted by the second restart.
+        await release_turn.wait()
+
+    monkeypatch.setattr(_EchoHarness, "run_turn", record_turn)
+    continuation_results: list[bool] = []
+    real_continue = host_restart_continuation.continue_after_host_restart
+
+    async def spy_continue(*args: Any, **kwargs: Any) -> bool:
+        continued = await real_continue(*args, **kwargs)
+        continuation_results.append(continued)
+        return continued
+
+    monkeypatch.setattr(host_restart_continuation, "continue_after_host_restart", spy_continue)
+
+    host = _HostProcess(ap_app, stack.runner_app, host_id)
+
+    async def start_host_process() -> None:
+        await host.start(process_age_ms=1_000)
+
+    async def stop_host_process() -> None:
+        await host.stop()
+
+    async def drop_runner(communicator: ApplicationCommunicator) -> None:
+        await communicator.send_input({"type": "websocket.disconnect", "code": 1006})
+        await communicator.wait(timeout=budget(2.0))
+
+    async def settled_interrupted() -> dict[str, str]:
+        while True:
+            conv = store.get_conversation(session_id)
+            error = sessions_module._last_task_error_from_labels(conv.labels) if conv else None
+            if sessions_module._session_status_cache.get(session_id) == "failed" and error:
+                return error
+            await asyncio.sleep(0.02)
+
+    async def mark_mid_turn() -> None:
+        sessions_module._session_status_cache[session_id] = "running"
+        store.set_session_live_status(session_id, "running")
+
+    try:
+        await start_host_process()
+        first = await _connect_runner_tunnel(ap_app, first_runner)
+        host.runner_tunnels.append(first)
+        await _send_hello_and_wait(first, ap_app, first_runner, harnesses=[_TEST_HARNESS_NAME])
+        await mark_mid_turn()
+        # The real relay serves the relaunched runners.
+        monkeypatch.setattr(
+            ap_app.state.runner_router, "client_for_session_resources", real_resolver
+        )
+        monkeypatch.setattr(sessions_module, "_ensure_runner_relay", real_ensure_relay)
+
+        # The host process dies with its runner and a new one starts.
+        started = time.monotonic()
+        await drop_runner(first)
+        await stop_host_process()
+        await start_host_process()
+        error = await asyncio.wait_for(settled_interrupted(), timeout=budget(10.0))
+        assert time.monotonic() - started < grace / 4
+        assert error["code"] == "runner_interrupted"
+
+        # The relaunched runner continues the turn once, with the recovery prompt.
+        await poll_until_async(lambda: len(executed_inputs) == 1, timeout_s=budget(10.0))
+        assert RECOVERY_PROMPT in json.loads(executed_inputs[0])[-1]["content"][0]["text"]
+        assert continuation_results == [True]
+        assert len(host.launched_runners) == 1
+        labels = store.get_labels(session_id, (host_restart_continuation.CONTINUED_INPUT_LABEL,))
+        assert labels == {host_restart_continuation.CONTINUED_INPUT_LABEL: original_input.id}
+        assert store.get_item(session_id, original_input.id) == original_input
+        await poll_until_async(
+            lambda: sessions_module._session_status_cache.get(session_id) == "running",
+            timeout_s=budget(5.0),
+        )
+        await mark_mid_turn()
+
+        # The host restarts again during the continuation: settle, relaunch, no loop.
+        await drop_runner(host.runner_tunnels[-1])
+        await stop_host_process()
+        await start_host_process()
+        await poll_until_async(lambda: len(continuation_results) == 2, timeout_s=budget(10.0))
+        assert continuation_results == [True, False]
+        assert len(host.launched_runners) == 2
+        error = await asyncio.wait_for(settled_interrupted(), timeout=budget(5.0))
+        assert error["code"] == "runner_interrupted"
+        assert len(executed_inputs) == 1
+    finally:
+        release_turn.set()
+        await host.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_isolated_session_status_cache")
+@pytest.mark.parametrize("tunnel_three_layer_stack", ["hosts"], indirect=True)
+@pytest.mark.parametrize("error_code", ["runner_disconnected", "runner_interrupted"])
+async def test_resume_session_redispatches_interrupted_unanswered_turn(
+    tunnel_three_layer_stack: _TunnelStack,
+    monkeypatch: pytest.MonkeyPatch,
+    error_code: str,
+) -> None:
+    """Resume session on a turn its runner took down relaunches and continues that turn."""
+    from omnigent.entities import MessageData, NewConversationItem
+    from omnigent.runtime import get_conversation_store
+    from omnigent.server.routes import sessions as sessions_module
+    from omnigent.server.schemas import ErrorDetail
+    from omnigent.session_recovery import RECOVERY_PROMPT
+    from tests._helpers.polling import poll_until_async
+
+    stack = tunnel_three_layer_stack
+    response = await stack.ap_client.post(
+        "/v1/sessions",
+        data={"metadata": json.dumps({})},
+        files={"bundle": ("agent.tar.gz", _build_harness_agent_bundle(), "application/gzip")},
+    )
+    assert response.status_code == 201, response.text
+    session_id = response.json()["session_id"]
+    host_id = "0fedcba9876543210fedcba987654321"
+    store = get_conversation_store()
+    # The runner that ran the turn is gone; the session shows the lost turn.
+    store.replace_runner_id(session_id, "runner-that-dropped")
+    store.set_host_id(session_id, host_id, workspace="/tmp/resume-session")
+    store.append(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="lost-turn",
+                stable_id="d" * 32,
+                data=MessageData(
+                    role="user", content=[{"type": "input_text", "text": "summarize it"}]
+                ),
+            )
+        ],
+    )
+    store.set_session_live_status(session_id, "failed")
+    sessions_module._session_status_cache[session_id] = "failed"
+    await sessions_module._persist_session_status_error_labels(
+        session_id, ErrorDetail(code=error_code, message="The turn was lost."), store
+    )
+    initializer = stack.ap_app.state.runner_session_initializer
+    real_initialize = initializer.initialize
+    retry_inits: list[bool] = []
+
+    async def record_init(conv: Any, client: Any, **kwargs: Any) -> Any:
+        if kwargs.get("trigger") == "retry_session":
+            retry_inits.append(bool(kwargs.get("resume_interrupted_turn")))
+        return await real_initialize(conv, client, **kwargs)
+
+    monkeypatch.setattr(initializer, "initialize", record_init)
+    executed_inputs: list[list[Any]] = []
+    real_run_turn = _EchoHarness.run_turn
+
+    async def record_turn(self: Any, request: Any, ctx: Any) -> None:
+        executed_inputs.append(json.loads(json.dumps(request.input or [])))
+        await real_run_turn(self, request, ctx)
+
+    monkeypatch.setattr(_EchoHarness, "run_turn", record_turn)
+
+    def answered() -> bool:
+        return any(
+            item.type == "message"
+            and isinstance(item.data, MessageData)
+            and item.data.role == "assistant"
+            for item in store.list_items(session_id).data
+        )
+
+    host = _HostProcess(stack.ap_app, stack.runner_app, host_id)
+    try:
+        await host.start(process_age_ms=None)
+        retried = await stack.ap_client.post(
+            f"/v1/sessions/{session_id}/events", json={"type": "retry_session", "data": {}}
+        )
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["recovery"] == "runner_relaunched"
+        assert len(host.launched_runners) == 1
+        assert retry_inits == [True]
+        await poll_until_async(answered, timeout_s=budget(10.0))
+        # One turn ran, continuing the lost input with the check-first prompt.
+        [turn_input] = executed_inputs
+        assert turn_input[-1]["content"][0]["text"] == RECOVERY_PROMPT
+    finally:
+        await host.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_isolated_session_status_cache")
 @pytest.mark.parametrize("tunnel_three_layer_stack", ["recovery"], indirect=True)

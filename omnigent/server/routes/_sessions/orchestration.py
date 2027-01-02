@@ -569,6 +569,7 @@ from omnigent.server.subagent_activity import (
     record_subagent_activity,
 )
 from omnigent.session_event_batch import MAX_SESSION_EVENT_REQUEST_BYTES
+from omnigent.session_recovery import RECOVERY_PROMPT
 from omnigent.spec.types import (
     AgentSpec,
     Phase,
@@ -9698,6 +9699,7 @@ async def _ensure_runner_session_initialized(
     initializer: RunnerSessionInitializer | None = None,
     *,
     suppress_recovery_turn: bool = False,
+    resume_interrupted_turn: bool = False,
     require_success: bool = False,
     raise_on_failure: bool = False,
     trigger: str = "session_ensure",
@@ -9749,6 +9751,8 @@ async def _ensure_runner_session_initialized(
         forward then arrives to an active turn, is buffered, and is
         processed a second time once the (redundant) recovery turn
         finishes.
+    :param resume_interrupted_turn: Ask the runner to continue the session's
+        interrupted turn with the recovery prompt, once, when no turn is active.
     :param require_success: Raise ``runner_unavailable`` when the handshake
         fails instead of using the message path's best-effort fallback.
     :param raise_on_failure: Raise as *require_success* does, but leave descendant
@@ -9763,6 +9767,8 @@ async def _ensure_runner_session_initialized(
                 runner_client,
                 timeout=_RUNNER_SESSION_INIT_TIMEOUT_S,
                 suppress_recovery_turn=suppress_recovery_turn,
+                resume_interrupted_turn=resume_interrupted_turn,
+                recovery_prompt=RECOVERY_PROMPT if resume_interrupted_turn else None,
                 trigger=trigger,
             )
         else:
@@ -9773,6 +9779,9 @@ async def _ensure_runner_session_initialized(
                     conv,
                     server_version=VERSION,
                     suppress_recovery_turn=suppress_recovery_turn,
+                    resume_interrupted_turn=resume_interrupted_turn,
+                    recovery_id=uuid.uuid4().hex if resume_interrupted_turn else None,
+                    recovery_prompt=RECOVERY_PROMPT if resume_interrupted_turn else None,
                 ),
                 conv,
             )
