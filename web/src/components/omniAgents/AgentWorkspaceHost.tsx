@@ -7,7 +7,13 @@
 // so routed pages (including ChatPage) never remount when session labels arrive.
 
 import { useQuery } from "@tanstack/react-query";
-import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon, SettingsIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ListTodoIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
+  SettingsIcon,
+} from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
@@ -20,8 +26,10 @@ import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/useSession";
 import { useLoadedConversation } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
+import { getOmniAgentSpend, omniAgentSpendQueryKey, spendSummary } from "@/lib/omniAgentExtrasApi";
 import {
   agentOfChat,
+  canEditOmniAgent,
   getOmniAgentThread,
   listOmniAgents,
   NEW_AGENT_PARAM,
@@ -146,6 +154,16 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
     [agentId, agentsQuery.data],
   );
 
+  const spendQuery = useQuery({
+    queryKey: agentId ? omniAgentSpendQueryKey(agentId) : ["omni-agents", "spend", "none"],
+    queryFn: ({ signal }) => getOmniAgentSpend(agentId!, signal),
+    enabled: agentId !== null,
+    staleTime: 10_000,
+  });
+  const spend = spendQuery.data;
+  const budgetPaused = Boolean(spend?.over_limit);
+  const canEditBudget = Boolean(agent && canEditOmniAgent(agent));
+
   // Close the phone sheet when switching conversations.
   useEffect(() => {
     setMobilePanelOpen(false);
@@ -247,6 +265,44 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
                 <ListTodoIcon aria-hidden="true" className="size-4" />
                 <span>{showingTaskDetail ? "Task details" : "Goals & Tasks"}</span>
               </Button>
+            </div>
+          ) : null}
+
+          {agentId && budgetPaused && spend ? (
+            <div
+              role="status"
+              data-testid="agent-budget-paused-banner"
+              className={cn("shrink-0 px-3", showTaskTray ? "pt-2" : "pt-2 md:pt-12")}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangleIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-medium">
+                      Monthly spend limit reached · {spendSummary(spend)}
+                    </div>
+                    <p className="m-0 text-muted-foreground">
+                      New chat messages and tasks for {agentName} are paused until you raise the
+                      limit or wait until next month.
+                    </p>
+                  </div>
+                </div>
+                {canEditBudget ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSettingsOpen(true)}
+                    data-testid="agent-budget-paused-raise-limit"
+                    className="min-h-[36px] shrink-0 text-xs"
+                  >
+                    Raise limit in Agent settings
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

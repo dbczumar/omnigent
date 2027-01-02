@@ -1311,6 +1311,22 @@ _TURN_STARTING_EVENT_TYPES = frozenset({"message", "session_message", _SLASH_COM
 _IN_FLIGHT_EVENT_TYPES = _TURN_STARTING_EVENT_TYPES | {_COMPACT_TYPE}
 
 
+def _extract_event_message_text(content: object) -> str:
+    """Flatten plain text from a session event ``content`` string or block list."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") in {"text", "input_text"}
+            and isinstance(block.get("text"), str)
+        ]
+        return "\n".join(parts)
+    return ""
+
+
 def _has_attachment_block(content: object) -> bool:
     """Return whether message *content* carries an image or file block."""
     return isinstance(content, list) and any(
@@ -2234,6 +2250,20 @@ def register_events_routes(
                 watcher_records_a_team, request.app.state, conv, ancestry, missing_task=False
             ):
                 raise OmnigentError(TEAM_EXECUTION_UNAVAILABLE, code=ErrorCode.CONFLICT)
+        if (body.type == "message" and body.data.get("role", "user") == "user") or peer_message:
+            app_obj = getattr(request, "app", None)
+            omni_agents_runtime = (
+                getattr(app_obj.state, "omni_agents", None) if app_obj is not None else None
+            )
+            if omni_agents_runtime is not None and hasattr(
+                omni_agents_runtime, "enforce_session_budget"
+            ):
+                await asyncio.to_thread(
+                    omni_agents_runtime.enforce_session_budget,
+                    conv,
+                    user_id=user_id,
+                    message_text=_extract_event_message_text(body.data.get("content")),
+                )
         interactive_run_id = (
             conv.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
             if human_input and not conv.labels.get(SCHEDULED_TASK_ORIGIN_LABEL_KEY)

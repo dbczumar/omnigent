@@ -581,3 +581,105 @@ def test_plain_dispatch_pauses_with_budget_exhausted_when_monthly_limit_exceeded
     budget_notices = [n for n in notices if n.notice_kind.value == "budget_exhausted"]
     assert len(budget_notices) == 1
     assert "monthly spend limit" in budget_notices[0].message.lower()
+
+
+def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_on_raise(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    from omnigent.errors import ErrorCode, OmnigentError
+    from omnigent.omni_agents.agent_service import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
+
+    client, app, conv_store = _make_client(tmp_path)
+    agent = client.post("/v1/omni-agents", json={"name": "Capped Chat Agent"}).json()
+    agent_id = agent["id"]
+
+    # Record $4.28 spent this month and cap at $0.01 (10_000 micros).
+    thread = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Main thread",
+    )
+    conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
+    conv_store.set_session_usage(thread.id, {"total_cost_usd": 4.28})
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000},
+        ).status_code
+        == 200
+    )
+
+    runtime = app.state.omni_agents
+    thread_conv = conv_store.get_conversation(thread.id)
+    assert thread_conv is not None
+
+    # 1) Main chat send is refused before reaching a runner.
+    with pytest.raises(OmnigentError) as exc_info:
+        runtime.enforce_session_budget(thread_conv, user_id=None, message_text="Hello?")
+    assert exc_info.value.code == ErrorCode.CONFLICT
+    assert "$4.28 / $0.01" in exc_info.value.message
+
+    # 2) "Chat about this task" on the main thread (via [Focused task: ... ticket=<id>; ...])
+    #    refuses the turn AND pauses the queued task into PAUSED_BUDGET.
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Review handoff", "description": "Read-only review"},
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    focused_msg = (
+        f"Start if permitted.\n\n"
+        f'[Focused task: T-1 "Review handoff" project={agent_id} ticket={task_id}; '
+        f"this message is about this task, read it with the factory ticket tools]"
+    )
+    with pytest.raises(OmnigentError) as task_exc:
+        runtime.enforce_session_budget(thread_conv, user_id=None, message_text=focused_msg)
+    assert task_exc.value.code == ErrorCode.CONFLICT
+    paused_task = runtime.store.get_task(task_id)
+    assert paused_task is not None and paused_task.state == TaskLifecycleState.PAUSED_BUDGET
+
+    # 3) Dedicated task chat (omni_agent_task_chat label) also refuses and pauses a second task.
+    filed_two = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Second review", "description": "Dedicated task chat"},
+    )
+    assert filed_two.status_code == 200
+    task_two_id = filed_two.json()["id"]
+    task_chat = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Task chat",
+    )
+    conv_store.set_labels(task_chat.id, {TASK_CHAT_LABEL_KEY: task_two_id})
+    task_chat_conv = conv_store.get_conversation(task_chat.id)
+    assert task_chat_conv is not None
+
+    with pytest.raises(OmnigentError) as chat_exc:
+        runtime.enforce_session_budget(task_chat_conv, user_id=None, message_text="Please run")
+    assert chat_exc.value.code == ErrorCode.CONFLICT
+    paused_two = runtime.store.get_task(task_two_id)
+    assert paused_two is not None and paused_two.state == TaskLifecycleState.PAUSED_BUDGET
+
+    # Single grouped systemic notice (no duplicate banners).
+    notices, _ = runtime.store.list_system_notices("")
+    budget_notices = [n for n in notices if n.notice_kind.value == "budget_exhausted"]
+    assert len(budget_notices) == 1
+
+    # 4) Raising the monthly limit above spend automatically unblocks paused tasks and allows chat.
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000_000},
+        ).status_code
+        == 200
+    )
+    resumed_one = runtime.store.get_task(task_id)
+    resumed_two = runtime.store.get_task(task_two_id)
+    assert resumed_one is not None and resumed_one.state == TaskLifecycleState.QUEUED
+    assert resumed_two is not None and resumed_two.state == TaskLifecycleState.QUEUED
+
+    # Chat is now permitted again.
+    runtime.enforce_session_budget(thread_conv, user_id=None, message_text="Retry now")

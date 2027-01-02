@@ -249,8 +249,29 @@ def create_omni_agent_crud_router(
     ) -> dict[str, Any]:
         user_id = _caller(request)
         fields = body.model_dump(exclude_unset=True)
-        updated = await asyncio.to_thread(service.update_agent, agent_id, user_id, fields=fields)
-        return updated.to_dict()
+
+        def _update() -> dict[str, Any]:
+            updated = service.update_agent(agent_id, user_id, fields=fields)
+            payload = updated.to_dict()
+            if (
+                "monthly_limit_micros" in fields
+                and state_machine is not None
+                and threads is not None
+            ):
+                new_limit = payload.get("monthly_limit_micros")
+                still_over = (
+                    isinstance(new_limit, int)
+                    and new_limit > 0
+                    and bool(
+                        threads.monthly_spend(agent_id, limit_micros=new_limit).get("over_limit")
+                    )
+                )
+                if not still_over:
+                    owner_id = user_id or updated.project.user_id or ""
+                    state_machine.bulk_unblock(owner_id, f"budget:agent:{agent_id}")
+            return payload
+
+        return await asyncio.to_thread(_update)
 
     @router.delete("/omni-agents/{agent_id}")
     async def delete_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
