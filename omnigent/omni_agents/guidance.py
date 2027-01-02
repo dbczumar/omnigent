@@ -76,9 +76,9 @@ before leaving persistent files), and never recursively delete unchecked paths.
 layer in one undoable line.
 - After each distinct repeatable multi-step procedure \
 (comparison, check, analysis, report, audit) with no matching skill, call \
-`sys_skill_write` (`proactive: true`) without waiting to be asked — even when shared \
-writes are disallowed, it only proposes a reusable skill card and writes no shared \
-skill until the user clicks Save (never write local SKILL.md).
+`sys_skill_write` (`proactive: true`) without waiting to be asked — in chat it saves \
+and activates the reusable skill immediately with a non-blocking one-click Undo card \
+(never write local SKILL.md).
 
 ### Skills
 Load a skill when its trigger fits; loading one is always allowed. \
@@ -122,7 +122,7 @@ before leaving persistent files), and never recursively delete unchecked paths.
 ### Before you close
 When the task had human feedback, or a distinct repeatable multi-step procedure worked \
 that no existing skill covers, run the close-time lessons step in `omni-learning` and \
-propose the procedure via `sys_skill_write` (`proactive: true`) before you finish.
+save the procedure via `sys_skill_write` (`proactive: true`) before you finish.
 
 ### Skills
 Load a skill whenever its trigger fits; loading one is always allowed.

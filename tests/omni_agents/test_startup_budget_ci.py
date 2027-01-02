@@ -103,20 +103,21 @@ def test_each_guidance_stays_near_its_own_target() -> None:
     assert len(NEW_AGENT_GUIDANCE) <= 600
 
 
-def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None:
+def test_skill_write_guidance_and_schema_clarify_immediate_save_with_undo() -> None:
     from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
 
     lower_guidance = OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in lower_guidance
     assert "without waiting to be asked" in lower_guidance
-    assert "even when shared writes are disallowed" in lower_guidance
-    assert "writes no shared skill until the user clicks save" in lower_guidance
+    assert "saves and activates the reusable skill immediately" in lower_guidance
+    assert "one-click undo" in lower_guidance
 
     lower_header = skills.SKILLS_HEADER.lower()
     assert "proactive: true" in lower_header
     assert "each distinct repeatable multi-step procedure" in lower_header
-    assert "even if another skill was proposed earlier" in lower_header
-    assert "writes nothing shared until the user clicks save" in lower_header
+    assert "even if another skill was saved earlier" in lower_header
+    assert "saves and activates immediately" in lower_header
+    assert "one-click undo" in lower_header
 
     lower_worker = WORKER_OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in lower_worker
@@ -124,14 +125,13 @@ def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None
 
     write_schema = next(schema for schema in TOOL_SCHEMAS if schema["name"] == WRITE_TOOL)
     lower_desc = write_schema["description"].lower()
-    assert "never writes or shares a skill" in lower_desc
-    assert "save for everyone" in lower_desc
+    assert "saves and activates the skill immediately" in lower_desc
+    assert "one-click undo" in lower_desc
     assert "without waiting to be asked" in lower_desc
-    assert "even if another skill was proposed earlier" in lower_desc
-    assert "unapproved shared writes" in lower_desc
+    assert "even if another skill was saved earlier" in lower_desc
     proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
-    assert "local save/discard" in proactive_desc
-    assert "writes nothing shared" in proactive_desc
+    assert "saves immediately" in proactive_desc
+    assert "one-click undo" in proactive_desc
 
 
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
