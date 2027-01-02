@@ -1,17 +1,23 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { BotIcon } from "lucide-react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useContext, useEffect, useRef, useState, type MouseEvent } from "react";
+import { BotIcon, RotateCwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 import { RunningDot } from "@/components/RunningDot";
-import { useChildSessions, type ChildSessionInfo } from "@/hooks/useChildSessions";
+import {
+  childSessionsQueryKey,
+  useChildSessions,
+  type ChildSessionInfo,
+} from "@/hooks/useChildSessions";
 import { claudeNativeSubagentLabel, codexNativeSubagentLabel } from "@/lib/nativeCodingAgents";
 import { Link, useLocation } from "@/lib/routing";
 import { sessionNavigationSearch } from "@/lib/sessionNavigation";
+import { retrySession } from "@/lib/sessionsApi";
 import { cn } from "@/lib/utils";
 import { useOpenSubagentInPanel } from "@/shell/subagentPanelOpener";
-import { childStatus } from "@/shell/subagentStatus";
+import { childStatus, isChildWorkerStalled } from "@/shell/subagentStatus";
 
 /**
  * Direct-child attention tally for the ComposerWorkspaceBar, sitting beside
@@ -27,7 +33,10 @@ interface IndicatorChild {
   child: ChildSessionInfo;
   state: IndicatorState;
   statusLabel: string;
+  stalled: boolean;
 }
+
+const STALL_TICK_MS = 30_000;
 
 const OPAQUE_WORKER_ID_PATTERN =
   /^(?:[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:conv|sess|task|subagent)_[0-9a-z_-]{8,})$/i;
@@ -123,20 +132,22 @@ function isSupersededDisconnect(
 function indicatorChild(
   child: ChildSessionInfo,
   recoveryCreatedAt: number | null,
+  nowSeconds: number,
 ): IndicatorChild | null {
-  const status = childStatus(child);
+  const stalled = isChildWorkerStalled(child, nowSeconds);
+  const status = childStatus(child, nowSeconds);
   if (status.activity === "launching" || status.activity === "working") {
-    return { child, state: "active", statusLabel: status.label };
+    return { child, state: "active", statusLabel: status.label, stalled: false };
   }
   if (status.activity === "awaiting") {
-    return { child, state: "parked", statusLabel: status.label };
+    return { child, state: "parked", statusLabel: status.label, stalled: false };
   }
   if (status.activity === "disconnected") {
     if (isSupersededDisconnect(child, recoveryCreatedAt)) return null;
-    return { child, state: "quiet", statusLabel: status.label };
+    return { child, state: "quiet", statusLabel: status.label, stalled: false };
   }
   if (status.activity === "failed") {
-    return { child, state: "error", statusLabel: status.label };
+    return { child, state: "error", statusLabel: status.label, stalled };
   }
   return null;
 }
@@ -145,12 +156,14 @@ function statusSummary(items: IndicatorChild[]): string {
   const active = items.filter((item) => item.state === "active").length;
   const parked = items.filter((item) => item.state === "parked").length;
   const quiet = items.filter((item) => item.state === "quiet").length;
-  const errors = items.filter((item) => item.state === "error").length;
+  const stalled = items.filter((item) => item.stalled).length;
+  const errors = items.filter((item) => item.state === "error" && !item.stalled).length;
   const total = items.length;
   const parts = [
     active > 0 ? `${active} active` : null,
     parked > 0 ? `${parked} awaiting input` : null,
     quiet > 0 ? `${quiet} disconnected` : null,
+    stalled > 0 ? `${stalled} stuck` : null,
     errors > 0 ? `${errors} need${errors === 1 ? "s" : ""} attention` : null,
   ].filter(Boolean);
   return `${total} sub-agent${total === 1 ? "" : "s"}: ${parts.join(", ")}`;
@@ -188,12 +201,18 @@ function SubagentStateIndicator({ state, label }: { state: IndicatorState; label
 }
 
 function SubagentNavigationRow({
-  item: { child, state, statusLabel },
+  item: { child, state, statusLabel, stalled },
   onNavigate,
+  onRetry,
+  retrying = false,
+  retryError = null,
   mobile = false,
 }: {
   item: IndicatorChild;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void;
+  onRetry?: (childId: string) => void;
+  retrying?: boolean;
+  retryError?: string | null;
   mobile?: boolean;
 }) {
   const search = sessionNavigationSearch(useLocation().search);
@@ -204,7 +223,7 @@ function SubagentNavigationRow({
   const showTool = !!tool && tool !== label;
 
   return (
-    <li>
+    <li className="flex flex-col gap-1">
       <Link
         to={{ pathname: `/c/${child.id}`, search }}
         componentId="composer-subagent-indicator-row"
@@ -227,6 +246,9 @@ function SubagentNavigationRow({
             </span>
             <SubagentStateIndicator state={state} label={statusLabel} />
           </span>
+          {stalled ? (
+            <span className="text-xs text-muted-foreground">No progress for over 10 minutes.</span>
+          ) : null}
           {showTool ? (
             <span className="truncate font-mono text-xs text-muted-foreground" title={tool}>
               {tool}
@@ -234,6 +256,36 @@ function SubagentNavigationRow({
           ) : null}
         </span>
       </Link>
+      {stalled && onRetry ? (
+        <div className="flex items-center justify-between gap-2 px-2 pb-1">
+          {retryError ? (
+            <span role="alert" className="min-w-0 flex-1 text-xs text-destructive">
+              {retryError}
+            </span>
+          ) : (
+            <span className="sr-only">Worker is stuck</span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={retrying}
+            data-testid={`subagent-retry-${child.id}`}
+            aria-label={`Retry ${label}`}
+            className={cn(
+              "ml-auto shrink-0 gap-1.5 text-xs",
+              mobile ? "min-h-[44px]" : "h-7 px-2.5",
+            )}
+            onClick={() => onRetry(child.id)}
+          >
+            <RotateCwIcon
+              className={cn("size-3.5", retrying && "animate-spin")}
+              aria-hidden="true"
+            />
+            {retrying ? "Retrying…" : "Retry"}
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -248,12 +300,57 @@ export function SubagentTaskIndicator({
   triggerTestId?: string;
 }) {
   const isMobileVariant = variant === "mobile";
+  const queryClient = useContext(QueryClientContext);
   const { children } = useChildSessions(conversationId);
+  const [nowSeconds, setNowSeconds] = useState(() => Math.floor(Date.now() / 1000));
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [retryErrors, setRetryErrors] = useState<Record<string, string>>({});
+
+  const hasLiveChild = children.some(
+    (child) => child.busy || child.current_task_status === "launching",
+  );
+  useEffect(() => {
+    if (!hasLiveChild) return;
+    setNowSeconds(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowSeconds(Math.floor(Date.now() / 1000));
+    }, STALL_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [hasLiveChild]);
+
   const recoveryCreatedAt = latestRecoveryCreatedAt(children);
   const items = children
-    .map((child) => indicatorChild(child, recoveryCreatedAt))
+    .map((child) => indicatorChild(child, recoveryCreatedAt, nowSeconds))
     .filter((item): item is IndicatorChild => item !== null);
   const count = items.length;
+  const hasStalled = items.some((item) => item.stalled);
+
+  const handleRetry = (childId: string) => {
+    setRetryingIds((prev) => ({ ...prev, [childId]: true }));
+    setRetryErrors((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([key]) => key !== childId)),
+    );
+    void retrySession(childId)
+      .then(() => {
+        if (conversationId && queryClient) {
+          void queryClient.invalidateQueries({
+            queryKey: childSessionsQueryKey(conversationId),
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Could not retry worker. Try again.";
+        setRetryErrors((prev) => ({ ...prev, [childId]: message }));
+      })
+      .finally(() => {
+        setRetryingIds((prev) =>
+          Object.fromEntries(Object.entries(prev).filter(([key]) => key !== childId)),
+        );
+      });
+  };
 
   const [open, setOpen] = useState(false);
   // Why the popover closed last; only a session switch suppresses Radix's
@@ -328,6 +425,7 @@ export function SubagentTaskIndicator({
               aria-hidden="true"
             />
             {count}
+            {hasStalled ? <span className="text-xs font-medium">Stuck</span> : null}
           </Button>
         </PopoverTrigger>
         <PopoverContent
@@ -351,6 +449,9 @@ export function SubagentTaskIndicator({
                 key={item.child.id}
                 item={item}
                 onNavigate={handleNavigate}
+                onRetry={handleRetry}
+                retrying={Boolean(retryingIds[item.child.id])}
+                retryError={retryErrors[item.child.id] ?? null}
                 mobile={isMobileVariant}
               />
             ))}
