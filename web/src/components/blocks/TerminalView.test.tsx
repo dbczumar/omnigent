@@ -3106,4 +3106,26 @@ describe("keyless re-dial after a wrong-replica close", () => {
     expect(sliceKeyOf(terminalSessionMock.instances[2].url)).toBe("host_c");
     expect(isHostKeyless("host_c")).toBe(false);
   });
+
+  it("re-dials keyless on host-routed non-workspace deployments when 4400 instructs retry without slice key", async () => {
+    vi.stubGlobal("location", new URL("https://app.example.com/"));
+    vi.stubEnv("VITE_OMNIGENT_HOST_ROUTING", "true");
+    render(<TerminalView sessionId="conv_abc" terminalId="terminal_bash_s1" />);
+    await act(async () => {});
+    expect(terminalSessionMock.instances).toHaveLength(1);
+    expect(sliceKeyOf(terminalSessionMock.instances[0].url)).toBe("host_b");
+
+    act(() => {
+      terminalSessionMock.instances.at(-1)!.onState({
+        kind: "closed",
+        reason: "host on another replica; retry without slice key",
+        code: 4400,
+      });
+    });
+    await act(async () => {});
+
+    expect(terminalSessionMock.instances).toHaveLength(2);
+    expect(sliceKeyOf(terminalSessionMock.instances[1].url)).toBeNull();
+    expect(isHostKeyless("host_b")).toBe(true);
+  });
 });

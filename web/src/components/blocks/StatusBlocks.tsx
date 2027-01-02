@@ -148,6 +148,7 @@ const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
+  "claude_terminal_exited",
   // A terminal the host's process limit killed: Retry relaunches it, as the remediation says.
   "host_process_limit",
   // The launcher's version check timed out on a busy host: Retry relaunches it.
