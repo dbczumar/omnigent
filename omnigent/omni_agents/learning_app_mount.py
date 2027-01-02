@@ -732,6 +732,28 @@ def start_omni_learning(app: FastAPI) -> None:
                 sessions=app.state.omni_learning_sessions,
             )
             unregister.append(factory.register_tool_provider(work_tools))
+        proactive_store = getattr(app.state, "omni_proactive_store", None)
+        proactive_watches = getattr(app.state, "omni_proactive_watch_manager", None)
+        proactive_discovery = getattr(app.state, "omni_proactive_discovery_engine", None)
+        proactive_sink = getattr(app.state, "omni_proactive_notice_sink", None)
+        if (
+            proactive_store is not None
+            and proactive_watches is not None
+            and proactive_discovery is not None
+            and proactive_sink is not None
+        ):
+            from omnigent.omni_agents.proactive_tools import OmniProactiveTools
+
+            proactive_tools = OmniProactiveTools(
+                store=proactive_store,
+                discovery_engine=proactive_discovery,
+                notice_sink=proactive_sink,
+                watch_manager=proactive_watches,
+                active_goal_titles=getattr(app.state, "omni_proactive_active_goal_titles", None),
+                session_owner=getattr(factory, "owner_of_session", None),
+                sessions=app.state.omni_learning_sessions,
+            )
+            unregister.append(factory.register_tool_provider(proactive_tools))
     runtime.auditor_passes.start()
     auditor_passes_module.install(runtime.auditor_passes)
 

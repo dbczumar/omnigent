@@ -41,6 +41,7 @@ export function useTaskList(scope: TaskListScope | null) {
     queryFn: ({ signal }) => listTasks(scope as TaskListScope, signal),
     enabled: scope != null,
     refetchInterval: TASK_LIST_REFETCH_MS,
+    refetchOnMount: "always",
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
   // A task filed or moved on this board shows now; the poll stays as the fallback.
