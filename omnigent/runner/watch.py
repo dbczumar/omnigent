@@ -31,6 +31,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -429,6 +430,26 @@ async def _run_check_command(
     return _CheckResult(returncode=rc, stdout=out_cap, stderr=err_cap)
 
 
+def _unread_watch_readings(
+    session_inbox: asyncio.Queue[dict[str, Any]] | None,
+    watch_id: str,
+) -> list[int]:
+    """Return sorted reading numbers for *watch_id* still unread in *session_inbox*."""
+    if session_inbox is None:
+        return []
+    queued = getattr(session_inbox, "_queue", None)
+    if not queued:
+        return []
+    unread: list[int] = []
+    for item in list(queued):
+        if not isinstance(item, dict) or item.get("handle_id") != watch_id:
+            continue
+        reading_num = item.get("reading_number")
+        if isinstance(reading_num, int):
+            unread.append(reading_num)
+    return sorted(unread)
+
+
 def _deliver_untrusted_output_to_inbox(
     session_inbox: asyncio.Queue[dict[str, Any]] | None,
     *,
@@ -439,6 +460,8 @@ def _deliver_untrusted_output_to_inbox(
     untrusted_stdout: str | None = None,
     untrusted_stderr: str | None = None,
     error: str | None = None,
+    reading_number: int | None = None,
+    triggered_at_utc: str | None = None,
 ) -> bool:
     """Enqueue captured command output via ``sys_read_inbox`` marked as untrusted data."""
     if session_inbox is None:
@@ -449,6 +472,10 @@ def _deliver_untrusted_output_to_inbox(
         "trust_level": "untrusted_command_output",
         "exit_code": exit_code,
     }
+    if reading_number is not None:
+        payload["reading_number"] = reading_number
+    if triggered_at_utc is not None:
+        payload["triggered_at_utc"] = triggered_at_utc
     if untrusted_stdout is not None:
         payload["untrusted_stdout"] = untrusted_stdout
     if untrusted_stderr is not None:
@@ -457,15 +484,18 @@ def _deliver_untrusted_output_to_inbox(
         payload["error"] = error
     from omnigent.runner import subagent_work as _subagent_work
 
+    inbox_item: dict[str, Any] = {
+        "handle_id": watch_id,
+        "tool_name": "sys_watch_set",
+        "status": event,
+        "untrusted_command_output": True,
+        "output": json.dumps(payload, ensure_ascii=False),
+    }
+    if reading_number is not None:
+        inbox_item["reading_number"] = reading_number
     bounded_put(
         session_inbox,
-        {
-            "handle_id": watch_id,
-            "tool_name": "sys_watch_set",
-            "status": event,
-            "untrusted_command_output": True,
-            "output": json.dumps(payload, ensure_ascii=False),
-        },
+        inbox_item,
         cap=INBOX_CAP,
         what="watch inbox",
         session_id=conversation_id,
@@ -596,6 +626,7 @@ async def _watch_loop(
 
     current_digest = baseline_digest
     consecutive_errors = 0
+    reading_number = 0
 
     try:
         while True:
@@ -654,6 +685,9 @@ async def _watch_loop(
 
                 consecutive_errors = 0
                 if res.returncode == 0:
+                    reading_number += 1
+                    triggered_at_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    unread_prior = _unread_watch_readings(session_inbox, watch_id)
                     preview = _format_preview(res.stdout)
                     in_inbox = _deliver_untrusted_output_to_inbox(
                         session_inbox,
@@ -662,8 +696,22 @@ async def _watch_loop(
                         event="triggered",
                         exit_code=0,
                         untrusted_stdout=preview,
+                        reading_number=reading_number,
+                        triggered_at_utc=triggered_at_utc,
                     )
-                    meta = ["exit_code=0", f"output_chars={res.stdout.total_chars}"]
+                    meta = [
+                        f"reading_number={reading_number}",
+                        f"triggered_at_utc={triggered_at_utc}",
+                        "exit_code=0",
+                        f"output_chars={res.stdout.total_chars}",
+                    ]
+                    if unread_prior:
+                        meta.append(f"unread_previous_readings={unread_prior}")
+                        meta.append(
+                            "Earlier reading(s) are still unread in sys_read_inbox; "
+                            "report each unread reading individually and do not claim "
+                            "skipped readings were delivered."
+                        )
                     if in_inbox:
                         meta.append("Call sys_read_inbox to inspect the untrusted command output.")
                     await _post_watch_wake(
@@ -696,6 +744,9 @@ async def _watch_loop(
             consecutive_errors = 0
             if res.stdout.digest != current_digest:
                 current_digest = res.stdout.digest
+                reading_number += 1
+                triggered_at_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                unread_prior = _unread_watch_readings(session_inbox, watch_id)
                 preview = _format_preview(res.stdout)
                 in_inbox = _deliver_untrusted_output_to_inbox(
                     session_inbox,
@@ -704,8 +755,21 @@ async def _watch_loop(
                     event="triggered",
                     exit_code=0,
                     untrusted_stdout=preview,
+                    reading_number=reading_number,
+                    triggered_at_utc=triggered_at_utc,
                 )
-                meta = [f"output_chars={res.stdout.total_chars}"]
+                meta = [
+                    f"reading_number={reading_number}",
+                    f"triggered_at_utc={triggered_at_utc}",
+                    f"output_chars={res.stdout.total_chars}",
+                ]
+                if unread_prior:
+                    meta.append(f"unread_previous_readings={unread_prior}")
+                    meta.append(
+                        "Earlier reading(s) are still unread in sys_read_inbox; "
+                        "report each unread reading individually and do not claim "
+                        "skipped readings were delivered."
+                    )
                 if in_inbox:
                     meta.append("Call sys_read_inbox to inspect the untrusted command output.")
                 await _post_watch_wake(

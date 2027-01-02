@@ -986,3 +986,73 @@ async def test_watch_consecutive_errors_reset_and_untrusted_stderr_in_inbox(
     assert item["untrusted_command_output"] is True
     payload = json.loads(item["output"])
     assert payload["untrusted_stderr"] == "INJECTED_STDERR_MSG"
+
+
+@pytest.mark.asyncio
+async def test_repeating_watch_tracks_reading_numbers_and_surfaces_unread_previous_readings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag unread prior readings on the next wake when foreground work overlapped."""
+    _FastClock(monkeypatch, real_sleep_s=0.02)
+    counter_file = tmp_path / "reading_count.txt"
+    counter_file.write_text("0", encoding="utf-8")
+    seq_cmd = (
+        f'{sys.executable} -c "from pathlib import Path; '
+        f"p = Path({str(counter_file)!r}); n = int(p.read_text()) + 1; p.write_text(str(n)); "
+        f"print(f'reading-{{n}}')\""
+    )
+
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    recorder = _WatchPostRecorder()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(recorder), base_url="http://server"
+    ) as client:
+        raw = await execute_tool(
+            tool_name="sys_watch_set",
+            arguments=json.dumps(
+                {
+                    "command": seq_cmd,
+                    "mode": "on_change",
+                    "baseline": "reading-0",
+                    "interval_seconds": 5,
+                    "ttl_seconds": 600,
+                    "repeat": True,
+                }
+            ),
+            conversation_id="conv_watch_readings",
+            server_client=client,
+            agent_spec=_unsandboxed_spec(),
+            session_inbox=inbox,
+            watch_approval_checked=True,
+        )
+        wid = json.loads(raw)["watch_id"]
+        await poll_until_async(lambda: len(recorder.posts) >= 2, timeout_s=4.0)
+        await execute_tool(
+            tool_name="sys_watch_cancel",
+            arguments=json.dumps({"watch_id": wid}),
+            conversation_id="conv_watch_readings",
+            server_client=client,
+            agent_spec=_unsandboxed_spec(),
+        )
+        await poll_until_async(
+            lambda: wid not in runner_app._session_timers.get("conv_watch_readings", {}),
+            timeout_s=3.0,
+        )
+
+    wake1 = recorder.posts[0]["json"]["data"]["content"][0]["text"]
+    wake2 = recorder.posts[1]["json"]["data"]["content"][0]["text"]
+    assert "reading_number=1" in wake1
+    assert "triggered_at_utc=" in wake1
+    assert "unread_previous_readings=" not in wake1
+    assert "reading_number=2" in wake2
+    assert "triggered_at_utc=" in wake2
+    assert "unread_previous_readings=[1]" in wake2
+
+    item1 = inbox.get_nowait()
+    item2 = inbox.get_nowait()
+    assert item1["reading_number"] == 1
+    assert item2["reading_number"] == 2
+    payload1 = json.loads(item1["output"])
+    payload2 = json.loads(item2["output"])
+    assert payload1["reading_number"] == 1 and payload1["triggered_at_utc"]
+    assert payload2["reading_number"] == 2 and payload2["triggered_at_utc"]
