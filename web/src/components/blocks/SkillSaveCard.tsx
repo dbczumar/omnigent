@@ -21,19 +21,42 @@ export function isSkillSaveToolName(name: string): boolean {
   return SKILL_SAVE_TOOL_LEAVES.has(leaf);
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
+function parseJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
   }
+}
+
+function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
+  if (depth > 4 || value == null) return null;
   if (typeof value === "string") {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
+    const parsed = parseJson(value);
+    return parsed === null ? null : asRecord(parsed, depth + 1);
+  }
+  // Claude harnesses store MCP tool results as content arrays ([{type:"text", text:"<json>"}]).
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        (entry as Record<string, unknown>).type === "text" &&
+        typeof (entry as Record<string, unknown>).text === "string"
+      ) {
+        const unwrapped = asRecord((entry as Record<string, unknown>).text, depth + 1);
+        if (unwrapped !== null) return unwrapped;
       }
-    } catch {
-      return null;
     }
+    return null;
+  }
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    if ("card" in rec || "error" in rec) return rec;
+    if (Array.isArray(rec.content)) return asRecord(rec.content, depth + 1);
+    if (rec.result !== undefined) return asRecord(rec.result, depth + 1);
+    if (rec.output !== undefined) return asRecord(rec.output, depth + 1);
+    return rec;
   }
   return null;
 }

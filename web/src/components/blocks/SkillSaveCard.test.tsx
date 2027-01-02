@@ -88,17 +88,27 @@ describe("SkillSaveCard", () => {
     expect(isSkillSaveToolName("mcp__omnigent___omnigent_factory__sys_skill_delete")).toBe(true);
     expect(isSkillSaveToolName("memory_write")).toBe(false);
 
-    expect(
-      parseSkillSaveCard(
-        JSON.stringify({
-          status: "needs_ok",
-          save: "save_42",
-          name: "cohort-comparison",
-          card: { type: "omni_skill_save", agent: "agent_7", save: "save_42" },
-          reply: "That worked; want me to save it as the `cohort-comparison` skill?",
-        }),
-      ),
-    ).toEqual({ agentId: "agent_7", saveId: "save_42" });
+    const payloadJson = JSON.stringify({
+      status: "needs_ok",
+      save: "save_42",
+      name: "cohort-comparison",
+      card: { type: "omni_skill_save", agent: "agent_7", save: "save_42" },
+      reply: "That worked; want me to save it as the `cohort-comparison` skill?",
+    });
+
+    expect(parseSkillSaveCard(payloadJson)).toEqual({ agentId: "agent_7", saveId: "save_42" });
+
+    // Claude harnesses store MCP tool results as content arrays (parsed or JSON-encoded).
+    const mcpArray = [{ type: "text", text: payloadJson }];
+    expect(parseSkillSaveCard(mcpArray)).toEqual({ agentId: "agent_7", saveId: "save_42" });
+    expect(parseSkillSaveCard(JSON.stringify(mcpArray))).toEqual({
+      agentId: "agent_7",
+      saveId: "save_42",
+    });
+    expect(parseSkillSaveCard({ content: mcpArray })).toEqual({
+      agentId: "agent_7",
+      saveId: "save_42",
+    });
 
     expect(parseSkillSaveCard(JSON.stringify({ error: "denied" }))).toBeNull();
     expect(parseSkillSaveCard(JSON.stringify({ status: "created", name: "direct" }))).toBeNull();
