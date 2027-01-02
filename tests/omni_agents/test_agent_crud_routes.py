@@ -60,8 +60,8 @@ def _make_client(
 
 
 def test_list_provisions_builtin_omni_and_composer_create_flow(tmp_path: Path) -> None:
-    """Mimics ``NewAgentLandingView.tsx``: list Omni, create unnamed agent, fetch thread."""
-    client, _app, _conv = _make_client(tmp_path)
+    """Mimics ``NewAgentLandingView.tsx``: list Omni, create unnamed agent, bind real session."""
+    client, _app, conv_store = _make_client(tmp_path)
 
     listed = client.get("/v1/omni-agents")
     assert listed.status_code == 200
@@ -91,16 +91,34 @@ def test_list_provisions_builtin_omni_and_composer_create_flow(tmp_path: Path) -
     assert second_res.status_code == 200
     assert second_res.json()["name"] == "New agent 2"
 
-    # Thread endpoint returns the persistent conversation created for the agent and stays stable.
+    # Thread endpoint does not manufacture a hostless zombie conversation before session creation.
     thread_res = client.get(f"/v1/omni-agents/{created['id']}/thread")
     assert thread_res.status_code == 200
-    thread_id = thread_res.json()["conversation_id"]
-    assert isinstance(thread_id, str) and len(thread_id) == 32
+    assert thread_res.json() == {"agent_id": created["id"], "conversation_id": None}
+
+    # Once the client starts a real session in the agent's project and claims it, GET /thread
+    # stably returns that exact session id on every reselect.
+    live_session = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=created["id"],
+        title=created["name"],
+        host_id=uuid.uuid4().hex,
+        workspace="/home/user",
+    )
+    claim_res = client.put(
+        f"/v1/omni-agents/{created['id']}/thread",
+        json={"conversation_id": live_session.id},
+    )
+    assert claim_res.status_code == 200
+    assert claim_res.json() == {
+        "agent_id": created["id"],
+        "conversation_id": live_session.id,
+        "claimed": True,
+    }
     assert client.get(f"/v1/omni-agents/{created['id']}/thread").json() == {
         "agent_id": created["id"],
-        "conversation_id": thread_id,
+        "conversation_id": live_session.id,
     }
-    assert client.get(f"/v1/sessions/{thread_id}").status_code == 200
 
     # Newly created agents appear in the list after Omni.
     listed_after = client.get("/v1/omni-agents").json()["data"]
@@ -207,11 +225,15 @@ def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Pat
         conversation_id=uuid.uuid4().hex,
         project_id=agent_id,
         title="Ops thread 1",
+        host_id=uuid.uuid4().hex,
+        workspace="/home/user",
     )
     c2 = conv_store.create_conversation(
         conversation_id=uuid.uuid4().hex,
         project_id=agent_id,
         title="Ops thread 2",
+        host_id=uuid.uuid4().hex,
+        workspace="/home/user",
     )
 
     first_claim = client.put(
@@ -241,6 +263,8 @@ def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Pat
         conversation_id=uuid.uuid4().hex,
         project_id=warm_manual["id"],
         title="Manual conversation",
+        host_id=uuid.uuid4().hex,
+        workspace="/home/user",
     )
     adopted = client.get(f"/v1/omni-agents/{warm_manual['id']}/thread")
     assert adopted.status_code == 200
@@ -253,6 +277,21 @@ def test_thread_and_task_chat_claim_deduplication_and_working_feed(tmp_path: Pat
         "agent_id": warm_manual["id"],
         "conversation_id": manual_conv.id,
     }
+
+    # Leftover empty hostless/runnerless zombie threads (e.g. from earlier pre-creation) are
+    # archived on GET /thread so callers rebind to a live host-backed session instead.
+    zombie_agent = client.post("/v1/omni-agents", json={"name": "Legacy Agent"}).json()
+    zombie_conv = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=zombie_agent["id"],
+        title="Legacy hollow thread",
+        labels={"omni_agent_thread": zombie_agent["id"]},
+    )
+    rebound_res = client.get(f"/v1/omni-agents/{zombie_agent['id']}/thread")
+    assert rebound_res.status_code == 200
+    assert rebound_res.json() == {"agent_id": zombie_agent["id"], "conversation_id": None}
+    archived_zombie = conv_store.get_conversation(zombie_conv.id)
+    assert archived_zombie is not None and archived_zombie.archived is True
 
     # Task filing + working feed + task chat open (including "medium" priority from frontend).
     filed = client.post(
@@ -351,10 +390,45 @@ def test_multi_user_isolation_hides_other_owners_agents(tmp_path: Path) -> None:
         ).status_code
         == 404
     )
+
     refetched_alice = _conv.get_conversation(alice_conv.id)
     assert refetched_alice is not None
     assert refetched_alice.archived is False
     assert refetched_alice.labels == {}
+
+
+def test_active_and_deleted_agents_are_hidden_from_project_endpoints(tmp_path: Path) -> None:
+    """Active and deleted Omni Agents never leak into project listing endpoints."""
+    client, _app, _conv = _make_client(tmp_path)
+
+    regular = client.post("/v1/projects", json={"name": "Regular Project"})
+    assert regular.status_code == 200
+    regular_id = regular.json()["id"]
+
+    agent_res = client.post("/v1/omni-agents", json={"name": "Temp Eval Agent"})
+    assert agent_res.status_code == 200
+    agent_id = agent_res.json()["id"]
+
+    def _listed_project_ids() -> tuple[set[str], set[str]]:
+        v1_projects = {p["id"] for p in client.get("/v1/projects").json()["data"]}
+        session_projects = {p["id"] for p in client.get("/v1/sessions/projects").json()}
+        return v1_projects, session_projects
+
+    v1_before, sess_before = _listed_project_ids()
+    assert regular_id in v1_before
+    assert regular_id in sess_before
+    assert agent_id not in v1_before
+    assert agent_id not in sess_before
+
+    assert client.delete(f"/v1/omni-agents/{agent_id}").status_code == 200
+    active_agents = {a["id"] for a in client.get("/v1/omni-agents").json()["data"]}
+    assert agent_id not in active_agents
+
+    v1_after, sess_after = _listed_project_ids()
+    assert regular_id in v1_after
+    assert regular_id in sess_after
+    assert agent_id not in v1_after
+    assert agent_id not in sess_after
 
 
 def test_projects_isolation_order_transfer_and_warm_race_guards(tmp_path: Path) -> None:

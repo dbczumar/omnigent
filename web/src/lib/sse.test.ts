@@ -677,6 +677,31 @@ describe("parseEvent — response.compaction.in_progress", () => {
 });
 
 describe("parseEvent — response.elicitation_resolved", () => {
+  it("keeps the shapes the server publishes for a terminal-resolved AskUserQuestion", () => {
+    // A question answered in the native terminal settles as a verdict (the
+    // answer exists), and one cleared unanswered settles as a reason. Either
+    // way the card gets a real outcome to show, never a bare event.
+    const answered = parseEvent("response.elicitation_resolved", {
+      elicitation_id: "elic_q1",
+      action: "accept",
+    });
+    expect(answered).toEqual({
+      type: "elicitation_resolved",
+      elicitationId: "elic_q1",
+      action: "accept",
+    } satisfies ElicitationResolved);
+
+    const unanswered = parseEvent("response.elicitation_resolved", {
+      elicitation_id: "elic_q2",
+      reason: "unanswered",
+    });
+    expect(unanswered).toEqual({
+      type: "elicitation_resolved",
+      elicitationId: "elic_q2",
+      reason: "unanswered",
+    } satisfies ElicitationResolved);
+  });
+
   it("keeps the verdict the server delivered", () => {
     // A prompt answered on another surface (native terminal popup, second
     // tab, approve page) resolves with a real verdict. Dropping it here is

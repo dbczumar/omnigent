@@ -45,8 +45,9 @@ permissions:
   contents: read
 
 concurrency:
-  # PRs key by number (old runs cancel); push keys by SHA (each merge runs).
-  group: web-tests-${{ github.event.pull_request.number || github.sha }}
+  # PRs key by number and omni-agents-v2 pushes by ref (superseded runs cancel);
+  # main/release pushes key by SHA so each merge runs.
+  group: web-tests-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2' && github.ref) || github.sha }}
   cancel-in-progress: true
 
 jobs:

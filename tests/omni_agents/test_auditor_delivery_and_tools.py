@@ -143,3 +143,42 @@ def test_auditor_pass_delivery_respects_app_state_override(tmp_path: Path) -> No
         delivery = AuditorPassDelivery(app, app.state.factory)
         assert asyncio.run(delivery("proj-x", "k-1", "hello")) is True
         assert seen == [("proj-x", "k-1", "hello")]
+
+
+def test_persistent_omni_agent_without_factory_opt_in_reaches_learning_routes(
+    tmp_path: Path,
+) -> None:
+    """Agents created via POST /v1/omni-agents reach skills & audit routes before scale-up."""
+    app, _db_uri = _live_app(tmp_path)
+    headers = {"X-Forwarded-Email": OWNER}
+    with TestClient(app) as client:
+        created = client.post(
+            "/v1/omni-agents",
+            headers=headers,
+            json={"name": "Triage Bot", "description": "Persistent Omni Agent"},
+        )
+        assert created.status_code in (200, 201), created.text
+        agent_id = str(created.json()["id"])
+
+        put_skill = client.put(
+            f"/v1/omni-agents/{agent_id}/skills/triage-checklist",
+            headers=headers,
+            json={
+                "description": "Triage checklist",
+                "instructions": "1. Reproduce. 2. Check logs. 3. Route.",
+            },
+        )
+        assert put_skill.status_code == 200, put_skill.text
+
+        listed = client.get(f"/v1/omni-agents/{agent_id}/skills", headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert any(s["name"] == "triage-checklist" for s in listed.json()["data"])
+
+        audits = client.get(f"/v1/omni-agents/{agent_id}/audit-actions", headers=headers)
+        assert audits.status_code == 200, audits.text
+
+        # Soft-deleting the agent closes its learning routes (404).
+        deleted = client.delete(f"/v1/omni-agents/{agent_id}", headers=headers)
+        assert deleted.status_code == 200, deleted.text
+        after_delete = client.get(f"/v1/omni-agents/{agent_id}/skills", headers=headers)
+        assert after_delete.status_code == 404, after_delete.text

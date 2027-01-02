@@ -1030,7 +1030,11 @@ export function ApprovalCard({
         : null;
 
     let icon = <XIcon className="size-4 text-destructive" />;
-    let label = isExitPlanMode ? "Plan rejected" : "Rejected";
+    let label = isExitPlanMode
+      ? "Plan rejected"
+      : isAskUserQuestion
+        ? "Declined to answer"
+        : "Rejected";
     if (promptExpired) {
       // The server cleared the prompt because the hook stopped waiting
       // before anyone answered (a severed poll never re-parked, the ask
@@ -1093,6 +1097,11 @@ export function ApprovalCard({
     } else if (accepted && isClaudeMcpUrl) {
       icon = <CheckIcon className="size-4 text-success" />;
       label = "Link allowed";
+    } else if (accepted && isAskUserQuestion) {
+      // A question answered on another surface carries the verdict but no
+      // answers here; "Approved" would read as a yes/no decision on a question.
+      icon = <CheckIcon className="size-4 text-success" />;
+      label = "Answered";
     } else if (accepted) {
       icon = <CheckIcon className="size-4 text-success" />;
       label = isExitPlanMode ? "Plan approved" : "Approved";

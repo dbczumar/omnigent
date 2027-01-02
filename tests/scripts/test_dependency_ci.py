@@ -1935,6 +1935,19 @@ def test_v2_unscoped_reason_or_empty_files_keeps_full_ci(scope_module):
         assert selection["ios"] == "true"
 
 
+def test_v2_push_workflows_cancel_superseded_runs_by_ref():
+    for name in ("ci", "e2e", "e2e-ui", "integration", "web-tests", "docker-build", "windows"):
+        workflow = yaml.safe_load((ROOT / ".github/workflows" / f"{name}.yml").read_text())
+        concurrency = workflow["concurrency"]
+        assert concurrency["cancel-in-progress"] is True, name
+        group = concurrency["group"]
+        assert (
+            "github.event_name == 'push' && github.ref == 'refs/heads/omni-agents-v2'" in group
+        ), name
+        assert "github.ref" in group, name
+        assert "github.sha" in group, name
+
+
 @pytest.mark.parametrize("conclusion", ["success", "skipped", "no-run"])
 def test_merge_gate_stale_workflow_cannot_vouch_for_absent_checks(tmp_path, conclusion):
     snapshot = _gate_snapshot("completed")

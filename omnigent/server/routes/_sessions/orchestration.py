@@ -845,14 +845,16 @@ async def _publish_and_wait_for_harness_elicitation(
                 native_delivery_attempt=delivery["attempt"] if delivery is not None else None,
             )
         elif published_request:
-            _publish_elicitation_resolved(session_id, elicitation_id, action=settled_action)
+            # A web verdict wins; otherwise the terminal's outcome is the verdict.
+            verdict_action = settled_action or parked.terminal_outcome
+            _publish_elicitation_resolved(session_id, elicitation_id, action=verdict_action)
             if conversation_store is not None:
                 await asyncio.to_thread(
                     _publish_elicitation_resolved_to_ancestors,
                     conversation_store,
                     session_id,
                     elicitation_id,
-                    settled_action,
+                    verdict_action,
                 )
 
 
@@ -5197,7 +5199,10 @@ async def _persist_external_conversation_item_unlocked(
         session_id, body, persisted, cleared_pending_id=cleared_pending_id
     )
     await _drive_terminal_resolved_elicitation_from_store(
-        session_id, persisted, conversation_store
+        session_id,
+        persisted,
+        conversation_store,
+        elicitation_resolution=_external_item_elicitation_resolution(body),
     )
     await record_claude_subagent_return(session_id, persisted, conversation_store)
     return persisted.id
@@ -5239,6 +5244,18 @@ def _new_external_conversation_item(
     return item
 
 
+def _external_item_elicitation_resolution(
+    body: SessionEventInput,
+) -> Literal["answered", "declined"] | None:
+    """Read the transient terminal resolution carried on an ``external_conversation_item``."""
+    raw = body.data.get("elicitation_resolution")
+    if raw == "answered":
+        return "answered"
+    if raw == "declined":
+        return "declined"
+    return None
+
+
 def _publish_persisted_external_item(
     session_id: str,
     body: SessionEventInput,
@@ -5253,7 +5270,11 @@ def _publish_persisted_external_item(
         cleared_pending_id=cleared_pending_id,
         message_id=message_id if isinstance(message_id, str) else None,
     )
-    _drive_terminal_resolved_elicitation(session_id, persisted)
+    _drive_terminal_resolved_elicitation(
+        session_id,
+        persisted,
+        elicitation_resolution=_external_item_elicitation_resolution(body),
+    )
 
 
 async def _persist_external_conversation_items(
@@ -5290,7 +5311,10 @@ async def _persist_external_conversation_items(
         if not persisted.deduplicated:
             _publish_persisted_external_item(session_id, body, persisted)
             await _drive_terminal_resolved_elicitation_from_store(
-                session_id, persisted, conversation_store
+                session_id,
+                persisted,
+                conversation_store,
+                elicitation_resolution=_external_item_elicitation_resolution(body),
             )
         await record_claude_subagent_return(session_id, persisted, conversation_store)
     if error is not None:
@@ -6124,7 +6148,11 @@ async def _recover_subagent_status_forward_via_parent(
     )
 
 
-def _drive_terminal_resolved_elicitation(session_id: str, persisted: ConversationItem) -> None:
+def _drive_terminal_resolved_elicitation(
+    session_id: str,
+    persisted: ConversationItem,
+    elicitation_resolution: Literal["answered", "declined"] | None = None,
+) -> None:
     """
     Feed a mirrored tool item into the terminal-resolved fast path.
 
@@ -6140,12 +6168,17 @@ def _drive_terminal_resolved_elicitation(session_id: str, persisted: Conversatio
         e.g. ``"conv_abc123"``.
     :param persisted: The stored conversation item the forwarder just
         mirrored via ``external_conversation_item``.
+    :param elicitation_resolution: Transient structured resolution from the
+        ``external_conversation_item`` event, e.g. ``"answered"`` or
+        ``"declined"``, or ``None`` when absent.
     """
     data = persisted.data
     if persisted.type == "function_call" and isinstance(data, FunctionCallData):
         _remember_mirrored_tool_call(session_id, data)
     elif persisted.type == "function_call_output" and isinstance(data, FunctionCallOutputData):
-        _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
+        _resolve_parked_prompt_for_mirrored_result(
+            session_id, data.call_id, elicitation_resolution
+        )
 
 
 def _remember_mirrored_tool_call(session_id: str, data: FunctionCallData) -> None:
@@ -6166,7 +6199,11 @@ def _remember_mirrored_tool_call(session_id: str, data: FunctionCallData) -> Non
     _recent_mirrored_tool_calls[key] = _mirrored_tool_call(data, session_id)
 
 
-def _resolve_parked_prompt_for_mirrored_result(session_id: str, call_id: str) -> None:
+def _resolve_parked_prompt_for_mirrored_result(
+    session_id: str,
+    call_id: str,
+    elicitation_resolution: Literal["answered", "declined"] | None = None,
+) -> None:
     """
     Clear the oldest parked prompt in the session that matches a mirrored tool result.
 
@@ -6175,13 +6212,15 @@ def _resolve_parked_prompt_for_mirrored_result(session_id: str, call_id: str) ->
 
     :param session_id: Session the result was mirrored into, e.g. ``"conv_abc123"``.
     :param call_id: The ``function_call_output``'s call id, e.g. ``"toolu_abc"``.
+    :param elicitation_resolution: The result's structured resolution, e.g.
+        ``"answered"``; ``None`` when its transcript fields carry none.
     """
     identity = _recent_mirrored_tool_calls.get((session_id, call_id))
     if identity is None or identity.answered:
         return
     identity.answered = True
     _signal_terminal_resolved_harness_elicitation(
-        session_id, identity.tool_name, identity.tool_input
+        session_id, identity.tool_name, identity.tool_input, elicitation_resolution
     )
 
 
@@ -6216,6 +6255,7 @@ async def _drive_terminal_resolved_elicitation_from_store(
     session_id: str,
     persisted: ConversationItem,
     conversation_store: ConversationStore,
+    elicitation_resolution: Literal["answered", "declined"] | None = None,
 ) -> None:
     """
     Resolve a parked prompt from a mirrored result whose call this replica never saw.
@@ -6231,6 +6271,9 @@ async def _drive_terminal_resolved_elicitation_from_store(
     :param persisted: The stored conversation item the forwarder just
         mirrored via ``external_conversation_item``.
     :param conversation_store: Store holding the session's items.
+    :param elicitation_resolution: Transient structured resolution from the
+        ``external_conversation_item`` event, e.g. ``"answered"`` or
+        ``"declined"``, or ``None`` when absent.
     """
     data = persisted.data
     if persisted.type != "function_call_output" or not isinstance(data, FunctionCallOutputData):
@@ -6259,7 +6302,9 @@ async def _drive_terminal_resolved_elicitation_from_store(
         call = item.data
         if isinstance(call, FunctionCallData) and call.call_id == data.call_id:
             _remember_mirrored_tool_call(session_id, call)
-            _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
+            _resolve_parked_prompt_for_mirrored_result(
+                session_id, data.call_id, elicitation_resolution
+            )
             return
 
 

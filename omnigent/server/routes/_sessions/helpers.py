@@ -1183,10 +1183,38 @@ def _signal_terminal_resolved_harness_elicitation(*args: Any, **kwargs: Any) -> 
     return _facade._signal_terminal_resolved_harness_elicitation(*args, **kwargs)
 
 
+def _terminal_resolution_outcome(
+    tool_name: str, elicitation_resolution: Literal["answered", "declined"] | None
+) -> Literal["accept", "decline"] | None:
+    """
+    Derive the verdict action a mirrored tool result settles its parked prompt with.
+
+    Only ``AskUserQuestion`` maps onto a verdict here: its answered or
+    declined result is the terminal's decision, so ``"answered"`` is an
+    ``"accept"`` and ``"declined"`` a ``"decline"``. Other tools keep the bare
+    resolved event, and so does a result with no structured resolution,
+    because absence is not evidence of a decision.
+
+    :param tool_name: Gated tool name the result is for, e.g.
+        ``"AskUserQuestion"``.
+    :param elicitation_resolution: The mirrored result's structured
+        resolution, or ``None`` when its transcript fields carry none.
+    :returns: ``"accept"``, ``"decline"``, or ``None``.
+    """
+    if tool_name != "AskUserQuestion":
+        return None
+    if elicitation_resolution == "answered":
+        return "accept"
+    if elicitation_resolution == "declined":
+        return "decline"
+    return None
+
+
 def _signal_terminal_resolved_harness_elicitation_impl(
     session_id: str,
     tool_name: str,
     tool_input: dict[str, Any] | None,
+    elicitation_resolution: Literal["answered", "declined"] | None = None,
 ) -> None:
     """
     Resolve the parked prompt a mirrored tool result belongs to,
@@ -1229,6 +1257,8 @@ def _signal_terminal_resolved_harness_elicitation_impl(
     :param tool_name: Tool name the result is for, e.g. ``"Bash"``.
     :param tool_input: Tool input the result is for, e.g.
         ``{"command": "ls"}``, or ``None`` if unavailable.
+    :param elicitation_resolution: The mirrored result's structured
+        resolution, e.g. ``"answered"``; see :func:`_terminal_resolution_outcome`.
     """
     candidates = [
         parked
@@ -1242,6 +1272,9 @@ def _signal_terminal_resolved_harness_elicitation_impl(
     mirrored_input = _canonical_tool_input(tool_input)
     for parked in candidates:
         if _canonical_tool_input(parked.tool_input) == mirrored_input:
+            parked.terminal_outcome = _terminal_resolution_outcome(
+                tool_name, elicitation_resolution
+            )
             parked.resolved_elsewhere.set()
             return
     # No exact input match. Correlation is exact-only: resolving a
