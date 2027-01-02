@@ -84,6 +84,28 @@ describe("useGlobalGoals", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(goalsApi.listGlobalGoals).toHaveBeenCalledWith({ status: "paused" }, expect.anything());
   });
+
+  it("refreshes within 2s while visible and pauses when the tab is hidden", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      vi.mocked(goalsApi.listGlobalGoals).mockResolvedValue([goal]);
+      const { wrapper } = setup();
+      renderHook(() => useGlobalGoals({ status: "active" }), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(goalsApi.listGlobalGoals).toHaveBeenCalledTimes(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(goalsApi.listGlobalGoals).toHaveBeenCalledTimes(2);
+
+      visibility.mockReturnValue("hidden");
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(goalsApi.listGlobalGoals).toHaveBeenCalledTimes(2);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("goal mutations", () => {
