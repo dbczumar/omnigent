@@ -955,6 +955,21 @@ describe("ErrorBanner", () => {
     );
     expect(screen.getByTestId("error-diagnostics-content")).toHaveTextContent("pid: 99");
   });
+
+  it("offers Resume session recovery when Claude Code's terminal exited", () => {
+    const onRetry = vi.fn();
+    render(
+      <ErrorBanner
+        message="Message not sent: Claude Code's terminal had already exited."
+        source="execution"
+        code="claude_terminal_exited"
+        onRetry={onRetry}
+      />,
+    );
+    const resumeBtn = screen.getByRole("button", { name: "Resume session" });
+    fireEvent.click(resumeBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("Codex compaction on the previous model", () => {

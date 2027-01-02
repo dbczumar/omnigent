@@ -787,10 +787,10 @@ export function TerminalView({
         // dials unkeyed; a hostless session carries the client's own key.
         const routing = ((): { hostId?: string; unkeyed?: boolean } => {
           if (!isHostRoutingEnabled()) return {};
-          if (isDatabricksWorkspace() && keylessRef.current) return { unkeyed: true };
+          if (keylessRef.current) return { unkeyed: true };
           const h = getSessionHost(sessionId);
           if (!h) return {};
-          return !isDatabricksWorkspace() || !isHostKeyless(h) ? { hostId: h } : { unkeyed: true };
+          return !isHostKeyless(h) ? { hostId: h } : { unkeyed: true };
         })();
         const awaitLaunch = isTerminalLaunching(terminalId);
         dialedDuringLaunchRef.current = awaitLaunch;
@@ -1048,7 +1048,11 @@ export function TerminalView({
     // immediately without backoff (the correct route is one handshake away).
     // One-shot: if we're ALREADY keyless and still get 4400, the host is
     // genuinely unreachable from here — stop, don't loop.
-    if (state.code === WS_CLOSE_WRONG_REPLICA && isDatabricksWorkspace()) {
+    const shouldDemoteKeyless =
+      state.code === WS_CLOSE_WRONG_REPLICA &&
+      (isDatabricksWorkspace() ||
+        (isHostRoutingEnabled() && /\bretry without slice key\b/i.test(state.reason)));
+    if (shouldDemoteKeyless) {
       if (keylessRef.current) {
         setReconnectPending(false);
         return;
