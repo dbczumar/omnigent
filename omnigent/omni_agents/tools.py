@@ -1474,7 +1474,9 @@ class OmniTaskTools:
         # Everything after the line is inside, so whatever ends the call settles it.
         try:
             source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
-            labels.extend(source.labels())
+            from omnigent.omni_agents.task_source import source_labels
+
+            labels.extend(source_labels(source))
             stages.mark("source")
             # One chat's records are checked and filed one at a time, so two calls at once
             # can't both file a task, and a repeat sees how the first one's hand-off went.
@@ -1970,16 +1972,21 @@ class OmniTaskTools:
 
     def _task_source(
         self, conversation: Conversation, record: TaskRecord, asker: str | None, in_run: bool
-    ) -> TaskSource:
+    ) -> TaskSource | None:
         """Where the task *record* files came from: the automation whose run this turn
-        answers, the agent that asked for it, or the person chatting; the item it names fills
-        in more. A person's own turn in an automation's session is a chat like any other.
+        answers, the agent that asked for it, the timer or wake that started the turn, or
+        the person chatting; the item it names fills in more. A person's own turn in an
+        automation's session is a chat like any other. A turn a watched event started
+        gets none: no person asked, and its source isn't known.
         """
-        from omnigent.omni_agents.inline_jobs import _latest_person_message
+        from omnigent.omni_agents.inline_jobs import latest_turn_start
         from omnigent.omni_agents.task_source import (
+            SCHEDULE_KIND,
+            TaskSource,
             agent_source,
             automation_source,
             chat_source,
+            kind_name,
         )
         from omnigent.stores.conversation_store import SCHEDULED_TASK_ORIGIN_LABEL_KEY
 
@@ -2002,21 +2009,39 @@ class OmniTaskTools:
             _logger.warning("Couldn't read the automation a task came from", exc_info=True)
         if source is None and record.asked_by_session is not None:
             source = agent_source(asker, when=now)
+        start = None
+        if source is None and store is not None:
+            try:
+                start = latest_turn_start(store, conversation.id)
+            except Exception:
+                _logger.warning("Couldn't read what started a task's turn", exc_info=True)
+        if source is None and start is not None and start[0] == "schedule":
+            timer = None
+            timer_id = start[1]
+            try:
+                timer = tasks.get(timer_id) if timer_id and tasks is not None else None
+                # Only this chat's own timer names it; an id in a message can't name another's.
+                if timer is not None and timer.session_id == conversation.id:
+                    source = automation_source(timer, when=now)
+            except Exception:
+                _logger.warning("Couldn't read the timer a task came from", exc_info=True)
+            if source is None:
+                source = TaskSource(kind=SCHEDULE_KIND, name=kind_name(SCHEDULE_KIND), when=now)
+        if source is None and start is not None and start[0] == "watch":
+            # A watched event names no one who asked; only the item it found is a source.
+            if not (record.source_url or record.source_author or record.source_quote):
+                return None
+            source = chat_source(None, when=now, quote=None)
         if source is None:
             try:
                 person = self._person(conversation)
             except OmnigentError:
                 person = None
-            said = None
-            if store is not None:
-                try:
-                    said = _latest_person_message(store, conversation.id)
-                except Exception:
-                    _logger.warning("Couldn't read the message a task came from", exc_info=True)
+            said = start if start is not None and start[0] == "person" else None
             source = chat_source(
                 person,
-                when=int(said[1]) if said is not None else now,
-                quote=said[0] if said is not None else None,
+                when=int(said[2]) if said is not None else now,
+                quote=said[1] if said is not None else None,
             )
         return source.with_item(
             url=record.source_url, who=record.source_author, quote=record.source_quote
