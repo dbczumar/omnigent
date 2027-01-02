@@ -155,6 +155,41 @@ def test_work_habits_skill_forbids_leaving_temp_exports_on_readonly_reviews() ->
     assert "never touch or delete unrelated files" in body
 
 
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_hides_internal_helpers_and_scratch_cleanup_from_user_replies(text: str) -> None:
+    lower = text.lower()
+    assert "helpers/sub-agents" in lower
+    assert "scratch/temp cleanup" in lower
+    assert "plain user-facing terms" in lower
+
+
+def test_work_habits_and_worker_prompt_hide_internal_delegation_and_scratch_cleanup() -> None:
+    from omnigent.omni_agents.live_adapters import _worker_prompt
+    from omnigent.omni_agents.models import TaskLifecycle, TaskLifecycleState
+
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "helpers/sub-agents" in body
+    assert "blocked scratch cleanup" in body
+    assert "plain user-facing terms" in body
+
+    task = TaskLifecycle(
+        id="t-1",
+        agent_id="a-1",
+        project_id="p-1",
+        owner_user_id="u-1",
+        state=TaskLifecycleState.RUNNING,
+        title="Audit report accuracy",
+        change_summary="Verify section totals",
+        last_progress_at=0,
+        created_at=0,
+        updated_at=0,
+    )
+    prompt = _worker_prompt(task).lower()
+    assert "plain user-facing" in prompt
+    assert "internal helpers" in prompt
+    assert "scratch cleanup" in prompt
+
+
 def test_over_budget_guidance_raises_when_enforced() -> None:
     text = assemble_startup_text(
         StartupContext(identity_and_hard_rules="x" * (ALWAYS_LOADED_GUIDANCE_MAX_CHARS + 1))
