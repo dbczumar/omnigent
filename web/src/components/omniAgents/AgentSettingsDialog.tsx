@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ApiError } from "@/lib/apiError";
 import { globalTaskKeys } from "@/lib/globalTasksApi";
 import {
   formatUsd,
@@ -46,6 +47,43 @@ export function formatUsdInput(micros: number | null | undefined): string {
 }
 
 export type ParsedMonthlyLimit = { ok: true; micros: number | null } | { ok: false; error: string };
+
+export interface AgentSettingsSaveError {
+  message: string;
+  needsReload: boolean;
+}
+
+const AUTH_EXPIRED_ERROR_PATTERN =
+  /^401(?:\b|\s|$)|\bunauthorized\b|\bsign[_\s-]?in[_\s-]?expired\b|\bsession expired\b/i;
+const BARE_HTTP_STATUS_PATTERN = /^\d{3}(?:\s+[a-z\s-]+)?$/i;
+
+/** Format a save error into a plain-language alert so bare status codes like `"401"` never appear. */
+export function formatAgentSettingsSaveError(err: unknown): AgentSettingsSaveError {
+  if (
+    (err instanceof ApiError && err.status === 401) ||
+    (err instanceof Error && AUTH_EXPIRED_ERROR_PATTERN.test(err.message.trim()))
+  ) {
+    return {
+      message:
+        "Settings were not saved because your sign-in expired. Reload the page to sign in again, then retry saving.",
+      needsReload: true,
+    };
+  }
+  if (err instanceof ApiError && err.status === 403) {
+    return {
+      message: "Settings were not saved because you don't have permission to update this agent.",
+      needsReload: false,
+    };
+  }
+  const rawMessage = err instanceof Error ? err.message.trim() : "";
+  if (!rawMessage || BARE_HTTP_STATUS_PATTERN.test(rawMessage)) {
+    return {
+      message: "Settings were not saved. Please try again.",
+      needsReload: false,
+    };
+  }
+  return { message: rawMessage, needsReload: false };
+}
 
 /** Parse the USD input field into `monthly_limit_micros` (or `null` when blank/unlimited). */
 export function parseMonthlyLimitUsd(raw: string): ParsedMonthlyLimit {
@@ -81,7 +119,7 @@ export function AgentSettingsDialog({ agent, open, onOpenChange }: AgentSettings
 
   const [limitDraft, setLimitDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<AgentSettingsSaveError | null>(null);
 
   const canEdit = agent ? canEditOmniAgent(agent) : false;
   const agentId = agent?.id ?? null;
@@ -109,7 +147,7 @@ export function AgentSettingsDialog({ agent, open, onOpenChange }: AgentSettings
 
     const parsed = parseMonthlyLimitUsd(limitDraft);
     if (!parsed.ok) {
-      setError(parsed.error);
+      setError({ message: parsed.error, needsReload: false });
       return;
     }
 
@@ -135,7 +173,7 @@ export function AgentSettingsDialog({ agent, open, onOpenChange }: AgentSettings
       ]);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save spend limit.");
+      setError(formatAgentSettingsSaveError(err));
     } finally {
       setSaving(false);
     }
@@ -251,14 +289,26 @@ export function AgentSettingsDialog({ agent, open, onOpenChange }: AgentSettings
                 </p>
 
                 {error ? (
-                  <p
+                  <div
                     id={errorId}
                     role="alert"
                     data-testid="agent-monthly-limit-error"
-                    className="text-sm text-destructive"
+                    className="flex flex-col items-start gap-2 text-sm text-destructive"
                   >
-                    {error}
-                  </p>
+                    <p className="m-0">{error.message}</p>
+                    {error.needsReload ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="agent-settings-reload-signin"
+                        onClick={() => window.location.reload()}
+                        className="mobile-touch-target min-h-[44px] text-foreground md:min-h-8"
+                      >
+                        Reload to sign in
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             </div>
