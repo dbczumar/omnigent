@@ -40,6 +40,7 @@ import {
   type NativeModelPickerKind,
 } from "@/lib/composerCapabilities";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
 import { useSessionField } from "@/components/composer/sessionPickerInputs";
 
 /** The conversation a picker targets: *sessionId*, else whichever is active now. */
@@ -472,6 +473,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       if (effortChanged) await useChatStore.getState().setEffort(effort, ...target);
     }, modelChanged && modelPickWakesSession);
   };
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
   const { preview, dismissPreview } = useComposerConfigCycleHotkeys(
     cycleModelSection?.choices,
     cycleEffortSection?.choices,
@@ -518,6 +520,12 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       />
     </>
   );
+  // Avoid flashing raw harness placeholders (e.g. "Claude Code") during fresh
+  // Omni Agent thread initialization before the session's model has hydrated.
+  if (strictOmniAllowlist && !routingOn && !modelSummary) {
+    return null;
+  }
+
   const picker = (
     <HarnessPicker
       contentSide={appearance === "header" ? "bottom" : "top"}

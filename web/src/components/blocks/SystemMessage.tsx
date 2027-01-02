@@ -10,6 +10,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { useOmniChatStrictAllowlist } from "@/components/omniAgents/omniChatViewContext";
+import { isAllowlistedOmniSystemKind } from "@/lib/omniChatAllowlist";
 import { formatMessageTimestamp } from "@/lib/relativeTime";
 import type { ParsedSystemMessage, SystemMessageKind } from "@/lib/systemMessage";
 import { cn } from "@/lib/utils";
@@ -58,11 +60,13 @@ interface SystemMessageViewProps {
  */
 export function SystemMessageView({ message }: SystemMessageViewProps) {
   const [open, setOpen] = useState(false);
+  const strictOmniAllowlist = useOmniChatStrictAllowlist();
   if (
     message.kind === "subagent_wake" ||
     message.kind === "session_resumed" ||
     message.kind === "background_task_completed" ||
-    message.kind === "peer_message_wake"
+    message.kind === "peer_message_wake" ||
+    (strictOmniAllowlist && !isAllowlistedOmniSystemKind(message.kind))
   ) {
     return null;
   }
