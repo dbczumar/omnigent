@@ -851,9 +851,22 @@ class OmniWorkTools:
         if conversation.host_id and self._is_host_online(conversation.host_id):
             return conversation.host_id, conversation.workspace
         if self._host_store is not None and user_id:
-            for host in self._host_store.list_hosts(user_id):
+            hosts = self._host_store.list_hosts(user_id)
+            candidate_ids = [
+                hid
+                for host in hosts
+                if isinstance((hid := getattr(host, "id", None)), str) and hid
+            ]
+            if not candidate_ids:
+                return None, None
+            online_ids = self._host_store.online_host_ids(candidate_ids)
+            for host in hosts:
                 hid = getattr(host, "id", None)
-                if isinstance(hid, str) and hid and self._is_host_online(hid):
+                if not isinstance(hid, str) or not hid:
+                    continue
+                if hid in online_ids or (
+                    self._host_registry is not None and self._host_registry.get(hid) is not None
+                ):
                     ws = (
                         getattr(host, "default_workspace", None)
                         or getattr(host, "workspace", None)
@@ -916,6 +929,13 @@ class OmniWorkTools:
         spec_name = str(spec_dict.get("name") or "Specialist")
         owner = caller_user_id or "local"
 
+        # Validate goal link before creating or modifying any specialist thread.
+        goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
+        if goal_id is not None:
+            self._validate_goal_link(
+                inp.goal_id or goal_id, goal_id, specialist_id, caller_user_id
+            )
+
         # Reuse an existing live thread whose host is online; otherwise start & claim one.
         thread_created = False
         thread_id = self._agent_threads.get_thread(specialist_id, owner)
@@ -968,11 +988,6 @@ class OmniWorkTools:
             thread_created = claimed
 
         created_task_payload: dict[str, Any] | None = None
-        goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
-        if goal_id is not None:
-            self._validate_goal_link(
-                inp.goal_id or goal_id, goal_id, specialist_id, caller_user_id
-            )
         if inp.title and inp.title.strip() and self._state_machine is not None:
             owns_session = conv_owner is None or conv_owner == owner
             requester_session_id = (

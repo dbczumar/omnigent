@@ -763,6 +763,9 @@ async def test_specialist_delegate_auto_starts_cold_thread_and_delivers_turn(
         def is_online(self, host_id: str) -> bool:
             return host_id in online_hosts
 
+        def online_host_ids(self, host_ids: list[str]) -> set[str]:
+            return {hid for hid in host_ids if hid in online_hosts}
+
         def list_hosts(self, _user_id: str) -> list[object]:
             return [SimpleNamespace(id=host_fallback, default_workspace="/fallback")]
 
@@ -808,6 +811,20 @@ async def test_specialist_delegate_auto_starts_cold_thread_and_delivers_turn(
             host_id=host_1,
             workspace="/work/repo",
         )
+
+        # 0. Invalid goal_id fails fast BEFORE creating a specialist thread.
+        bad_goal_res = await provider.call(
+            caller_conv,
+            "sys_specialist_delegate",
+            {
+                "specialist_id": specialist.id,
+                "request": "Should fail before thread creation.",
+                "goal_id": nonsecret_uuid4_hex(),
+            },
+            actor={"run_as": ALICE},
+        )
+        assert bad_goal_res["isError"] is True
+        assert agent_threads.get_thread(specialist.id, ALICE) is None
 
         # 1. Cold specialist (no live thread): auto-creates thread on host-1 and delivers.
         res = await provider.call(
