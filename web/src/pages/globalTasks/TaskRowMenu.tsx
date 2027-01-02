@@ -167,9 +167,10 @@ function TaskRowMoves({
   // The row's stage only catches up after the write, so the moves wait for it.
   const writing =
     useIsMutating({ mutationKey: ticketStateMutationKey(task.project_id, task.id) }) > 0;
+  const stageId = task.stage?.id ?? "";
   const moves = settings.data
     ? ticketStateMoves(
-        { stageId: task.stage.id, requestedBy: task.requested_by },
+        { stageId, requestedBy: task.requested_by },
         settings.data.stages.stages,
         viewerId,
         canEditBoard(settings.data.permission_level ?? 0),
@@ -182,19 +183,24 @@ function TaskRowMoves({
       return;
     }
     // Undo goes back to the stage the row was in, whatever group the row is in by then.
-    const previousStageId = task.stage.id;
+    const previousStageId = stageId;
     // Async, so the toast still lands if the task has moved to another group by the time it does.
     stateMove.mutateAsync({ stageId: move.stageId }).then(
       () =>
-        toast(TOAST_TEXT[move.kind], {
-          action: {
-            label: "Undo",
-            onClick: () =>
-              void stateMove
-                .mutateAsync({ stageId: previousStageId })
-                .catch((error: unknown) => toast.error(writeErrorMessage(error))),
-          },
-        }),
+        toast(
+          TOAST_TEXT[move.kind],
+          previousStageId
+            ? {
+                action: {
+                  label: "Undo",
+                  onClick: () =>
+                    void stateMove
+                      .mutateAsync({ stageId: previousStageId })
+                      .catch((error: unknown) => toast.error(writeErrorMessage(error))),
+                },
+              }
+            : undefined,
+        ),
       (error: unknown) => toast.error(writeErrorMessage(error)),
     );
   }
