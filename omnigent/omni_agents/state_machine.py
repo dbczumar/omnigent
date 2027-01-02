@@ -168,6 +168,17 @@ class TaskStateMachine:
 
         return self._store.run_write("transition_task", write)
 
+    def set_task_goal(self, task_id: str, goal_id: str | None) -> TaskLifecycle:
+        """Link or unlink *task_id* to *goal_id* without changing lifecycle state."""
+
+        def write(session: Session) -> TaskLifecycle:
+            task = self._locked_task(session, task_id)
+            updated = replace(task, goal_id=goal_id, updated_at=self._store.now())
+            self._store.update_task(session, updated)
+            return updated
+
+        return self._store.run_write("set_task_goal", write)
+
     def complete_worker_task(
         self,
         task_id: str,

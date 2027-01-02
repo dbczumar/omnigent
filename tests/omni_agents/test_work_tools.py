@@ -525,3 +525,82 @@ async def test_work_tools_enforce_level_cap_side_chat_and_session_gate(
         assert side_goal["isError"] is True
         side_task = await provider.call(side_chat, "sys_task_create", {"title": "Side chat task"})
         assert side_task["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_unmapped_task_returns_goal_hint_and_supports_retroactive_goal_link(
+    tmp_path: Path,
+) -> None:
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        session_owner=lambda _c: ALICE,
+    )
+    agent_id = nonsecret_uuid4_hex()
+    other_agent_id = nonsecret_uuid4_hex()
+    conv = _conversation(project_id=agent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        # Creating a task when the agent has no active goals surfaces a goal_hint.
+        first = await provider.call(
+            conv,
+            "sys_task_create",
+            {"title": "Investigate nightly test flake"},
+            actor={"run_as": ALICE},
+        )
+        assert first["isError"] is False, first
+        first_payload = json.loads(first["result"]["output"])
+        assert first_payload["task"]["goal_id"] is None
+        assert "sys_goal_create" in first_payload["goal_hint"]
+        task_id = first_payload["task"]["id"]
+
+        # Create an active goal for this agent and one for another agent.
+        agent_goal = goal_store.create_goal(title="Keep nightly CI green", agent_id=agent_id)
+        other_goal = goal_store.create_goal(title="Other agent goal", agent_id=other_agent_id)
+
+        # Creating another unmapped task surfaces active_goals + link hint.
+        second = await provider.call(
+            conv,
+            "sys_task_create",
+            {"title": "Audit runner memory spikes"},
+            actor={"run_as": ALICE},
+        )
+        assert second["isError"] is False, second
+        second_payload = json.loads(second["result"]["output"])
+        assert second_payload["active_goals"] == [
+            {"id": agent_goal.id, "title": "Keep nightly CI green"}
+        ]
+        assert "sys_task_update" in second_payload["goal_hint"]
+
+        # Retroactively link the first task to the agent's goal without changing state.
+        linked = await provider.call(
+            conv,
+            "sys_task_update",
+            {"task_id": task_id, "goal_id": agent_goal.id},
+            actor={"run_as": ALICE},
+        )
+        assert linked["isError"] is False, linked
+        linked_task = json.loads(linked["result"]["output"])["task"]
+        assert linked_task["goal_id"] == agent_goal.id
+        assert linked_task["lifecycle_state"] == "queued"
+
+        # Linking to another agent's goal is rejected.
+        bad_link = await provider.call(
+            conv,
+            "sys_task_update",
+            {"task_id": task_id, "goal_id": other_goal.id},
+            actor={"run_as": ALICE},
+        )
+        assert bad_link["isError"] is True
+        assert "another agent" in bad_link["result"]["output"]
+
+        # Calling sys_task_update with neither state nor goal_id is rejected.
+        empty_update = await provider.call(
+            conv,
+            "sys_task_update",
+            {"task_id": task_id},
+            actor={"run_as": ALICE},
+        )
+        assert empty_update["isError"] is True

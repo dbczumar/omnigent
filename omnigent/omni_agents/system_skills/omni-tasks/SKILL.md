@@ -39,7 +39,7 @@ When the scope, cause or fix is unclear, investigate before you plan.
   1. Check active goals with `sys_goal_list`. If no goal covers the outcome you are pursuing, create one with `sys_goal_create` (clear outcome title and concise success criteria).
   2. File the first actionable step with `sys_task_create`, passing that `goal_id`, a concrete task title, and a brief initial `change_summary`. Its source and link back to this chat exchange are recorded automatically; pass `source_url` only if the work originated from an external thread, issue, or PR.
   3. Keep the task current with `sys_task_update` as findings land, work waits on the user, or the step finishes.
-- Map each task and project to the goal it serves (`goal_id`). Leave it unset only for one-off asks no goal covers.
+- Map every ongoing, recurring, or multi-step task and project to the goal it serves (`goal_id`). Never leave multiple related tasks unmapped on an agent — if no active goal covers them, create one with `sys_goal_create` and link existing tasks with `sys_task_update`. Leave `goal_id` unset only for isolated one-off asks.
 - If recurring work serves no goal, suggest one in one line.
 - Record where the work came from (the chat, thread, page, pull request, email or meeting), so its source is always one click away.
 - Set a target date when the person gives one, and mark work urgent only when they do or the source clearly is.
