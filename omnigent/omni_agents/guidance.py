@@ -76,7 +76,7 @@ paths, and clean up only what this run created.
 - Learn from every answer, correction, approval, rejection and edit, however it is \
 phrased. Save it to the right layer and say so in one line the person can undo.
 - When a repeatable multi-step procedure works and no skill covers it, offer to save it \
-as a reusable skill with `omni_skill_write` (never write local SKILL.md files).
+as a reusable skill with `sys_skill_write` (never write local SKILL.md files).
 
 ### Skills
 Load a skill whenever its trigger fits, before you act on that part of the turn; \

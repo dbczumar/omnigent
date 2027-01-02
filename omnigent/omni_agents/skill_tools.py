@@ -1,7 +1,7 @@
 """Skill tools for an Omni Agent's sessions, and the skill index in their startup text.
 
-:class:`OmniSkillTools` serves ``omni_skill_list``, ``omni_skill_read``,
-``omni_skill_write`` and ``omni_skill_delete``. Who a write acts for is a typed
+:class:`OmniSkillTools` serves ``sys_skill_list``, ``sys_skill_read``,
+``sys_skill_write`` and ``sys_skill_delete``. Who a write acts for is a typed
 :class:`SkillWriteMode`, resolved per session:
 
 - the agent's own team sessions write directly;
@@ -61,10 +61,10 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-LIST_TOOL = "omni_skill_list"
-READ_TOOL = "omni_skill_read"
-WRITE_TOOL = "omni_skill_write"
-DELETE_TOOL = "omni_skill_delete"
+LIST_TOOL = "sys_skill_list"
+READ_TOOL = "sys_skill_read"
+WRITE_TOOL = "sys_skill_write"
+DELETE_TOOL = "sys_skill_delete"
 NOT_AN_AGENT = "Skill tools only work in an Omni Agent's sessions"
 NO_REQUESTER = (
     "Nothing was changed: this session works on no single person's task, so no one can "
