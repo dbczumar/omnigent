@@ -102,19 +102,46 @@ describe("ScheduledTaskChangeReview sanitization helpers", () => {
     );
   });
 
-  it("strips 32-char hex routing IDs from Settings summary while preserving readable schedule fields", () => {
+  it("strips 32-char hex routing IDs and replaces raw rrule syntax with plain-language cadence", () => {
     const sanitized = sanitizeScheduledSummary(makeReview().summary);
     expect(sanitized).toContain("Weekday Release Check");
-    expect(sanitized).toContain("rrule=FREQ=DAILY;BYHOUR=9");
+    expect(sanitized).toContain("Schedule: Every day at 9:00 AM");
     expect(sanitized).toContain("timezone=America/Los_Angeles");
+    expect(sanitized).not.toContain("rrule=");
+    expect(sanitized).not.toContain("FREQ=");
+    expect(sanitized).not.toContain("BYHOUR=");
     expect(sanitized).not.toContain(ROUTING_ID);
     expect(sanitized).not.toContain("project_id=");
+  });
+
+  it("drops truncated or unparseable rrule/cron syntax completely from summary", () => {
+    const truncatedSummary = [
+      "Agent wants to create scheduled task 'Hourly Check' (Every 2 hours).",
+      "Task permission setting: agent default (no task override)",
+      "Settings: name=Hourly Check, rrule=FREQ=HOURLY;INTERVAL=2;BYMINUTE=…, cron=0 */2 * * *, timezone=UTC",
+    ].join("\n");
+    const sanitized = sanitizeScheduledSummary(truncatedSummary);
+    expect(sanitized).toContain("Hourly Check");
+    expect(sanitized).toContain("Every 2 hours");
+    expect(sanitized).not.toContain("rrule=");
+    expect(sanitized).not.toContain("FREQ=");
+    expect(sanitized).not.toContain("INTERVAL=");
+    expect(sanitized).not.toContain("BYMINUTE=");
+    expect(sanitized).not.toContain("cron=");
   });
 });
 
 describe("ScheduledTaskChangeReview accessibility & collapse behavior", () => {
-  it("does not expose raw 2,500+ char instructions, tool names, placeholders, or 32-char IDs when collapsed", () => {
+  it("does not expose raw 2,500+ char instructions, tool names, placeholders, 32-char IDs, or rrule syntax when collapsed", () => {
+    const review = makeReview({
+      summary: [
+        "Agent wants to create scheduled task 'Hourly Release Check'.",
+        "Task permission setting: agent default (no task override)",
+        `Settings: name=Hourly Release Check, rrule=FREQ=HOURLY;INTERVAL=2;BYMINUTE=0, project_id=${ROUTING_ID}, timezone=America/Los_Angeles`,
+      ].join("\n"),
+    });
     const { container } = renderCard({
+      review,
       pending: true,
       showInternals: false,
     });
@@ -124,6 +151,11 @@ describe("ScheduledTaskChangeReview accessibility & collapse behavior", () => {
     expect(preview.textContent!.length).toBeLessThanOrEqual(225);
 
     const fullDomText = container.textContent ?? "";
+    expect(fullDomText).toContain("Every 2 hours");
+    expect(fullDomText).not.toContain("rrule=");
+    expect(fullDomText).not.toContain("FREQ=");
+    expect(fullDomText).not.toContain("INTERVAL=");
+    expect(fullDomText).not.toContain("BYMINUTE=");
     expect(fullDomText).not.toContain("sys_session_message");
     expect(fullDomText).not.toContain("mcp__omnigent__memory_write");
     expect(fullDomText).not.toContain("sys_scheduled_task_update");
@@ -186,6 +218,9 @@ describe("ScheduledTaskChangeReview accessibility & collapse behavior", () => {
 
     expect(screen.getByTestId("scheduled-task-instructions-start")).toBeInTheDocument();
     const resolvedText = container.textContent ?? "";
+    expect(resolvedText).not.toContain("rrule=");
+    expect(resolvedText).not.toContain("FREQ=");
+    expect(resolvedText).not.toContain("BYMINUTE=");
     expect(resolvedText).not.toContain("sys_session_message");
     expect(resolvedText).not.toContain("mcp__omnigent__memory_write");
     expect(resolvedText).not.toContain("<task_id>");
