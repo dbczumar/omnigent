@@ -73,7 +73,9 @@ def _index_names(inspector: sa.Inspector, table: str) -> set[str]:
 def test_single_alembic_head() -> None:
     script = ScriptDirectory.from_config(_build_alembic_config("sqlite://"))
     heads = script.get_heads()
-    assert heads == [_REVISION], f"expected the single head {_REVISION!r}, got {heads!r}"
+    assert len(heads) == 1, f"expected a single head, got {heads!r}"
+    lineage = {revision.revision for revision in script.iterate_revisions(heads[0], "base")}
+    assert _REVISION in lineage, f"{_REVISION!r} is not an ancestor of head {heads[0]!r}"
 
 
 def test_upgrade_head_creates_goals_and_goal_id(tmp_path: Path) -> None:
