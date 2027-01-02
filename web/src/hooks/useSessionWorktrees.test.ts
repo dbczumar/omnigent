@@ -45,6 +45,17 @@ describe("useSessionWorktrees", () => {
     });
   });
 
+  it("classifies a 200 with is_git_repo=false as not_git", async () => {
+    authenticatedFetchMock.mockResolvedValue(
+      res(200, { object: "list", data: [], is_git_repo: false }),
+    );
+    const { result } = renderHook(() => useSessionWorktrees("c", "h", "/w"), {
+      wrapper: wrapper(),
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    expect(result.current.data).toEqual({ status: "not_git" });
+  });
+
   it("classifies a not-a-git-repo 400 as not_git", async () => {
     authenticatedFetchMock.mockResolvedValue(res(400, { detail: "fatal: not a git repository" }));
     const { result } = renderHook(() => useSessionWorktrees("c", "h", "/w"), {
