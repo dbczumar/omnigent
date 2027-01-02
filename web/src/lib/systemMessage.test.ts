@@ -306,6 +306,15 @@ describe("isSystemUserContent", () => {
     expect(isSystemUserContent(text("what's the weather?"))).toBe(false);
   });
 
+  it("classifies peer-message wake control notices as peer_message_wake", () => {
+    expect(parseSystemMessage("[System: Message from another session]")).toEqual({
+      kind: "peer_message_wake",
+      label: "Message from another session",
+      body: "",
+    });
+    expect(isSystemUserContent(text("[System: Message from another session]"))).toBe(true);
+  });
+
   it("still sees the marker after stripping an [Attached: …] prefix", () => {
     // The bubble render strips attachment markers before showing text, so the
     // predicate must too — otherwise the leading marker would hide the header.
