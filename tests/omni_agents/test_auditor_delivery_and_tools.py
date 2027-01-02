@@ -110,24 +110,149 @@ def test_auditor_pass_delivery_ensures_identity_and_delivers_turn(tmp_path: Path
         app.state.turn_delivery = _FakeTurnDelivery()
         delivery = AuditorPassDelivery(app, app.state.factory)
 
-        # First call provisions the Auditor identity, but has no live session yet -> False.
+        # First call provisions the Auditor identity, creates its live session, and delivers.
         first = asyncio.run(delivery(agent_id, "pass-1", "Run 15m self-audit"))
-        assert first is False
+        assert first is True
         assert app.state.factory.identities.identity_exists(agent_id, AUDITOR_IDENTITY_UUID)
+        assert len(delivered) == 1
+        first_session_id, first_req = delivered[0]
+        assert first_req.project_id == agent_id
+        assert first_req.user_id == OWNER
+        assert first_req.automatic == AUDITOR_PASS_AUTOMATIC
+        assert first_req.stable_id == auditor_pass_stable_id(agent_id, "pass-1")
+        assert first_req.text == "Run 15m self-audit"
 
-        # Attach a live session to the auditor identity and verify delivery succeeds.
-        conv = _create_session(db_uri, agent_id, role=AUDITOR_IDENTITY_UUID)
-        app.state.factory.identities.set_active_session(agent_id, AUDITOR_IDENTITY_UUID, conv.id)
+        # Second call reuses the exact same live Auditor session without creating a duplicate.
         second = asyncio.run(delivery(agent_id, "pass-2", "Run 2m trouble-signal audit"))
         assert second is True
+        assert len(delivered) == 2
+        second_session_id, second_req = delivered[1]
+        assert second_session_id == first_session_id
+        assert second_req.stable_id == auditor_pass_stable_id(agent_id, "pass-2")
+        assert second_req.text == "Run 2m trouble-signal audit"
+
+
+def test_default_omni_auditor_projects_enumerates_active_agents_and_skips_deleted_or_retired(
+    tmp_path: Path,
+) -> None:
+    app, db_uri = _live_app(tmp_path)
+    headers = {"X-Forwarded-Email": OWNER}
+    with TestClient(app) as client:
+        plain_factory_id = _new_project(client, db_uri, opted_in=True)
+        active_resp = client.post(
+            "/v1/omni-agents",
+            headers=headers,
+            json={"name": "Active Auditor Agent", "description": "Active agent"},
+        )
+        assert active_resp.status_code in (200, 201), active_resp.text
+        active_id = str(active_resp.json()["id"])
+
+        deleted_resp = client.post(
+            "/v1/omni-agents",
+            headers=headers,
+            json={"name": "Deleted Auditor Agent", "description": "To delete"},
+        )
+        assert deleted_resp.status_code in (200, 201), deleted_resp.text
+        deleted_id = str(deleted_resp.json()["id"])
+        assert client.delete(f"/v1/omni-agents/{deleted_id}", headers=headers).status_code == 200
+
+        retired_resp = client.post(
+            "/v1/omni-agents",
+            headers=headers,
+            json={"name": "Retired Auditor Agent", "description": "Auditor retired"},
+        )
+        assert retired_resp.status_code in (200, 201), retired_resp.text
+        retired_id = str(retired_resp.json()["id"])
+        from omnigent.omni_agents.auditor import ensure_auditor
+        from omnigent.server.auth import LEVEL_MANAGE
+
+        factory = app.state.factory
+        retired_project = factory._project_store.get(retired_id, user_id=OWNER)
+        assert retired_project is not None
+        helper = factory.identities.create_identity(
+            retired_id,
+            actor_user_id=OWNER,
+            name="Helper",
+            instructions="Helper",
+        )
+        assert ensure_auditor(factory, retired_project)
+        factory.settings.update(
+            retired_id,
+            actor_user_id=OWNER,
+            changes={"enabled": True, "router_identity": helper.id},
+            actor_level=LEVEL_MANAGE,
+        )
+        factory.settings.set_retired(
+            retired_id,
+            AUDITOR_IDENTITY_UUID,
+            actor_user_id=OWNER,
+            retirement={"retired_at": 1, "reason": "off"},
+            actor_level=LEVEL_MANAGE,
+        )
+
+        listed = tuple(app.state.omni_auditor_projects())
+        assert active_id in listed
+        assert plain_factory_id not in listed
+        assert deleted_id not in listed
+        assert retired_id not in listed
+
+
+def test_trouble_signals_wake_installed_auditor_passes_and_deliver_pass(tmp_path: Path) -> None:
+    from omnigent.omni_agents.auditor import TroubleSignal
+    from omnigent.omni_agents.skills import ask_person
+
+    app, _db_uri = _live_app(tmp_path)
+    headers = {"X-Forwarded-Email": OWNER}
+    delivered: list[tuple[str, TurnDeliveryRequest]] = []
+
+    class _FakeTurnDelivery:
+        async def deliver(self, session_id: str, request: TurnDeliveryRequest) -> bool:
+            delivered.append((session_id, request))
+            return True
+
+    with TestClient(app) as client:
+        app.state.turn_delivery = _FakeTurnDelivery()
+        created = client.post(
+            "/v1/omni-agents",
+            headers=headers,
+            json={"name": "Trouble Signal Agent", "description": "Wakes on trouble"},
+        )
+        assert created.status_code in (200, 201), created.text
+        agent_id = str(created.json()["id"])
+
+        pending = ask_person(
+            app.state.omni_learning.docs,
+            agent_id,
+            SkillChange(
+                name="discarded-skill",
+                description="Will be discarded",
+                instructions="Step 1.",
+            ),
+            person=OWNER,
+            session_id="sess-1",
+            proactive=True,
+        )
+        discard_resp = client.post(
+            f"/v1/omni-agents/{agent_id}/skill-saves/{pending.id}",
+            headers=headers,
+            json={"choice": "discard"},
+        )
+        assert discard_resp.status_code == 200, discard_resp.text
+        assert discard_resp.json()["status"] == "discarded"
+
+        passes = app.state.omni_learning.auditor_passes
+        events = passes.pending_trouble(agent_id)
+        assert len(events) == 1
+        assert events[0].signal is TroubleSignal.NEEDLESS_CARD
+
+        # Advance the passes clock past one tick and verify check_once delivers a pass turn.
+        passes._clock = lambda: events[0].recorded_at + passes._tick + 1.0
+        asyncio.run(passes.check_once())
         assert len(delivered) == 1
-        session_id, req = delivered[0]
-        assert session_id == conv.id
+        _session_id, req = delivered[0]
         assert req.project_id == agent_id
-        assert req.user_id == OWNER
         assert req.automatic == AUDITOR_PASS_AUTOMATIC
-        assert req.stable_id == auditor_pass_stable_id(agent_id, "pass-2")
-        assert req.text == "Run 2m trouble-signal audit"
+        assert "needless_card" in req.text.lower() or "discarded" in req.text.lower()
 
 
 def test_auditor_pass_delivery_respects_app_state_override(tmp_path: Path) -> None:
