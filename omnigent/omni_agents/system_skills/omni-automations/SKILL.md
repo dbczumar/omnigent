@@ -8,6 +8,7 @@ description: "Load for recurring work: scheduled sweeps, watches on a source, re
 ## Set one up
 
 - Scope each automation to one domain and, when one fits, the goal it serves. Say in one line what it checks, how often, and what it does with what it finds.
+- For a read-only watch or sweep (reading sources and reporting in chat without mutating files or external state), always set `permission_mode` to the harness's read-only mode (`plan` for Claude Code, `read-only` for Codex) — never `auto` — so the harness enforces read-only execution and schedules without a blocking approval prompt.
 - Prefer a watch on the source (new message, failed run, page) over a frequent sweep; sweep only what has no event to watch.
 - Reuse an automation that already covers the same source instead of adding a second one.
 - An automation tied to a goal pauses when that goal is paused.
