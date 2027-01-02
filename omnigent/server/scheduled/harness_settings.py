@@ -62,9 +62,18 @@ _CONTINUATION_LABEL_KEYS = (
     CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY,
 )
 
+# Interactive Omni Agent chat labels (main thread and task-scoped chat).
+# Must stay aligned with THREAD_LABEL_KEY / TASK_CHAT_LABEL_KEY in
+# omnigent.omni_agents.agent_service.
+_OMNI_AGENT_INTERACTIVE_CHAT_LABEL_KEYS: tuple[str, ...] = (
+    "omni_agent_thread",
+    "omni_agent_task_chat",
+)
+
 # Every label scheduled_task_review and session_asks_before_pi_changes read.
 REVIEW_SELECTION_LABEL_KEYS: tuple[str, ...] = (
     *_CONTINUATION_LABEL_KEYS,
+    *_OMNI_AGENT_INTERACTIVE_CHAT_LABEL_KEYS,
     CREATED_BY_SESSION_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
     SCHEDULED_TASK_LAUNCH_LABEL_KEY,
@@ -459,6 +468,23 @@ _AUTOMATION_MARKER_LABEL_KEYS: tuple[str, ...] = (
     SCHEDULED_TASK_SOURCE_LABEL_KEY,
     SCHEDULED_TASK_POLICIES_LABEL_KEY,
 )
+
+
+def is_interactive_omni_agent_chat(session: Conversation | None) -> bool:
+    """Whether *session* is a human-started interactive Omni Agent chat thread.
+
+    Excludes sub-agents, agent-created sessions, and any session marked as an
+    automation run so autonomous or unattended proposals keep their approval gate.
+
+    :param session: A session with its review-selection and automation labels loaded.
+    :returns: ``True`` only for an interactive human-started Omni Agent chat thread.
+    """
+    if session is None or started_by_an_agent(session):
+        return False
+    if any(key in session.labels for key in _AUTOMATION_MARKER_LABEL_KEYS):
+        return False
+    return any(bool(session.labels.get(key)) for key in _OMNI_AGENT_INTERACTIVE_CHAT_LABEL_KEYS)
+
 
 # Every label the watcher check reads from a session in the chain.
 WATCH_CHAIN_LABEL_KEYS: tuple[str, ...] = (

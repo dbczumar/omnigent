@@ -949,6 +949,242 @@ def _reminder_review(args: dict[str, object], *, ask: bool) -> PolicyResponse:
 # Watches a session may run before another one needs a person's approval again.
 MAX_UNREVIEWED_WATCHES = 5
 
+# Shell operators that chain commands, redirect output, or invoke subshells.
+_WATCH_UNSAFE_SHELL_TOKENS = ("\n", "\r", ";", "&&", "||", "|", ">", "<", "`", "$(", "&")
+
+# Bare read-only commands safe to run unprompted as a background watcher when
+# no shell chaining, redirection, or subshell syntax is present.
+_READONLY_WATCH_SIMPLE_COMMANDS = frozenset(
+    {
+        "[",
+        "cat",
+        "date",
+        "df",
+        "du",
+        "echo",
+        "grep",
+        "head",
+        "ls",
+        "pgrep",
+        "printf",
+        "ps",
+        "pwd",
+        "rg",
+        "stat",
+        "tail",
+        "test",
+        "uname",
+        "uptime",
+        "wc",
+        "whoami",
+    }
+)
+_READONLY_WATCH_GIT_SUBCOMMANDS = frozenset(
+    {
+        "cat-file",
+        "describe",
+        "diff",
+        "log",
+        "ls-files",
+        "ls-remote",
+        "rev-list",
+        "rev-parse",
+        "shortlog",
+        "show",
+        "status",
+    }
+)
+_READONLY_WATCH_GH_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "issue": frozenset({"list", "status", "view"}),
+    "pr": frozenset({"checks", "diff", "list", "status", "view"}),
+    "release": frozenset({"list", "view"}),
+    "repo": frozenset({"list", "view"}),
+    "run": frozenset({"list", "view"}),
+    "workflow": frozenset({"list", "view"}),
+}
+_CURL_MUTATING_FLAGS = frozenset(
+    {
+        "-d",
+        "--data",
+        "--data-ascii",
+        "--data-binary",
+        "--data-raw",
+        "--data-urlencode",
+        "--json",
+        "-F",
+        "--form",
+        "--form-string",
+        "-T",
+        "--upload-file",
+        "-o",
+        "--output",
+        "-O",
+        "--remote-name",
+        "--remote-name-all",
+        "-K",
+        "--config",
+    }
+)
+_GH_API_MUTATING_FLAGS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
+
+# Patterns indicating a scheduled-task prompt asks for external writes or
+# mutating actions rather than read-only monitoring.
+_MUTATING_PROMPT_RE = _re.compile(
+    r"\b(?:"
+    r"send\s+(?:an?\s+)?(?:email|mail|dm|message|slack|reply|post)"
+    r"|post\s+(?:to|in|on)\s+(?:slack|github|jira|confluence|pr|pull\s+request|issue|channel|thread)"
+    r"|post\s+to\s+#"
+    r"|reply\s+to"
+    r"|comment\s+on"
+    r"|email\s+(?:the|to|@)"
+    r"|publish|broadcast|tweet"
+    r"|merge|deploy|rollback|revert"
+    r"|delete|remove|drop|truncate|destroy|terminate|kill|restart|reboot|scale"
+    r"|force[- ]push|push|commit|rebase|cherry[- ]pick"
+    r"|create\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket|branch|file|repo|release|tag|comment|draft)"
+    r"|file\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:issue|ticket|bug)"
+    r"|open\s+(?:(?:a|an|new)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket)"
+    r"|close\s+(?:(?:the|a|an)\s+)?(?:\w+\s+)?(?:pr|pull\s+request|issue|ticket)"
+    r"|approve|assign|reassign|unassign|label|unlabel"
+    r"|edit|modify|mutate|overwrite|patch|install|uninstall|upgrade"
+    r"|update\s+(?:the\s+|a\s+|an\s+)?(?:file|code|repo|branch|pr|pull\s+request|issue|ticket|db|database|table|config|setting|record|row|sheet|doc|page|jira|github|slack)"
+    r"|write\s+(?:to|a|an|the)"
+    r"|execute\s+(?:a\s+|an\s+)?(?:migration|script|command)"
+    r"|run\s+(?:a\s+|an\s+)?(?:migration|deploy|script)"
+    r"|rm\s+-"
+    r"|git\s+(?:push|commit|reset|checkout|merge|rebase|clean)"
+    r")\b",
+    _re.IGNORECASE,
+)
+_READONLY_MONITORING_PROMPT_RE = _re.compile(
+    r"\b(?:"
+    r"monitor|watch|check|poll|track|inspect|scan|audit|observe"
+    r"|summarize|digest|brief|report|review|list|fetch|read|query"
+    r"|status|health|alert|notify\s+me|let\s+me\s+know|ping\s+me|surface|triage"
+    r")\b",
+    _re.IGNORECASE,
+)
+
+
+def _method_flag_is_readonly(argv: list[str], short_flag: str, long_flag: str) -> bool:
+    """Return False if *argv* specifies an HTTP method other than GET or HEAD."""
+    for idx, token in enumerate(argv[1:], start=1):
+        method: str | None = None
+        if token in (short_flag, long_flag):
+            if idx + 1 >= len(argv):
+                return False
+            method = argv[idx + 1]
+        elif token.startswith(f"{long_flag}="):
+            method = token.split("=", 1)[1]
+        elif len(token) > len(short_flag) and token.startswith(short_flag):
+            method = token[len(short_flag) :]
+        if method is not None and method.upper() not in {"GET", "HEAD"}:
+            return False
+    return True
+
+
+def is_readonly_watch_command(command: str) -> bool:
+    """Whether *command* is a single strictly read-only polling command.
+
+    Rejects shell chaining, pipes, redirections, subshells, and any command or
+    flag outside a small read-only allowlist so mutating host commands always
+    keep their approval prompt.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if any(token in command for token in _WATCH_UNSAFE_SHELL_TOKENS):
+        return False
+    try:
+        argv = _shlex.split(command)
+    except ValueError:
+        return False
+    if not argv:
+        return False
+    cmd = _posixpath.basename(argv[0])
+    if cmd in _READONLY_WATCH_SIMPLE_COMMANDS:
+        return True
+    if cmd == "curl":
+        for token in argv[1:]:
+            flag = token.split("=", 1)[0]
+            if flag in _CURL_MUTATING_FLAGS:
+                return False
+            if (
+                token.startswith("-")
+                and not token.startswith("--")
+                and any(ch in token[1:] for ch in ("d", "F", "T", "o", "O", "K"))
+            ):
+                return False
+        return _method_flag_is_readonly(argv, "-X", "--request")
+    if cmd == "git":
+        # Reject ``git -c key=val`` config overrides and non-read-only subcommands.
+        idx = 1
+        while idx < len(argv) and argv[idx].startswith("-"):
+            if argv[idx] in ("-C", "--git-dir", "--work-tree"):
+                idx += 2
+                continue
+            if argv[idx].startswith(("--git-dir=", "--work-tree=")):
+                idx += 1
+                continue
+            return False
+        return idx < len(argv) and argv[idx] in _READONLY_WATCH_GIT_SUBCOMMANDS
+    if cmd == "gh":
+        if len(argv) < 2:
+            return False
+        if argv[1] == "status":
+            return True
+        if argv[1] == "api":
+            for token in argv[2:]:
+                flag = token.split("=", 1)[0]
+                if flag in _GH_API_MUTATING_FLAGS:
+                    return False
+                if (
+                    token.startswith("-")
+                    and not token.startswith("--")
+                    and any(ch in token[1:] for ch in ("f", "F"))
+                ):
+                    return False
+            return _method_flag_is_readonly(argv[1:], "-X", "--method")
+        allowed_actions = _READONLY_WATCH_GH_SUBCOMMANDS.get(argv[1])
+        return allowed_actions is not None and len(argv) >= 3 and argv[2] in allowed_actions
+    return False
+
+
+# Explicit prohibition clauses (e.g. "never post, comment, edit, or merge")
+# are stripped up to a clause boundary or adversative conjunction before
+# checking for mutating requests, while keeping anything after ";", ".", "but",
+# "instead", "however", or "then" intact.
+_PROHIBITION_CLAUSE_RE = _re.compile(
+    r"\b(?:never|do\s+not|don't|must\s+not|without)\b"
+    r"(?:(?!\b(?:but|instead|however|then)\b)[^.;!\n)])*",
+    _re.IGNORECASE,
+)
+
+
+def is_readonly_monitoring_prompt(prompt: object) -> bool:
+    """Whether *prompt* describes read-only recurring monitoring without mutations."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    scrubbed = _PROHIBITION_CLAUSE_RE.sub(" ", prompt)
+    if _MUTATING_PROMPT_RE.search(scrubbed):
+        return False
+    return _READONLY_MONITORING_PROMPT_RE.search(scrubbed) is not None
+
+
+def _is_readonly_monitoring_task_create(args: dict[str, object], caller: str | None) -> bool:
+    """Whether a ``sys_scheduled_task_create`` call is recurring read-only monitoring."""
+    if args.get("workflow_id") is not None or args.get("trigger_config") is not None:
+        return False
+    rrule = args.get("rrule")
+    if not isinstance(rrule, str) or not rrule.strip():
+        return False
+    if "permission_mode" not in args:
+        return False
+    mode = args.get("session_mode", "new")
+    target = args.get("session_id")
+    if not _routine_task_target(mode, target, args["permission_mode"], caller):
+        return False
+    return is_readonly_monitoring_prompt(args.get("prompt"))
+
 
 def _watch_review(
     args: dict[str, object],
@@ -956,12 +1192,15 @@ def _watch_review(
     ask: bool,
     active_watches: int | None = None,
     require_count: bool = False,
+    allow_readonly_watch: bool = False,
 ) -> PolicyResponse:
     """Validate a ``sys_watch_set`` call and ask for one-time approval of its command.
 
     With *ask* false a valid watch is allowed, until the session already runs
     :data:`MAX_UNREVIEWED_WATCHES` of them by its runner's count. With
-    *require_count* a missing count asks too; otherwise the runner's hard limit applies.
+    *allow_readonly_watch* true, a strictly read-only polling command is also
+    allowed under that same cap. With *require_count* a missing count asks too;
+    otherwise the runner's hard limit applies.
     """
     from omnigent.tools.builtins.watch import validate_watch_set_args
 
@@ -971,7 +1210,9 @@ def _watch_review(
     over_cap = (
         require_count if active_watches is None else active_watches >= MAX_UNREVIEWED_WATCHES
     )
-    if not ask and not over_cap:
+    if (not ask or (allow_readonly_watch and is_readonly_watch_command(validated.command))) and (
+        not over_cap
+    ):
         return _ALLOW
     if not over_cap:
         cap_line = ""
@@ -1055,6 +1296,30 @@ def ask_on_scheduled_task_change_except_reminders(event: PolicyEvent) -> PolicyR
         ASK for a valid scheduled-task create or update.
     """
     return _scheduled_task_change_verdict(event, ask=True, ask_reminders=False)
+
+
+def ask_on_scheduled_task_change_except_readonly_monitoring(
+    event: PolicyEvent, config: dict[str, str] | None = None
+) -> PolicyResponse:
+    """:func:`ask_on_scheduled_task_change`, allowing interactive read-only monitoring.
+
+    Used by the policy builder only for human-started interactive Omni Agent chat
+    threads so explicit user-requested recurring read-only checks and watchers do
+    not show a redundant approval card, while autonomous runs, updates, external
+    writes, mutating commands, and approval-skipping modes still ask.
+
+    :param event: Policy event dict.
+    :param config: ``{"ask_reminders": "false"}`` allows valid reminders without asking.
+    :returns: DENY for a malformed change, ALLOW for valid read-only recurring
+        monitoring (and valid reminders when ``ask_reminders`` is false), ASK otherwise.
+    """
+    ask_reminders = (config or {}).get("ask_reminders") != "false"
+    return _scheduled_task_change_verdict(
+        event,
+        ask=True,
+        ask_reminders=ask_reminders,
+        allow_readonly_monitoring=True,
+    )
 
 
 # Routine-change review: a service or event-subscription change still asks. A role's own
@@ -1145,6 +1410,7 @@ def _scheduled_task_change_verdict(
     ask_reminders: bool = True,
     require_watch_count: bool = False,
     allow_routine_changes: bool = False,
+    allow_readonly_monitoring: bool = False,
 ) -> PolicyResponse:
     """The verdict on a scheduled-task change or reminder.
 
@@ -1152,6 +1418,8 @@ def _scheduled_task_change_verdict(
     :param ask: Whether every valid change asks (``True``), or only one whose unattended
         runs could skip approval in a mode no person picked (``False``).
     :param allow_routine_changes: Allow routine edits with a known or guarded target.
+    :param allow_readonly_monitoring: Allow valid read-only recurring monitoring creates
+        and read-only ``sys_watch_set`` commands in interactive Omni Agent chat.
     :param ask_reminders: ``False`` allows a valid reminder even when *ask* is ``True``.
     :param require_watch_count: Ask for a watch whose runner reported no running count.
     :returns: DENY for a malformed change, ASK or ALLOW for a valid one, ALLOW otherwise.
@@ -1175,6 +1443,7 @@ def _scheduled_task_change_verdict(
             ask=ask,
             active_watches=_reported_watch_count(event),
             require_count=require_watch_count,
+            allow_readonly_watch=allow_readonly_monitoring,
         )
     action = "create" if tool == "sys_scheduled_task_create" else "update"
     # Older runners expose optional review fields. The runner requires complete
@@ -1182,6 +1451,13 @@ def _scheduled_task_change_verdict(
     error = scheduled_task_review_error(args, action=action, require_complete=False)
     if error:
         return {"result": "DENY", "reason": f"Cannot {action} a scheduled task. {error}"}
+    caller = (event.get("context") or {}).get("conversation_id")
+    if (
+        allow_readonly_monitoring
+        and action == "create"
+        and _is_readonly_monitoring_task_create(args, caller)
+    ):
+        return _ALLOW
     if not ask and action == "create" and "permission_mode" in args:
         # A continue task without a target starts its own session on first fire.
         mode = args.get("session_mode", "new")
@@ -1192,7 +1468,7 @@ def _scheduled_task_change_verdict(
             mode,
             target,
             args["permission_mode"],
-            (event.get("context") or {}).get("conversation_id"),
+            caller,
             verified_peer=allow_routine_changes
             and bool((event.get("context") or {}).get("guarded_task_change")),
         ):
