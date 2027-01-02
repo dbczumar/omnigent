@@ -551,9 +551,11 @@ SKILLS_HEADER = (
     "Read a matching skill with `sys_skill_read`; propose or update skills only with "
     "`sys_skill_write` (never write local SKILL.md files on disk). Before finishing "
     "each distinct repeatable multi-step procedure (comparison, check, analysis, "
-    "report, audit) with no matching skill, call `sys_skill_write` (`proactive: true`) "
-    "for that procedure — even if another skill was proposed earlier, in chat it only "
-    "shows a local Save/Discard card and writes nothing shared until the user clicks Save."
+    "report, audit — direct or delivered from a task) with no matching skill, call "
+    "`sys_skill_write` (`proactive: true`) for that specific procedure — even if "
+    "another skill was proposed earlier or discarded, a neighboring offer never covers "
+    "a distinct new procedure, and in chat it only shows a local Save/Discard card "
+    "and writes nothing shared until the user clicks Save."
 )
 
 

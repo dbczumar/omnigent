@@ -11,7 +11,7 @@ This module does not know how callers are authenticated. The caller supplies
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Annotated, Any
 
@@ -31,10 +31,13 @@ from omnigent.omni_agents.proactive.models import (
 from omnigent.omni_agents.proactive.notices import SystemNoticeSink
 from omnigent.omni_agents.proactive.store import ProactiveStore
 from omnigent.omni_agents.proactive.tools import (
+    CategoryDiscoverFields,
     CategoryResolveFields,
     LiveWatchResolveFields,
     LiveWatchStartFields,
+    LiveWatchUpdateFields,
     SweepOutcomeFields,
+    discovery_payload,
     dump_record,
     record_sweep_outcome,
     resolve_live_watch,
@@ -82,21 +85,29 @@ def create_proactive_router(
     discovery_engine: CategoryDiscoveryEngine | None = None,
     notice_sink: SystemNoticeSink | None = None,
     authorize_agent: AgentAuthorizer | None = None,
+    active_goal_titles: Callable[[str], Sequence[str]] | None = None,
+    caller_user_id: Callable[[Request], str | None] | None = None,
 ) -> APIRouter:
     """Build the proactive router over *store*.
 
     :param watch_manager: The single writer for live watches, shared with the agent
         tools. Watch start and resolve go through it, never straight to the store.
     :param discovery_engine: Used to resolve category asks. Defaults to an
-        engine with no investigation launcher or goal adopter, so ``adopt``
-        is refused until a real adopter is wired in.
+        engine with no investigation launcher or goal adopter. Without a launcher
+        ``POST /discoveries`` answers 503, and ``adopt`` is refused until a real
+        adopter is wired in.
     :param notice_sink: Where sweep failures are surfaced. Without one, outcomes
         are still recorded but no notice is emitted.
     :param authorize_agent: Called with the request and the path's agent id before
         every route. Raise to refuse. ``None`` leaves authorization to the caller
         that mounts the router.
+    :param active_goal_titles: Returns the titles of the agent's active Goals, so a
+        category a Goal already covers is not asked about again.
+    :param caller_user_id: Returns the authenticated user for the request. A discovery
+        records it as its owner, which the adopted Goal is created for.
     """
     engine = discovery_engine or CategoryDiscoveryEngine(store)
+    goal_titles = active_goal_titles or (lambda _agent_id: ())
     dependencies = [Depends(_authorization_dependency(authorize_agent))] if authorize_agent else []
     router = APIRouter(
         prefix="/v1/omni-agents/{agent_id}/proactive",
@@ -160,6 +171,26 @@ def create_proactive_router(
                 raise ValueError(f"watch is already {watch.state.value}")
         return {"resolved": True, "watch": dump_record(watch)}
 
+    @router.patch("/watches/{watch_id}")
+    async def update_watch(
+        agent_id: str, watch_id: str, body: LiveWatchUpdateFields
+    ) -> dict[str, Any]:
+        with _http_errors():
+            existing = store.get_live_watch(watch_id)
+            if existing is None or existing.agent_id != agent_id:
+                raise KeyError(f"unknown watch {watch_id!r}")
+            if existing.state is not LiveWatchState.ACTIVE:
+                raise ValueError(f"watch is already {existing.state.value}")
+            updated = watch_manager.update_watch(
+                watch_id,
+                title=body.title,
+                target_ref=body.target_ref,
+                check_interval_seconds=body.check_interval_seconds,
+            )
+            if updated is None:
+                raise ValueError("watch is no longer active")
+        return {"watch": dump_record(updated)}
+
     @router.get("/notices")
     def list_notices(
         agent_id: str,
@@ -186,6 +217,30 @@ def create_proactive_router(
     ) -> dict[str, Any]:
         records = store.list_category_discoveries(agent_id=agent_id, state=state, limit=limit)
         return {"discoveries": [dump_record(r) for r in records], "count": len(records)}
+
+    @router.post("/discoveries")
+    def create_discovery(
+        agent_id: str, body: CategoryDiscoverFields, request: Request
+    ) -> dict[str, Any]:
+        # Fail closed: with no read-only launcher nothing can be read, so the ask is never made.
+        if not engine.has_investigation_launcher:
+            raise HTTPException(
+                status_code=503,
+                detail="no read-only investigation launcher is configured",
+            )
+        owner_user_id = caller_user_id(request) if caller_user_id is not None else None
+        with _http_errors():
+            result = engine.discover(
+                agent_id=agent_id,
+                category_name=body.category_name,
+                source=body.source,
+                evidence_refs=body.evidence_refs,
+                recurrence_count=body.recurrence_count,
+                active_goal_titles=tuple(goal_titles(agent_id)),
+                owner_user_id=owner_user_id,
+                now=now_epoch(),
+            )
+        return discovery_payload(result)
 
     @router.post("/discoveries/{discovery_id}/resolve")
     def resolve_discovery(
@@ -223,6 +278,34 @@ def create_proactive_router(
             )
             store.upsert_domain_scope(config)
         return dump_record(config)
+
+    return router
+
+
+def create_proactive_workspace_router(
+    store: ProactiveStore,
+    *,
+    authorized_agent_ids: Callable[[Request], set[str] | None] | None = None,
+) -> APIRouter:
+    """Workspace-level proactive read routes under ``/v1/omni-agents/proactive``.
+
+    ``authorized_agent_ids`` returns the set of agent IDs the caller may view, or
+    ``None`` when the caller is authorized for every agent in the workspace (e.g.
+    an admin or local single-user runtime).
+    """
+    router = APIRouter(prefix="/v1/omni-agents/proactive", tags=["proactive"])
+
+    @router.get("/watches")
+    def list_workspace_watches(
+        request: Request,
+        state: LiveWatchState | None = LiveWatchState.ACTIVE,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        allowed = None if authorized_agent_ids is None else authorized_agent_ids(request)
+        watches = store.list_live_watches(state=state, limit=limit)
+        if allowed is not None:
+            watches = [w for w in watches if w.agent_id in allowed]
+        return {"watches": [dump_record(w) for w in watches], "count": len(watches)}
 
     return router
 

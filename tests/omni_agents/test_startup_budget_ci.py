@@ -109,6 +109,7 @@ def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None
     lower_guidance = OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in lower_guidance
     assert "without waiting to be asked" in lower_guidance
+    assert "neighboring or discarded offer never covers a distinct new procedure" in lower_guidance
     assert "even when shared writes are disallowed" in lower_guidance
     assert "writes no shared skill until the user clicks save" in lower_guidance
 
@@ -116,6 +117,7 @@ def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None
     assert "proactive: true" in lower_header
     assert "each distinct repeatable multi-step procedure" in lower_header
     assert "even if another skill was proposed earlier" in lower_header
+    assert "neighboring offer never covers a distinct new procedure" in lower_header
     assert "writes nothing shared until the user clicks save" in lower_header
 
     lower_worker = WORKER_OMNI_GUIDANCE.lower()
@@ -128,7 +130,11 @@ def test_skill_write_guidance_and_schema_clarify_proposal_only_in_chat() -> None
     assert "save for everyone" in lower_desc
     assert "without waiting to be asked" in lower_desc
     assert "even if another skill was proposed earlier" in lower_desc
+    assert "neighboring or discarded proposal never covers a distinct new procedure" in lower_desc
     assert "unapproved shared writes" in lower_desc
+    name_schema = write_schema["inputSchema"]["properties"]["name"]
+    assert name_schema["pattern"] == "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    assert "lowercase hyphenated slug" in name_schema["description"].lower()
     proactive_desc = write_schema["inputSchema"]["properties"]["proactive"]["description"].lower()
     assert "local save/discard" in proactive_desc
     assert "writes nothing shared" in proactive_desc
@@ -153,6 +159,18 @@ def test_work_habits_skill_forbids_leaving_temp_exports_on_readonly_reviews() ->
     assert "rendered page images" in body
     assert "remove only what this run created" in body
     assert "never touch or delete unrelated files" in body
+
+
+@pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])
+def test_guidance_forbids_shell_approval_for_cache_cleanup(text: str) -> None:
+    lower = text.lower()
+    assert "never ask shell approval for cache cleanup" in lower
+
+
+def test_work_habits_forbids_routing_cache_cleanup_through_shell_approval() -> None:
+    body = system_skill("omni-work-habits").body.lower()  # type: ignore[union-attr]
+    assert "incidental tool-managed caches alone" in body
+    assert "shell approval prompt" in body
 
 
 @pytest.mark.parametrize("text", [OMNI_GUIDANCE, WORKER_OMNI_GUIDANCE])

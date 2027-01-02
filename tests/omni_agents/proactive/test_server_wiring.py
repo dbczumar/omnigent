@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from omnigent.db.db_models import workspace_scope
 from omnigent.errors import OmnigentError
+from omnigent.omni_agents.agent_service import OMNI_AGENT_CONFIG_KEY
 from omnigent.omni_agents.proactive.live_watch import LiveWatchManager
 from omnigent.omni_agents.proactive.notices import PersistentSystemNoticeSink
 from omnigent.omni_agents.proactive.server_wiring import mount_proactive
@@ -197,6 +198,43 @@ def test_an_unknown_agent_is_refused_to_non_admins(acl_app: FastAPI) -> None:
     path = f"/v1/omni-agents/{UNKNOWN_AGENT}/proactive/outcomes"
 
     assert client.get(path, headers={"X-User": "alice"}).status_code == 403
+    assert client.get(path, headers={"X-User": "root"}).status_code == 200
+
+
+OMNI_AGENT_PROJECT = "d" * 32
+
+
+@pytest.fixture
+def omni_acl_app(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    monkeypatch.delenv("OMNIGENT_LOCAL_SINGLE_USER", raising=False)
+    projects = SqlAlchemyProjectStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    # An Omni Agent lives in the project store, not the legacy agent store.
+    projects.create(
+        OMNI_AGENT_PROJECT, "helper", user_id="alice", config={OMNI_AGENT_CONFIG_KEY: {}}
+    )
+    permissions.ensure_user("root", is_admin=True)
+    app = FastAPI()
+    _with_error_handler(app)
+    mount_proactive(
+        app,
+        storage_location=db_uri,
+        auth_provider=HeaderAuthProvider(),
+        permission_store=permissions,
+        agent_store=SqlAlchemyAgentStore(db_uri),
+        project_store=projects,
+    )
+    return app
+
+
+def test_an_omni_agent_owner_is_authorized_and_another_user_is_refused(
+    omni_acl_app: FastAPI,
+) -> None:
+    client = TestClient(omni_acl_app)
+    path = f"/v1/omni-agents/{OMNI_AGENT_PROJECT}/proactive/outcomes"
+
+    assert client.get(path, headers={"X-User": "alice"}).status_code == 200
+    assert client.get(path, headers={"X-User": "bob"}).status_code == 403
     assert client.get(path, headers={"X-User": "root"}).status_code == 200
 
 

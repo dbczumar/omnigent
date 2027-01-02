@@ -1,8 +1,9 @@
 """Verify the ``SecretCipher`` PORT works for BOTH AWS KMS and Vault Transit.
 
-One behavioral contract, parametrized over two backends:
-  - ``KmsSecretCipher`` with an in-memory fake KMS client (no AWS), and
-  - ``VaultSecretCipher`` against a live Vault dev server (localhost:8200).
+One behavioral contract, parametrized over three backends:
+  - ``KmsSecretCipher`` with an in-memory fake KMS client (no AWS),
+  - ``VaultSecretCipher`` against a live Vault dev server (localhost:8200), and
+  - ``StaticKeySecretCipher`` with a fixed test key.
 
 If both pass the same assertions, the port abstraction genuinely generalizes
 rather than being KMS-shaped. The Vault params skip cleanly when no dev server
@@ -24,6 +25,7 @@ from omnigent.stores.credential_store.secret_cipher import (
     SecretCipher,
     build_secret_cipher,
 )
+from omnigent.stores.credential_store.static_key_cipher import CREDENTIAL_STATIC_KEY_ENV_VAR
 from omnigent.stores.credential_store.vault_cipher import (
     CREDENTIAL_VAULT_KEY_ENV_VAR,
     VaultSecretCipher,
@@ -77,9 +79,16 @@ def _make_vault() -> SecretCipher:
     return VaultSecretCipher(VAULT_KEY, client=client)
 
 
-@pytest.fixture(params=["kms", "vault"])
+def _make_static_key() -> SecretCipher:
+    from omnigent.stores.credential_store.static_key_cipher import StaticKeySecretCipher
+
+    return StaticKeySecretCipher(bytes(range(32)))
+
+
+@pytest.fixture(params=["kms", "vault", "static_key"])
 def cipher(request: pytest.FixtureRequest) -> SecretCipher:
-    return _make_kms() if request.param == "kms" else _make_vault()
+    makers = {"kms": _make_kms, "vault": _make_vault, "static_key": _make_static_key}
+    return makers[request.param]()
 
 
 def test_satisfies_port(cipher: SecretCipher) -> None:
@@ -150,6 +159,7 @@ def _clear_backend_env(mp: pytest.MonkeyPatch) -> None:
         CREDENTIAL_CIPHER_ENV_VAR,
         CREDENTIAL_KMS_KEY_ENV_VAR,
         CREDENTIAL_VAULT_KEY_ENV_VAR,
+        CREDENTIAL_STATIC_KEY_ENV_VAR,
     ):
         mp.delenv(var, raising=False)
 

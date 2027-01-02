@@ -191,6 +191,24 @@ class OmniV2Stack:
         registry.track_project(project_id)
         return project_id
 
+    @property
+    def prefix(self) -> str:
+        """This run's resource-name prefix; teardown sweeps anything carrying it."""
+        return self._require_registry().run_prefix
+
+    def create_omni_agent(self, name_suffix: str, *, description: str = "") -> str:
+        """Create an Omni Agent named with this run's prefix and track it for cleanup."""
+        registry = self._require_registry()
+        with self.http() as client:
+            response = client.post(
+                "/v1/omni-agents",
+                json={"name": f"{registry.run_prefix}-{name_suffix}", "description": description},
+            )
+            response.raise_for_status()
+            agent_id = str(response.json()["id"])
+        registry.track_omni_agent(agent_id)
+        return agent_id
+
     def create_session(self, agent_name: str, *, title_suffix: str = "session") -> str:
         """Create a session for the named builtin agent and track it for cleanup."""
         registry = self._require_registry()

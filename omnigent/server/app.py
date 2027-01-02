@@ -94,7 +94,11 @@ from omnigent.harness_plugins import (
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import registry as omni_agents_registry
-from omnigent.omni_agents.proactive.server_wiring import mount_proactive
+from omnigent.omni_agents.proactive.server_wiring import (
+    mount_proactive,
+    rehydrate_proactive_watches,
+    stop_proactive_watches,
+)
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -3897,6 +3901,8 @@ def create_app(
             stop_omni_learning,
         )
 
+        # Live-watch timers die with the process, so re-arm the active ones from the store.
+        rehydrate_proactive_watches(app)
         # Startup is done; uvicorn starts serving once this lifespan yields.
         froze_startup_heap = _freeze_startup_heap()
         # The session plane serves no ticket writes, so it has nothing to forward.
@@ -3911,6 +3917,7 @@ def create_app(
         finally:
             if remove_ticket_activity_forwarder is not None:
                 await asyncio.to_thread(remove_ticket_activity_forwarder)
+            stop_proactive_watches(app)
             await stop_child_question_registrations()
             if froze_startup_heap:
                 # Lets a process that outlives this server (tests, embedders) collect it.
@@ -4184,6 +4191,7 @@ def create_app(
             auth_provider=auth_provider,
             permission_store=permission_store,
             agent_store=agent_store,
+            project_store=project_store,
         )
     app.state.harness_install = app_harness_install
     # Read by the import route per request.

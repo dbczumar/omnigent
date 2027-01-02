@@ -102,11 +102,14 @@ gated. Follow the [reader-first rollout](FEATURE_FLAGS.md#kms-envelope-writes)
 before enabling writes, including for OAuth refreshes.
 
 `build_secret_cipher()` is the single seam where a deployment selects the
-backend; it reads the **store-level** key `OMNIGENT_CREDENTIAL_KMS_KEY_ID` (id,
-ARN, or `alias/…`) and returns the cipher, or `None` when unset — the store, and
-every integration on it, is then disabled. **There is no non-KMS fallback:** no
+backend; it honours the `OMNIGENT_CREDENTIAL_CIPHER` selector, otherwise
+auto-detects the single configured backend from its **store-level** key (for
+KMS, `OMNIGENT_CREDENTIAL_KMS_KEY_ID`: id, ARN, or `alias/…`), and returns the
+cipher, or `None` when none is configured — the store, and every integration on
+it, is then disabled. **There is no silent fallback:** no
 key configured means the feature is off, not that it silently encrypts with a
-local key.
+local key. A deployment with no KMS or Vault can opt in to the static-key backend
+(below), but only by naming it explicitly.
 
 The key belongs to the **credential store**, not to any one provider: every
 provider façade shares the one cipher, so connecting an MCP server or Datadog
@@ -137,7 +140,7 @@ dropped before the KMS call — KMS rejects empty encryption-context values — 
 consistently on encrypt and decrypt, so the binding is unchanged and a named
 account still yields a distinct context.
 
-`decrypt` returning `None` (not raising) on a ciphertext/context mismatch
+For KMS, `decrypt` returning `None` (not raising) on a ciphertext/context mismatch
 (`InvalidCiphertextException` / `IncorrectKeyException`) is load-bearing: a
 rotated-away key degrades to "reconnect this integration," never a 500 on the
 vend path. Operational failures — access denied, disabled key, throttling —
@@ -237,10 +240,27 @@ boto3 / hvac load only when the matching backend is selected
 (`OMNIGENT_CREDENTIAL_KMS_KEY_ID` / `OMNIGENT_CREDENTIAL_VAULT_KEY`), so a deployment
 that doesn't enable the credential store — or uses the other backend — needs neither.
 
-`OMNIGENT_CREDENTIAL_CIPHER` (`kms` | `vault`) selects the backend explicitly per
-server; the chosen backend's key env var is then required. Leave it unset to
-auto-detect the single configured backend — configuring more than one without the
-selector is an error (no silent precedence), and configuring none disables the store.
+`OMNIGENT_CREDENTIAL_CIPHER` (`kms` | `vault` | `static_key`) selects the backend
+explicitly per server; the chosen backend's key env var is then required. Leave it
+unset to auto-detect the single configured KMS or Vault backend — configuring more
+than one without the selector is an error (no silent precedence), and configuring
+none disables the store.
+
+### Static key (opt-in)
+
+For platforms that offer a secret store but no key-management service,
+`StaticKeySecretCipher` encrypts locally with AES-256-GCM under a 32-byte key from
+`OMNIGENT_CREDENTIAL_STATIC_KEY` (base64), needing no extra dependency. It binds each
+ciphertext to its row identity as associated data, and carries a key fingerprint so
+a changed key raises instead of reading as a per-user disconnect. What it gives up:
+the master key is in the server process, so whoever can read the process
+environment can decrypt every stored secret, and there is no per-call audit log or
+central revocation. It is therefore never auto-detected; only
+`OMNIGENT_CREDENTIAL_CIPHER=static_key` selects it. Random 96-bit nonces under
+one key bound its use to about 2^32 encryptions, far above credential-store
+write rates. There is no key rotation: a
+changed key raises on every stored row (like a repointed Vault key) until those rows
+are removed and their users reconnect.
 
 ## MCP auth & roadmap
 

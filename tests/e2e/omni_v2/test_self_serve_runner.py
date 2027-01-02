@@ -210,6 +210,111 @@ def _fake_control_plane(
     return httpx.MockTransport(handle)
 
 
+def _fake_omni_control_plane(
+    calls: list[tuple[str, str]],
+    *,
+    active: list[dict[str, str]] | None = None,
+    deleted: list[dict[str, str]] | None = None,
+    purge_statuses: dict[str, list[int]] | None = None,
+) -> httpx.MockTransport:
+    """Omni Agent listings and purge. Each purge returns its queued statuses in order, then 204."""
+    listings = {
+        "/v1/omni-agents": list(active or []),
+        "/v1/omni-agents/deleted": list(deleted or []),
+    }
+    queued = {agent_id: list(statuses) for agent_id, statuses in (purge_statuses or {}).items()}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        parts = request.url.path.split("/")
+        if request.method == "POST" and request.url.path.endswith("/purge"):
+            statuses = queued.get(parts[3]) or []
+            return httpx.Response(statuses.pop(0) if statuses else 204)
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"object": "list", "data": listings.get(request.url.path, [])}
+            )
+        return httpx.Response(405)
+
+    return httpx.MockTransport(handle)
+
+
+def _omni_cleanup_registry(
+    calls: list[tuple[str, str]],
+    *,
+    active: list[dict[str, str]] | None = None,
+    deleted: list[dict[str, str]] | None = None,
+    purge_statuses: dict[str, list[int]] | None = None,
+) -> ThrowawayRegistry:
+    return ThrowawayRegistry(
+        base_url="http://test",
+        run_prefix="e2e-v2-eeeeeeee",
+        transport=_fake_omni_control_plane(
+            calls, active=active, deleted=deleted, purge_statuses=purge_statuses
+        ),
+    )
+
+
+def test_omni_agent_cleanup_purges_directly_and_reports_deleted() -> None:
+    calls: list[tuple[str, str]] = []
+    registry = _omni_cleanup_registry(calls)
+    registry.track_omni_agent("oa1")
+    report = registry.cleanup()
+    assert report.deleted == ["omni_agents:oa1"]
+    assert report.ok
+    assert registry.omni_agent_ids == []
+    assert ("POST", "/v1/omni-agents/oa1/purge") in calls
+    assert not [call for call in calls if call[0] == "DELETE"]
+
+
+def test_omni_agent_purge_404_is_idempotent_success() -> None:
+    calls: list[tuple[str, str]] = []
+    registry = _omni_cleanup_registry(calls, purge_statuses={"oa1": [404]})
+    registry.track_omni_agent("oa1")
+    report = registry.cleanup()
+    assert report.deleted == ["omni_agents:oa1"]
+    assert report.failed == []
+    assert registry.omni_agent_ids == []
+
+
+def test_omni_agent_purge_500_stays_tracked_then_succeeds_on_retry() -> None:
+    calls: list[tuple[str, str]] = []
+    registry = _omni_cleanup_registry(calls, purge_statuses={"oa1": [500]})
+    registry.track_omni_agent("oa1")
+    first = registry.cleanup()
+    assert first.failed == ["omni_agents:oa1"]
+    assert first.deleted == []
+    assert registry.omni_agent_ids == ["oa1"]
+    second = registry.cleanup()
+    assert second.deleted == ["omni_agents:oa1"]
+    assert second.ok
+    assert registry.omni_agent_ids == []
+    purges = [call for call in calls if call == ("POST", "/v1/omni-agents/oa1/purge")]
+    assert len(purges) == 2
+
+
+def test_prefix_sweep_purges_active_and_soft_deleted_omni_agents() -> None:
+    calls: list[tuple[str, str]] = []
+    registry = _omni_cleanup_registry(
+        calls,
+        active=[
+            {"id": "active-leak", "name": "e2e-v2-eeeeeeee-live"},
+            {"id": "active-other", "name": "someone else's agent"},
+        ],
+        deleted=[
+            {"id": "deleted-leak", "name": "e2e-v2-eeeeeeee-gone"},
+            {"id": "deleted-other", "name": "e2e-v2-ffffffff-not-mine"},
+        ],
+    )
+    report = registry.cleanup()
+    assert ("GET", "/v1/omni-agents") in calls
+    assert ("GET", "/v1/omni-agents/deleted") in calls
+    purged = {path for method, path in calls if method == "POST"}
+    assert purged == {"/v1/omni-agents/active-leak/purge", "/v1/omni-agents/deleted-leak/purge"}
+    assert report.swept == ["omni_agents:active-leak", "omni_agents:deleted-leak"]
+    assert report.ok
+
+
 def test_registry_deletes_tracked_resources_even_after_an_exception() -> None:
     calls: list[tuple[str, str]] = []
     registry = ThrowawayRegistry(
