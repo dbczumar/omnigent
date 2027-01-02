@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -675,9 +676,18 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     task_chat_conv = conv_store.get_conversation(task_chat.id)
     assert task_chat_conv is not None
 
-    with pytest.raises(OmnigentError) as chat_exc:
+    with (
+        patch.object(runtime.store, "get_tasks", wraps=runtime.store.get_tasks) as get_tasks,
+        patch.object(runtime.store, "get_task", wraps=runtime.store.get_task) as get_task,
+        pytest.raises(OmnigentError) as chat_exc,
+    ):
         runtime.enforce_session_budget(task_chat_conv, user_id=None)
     assert chat_exc.value.code == ErrorCode.CONFLICT
+    # The linked task is read in one batch, not one lookup per candidate.
+    get_task.assert_not_called()
+    assert [c.args for c in get_tasks.call_args_list if c.args[0] is None] == [
+        (None, [task_two_id])
+    ]
     paused_two = runtime.store.get_task(task_two_id)
     assert paused_two is not None and paused_two.state == TaskLifecycleState.PAUSED_BUDGET
 

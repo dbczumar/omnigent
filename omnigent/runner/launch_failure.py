@@ -22,14 +22,15 @@ from dataclasses import dataclass
 
 from omnigent.cli_invocation import cli_invocation
 from omnigent.errors import SESSION_AGENT_MISSING_MESSAGE, ErrorCategory
-from omnigent.llms.budget_fallback import is_budget_exhausted_gateway_error
 from omnigent.llms.errors import (
     REQUEST_SIZE_OVERFLOW_GUIDANCE,
     detect_request_size_overflow,
     is_request_size_rejection,
 )
+from omnigent.native.budget_failure import native_turn_budget_exhausted
 
 __all__ = [
+    "BUDGET_EXHAUSTED",
     "GATEWAY_CLI_VERSION_CHECK_FAILED",
     "HOST_PROCESS_LIMIT",
     "TERMINAL_CLOSED_OUTSIDE_OMNIGENT",
@@ -46,6 +47,8 @@ __all__ = [
     "is_codex_provider_auth_failure",
 ]
 
+# The turn's model budget is spent; a failed turn with this code pauses its task.
+BUDGET_EXHAUSTED = "budget_exhausted"
 # A Codex turn failed while compacting on the thread's previous model, not the selected one.
 CODEX_COMPACTION_MODEL_FAILED = "codex_compaction_model_failed"
 # A Codex turn failed because the model provider's token command gave Codex no token.
@@ -582,7 +585,7 @@ _SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash"})
 _LABEL_LIMIT = 256
 
 
-def classify_native_turn_error(code: str, message: str) -> str:
+def classify_native_turn_error(code: str, message: str, failure_context: object = None) -> str:
     """Refine a native turn's generic code when its text identifies the cause.
 
     Recognizes disabled model endpoints, rate limits, transient upstream failures,
@@ -595,6 +598,8 @@ def classify_native_turn_error(code: str, message: str) -> str:
 
     :param code: Existing error code; specific diagnoses are preserved.
     :param message: Native harness error text, from its status or transcript.
+    :param failure_context: The failed edge's typed failure evidence, if any; budget
+        exhaustion is read from it and the gateway's JSON body, never from prose.
     :returns: The semantic error code, or the existing code if unrecognized.
     """
     if code == CODEX_COMPACTION_MODEL_FAILED:
@@ -604,8 +609,8 @@ def classify_native_turn_error(code: str, message: str) -> str:
         message
     ):
         return CODEX_PROVIDER_AUTH_FAILED
-    if code == "budget_exhausted" or is_budget_exhausted_gateway_error(message):
-        return "budget_exhausted"
+    if code == BUDGET_EXHAUSTED or native_turn_budget_exhausted(message, failure_context):
+        return BUDGET_EXHAUSTED
     lowered = message.lower()
     if code not in {"native_turn_error", "codex_turn_error"}:
         return code
@@ -901,7 +906,7 @@ def diagnose_codex_compaction_model_failure(
         f"Fork this session to continue on {selected}. The fork rebuilds the "
         f"conversation from its history, so it doesn't need {previous}."
     )
-    if code == "budget_exhausted":
+    if code == BUDGET_EXHAUSTED:
         # Lead with the gateway's refusal: the budget, not Codex, is the root cause.
         return FailureDiagnosis(
             title=f"{previous} is over its AI gateway budget",
@@ -1001,7 +1006,7 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
         "The model service hit a temporary error mid-response; retrying usually "
         "continues the turn."
     ),
-    "budget_exhausted": (
+    BUDGET_EXHAUSTED: (
         "A spending budget or usage limit for this model is used up, so this turn didn't "
         "run. Switch models, or ask whoever manages the budget to raise it."
     ),

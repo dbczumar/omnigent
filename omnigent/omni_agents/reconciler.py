@@ -49,7 +49,7 @@ from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.util.uuid import nonsecret_uuid4_hex
 
-__all__ = ["OmniOrchestrationReconciler", "ReconcileReport"]
+__all__ = ["OmniOrchestrationReconciler", "ReconcileReport", "TurnFailureCode"]
 
 _logger = logging.getLogger(__name__)
 _State = TaskLifecycleState

@@ -628,9 +628,11 @@ def test_sized_request_size_rejection_keeps_its_text() -> None:
             ' use a different budget."}\n\n'
             "If this looks like an auth issue, running `codex login` may help."
         ),
-        # Structured gateway error_code payloads without prose matching.
-        '{"error_code":"BUDGET_EXHAUSTED","message":"Spend limit reached"}',
-        '{"error":{"code":"spend_limit_exceeded","message":"Monthly spend limit reached"}}',
+        # Claude Code's rendering of the same gateway rejection.
+        (
+            'API Error: 403 {"error_code":"PERMISSION_DENIED","message":'
+            '"Budget \\"test-budget\\" has reached its limit of $100."}'
+        ),
         # Disabled per-user rate limit inside a structured 403 PERMISSION_DENIED payload.
         (
             'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED",'
@@ -642,12 +644,66 @@ def test_classifies_budget_exhausted(code: str, message: str) -> None:
     assert classify_native_turn_error(code, message) == "budget_exhausted"
 
 
-def test_prose_without_structured_gateway_error_does_not_classify_as_budget_exhausted() -> None:
-    assert (
-        classify_native_turn_error("native_turn_error", "Budget X has reached its limit of $0.")
-        == "native_turn_error"
-    )
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Budget X has reached its limit of $0.",
+        "The budget limit review is done; next, raise the rate limit.",
+        # A pane-cut row without the forwarder's typed pane-retry evidence.
+        "API Error: 403 Budge…",
+    ],
+)
+def test_prose_without_structured_gateway_error_is_not_budget_exhausted(message: str) -> None:
+    assert classify_native_turn_error("native_turn_error", message) != "budget_exhausted"
+
+
+def test_an_already_classified_budget_code_is_kept() -> None:
     assert classify_native_turn_error("budget_exhausted", "any message") == "budget_exhausted"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'API Error: 403 Budget "example" has reached its limit of $1.',
+        'Please run /login · API Error: 403 Budget "example" has reached its limit of $1.',
+    ],
+)
+def test_claude_failure_context_types_a_rendered_budget_rejection(text: str) -> None:
+    """The claude-native producer types the status even after Claude's login hint."""
+    from omnigent.harnesses.claude_native.failure_telemetry import claude_failure_context
+
+    context = claude_failure_context({}, error_text=text)
+    context = {**context, "native_error_message": context.get("native_error_message", text)}
+
+    assert context["http_status"] == 403
+    assert classify_native_turn_error("native_turn_error", text, context) == "budget_exhausted"
+
+
+def test_claude_stop_failure_budget_text_classifies_budget_exhausted() -> None:
+    """Claude Code's StopFailure text drops the gateway JSON; the runner types it as a 403."""
+    text = 'API Error: 403 Budget "example" has reached its limit of $1.'
+    context = {"native_harness": "claude-native", "http_status": 403, "native_error_message": text}
+
+    assert classify_native_turn_error("native_turn_error", text, context) == "budget_exhausted"
+    assert classify_native_turn_error("native_turn_error", text, None) == "native_turn_error"
+
+
+@pytest.mark.parametrize(
+    "row",
+    ['403 Budget "example-budget" (00000000-0000-…', "403 Budge…", "403 Budget…", "403 Budget …"],
+)
+def test_claude_pane_retry_evidence_classifies_budget_exhausted(row: str) -> None:
+    """Claude Code's retry row, cut to the pane width, arrives with typed pane-retry evidence."""
+    context = {
+        "native_harness": "claude-native",
+        "detail_source": "pane_retry_status",
+        "http_status": 403,
+        "native_error_message": row,
+    }
+
+    assert classify_native_turn_error("native_turn_error", f"API Error: {row}", context) == (
+        "budget_exhausted"
+    )
 
 
 # Claude Code's constant for a response that ended with stop_reason "max_tokens".

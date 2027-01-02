@@ -9,8 +9,9 @@ from omnigent.llms.budget_fallback import (
     BudgetExhaustedNotice,
     ModelBudgetFallback,
     ModelSwitch,
-    is_budget_exhausted_error,
+    gateway_error_from_body,
     is_budget_exhausted_llm_error,
+    is_gateway_budget_denial,
 )
 from omnigent.llms.errors import LLMErrorDetail, PermanentLLMError, RetryableLLMError
 
@@ -101,38 +102,57 @@ class TestModelBudgetFallback:
         assert isinstance(fallback.next_model(), BudgetExhaustedNotice)
 
 
+def _llm_403(body: str, *, status: int = 403) -> PermanentLLMError:
+    return PermanentLLMError(
+        f"LLM returned HTTP {status}",
+        code=str(status),
+        detail=LLMErrorDetail(status_code=status, response_body=body),
+    )
+
+
 class TestBudgetDetection:
     _REFUSAL = (
         '{"error_code":"PERMISSION_DENIED","message":'
-        '"Budget \\"example-budget\\" has reached its limit of $100."}'
+        '"Budget \\"example-budget\\" (00000000-0000-0000-0000-000000000001) '
+        'has reached its limit of $100."}'
     )
-    _CODE_REFUSAL = '{"error":{"code":"budget_exhausted","message":"Monthly spend cap hit."}}'
+    _ZERO_RATE_LIMIT = (
+        '{"error_code":"PERMISSION_DENIED",'
+        '"message":"rate limit is set to 0 for user test@example.com"}'
+    )
 
-    def test_structured_gateway_payloads_match_and_bare_prose_does_not(self) -> None:
-        assert is_budget_exhausted_error(f"unexpected status 403 Forbidden: {self._REFUSAL}")
-        assert is_budget_exhausted_error(self._CODE_REFUSAL)
-        assert is_budget_exhausted_error(
-            'unexpected status 403 Forbidden: {"error_code":"PERMISSION_DENIED",'
-            '"message":"rate limit is set to 0 for user test@example.com"}'
-        )
-        # Bare prose without structured gateway error codes must never trigger budget fallback.
-        assert not is_budget_exhausted_error("Budget X has reached its limit of $0.")
-        assert not is_budget_exhausted_error("Your rate limit is set to 0 for this model")
-        assert not is_budget_exhausted_error("503 service unavailable")
+    @pytest.mark.parametrize("body", [_REFUSAL, _ZERO_RATE_LIMIT])
+    def test_structured_gateway_403_budget_denial_matches(self, body: str) -> None:
+        assert is_budget_exhausted_llm_error(_llm_403(body))
 
-    def test_structured_llm_403_with_budget_body_matches(self) -> None:
-        exc = PermanentLLMError(
-            "LLM returned HTTP 403",
-            code="403",
-            detail=LLMErrorDetail(status_code=403, response_body=self._REFUSAL),
-        )
+    def test_nested_error_envelope_is_read(self) -> None:
+        body = {
+            "error": {"code": "PERMISSION_DENIED", "message": 'Budget "b" has reached its limit'}
+        }
+        error = gateway_error_from_body(403, body)
 
-        assert is_budget_exhausted_llm_error(exc)
+        assert error is not None
+        assert is_gateway_budget_denial(error)
 
-    def test_structured_llm_error_code_matches(self) -> None:
-        exc = PermanentLLMError("budget", code="budget_exhausted")
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # Bare prose, even the gateway's own wording, is not a structured rejection.
+            'Budget "example-budget" has reached its limit of $100.',
+            # Another PERMISSION_DENIED whose message merely mentions a budget and a limit.
+            '{"error_code":"PERMISSION_DENIED","message":'
+            '"IP not on the access list. See the budget limit docs."}',
+            # A budget-worded message under an unrelated code.
+            '{"error_code":"INVALID_PARAMETER_VALUE","message":'
+            '"Budget \\"b\\" has reached its limit of $1."}',
+        ],
+    )
+    def test_unrelated_403_payloads_do_not_match(self, body: str) -> None:
+        assert not is_budget_exhausted_llm_error(_llm_403(body))
 
-        assert is_budget_exhausted_llm_error(exc)
+    @pytest.mark.parametrize("status", [429, 500])
+    def test_budget_body_with_another_status_does_not_match(self, status: int) -> None:
+        assert not is_budget_exhausted_llm_error(_llm_403(self._REFUSAL, status=status))
 
     def test_retryable_llm_error_with_budget_body_matches(self) -> None:
         exc = RetryableLLMError(
@@ -143,12 +163,8 @@ class TestBudgetDetection:
 
         assert is_budget_exhausted_llm_error(exc)
 
-    def test_llm_error_with_other_status_does_not_match(self) -> None:
-        exc = PermanentLLMError(
-            "LLM returned HTTP 500",
-            code="500",
-            detail=LLMErrorDetail(status_code=500, response_body=self._REFUSAL),
-        )
+    def test_llm_error_without_a_body_does_not_match(self) -> None:
+        exc = PermanentLLMError(self._REFUSAL, code="403", detail=LLMErrorDetail(status_code=403))
 
         assert not is_budget_exhausted_llm_error(exc)
 

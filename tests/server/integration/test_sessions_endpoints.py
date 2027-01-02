@@ -7415,6 +7415,58 @@ async def test_native_failures_are_coded_live_and_after_reload(
     ]
 
 
+@pytest.mark.parametrize(
+    ("output", "failure_context", "expected_code"),
+    [
+        # Claude Code's retry row, cut by a narrow pane, with the forwarder's typed evidence.
+        (
+            "API Error: 403 Budge…",
+            {
+                "native_harness": "claude-native",
+                "detail_source": "pane_retry_status",
+                "http_status": 403,
+                "native_error_message": "403 Budge…",
+            },
+            "budget_exhausted",
+        ),
+        (_CODEX_COMPACTION_BUDGET_DETAIL, None, "budget_exhausted"),
+        # Prose that mentions a budget and a limit is not a gateway budget denial.
+        ("The budget limit for this task was reached in planning.", None, "native_turn_error"),
+    ],
+)
+async def test_native_failed_turn_end_carries_its_classified_code(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    output: str,
+    failure_context: dict[str, object] | None,
+    expected_code: str,
+) -> None:
+    """Turn-end hooks receive the classified failure code, so they never reparse the text."""
+    turn_end = AsyncMock()
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions.routes_events.notify_stored_turn_end", turn_end
+    )
+    agent = await create_test_agent(
+        client, executor={"type": "omnigent", "config": {"harness": "claude-native"}}
+    )
+    session = await _create_session(
+        client, agent["id"], labels={"omnigent.wrapper": "claude-code-native-ui"}
+    )
+    data: dict[str, Any] = {"status": "failed", "response_id": "resp_budget", "output": output}
+    if failure_context is not None:
+        data["failure_context"] = failure_context
+
+    status_resp = await client.post(
+        f"/v1/sessions/{session['id']}/events",
+        json={"type": "external_session_status", "data": data},
+    )
+
+    assert status_resp.status_code == 202, status_resp.text
+    turn_end.assert_awaited_once()
+    assert turn_end.await_args.args[1] == "failed"
+    assert turn_end.await_args.kwargs["failure_code"] == expected_code
+
+
 @pytest.mark.parametrize("status_extra", [{}, _CODEX_COMPACTION_MODELS])
 @pytest.mark.parametrize(
     ("output", "card"),

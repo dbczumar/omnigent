@@ -245,8 +245,7 @@ function rowHover(
           { cut: latestUpdateMayBeCut(task.latest_update) },
         ));
   return [
-    ((task.paused && task.pause_reason === "budget") || task.lifecycle_state === "paused_budget") &&
-      PAUSED_BUDGET_REASON,
+    task.pause_reason === "budget" && PAUSED_BUDGET_REASON,
     update,
     task.via && `via ${task.via}`,
     hasProject(task) && task.project_name,

@@ -27,9 +27,11 @@ from omnigent.omni_agents.reconciler import (
     HOST_OFFLINE_HOLD_STATE,
     STALLED_NOTICE_KIND,
     OmniOrchestrationReconciler,
+    TurnFailureCode,
 )
 from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
+from omnigent.runner.launch_failure import BUDGET_EXHAUSTED
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.util.uuid import nonsecret_uuid4_hex
 
@@ -310,6 +312,36 @@ def test_an_exhausted_budget_pauses_tasks_behind_one_banner(
     assert sorted(banner.affected_task_ids) == sorted([first.id, second.id])
     notices, _ = store.list_system_notices(OWNER)
     assert [n.group_key for n in notices] == ["budget:model-x"]
+
+
+def test_budget_wording_without_the_typed_code_does_not_pause(
+    store: SqlAlchemyOmniOrchestrationStore,
+    machine: TaskStateMachine,
+    dispatcher: PlainTaskDispatcher,
+    reconciler: OmniOrchestrationReconciler,
+) -> None:
+    task = _running(machine, dispatcher, "Plan the budget limit review")
+    assert task.worker_session_id is not None
+    conversation = _turn(task.worker_session_id, "failed", "model-x").conversation
+    reconciler.on_turn_ended(
+        SessionTurnEnd(
+            conversation,
+            OWNER,
+            "failed",
+            failure_code="native_turn_error",
+            result_summary='Budget "team" has reached its limit; rate limit is set to 0.',
+        )
+    )
+
+    assert _state(store, task) != S.PAUSED_BUDGET
+    assert all(
+        n.notice_kind != SystemNoticeKind.BUDGET_EXHAUSTED
+        for n in store.list_system_notices(OWNER)[0]
+    )
+
+
+def test_the_budget_failure_code_matches_the_native_classifier() -> None:
+    assert TurnFailureCode.BUDGET_EXHAUSTED == BUDGET_EXHAUSTED
 
 
 @pytest.mark.parametrize(
