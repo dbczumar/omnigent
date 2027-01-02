@@ -2,10 +2,24 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import type { ChildSessionInfo } from "@/hooks/useChildSessions";
+import {
+  CLAUDE_NATIVE_DESCRIPTION_LABEL_KEY,
+  CLAUDE_NATIVE_SUBAGENT_WRAPPER,
+  CODEX_NATIVE_NICKNAME_LABEL_KEY,
+  CODEX_NATIVE_SUBAGENT_WRAPPER,
+  WRAPPER_LABEL_KEY,
+} from "@/lib/nativeCodingAgents";
 import { writeOpenSubagentsInPanel } from "@/lib/subagentPanelPreferences";
 import { SubagentPanelOpenerContext } from "@/shell/subagentPanelOpener";
-import { SubagentTaskIndicator } from "./SubagentTaskIndicator";
+import { SubagentTaskIndicator, subagentLabel } from "./SubagentTaskIndicator";
+
+const OMNI_STRICT_ALLOWLIST = {
+  isOmniAgentChat: true,
+  showInternals: false,
+  setShowInternals: () => {},
+};
 
 const useChildSessionsMock = vi.fn();
 vi.mock("@/hooks/useChildSessions", () => ({
@@ -284,6 +298,120 @@ describe("SubagentTaskIndicator", () => {
 
       expect(opener).not.toHaveBeenCalled();
       expect(screen.getByTestId("current-path")).toHaveTextContent("/c/working");
+    });
+  });
+
+  describe("opaque worker identifier hiding", () => {
+    const HEX_17 = "a7f3c91e0b42d851f";
+    const HEX_32 = "3246c3a7f75d49249eb05a50f97f2488";
+    const THREAD_UUID = "019d61e2-4f3b-7a1c-9e2d-8c4b5a6f7e8d";
+
+    it("prefers human-readable native description and hides 17-char hex worker IDs", () => {
+      setChildren([
+        child({
+          id: "conv_worker_1",
+          busy: true,
+          tool: "Explore",
+          session_name: HEX_17,
+          title: `Explore:${HEX_17}`,
+          labels: {
+            [WRAPPER_LABEL_KEY]: CLAUDE_NATIVE_SUBAGENT_WRAPPER,
+            [CLAUDE_NATIVE_DESCRIPTION_LABEL_KEY]: "Audit workspace settings",
+          },
+        }),
+        child({
+          id: "conv_worker_2",
+          busy: true,
+          tool: CODEX_NATIVE_SUBAGENT_WRAPPER,
+          session_name: THREAD_UUID,
+          title: `${CODEX_NATIVE_SUBAGENT_WRAPPER}:${THREAD_UUID}`,
+          labels: {
+            [WRAPPER_LABEL_KEY]: CODEX_NATIVE_SUBAGENT_WRAPPER,
+            [CODEX_NATIVE_NICKNAME_LABEL_KEY]: "Side chat",
+          },
+        }),
+        child({
+          id: "conv_worker_3",
+          current_task_status: "failed",
+          last_task_error: { code: "tool_error", message: "Tool failed" },
+          task_summary: `${HEX_17}: Check release notes`,
+          session_name: HEX_32,
+          title: HEX_32,
+        }),
+      ]);
+
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <OmniChatViewContext.Provider value={OMNI_STRICT_ALLOWLIST}>
+            <SubagentTaskIndicator conversationId="conv-1" />
+          </OmniChatViewContext.Provider>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(screen.getByTestId("subagent-task-pill"));
+
+      expect(
+        screen.getByRole("link", { name: /Audit workspace settings.*Working.*Explore/ }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Side chat.*Working/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /Check release notes.*Failed/ })).toBeInTheDocument();
+
+      const popoverText = document.body.textContent ?? "";
+      expect(popoverText).not.toContain(HEX_17);
+      expect(popoverText).not.toContain(HEX_32);
+      expect(popoverText).not.toContain(THREAD_UUID);
+      expect(popoverText).not.toContain(CODEX_NATIVE_SUBAGENT_WRAPPER);
+    });
+
+    it("falls back to Background worker in Omni Agent chats when only opaque IDs exist", () => {
+      setChildren([
+        child({
+          id: "conv_opaque_only",
+          busy: true,
+          session_name: HEX_17,
+          title: HEX_17,
+          tool: HEX_32,
+        }),
+      ]);
+
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <OmniChatViewContext.Provider value={OMNI_STRICT_ALLOWLIST}>
+            <SubagentTaskIndicator conversationId="conv-1" />
+          </OmniChatViewContext.Provider>
+        </MemoryRouter>,
+      );
+
+      fireEvent.click(screen.getByTestId("subagent-task-pill"));
+
+      expect(screen.getByRole("link", { name: /Background worker.*Working/ })).toBeInTheDocument();
+      const popoverText = document.body.textContent ?? "";
+      expect(popoverText).not.toContain(HEX_17);
+      expect(popoverText).not.toContain(HEX_32);
+    });
+
+    it("strips opaque IDs directly in subagentLabel", () => {
+      expect(
+        subagentLabel(
+          child({
+            id: "c1",
+            session_name: HEX_17,
+            title: `general-purpose:${HEX_17}`,
+            tool: "general-purpose",
+          }),
+          "Background worker",
+        ),
+      ).toBe("general-purpose");
+      expect(
+        subagentLabel(
+          child({
+            id: "c2",
+            session_name: "conv_a1b2c3d4e5f6",
+            title: HEX_17,
+          }),
+          "Background worker",
+        ),
+      ).toBe("Background worker");
     });
   });
 });
