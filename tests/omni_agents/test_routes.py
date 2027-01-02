@@ -23,6 +23,7 @@ from omnigent.db.omni_agents_models import (
     SqlOmniTaskLifecycle,
 )
 from omnigent.errors import OmnigentError
+from omnigent.omni_agents.lifecycle_graph import RESTATEMENT_ERROR
 from omnigent.omni_agents.models import (
     NeedsYouItem,
     NeedsYouItemKind,
@@ -32,7 +33,7 @@ from omnigent.omni_agents.models import (
     TaskLifecycleState,
 )
 from omnigent.omni_agents.routes import create_omni_agents_router
-from omnigent.omni_agents.state_machine import RESTATEMENT_ERROR, TaskStateMachine
+from omnigent.omni_agents.state_machine import TaskStateMachine
 from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
 from omnigent.server.auth import UnifiedAuthProvider
 from omnigent.util.uuid import nonsecret_uuid4_hex
@@ -200,23 +201,56 @@ def test_list_filters_states_and_rejects_bad_input(client: TestClient) -> None:
     assert client.get("/v1/factory/tasks/not-a-uuid", headers=ALICE).status_code == 404
 
 
-def test_create_rejects_a_lone_child_restating_its_parent(client: TestClient) -> None:
+def test_create_validates_a_child_on_its_typed_step_not_its_title(client: TestClient) -> None:
+    parent = _create(client, "Migrate the billing service")
+
+    def post_child(title: str, step: dict[str, Any] | None) -> Any:
+        body: dict[str, Any] = {
+            "agent_id": AGENT,
+            "project_id": PROJECT,
+            "title": title,
+            "parent_task_id": parent["id"],
+        }
+        if step is not None:
+            body["step"] = step
+        return client.post("/v1/factory/tasks", json=body, headers=ALICE)
+
+    # A near-copy of the parent's title is fine when the step is declared distinct.
+    first = post_child("Migrate billing service", {"step_key": "backup", "planned_step_count": 3})
+    assert first.status_code == 201, first.text
+    assert first.json()["step_key"] == "backup"
+
+    # Distinct wording does not rescue a duplicate key or a missing declaration.
+    duplicate = post_child("Back up the ledger tables", {"step_key": "backup"})
+    assert duplicate.status_code == 422
+    assert "Duplicate sub-task step_key" in duplicate.json()["detail"]
+    missing = post_child("Back up the ledger tables", None)
+    assert missing.status_code == 422
+    assert "step metadata" in missing.json()["detail"]
+
+    # A malformed step is refused by the schema before it reaches the state machine.
+    assert post_child("Cut over", {"step_key": "Cut Over"}).status_code == 422
+    assert post_child("Cut over", {"step_key": "cutover", "role": "restates"}).status_code == 422
+
+    second = post_child("Cut over traffic", {"step_key": "cutover"})
+    assert second.status_code == 201, second.text
+
+
+def test_create_rejects_a_lone_one_step_plan_whatever_its_title(client: TestClient) -> None:
     parent = _create(client, "Migrate the billing service")
     response = client.post(
         "/v1/factory/tasks",
         json={
             "agent_id": AGENT,
             "project_id": PROJECT,
-            "title": "Migrate billing service",
+            "title": "Write a rollback runbook for the ledger",
             "parent_task_id": parent["id"],
+            "step": {"step_key": "runbook", "planned_step_count": 1},
         },
         headers=ALICE,
     )
     assert response.status_code == 422
     assert response.json()["detail"] == RESTATEMENT_ERROR
-
-    step = _create(client, "Back up the ledger tables", parent_task_id=parent["id"])
-    assert step["parent_task_id"] == parent["id"]
 
 
 def test_create_rejects_bad_enums(client: TestClient) -> None:

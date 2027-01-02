@@ -32,6 +32,7 @@ OMNI_DESCRIPTION_MAX_STORED_BYTES = 20_480
 OMNI_CHANGE_SUMMARY_MAX_STORED_BYTES = 2_048
 OMNI_RESULT_SUMMARY_MAX_STORED_BYTES = 4_096
 OMNI_SOURCE_URL_MAX_STORED_BYTES = 1_024
+OMNI_STEP_KEY_MAX_STORED_BYTES = 512
 OMNI_MESSAGE_MAX_STORED_BYTES = 4_096
 OMNI_JSON_MAX_STORED_BYTES = 4_096
 # A SHA-256 digest, stored as its raw bytes.
@@ -123,6 +124,8 @@ class SqlOmniTaskLifecycle(OmnigentBase):
 
     :param ticket_id: The project ticket the task mirrors, or NULL for a plain task.
     :param parent_task_id: The task this one is a step of, or NULL for a top-level task.
+    :param step_key: The step's key, unique among its parent's steps; NULL for a top-level
+        task or a step filed before steps carried keys.
     :param goal_id: The goal the task advances, or NULL when it has none.
     :param result_summary: NULL until the task or one of its hand-offs reports a result.
     :param source_kind: Code of what created the task, or NULL when unknown.
@@ -142,6 +145,9 @@ class SqlOmniTaskLifecycle(OmnigentBase):
     project_id: Mapped[str] = mapped_column(Uuid16(), nullable=False)
     ticket_id: Mapped[str | None] = mapped_column(Uuid16(), nullable=True)
     parent_task_id: Mapped[str | None] = mapped_column(Uuid16(), nullable=True)
+    step_key: Mapped[str | None] = mapped_column(
+        _text(OMNI_STEP_KEY_MAX_STORED_BYTES), nullable=True
+    )
     goal_id: Mapped[str | None] = mapped_column(Uuid16(), nullable=True)
     owner_user_id: Mapped[str] = mapped_column(
         _exact_string(OMNI_OWNER_ID_MAX_CHARS), nullable=False
@@ -193,6 +199,7 @@ class SqlOmniTaskLifecycle(OmnigentBase):
                 "change_summary": OMNI_CHANGE_SUMMARY_MAX_STORED_BYTES,
                 "result_summary": OMNI_RESULT_SUMMARY_MAX_STORED_BYTES,
                 "source_url": OMNI_SOURCE_URL_MAX_STORED_BYTES,
+                "step_key": OMNI_STEP_KEY_MAX_STORED_BYTES,
                 "last_card_hash": OMNI_CARD_HASH_BYTES,
             },
             uuids=(

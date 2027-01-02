@@ -16,22 +16,6 @@ _URL_MAX_CHARS = 2048
 _SECONDS_PER_DAY = 86_400
 # 9999-12-31T23:59:59Z; larger epochs overflow downstream 64-bit or timestamp math.
 _MAX_TARGET_EPOCH_SECONDS = 253_402_300_799
-_SCRATCH_DIR_SEGMENTS = frozenset(
-    {
-        "tmp",
-        "temp",
-        "scratch",
-        ".git",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        "node_modules",
-        ".venv",
-    }
-)
-_SCRATCH_FILE_SUFFIXES = (".tmp", ".bak", ".swp", ".pyc", ".log", ".orig", "~")
-_SCRATCH_FILE_NAMES = frozenset({".ds_store", ".coverage", "tmp"})
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 # Whitespace, controls, and invisible format characters (e.g. U+200B) have no place in a link.
 _UNSAFE_URL_CATEGORIES = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
@@ -143,6 +127,13 @@ class TaskSourceLink:
         )
 
 
+class ArtifactKind(StrEnum):
+    """Whether an artifact is for the user or the work's own scratch, declared by its producer."""
+
+    DELIVERABLE = "deliverable"
+    SCRATCH = "scratch"
+
+
 class DeliverableKind(StrEnum):
     DOCUMENT = "document"
     CODE = "code"
@@ -160,11 +151,16 @@ def _validate_deliverable_path(path: str) -> None:
 
 @dataclass(frozen=True)
 class CuratedDeliverable:
-    """A user-facing output of a task, such as a document, PR, or dashboard."""
+    """An output of a task, such as a document, PR, or dashboard.
+
+    :param artifact_kind: Set by the producer that recorded the output; only
+        ``DELIVERABLE`` outputs are shown to the user.
+    """
 
     title: str
     path_or_url: str
     kind: DeliverableKind
+    artifact_kind: ArtifactKind
     summary: str | None = None
 
     def __post_init__(self) -> None:
@@ -188,6 +184,7 @@ class CuratedDeliverable:
         object.__setattr__(self, "title", title)
         object.__setattr__(self, "path_or_url", path_or_url)
         object.__setattr__(self, "kind", DeliverableKind(self.kind))
+        object.__setattr__(self, "artifact_kind", ArtifactKind(self.artifact_kind))
         if self.summary is not None:
             if not isinstance(self.summary, str):
                 raise ValueError("Deliverable summary must be a string or None")
@@ -198,6 +195,7 @@ class CuratedDeliverable:
             "title": self.title,
             "path_or_url": self.path_or_url,
             "kind": self.kind.value,
+            "artifact_kind": self.artifact_kind.value,
             "summary": self.summary,
         }
 
@@ -206,6 +204,7 @@ class CuratedDeliverable:
         title = data.get("title")
         path_or_url = data.get("path_or_url")
         kind = data.get("kind")
+        artifact_kind = data.get("artifact_kind")
         summary = data.get("summary")
         if not isinstance(title, str):
             raise ValueError("Deliverable 'title' must be a string")
@@ -213,12 +212,15 @@ class CuratedDeliverable:
             raise ValueError("Deliverable 'path_or_url' must be a string")
         if not isinstance(kind, str):
             raise ValueError("Deliverable 'kind' must be a string")
+        if not isinstance(artifact_kind, str):
+            raise ValueError("Deliverable 'artifact_kind' must be a string")
         if summary is not None and not isinstance(summary, str):
             raise ValueError("Deliverable 'summary' must be a string or null")
         return cls(
             title=title,
             path_or_url=path_or_url,
             kind=DeliverableKind(kind),
+            artifact_kind=ArtifactKind(artifact_kind),
             summary=summary,
         )
 
@@ -230,27 +232,10 @@ def _normalize_path_or_url(path_or_url: str) -> str:
     return normalized.rstrip("/") or normalized
 
 
-def is_scratch_artifact(path_or_url: str) -> bool:
-    """Return True for temp, cache, build, and editor noise rather than a deliverable."""
-    normalized = _normalize_path_or_url(path_or_url).lower()
-    if normalized.startswith(("http://", "https://")):
-        # Only the path identifies a file; the host and query must not mark it as scratch.
-        normalized = urlsplit(normalized).path
-    segments = [segment for segment in normalized.split("/") if segment]
-    if not segments:
-        return False
-
-    basename = segments[-1]
-    if basename in _SCRATCH_FILE_NAMES or basename.endswith(_SCRATCH_FILE_SUFFIXES):
-        return True
-    directories = segments[:-1]
-    return any(segment in _SCRATCH_DIR_SEGMENTS for segment in directories)
-
-
 def curate_task_deliverables(
     items: Sequence[CuratedDeliverable], *, max_items: int = 20
 ) -> tuple[CuratedDeliverable, ...]:
-    """Drop scratch files and duplicates, keep input order, and cap the count."""
+    """Keep producer-declared deliverables without duplicates, in input order, up to a cap."""
     if max_items < 0:
         raise ValueError("max_items must be non-negative")
 
@@ -259,7 +244,7 @@ def curate_task_deliverables(
     for item in items:
         if len(curated) >= max_items:
             break
-        if is_scratch_artifact(item.path_or_url):
+        if item.artifact_kind is not ArtifactKind.DELIVERABLE:
             continue
         key = _normalize_path_or_url(item.path_or_url)
         if key in seen:
