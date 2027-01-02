@@ -34,6 +34,7 @@ from omnigent.omni_agents.auditor_routes import (
     RevertResolver,
     create_omni_auditor_router,
 )
+from omnigent.omni_agents.delete_confirmations import ConfirmationStore
 from omnigent.omni_agents.guidance import (
     LayerReader,
     OmniGuidanceProvider,
@@ -254,10 +255,12 @@ def build_omni_learning_runtime(
     layers: LayerReader | None = None,
     enabled: Callable[[], bool] = lambda: True,
     passes_options: Mapping[str, Any] | None = None,
+    delete_confirmations: Callable[[], ConfirmationStore | None] | None = None,
 ) -> OmniLearningRuntime:
     """Build the runtime from the server's stores; every part shares the built-in skills.
 
     :param passes_options: Extra keyword arguments for :class:`AuditorPasses`.
+    :param delete_confirmations: Where held skill deletions are listed under Needs you.
     """
     system = BuiltinSystemSkills()
     return OmniLearningRuntime(
@@ -282,6 +285,7 @@ def build_omni_learning_runtime(
             docs,
             system=system,
             verify_shared_source=build_shared_source_verifier(artifact_exists_fn),
+            confirmations=delete_confirmations,
         ),
         auditor_passes=AuditorPasses(pass_host, **dict(passes_options or {})),
     )

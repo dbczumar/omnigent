@@ -91,6 +91,7 @@ NEEDS_YOU_ITEM_KIND_CODES: dict[str, int] = {
     "elicitation": 3,
     "review": 4,
     "systemic_blocker": 5,
+    "delete_confirmation": 6,
 }
 NEEDS_YOU_STATUS_CODES: dict[str, int] = {"open": 1, "answered": 2, "cleared": 3}
 

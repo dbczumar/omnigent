@@ -224,6 +224,37 @@ def _changed(agent_id: str) -> None:
             _logger.warning("A skills listener failed", exc_info=True)
 
 
+_held_delete_listeners: list[Callable[[str, str, str, str], None]] = []
+
+
+def add_held_delete_listener(
+    callback: Callable[[str, str, str, str], None],
+) -> Callable[[], None]:
+    """Call *callback* with ``(agent_id, save_id, person, answer)`` once a held skill
+    deletion is answered or reconciled, so copies of its confirmation elsewhere settle too."""
+    with _listeners_lock:
+        _held_delete_listeners.append(callback)
+
+    def remove() -> None:
+        with _listeners_lock:
+            if callback in _held_delete_listeners:
+                _held_delete_listeners.remove(callback)
+
+    return remove
+
+
+def _held_delete_resolved(agent_id: str, save_id: str, person: object, answer: str) -> None:
+    if not isinstance(person, str):
+        return
+    with _listeners_lock:
+        listeners = tuple(_held_delete_listeners)
+    for callback in listeners:
+        try:
+            callback(agent_id, save_id, person, answer)
+        except Exception:  # The answer is saved; readers reconcile a stale copy on read.
+            _logger.warning("A held skill deletion listener failed", exc_info=True)
+
+
 class ProjectRef(Protocol):
     id: str
     user_id: str | None
@@ -599,6 +630,7 @@ def _reconcile_pending_deletes(
                 take_quota=False,
             ):
                 reconciled += 1
+                _held_delete_resolved(agent_id, doc.key, payload.get("person"), reason)
         if page.next_cursor is None:
             break
         after = page.next_cursor
@@ -695,6 +727,8 @@ def decide_save(
     )
     if not marked and choice == "discard":
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+    if pending.delete and marked:
+        _held_delete_resolved(agent_id, save_id, pending.person, status)
     return status, skill
 
 

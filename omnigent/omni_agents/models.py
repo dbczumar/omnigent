@@ -156,6 +156,8 @@ class NeedsYouItemKind(StrEnum):
     ELICITATION = "elicitation"
     REVIEW = "review"
     SYSTEMIC_BLOCKER = "systemic_blocker"
+    #: An agent asked to delete something shared; nothing is deleted until the owner approves.
+    DELETE_CONFIRMATION = "delete_confirmation"
 
 
 class NeedsYouStatus(StrEnum):

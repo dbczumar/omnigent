@@ -14,6 +14,7 @@ from omnigent.harnesses.codex_native.app_server import (
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.native.unprompted_tools import (
     CODEX_UNPROMPTED_MEMORY_TOOLS,
+    FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
     POLICY_REVIEWED_AUTOMATION_TOOLS,
@@ -66,16 +67,22 @@ def test_reviewed_and_memory_tools_stay_off_the_exact_name_list() -> None:
     assert not UNPROMPTED_MEMORY_TOOLS & unprompted
 
 
-def test_omni_skill_tools_allowlist_covers_read_and_proposal_write_only() -> None:
-    """Skill reads and proposal-only cards run unprompted; delete still prompts."""
+def test_omni_agent_tools_allowlist_covers_reads_proposals_and_confirmation_deletes() -> None:
+    """Skill reads, proposal-only cards and deletes that only ask the person run unprompted."""
     expected = (
         f"{FACTORY_MCP_SERVICE}__{LIST_TOOL}",
         f"{FACTORY_MCP_SERVICE}__{READ_TOOL}",
         f"{FACTORY_MCP_SERVICE}__{WRITE_TOOL}",
     )
     assert expected == FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS
-    assert f"{FACTORY_MCP_SERVICE}__{DELETE_TOOL}" not in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS
-    assert not set(FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS) & set(UNPROMPTED_OMNIGENT_TOOLS)
+    assert (
+        f"{FACTORY_MCP_SERVICE}__{DELETE_TOOL}",
+        f"{FACTORY_MCP_SERVICE}__sys_goal_delete",
+    ) == FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS
+    assert not set(FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS) & set(UNPROMPTED_OMNIGENT_TOOLS)
+    assert not set(FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS) & set(
+        FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS
+    )
 
 
 def test_claude_and_codex_settings_preapprove_omni_skill_proposal_tools(tmp_path: Path) -> None:
@@ -86,14 +93,12 @@ def test_claude_and_codex_settings_preapprove_omni_skill_proposal_tools(tmp_path
     allow_rules = permissions.get("allow")
     assert isinstance(allow_rules, list)
 
-    for tool in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS:
+    for tool in (*FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS, *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS):
         assert f"mcp__omnigent__{tool}" in allow_rules
-    assert f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{DELETE_TOOL}" not in allow_rules
 
     approved = framework_approved_tools(routed_spawns=False)
-    for tool in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS:
+    for tool in (*FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS, *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS):
         assert tool in approved
-    assert f"{FACTORY_MCP_SERVICE}__{DELETE_TOOL}" not in approved
 
     write_tool = f"{FACTORY_MCP_SERVICE}__{WRITE_TOOL}"
     # An explicit user prompt override in Codex config still wins.
@@ -113,11 +118,9 @@ def test_claude_and_codex_settings_preapprove_omni_skill_proposal_tools(tmp_path
     assert overrides == [f'mcp_servers.omnigent.tools.{write_tool}.approval_mode="prompt"']
 
 
-_DESTRUCTIVE_TOOLS = (
-    f"{FACTORY_MCP_SERVICE}__sys_goal_delete",
-    f"{FACTORY_MCP_SERVICE}__{DELETE_TOOL}",
-    "memory_delete",
-)
+# Deleting memory happens at once, so it keeps the harness prompt. The goal and skill
+# deletes only record a confirmation for the person, so they are pre-approved above.
+_DESTRUCTIVE_TOOLS = ("memory_delete",)
 
 
 def test_omni_work_tools_cover_every_reversible_goal_task_specialist_project_tool() -> None:
@@ -129,7 +132,7 @@ def test_omni_work_tools_cover_every_reversible_goal_task_specialist_project_too
 
 
 def test_destructive_tools_stay_off_every_native_allowlist(tmp_path: Path) -> None:
-    """Deletes keep the harness prompt in both Claude Code and Codex."""
+    """Immediate deletes keep the harness prompt in both Claude Code and Codex."""
     permissions = build_hook_settings(tmp_path)["permissions"]
     assert isinstance(permissions, dict)
     allow_rules = permissions["allow"]

@@ -124,6 +124,7 @@ from omnigent.models.codex_model_vocabulary import codex_spawn_model
 from omnigent.native import native_bridge_common, policy_allow_cache
 from omnigent.native.unprompted_tools import (
     CODEX_UNPROMPTED_MEMORY_TOOLS,
+    FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
@@ -357,6 +358,7 @@ _FRAMEWORK_APPROVED_TOOLS: tuple[str, ...] = (
     *UNPROMPTED_OMNIGENT_TOOLS,
     *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
     *FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
+    *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     *CODEX_UNPROMPTED_MEMORY_TOOLS,
 )
 
@@ -411,6 +413,7 @@ def _user_prompted_tools(mcp_servers: _JsonObject) -> frozenset[str]:
             *UNPROMPTED_OMNIGENT_TOOLS,
             *FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
             *FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
+            *FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
             *CODEX_UNPROMPTED_MEMORY_TOOLS,
         )
         if isinstance(tools.get(name), dict) and tools[name].get("approval_mode") == "prompt"
@@ -5845,6 +5848,7 @@ def codex_mcp_tool_approval_overrides(
             or match[1] in UNPROMPTED_OMNIGENT_TOOLS
             or match[1] in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS
             or match[1] in FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS
+            or match[1] in FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS
             or match[1] in CODEX_UNPROMPTED_MEMORY_TOOLS
         ):
             modes[key] = _codex_config_string(raw_value)

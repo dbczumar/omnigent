@@ -27,6 +27,12 @@ from omnigent.db.omni_agents_models import (
     SqlOmniTaskLifecycle,
 )
 from omnigent.entities import Conversation
+from omnigent.omni_agents.delete_confirmations import (
+    DeleteConfirmations,
+    DeleteDecision,
+    DeleteOutcome,
+    StoreGoalDeletes,
+)
 from omnigent.omni_agents.goals import GoalStore
 from omnigent.omni_agents.routes import create_omni_agents_router
 from omnigent.omni_agents.state_machine import TaskStateMachine
@@ -187,12 +193,20 @@ async def test_chat_goal_and_task_lifecycle_updates_goal_counts_and_unlinks_on_d
         assert goal_after_done.counts.active_tasks == 0
         assert goal_after_done.counts.done_tasks == 1
 
-        # Deleting the Goal unlinks omni_task_lifecycles without deleting the task.
-        deleted = await provider.call(conv, "sys_goal_delete", {"goal_id": goal_id})
-        assert deleted["isError"] is False, deleted
-        delete_body = json.loads(deleted["result"]["output"])
-        assert delete_body["deleted"] is True
-        assert delete_body["unlinked_tasks"] == 1
+        # The tool only asks; the person's approval deletes the Goal, which unlinks
+        # omni_task_lifecycles without deleting the task.
+        asked = await provider.call(conv, "sys_goal_delete", {"goal_id": goal_id})
+        assert asked["isError"] is False, asked
+        asked_body = json.loads(asked["result"]["output"])
+        assert asked_body["status"] == "pending_user_confirmation"
+        assert asked_body["deleted"] is False and asked_body["blocking"] is False
+        assert goal_store.get_goal(goal_id) is not None
+        confirmations = DeleteConfirmations(orch_store, goals=StoreGoalDeletes(goal_store, None))
+        decided = confirmations.decide(
+            ALICE, ALICE, asked_body["confirmation_id"], DeleteDecision.APPROVE
+        )
+        assert decided.outcome is DeleteOutcome.DELETED
+        assert goal_store.get_goal(goal_id) is None
 
         listed = await provider.call(conv, "sys_task_list", {})
         assert listed["isError"] is False

@@ -109,6 +109,7 @@ from omnigent.native.mcp_startup_trace import trace as _startup_trace
 from omnigent.native.unprompted_tools import (
     FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS,
     FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS,
+    FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS,
     UNPROMPTED_MEMORY_TOOLS,
     UNPROMPTED_OMNIGENT_TOOLS,
 )
@@ -3426,6 +3427,10 @@ def build_hook_settings(
     allow_rules.extend(f"mcp__omnigent__{name}" for name in FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS)
     # Omni Agent goal, task, specialist and project tools change reversible work records.
     allow_rules.extend(f"mcp__omnigent__{name}" for name in FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS)
+    # The deletes only ask the person to confirm and return at once.
+    allow_rules.extend(
+        f"mcp__omnigent__{name}" for name in FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS
+    )
     permissions["allow"] = allow_rules
     config_edit_guard = _claude_config_edit_guard_enabled()
     if config_edit_guard:

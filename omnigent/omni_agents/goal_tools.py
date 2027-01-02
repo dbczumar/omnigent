@@ -292,6 +292,9 @@ class GoalToolSet:
     Without ``access_resolver`` the toolset only reaches the session's own agent
     (``current_agent_id``). With it, every agent-scoped read and write is decided
     by the resolver for the calling user.
+
+    ``call("sys_goal_delete")`` deletes at once. Agent sessions reach it only through
+    :class:`~omnigent.omni_agents.work_tools.OmniWorkTools`, which asks the person first.
     """
 
     _TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
@@ -312,7 +315,10 @@ class GoalToolSet:
         ),
         (
             "sys_goal_delete",
-            "Delete a Goal while keeping historical tasks intact (unlinks goal_id).",
+            "Ask the person to confirm deleting a Goal; its tasks are kept and only unlinked. "
+            "Never blocks and deletes nothing itself: it returns at once with status "
+            "'pending_user_confirmation' while the person approves or keeps it from Needs you "
+            "or the chat card, so finish the rest of the request in the same turn.",
             GoalDeleteInput,
         ),
     )
@@ -517,19 +523,40 @@ class GoalToolSet:
             return {"goal": _serialize_goal(updated)}
 
         if name == "sys_goal_delete":
-            inp = GoalDeleteInput.model_validate(payload)
-            existing = self._store.get_goal(inp.goal_id)
-            if existing is None:
-                raise GoalNotFoundError(f"Goal not found: {inp.goal_id}")
-            self._check_goal_mutation(
-                existing,
+            goal_id, _existing = self.authorize_delete(
+                payload,
                 caller_user_id=caller_user_id,
                 current_agent_id=current_agent_id,
                 can_manage_agent=can_manage_agent,
             )
-            return _delete_response(inp.goal_id, self._store.delete_goal(inp.goal_id))
+            return _delete_response(goal_id, self._store.delete_goal(goal_id))
 
         raise ValueError(f"Unknown goal tool: {name!r}")
+
+    def authorize_delete(
+        self,
+        arguments: Mapping[str, Any] | None,
+        *,
+        caller_user_id: str | None,
+        current_agent_id: str | None,
+        can_manage_agent: bool,
+    ) -> tuple[str, Any]:
+        """Check an ``sys_goal_delete`` call without deleting; ``(goal_id, goal)``.
+
+        :raises GoalNotFoundError: The goal doesn't exist.
+        :raises GoalPermissionError: The caller may not delete it.
+        """
+        inp = GoalDeleteInput.model_validate(dict(arguments or {}))
+        existing = self._store.get_goal(inp.goal_id)
+        if existing is None:
+            raise GoalNotFoundError(f"Goal not found: {inp.goal_id}")
+        self._check_goal_mutation(
+            existing,
+            caller_user_id=caller_user_id,
+            current_agent_id=current_agent_id,
+            can_manage_agent=can_manage_agent,
+        )
+        return inp.goal_id, existing
 
     async def acall(
         self,

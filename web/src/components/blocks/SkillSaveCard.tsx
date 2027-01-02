@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Undo2Icon, WandSparklesIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/apiError";
+import { DELETE_CONFIRMATIONS_QUERY_KEY } from "@/lib/deleteConfirmationsApi";
 import { cn } from "@/lib/utils";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -76,7 +77,8 @@ function parseJson(value: string): unknown {
   }
 }
 
-function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
+/** A tool result as an object, unwrapping JSON strings and MCP text-content arrays. */
+export function asRecord(value: unknown, depth = 0): Record<string, unknown> | null {
   if (depth > 4 || value == null) return null;
   if (typeof value === "string") {
     const parsed = parseJson(value);
@@ -239,6 +241,8 @@ export function SkillSaveCard({ fence, api }: { fence: SkillSaveFence; api: Skil
             }
           : prev,
       );
+      // A held deletion is also listed under Needs you, which settles with this answer.
+      void queryClient.invalidateQueries({ queryKey: DELETE_CONFIRMATIONS_QUERY_KEY });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 404) {

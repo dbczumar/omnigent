@@ -20,7 +20,7 @@ POLICY_REVIEWED_AUTOMATION_TOOLS = (
 #: ``sys_skill_write`` in interactive person chats only renders a local inline review
 #: card (``Save for everyone`` / ``Discard``) and performs no shared write until the
 #: person clicks save, while team/task writes stay gated by ``OmniSkillTools`` access
-#: checks. ``sys_skill_delete`` stays off this list and keeps the harness prompt.
+#: checks.
 FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS: tuple[str, ...] = (
     f"{FACTORY_MCP_SERVICE}__sys_skill_list",
     f"{FACTORY_MCP_SERVICE}__sys_skill_read",
@@ -30,8 +30,8 @@ FRAMEWORK_REVIEWED_OMNI_SKILL_TOOLS: tuple[str, ...] = (
 #: Factory-relayed Omni Agent work tools that native sessions run without a default
 #: harness prompt. Each one creates, updates or lists a reversible Goal, Task, Specialist
 #: or Project that the person can edit or archive afterwards, and the server still checks
-#: the session's access to the agent. ``sys_goal_delete`` stays off this list and keeps
-#: the harness prompt.
+#: the session's access to the agent. Deletes are listed
+#: separately below.
 FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS: tuple[str, ...] = (
     f"{FACTORY_MCP_SERVICE}__sys_goal_list",
     f"{FACTORY_MCP_SERVICE}__sys_goal_create",
@@ -43,6 +43,14 @@ FRAMEWORK_REVIEWED_OMNI_WORK_TOOLS: tuple[str, ...] = (
     f"{FACTORY_MCP_SERVICE}__sys_specialist_create",
     f"{FACTORY_MCP_SERVICE}__sys_specialist_delegate",
     f"{FACTORY_MCP_SERVICE}__sys_project_create",
+)
+
+#: Factory-relayed Omni Agent deletes that delete nothing when called: each records a
+#: confirmation for the person under Needs you and in the chat, and returns at once. Only
+#: the person's own approval deletes, so a harness prompt would only stall the turn.
+FRAMEWORK_REVIEWED_DELETE_CONFIRMATION_TOOLS: tuple[str, ...] = (
+    f"{FACTORY_MCP_SERVICE}__sys_skill_delete",
+    f"{FACTORY_MCP_SERVICE}__sys_goal_delete",
 )
 
 #: Names as the Omnigent MCP relay serves them; Claude Code prefixes ``mcp__omnigent__``.

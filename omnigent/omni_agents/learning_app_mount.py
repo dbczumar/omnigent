@@ -17,6 +17,13 @@ from omnigent.omni_agents.auditor import AuditActionRecord, AuditActionStore, Re
 from omnigent.omni_agents.auditor_delivery import AuditorPassDelivery
 from omnigent.omni_agents.auditor_passes import AuditorPasses
 from omnigent.omni_agents.beta_audit_backend import build_beta_audit_store, build_beta_doc_store
+from omnigent.omni_agents.delete_confirmation_routes import create_delete_confirmation_router
+from omnigent.omni_agents.delete_confirmations import (
+    ConfirmationStore,
+    DeleteConfirmations,
+    DocSkillDeletes,
+    StoreGoalDeletes,
+)
 from omnigent.omni_agents.guidance import (
     GuidanceAudience,
     OmniGuidanceProvider,
@@ -49,6 +56,7 @@ from omnigent.omni_agents.skill_tools import (
     SkillSessionContext,
     SkillWriteMode,
 )
+from omnigent.omni_agents.skills import add_held_delete_listener
 from omnigent.omni_agents.startup_text import ActiveGoal
 from omnigent.omni_agents.text_patterns import HEX_ID_PATTERN
 from omnigent.omni_agents.work_tools import OmniWorkTools
@@ -543,6 +551,24 @@ def mount_omni_learning_app(
 
     artifact_exists = build_artifact_exists_fn(access, factory, file_store=file_store)
     goals_provider = _AppGoalsContextProvider(app)
+
+    def confirmation_store() -> ConfirmationStore | None:
+        return getattr(getattr(app.state, "omni_agents", None), "store", None)
+
+    def delete_confirmations() -> DeleteConfirmations | None:
+        store = confirmation_store()
+        if store is None:
+            return None
+        goal_store = getattr(app.state, "goal_store", None)
+        goals = (
+            StoreGoalDeletes(goal_store, getattr(app.state, "goal_access_resolver", None))
+            if goal_store is not None
+            else None
+        )
+        return DeleteConfirmations(
+            store, goals=goals, skills=DocSkillDeletes(docs, access.agent_level)
+        )
+
     runtime = build_omni_learning_runtime(
         auth_provider=auth_provider,
         docs=docs,
@@ -564,8 +590,13 @@ def mount_omni_learning_app(
         ),
         enabled=factory.may_be_enabled,
         passes_options=passes_options,
+        delete_confirmations=confirmation_store,
     )
     runtime.mount(app)
+    app.include_router(
+        create_delete_confirmation_router(auth_provider, delete_confirmations), prefix="/v1"
+    )
+    app.state.omni_delete_confirmations = delete_confirmations
     wired = OmniLearningApp(
         runtime=runtime,
         docs=docs,
@@ -654,6 +685,15 @@ def start_omni_learning(app: FastAPI) -> None:
     unregister.append(register_session_instructions_provider(guidance))
     unregister.append(register_session_instructions_provider(runtime.skills_index_provider))
     unregister.append(register_session_instructions_provider(runtime.preferences_provider))
+    confirmations = getattr(app.state, "omni_delete_confirmations", None)
+    if confirmations is not None:
+
+        def settle_skill_save(agent_id: str, save_id: str, person: str, answer: str) -> None:
+            service = confirmations()
+            if service is not None:
+                service.settle_skill_save(agent_id, save_id, person, answer)
+
+        unregister.append(add_held_delete_listener(settle_skill_save))
     factory = getattr(app.state, "factory", None)
     if factory is not None:
         unregister.append(factory.register_tool_provider(runtime.skill_tools))
