@@ -995,3 +995,175 @@ async def test_retry_dispatches_policy_owned_arguments(
             assert "transformed_arguments" not in json.loads(initial["result"]["requestState"])
         finally:
             _pending_policy_ask_writes.pop(eid, None)
+
+
+@pytest.mark.asyncio
+async def test_rejected_watch_approval_does_not_reprompt_in_same_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rejecting a scheduled-watch approval must honor the decision in the same turn.
+
+    1. Even when the approval route pops ``_pending_policy_ask_writes`` on decline
+       before the runner's MRTR retry arrives, the retry still receives
+       ``"Tool call denied by user"`` (not ``"Elicitation not found"``).
+    2. An immediate identical call in the same turn (no new user message) is
+       denied directly without emitting a second ``input_required`` approval card.
+    3. Once a new user message arrives — or the arguments differ — the policy
+       gate prompts normally again.
+    """
+    from types import SimpleNamespace
+
+    from omnigent.entities.conversation import ConversationItem, MessageData
+    from omnigent.server.routes._sessions.common import (
+        _declined_mcp_policy_elicitations,
+        _rejected_mcp_ask_calls,
+    )
+    from omnigent.server.routes.sessions import _apply_pending_policy_ask_writes
+
+    class _TurnAwareStore(_StubConversationStore):
+        def __init__(self, conv: Conversation) -> None:
+            super().__init__(conv)
+            self.user_message_ids: list[str] = ["msg_user_1"]
+
+        def list_items(
+            self,
+            conversation_id: str,
+            *,
+            limit: int = 50,
+            order: str = "desc",
+            type: str | None = None,
+        ) -> SimpleNamespace:
+            del conversation_id, limit, type
+            ids = (
+                list(reversed(self.user_message_ids)) if order == "desc" else self.user_message_ids
+            )
+            items = [
+                ConversationItem(
+                    id=mid,
+                    conversation_id=_SESSION_ID,
+                    type="message",
+                    status="completed",
+                    response_id="resp_1",
+                    created_at=0,
+                    data=MessageData(role="user", content=[]),
+                )
+                for mid in ids
+            ]
+            return SimpleNamespace(data=items)
+
+    conv = _make_conversation()
+    store = _TurnAwareStore(conv)
+    ask_engine = _FixedPolicyEngine(
+        result=PolicyResult(
+            action=PolicyAction.ASK,
+            reason="Approve creating scheduled watch?",
+            deciding_policies=["ask_on_scheduled_task_change"],
+        )
+    )
+    monkeypatch.setattr(
+        sessions_mod,
+        "_load_agent_spec_for_session",
+        lambda c, agent_store: "fake_spec",
+    )
+    monkeypatch.setattr(
+        sessions_mod,
+        "_build_policy_engine_from_spec",
+        _engine_factory_expecting_preload(ask_engine),
+    )
+
+    watch_args: dict[str, Any] = {
+        "name": "Morning watch",
+        "cron": "0 9 * * *",
+        "instructions": "Check open PRs",
+    }
+
+    async def call_mcp(rpc_id: int, params: dict[str, Any]) -> dict[str, Any]:
+        resp = await _handle_mcp_tools_call(
+            rpc_id=rpc_id,
+            session_id=_SESSION_ID,
+            params=params,
+            conversation_store=store,  # type: ignore[arg-type]
+            agent_store=_StubAgentStore(),  # type: ignore[arg-type]
+            runner_router=None,
+        )
+        return json.loads(bytes(resp.body).decode())
+
+    eid1 = ""
+    eid2 = ""
+    eid3 = ""
+    try:
+        # 1. Initial call triggers an Approval required card.
+        first = await call_mcp(1, {"name": "sys_scheduled_task_create", "arguments": watch_args})
+        assert first["result"]["resultType"] == "input_required"
+        eid1 = next(iter(first["result"]["inputRequests"]))
+        request_state = first["result"]["requestState"]
+
+        # 2. User clicks Reject: events/resolve route pops _pending_policy_ask_writes first.
+        await _apply_pending_policy_ask_writes(
+            session_id=_SESSION_ID,
+            conv=conv,
+            conversation_store=store,  # type: ignore[arg-type]
+            agent_store=_StubAgentStore(),  # type: ignore[arg-type]
+            data={"elicitation_id": eid1, "action": "decline"},
+        )
+        assert eid1 not in _pending_policy_ask_writes
+
+        # 3. A forged "accept" on the declined elicitation must still fail closed.
+        forged_accept = await call_mcp(
+            2,
+            {
+                "name": "sys_scheduled_task_create",
+                "arguments": watch_args,
+                "requestState": request_state,
+                "inputResponses": {eid1: {"action": "accept"}},
+            },
+        )
+        assert forged_accept["error"]["message"] == "Elicitation not found or already resolved"
+
+        # 4. The runner's legitimate MRTR decline retry gets "Tool call denied by user".
+        decline_retry = await call_mcp(
+            3,
+            {
+                "name": "sys_scheduled_task_create",
+                "arguments": watch_args,
+                "requestState": request_state,
+                "inputResponses": {eid1: {"action": "decline"}},
+            },
+        )
+        assert decline_retry["error"] == {
+            "code": -32000,
+            "message": "Tool call denied by user",
+        }
+
+        # 5. Agent immediately retries identical watch in the same turn -> denied, NO second card!
+        duplicate_same_turn = await call_mcp(
+            4, {"name": "sys_scheduled_task_create", "arguments": dict(watch_args)}
+        )
+        assert "error" in duplicate_same_turn
+        assert duplicate_same_turn["error"]["code"] == -32000
+        assert "denied by user" in duplicate_same_turn["error"]["message"].lower()
+
+        # 6. Different arguments in the same turn still prompt normally.
+        different_args = await call_mcp(
+            5,
+            {
+                "name": "sys_scheduled_task_create",
+                "arguments": {**watch_args, "cron": "0 10 * * *"},
+            },
+        )
+        assert different_args["result"]["resultType"] == "input_required"
+        eid2 = next(iter(different_args["result"]["inputRequests"]))
+
+        # 7. After a new user message arrives, the original watch can prompt again.
+        store.user_message_ids.append("msg_user_2")
+        after_new_user_msg = await call_mcp(
+            6, {"name": "sys_scheduled_task_create", "arguments": dict(watch_args)}
+        )
+        assert after_new_user_msg["result"]["resultType"] == "input_required"
+        eid3 = next(iter(after_new_user_msg["result"]["inputRequests"]))
+    finally:
+        for eid in (eid1, eid2, eid3):
+            if eid:
+                _pending_policy_ask_writes.pop(eid, None)
+                _declined_mcp_policy_elicitations.pop(eid, None)
+        _rejected_mcp_ask_calls.clear()
