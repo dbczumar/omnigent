@@ -444,4 +444,107 @@ describe("MemoryWriteUndoCard", () => {
     });
     expect(screen.queryAllByTestId("memory-write-undo-button")).toHaveLength(0);
   });
+
+  it("preserves in-flight Undo pending state and transitions to undone across streaming remounts", async () => {
+    const prefPath = "/agents/agent-1/preferences";
+    let resolveDelete: ((value: unknown) => void) | null = null;
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return new Promise((resolve) => {
+          resolveDelete = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: prefPath,
+          content: "Lead with the verdict.",
+          description: "Verdict first",
+        }),
+      });
+    });
+
+    const props = {
+      callId: "call-stream-undo-1",
+      arguments: { path: prefPath, content: "Lead with the verdict." },
+      output: JSON.stringify({
+        path: prefPath,
+        content: "Lead with the verdict.",
+        description: "Verdict first",
+        existed: false,
+        previous_content: null,
+        previous_description: null,
+      }),
+    };
+
+    const { unmount } = render(<MemoryWriteUndoCard {...props} />);
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    expect((screen.getByTestId("memory-write-undo-button") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+
+    // Simulate a streaming partition transition remounting the card mid-flight.
+    unmount();
+    render(<MemoryWriteUndoCard {...props} />);
+
+    const remountedButton = screen.getByTestId("memory-write-undo-button") as HTMLButtonElement;
+    expect(remountedButton.disabled).toBe(true);
+    expect(remountedButton.textContent).toContain("Undoing");
+
+    resolveDelete!({
+      ok: true,
+      status: 200,
+      json: async () => ({ deleted: true }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+  });
+
+  it("treats a 404 on DELETE as already undone instead of showing an error", async () => {
+    const prefPath = "/agents/agent-1/preferences";
+    authenticatedFetchMock.mockImplementation((_url: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE") {
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          json: async () => ({ detail: "not found" }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          path: prefPath,
+          content: "Use short bullets.",
+          description: "Short bullets",
+        }),
+      });
+    });
+
+    render(
+      <MemoryWriteUndoCard
+        callId="call-404-undo-1"
+        arguments={{ path: prefPath, content: "Use short bullets." }}
+        output={JSON.stringify({
+          path: prefPath,
+          content: "Use short bullets.",
+          description: "Short bullets",
+          existed: false,
+          previous_content: null,
+          previous_description: null,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("memory-write-undo-button"));
+    await waitFor(() => {
+      expect(screen.getByText("Undone (private memory)")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("memory-write-undo-button")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
