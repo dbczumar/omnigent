@@ -660,3 +660,71 @@ async def test_specialist_create_and_list_tools(tmp_path: Path) -> None:
         # Verify the seeded goal belongs to the new specialist agent.
         seeded = goal_store.list_agent_goals_page(spec["id"], status="active", limit=5)
         assert [g.title for g in seeded.goals] == ["Weekly security audit completes cleanly"]
+
+
+@pytest.mark.asyncio
+async def test_project_create_tool_creates_separate_project_goal_and_tasks(
+    tmp_path: Path,
+) -> None:
+    from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+
+    goal_store, orch_store, state_machine = _build_stores(tmp_path)
+    db_uri = f"sqlite:///{tmp_path / 'projects_separate.db'}"
+    project_store = SqlAlchemyProjectStore(db_uri)
+    announced: list[str | None] = []
+
+    provider = OmniWorkTools(
+        goal_store=goal_store,
+        orchestration_store=orch_store,
+        state_machine=state_machine,
+        project_store=project_store,
+        announce_projects_changed=announced.append,
+        session_owner=lambda _c: ALICE,
+    )
+    tool_names = {t["name"] for t in provider.tools()}
+    assert "sys_project_create" in tool_names
+
+    agent_id = nonsecret_uuid4_hex()
+    conv = _conversation(project_id=agent_id)
+
+    with workspace_scope(DEFAULT_WORKSPACE_ID):
+        res = await provider.call(
+            conv,
+            "sys_project_create",
+            {
+                "name": "Goal Analytics Dashboard",
+                "description": "Multi-workstream backend, UI, and export feature.",
+                "goal_title": "Ship Goal Analytics Dashboard",
+                "initial_tasks": [
+                    "Add analytics aggregation endpoint",
+                    "Build dashboard charts and filters",
+                    "Add CSV export and E2E tests",
+                ],
+            },
+            actor={"run_as": ALICE},
+        )
+        assert res["isError"] is False, res
+        payload = json.loads(res["result"]["output"])
+        proj = payload["project"]
+        assert proj["name"] == "Goal Analytics Dashboard"
+        assert proj["sidebar_visible"] is True
+        assert payload["goal"]["title"] == "Ship Goal Analytics Dashboard"
+        assert len(payload["tasks"]) == 3
+        assert all(t["project_id"] == proj["id"] for t in payload["tasks"])
+        assert all(t["form_factor"] == "project" for t in payload["tasks"])
+        assert all(t["goal_id"] == payload["goal"]["id"] for t in payload["tasks"])
+        assert announced == [ALICE]
+
+        # Confirm the created Project is a separate non-agent project row.
+        stored = project_store.get(proj["id"], user_id=ALICE)
+        assert stored is not None
+        assert "omni_agent" not in (stored.config or {})
+
+        # Empty initial_tasks is rejected.
+        bad = await provider.call(
+            conv,
+            "sys_project_create",
+            {"name": "Empty Project", "initial_tasks": []},
+            actor={"run_as": ALICE},
+        )
+        assert bad["isError"] is True

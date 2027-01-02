@@ -80,8 +80,8 @@ immediately with one-click Undo (never write local SKILL.md).
 
 ### Skills
 Load a skill when triggered; loading one is always allowed. Prefer your own skills.
-- `omni-tasks`: beyond quick answers, open-ended asks, sustained investigations \
-(Goal + Task in Goals & Tasks), sizing or moving work.
+- `omni-tasks`: non-trivial asks, investigations (Goal + Task), multi-workstream Projects, \
+recurring-domain specialists, sizing/moving work.
 - `omni-learning`: feedback, corrections, approvals/rejections, "remember"/"forget", \
 ask-or-act, reusable procedures, close-time lessons.
 - `omni-automations`: recurring sweeps, watches, reminders or scheduled runs.
