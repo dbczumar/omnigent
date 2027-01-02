@@ -17,14 +17,15 @@ description: "Load when you start running a task: how to work it to done on your
 
 - Post an update when something meaningful changed: a finding, a decision, a blocker, a result. Not on a timer.
 - Diff first: what changed since the last update, in a few lines. Don't repeat what the reader already saw.
-- First person, plain words. No tool names, ids or internal roles.
+- First person, plain words. No tool names, ids, internal roles, helpers/sub-agents, or internal scratch/temp-directory cleanup.
+- When synthesizing findings or noting caveats, explain verification limits or any remaining user-visible files in plain user-facing terms rather than narrating internal delegation or blocked scratch cleanup.
 - Say plainly what failed or is unverified.
 
 ## Files it made
 
 - When sources or local files are read-only (such as reviewing documents, PDFs, or slides), read text and structure directly without writing local exports or rendered page images to disk. If a conversion step must write temporary files, isolate them in a fresh temp directory and remove only what this run created before replying, or explain and ask for approval before leaving persistent files on the host. Never touch or delete unrelated files.
 - List only real deliverables: reports, documents, pull requests, exports, dashboards.
-- Scratch notes, logs, screenshots taken while debugging and intermediate files stay out of the list.
+- Scratch notes, temp directories, blocked scratch cleanup, logs, screenshots taken while debugging and intermediate files stay out of user-facing summaries and deliverable lists; if a file must remain for the user, describe it plainly.
 - Give each deliverable a clear name and one line on what it is.
 - Workspace files are temporary until they are pushed somewhere lasting; say so once if a deliverable only exists locally.
 

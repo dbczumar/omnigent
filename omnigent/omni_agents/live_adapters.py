@@ -70,6 +70,10 @@ def _worker_prompt(task: TaskLifecycle) -> str:
     parts = [f"Complete the following task:\n\nTitle: {task.title}"]
     if task.change_summary:
         parts.append(f"Context: {task.change_summary}")
+    parts.append(
+        "Report findings, deliverables, and any verification limits in plain user-facing "
+        "first-person terms without mentioning internal helpers, sub-agents, or scratch cleanup."
+    )
     return "\n\n".join(parts)
 
 
