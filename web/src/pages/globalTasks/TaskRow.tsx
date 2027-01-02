@@ -375,14 +375,14 @@ export function TaskRow({
         )}
         {working ? <RunningTaskIcon id={task.id} step={step} /> : <TaskStateIcon state={state} />}
         <span
-          className="flex min-w-0 items-center gap-1.5 @max-[640px]:items-baseline"
+          className="flex min-w-0 items-center gap-1.5 @max-[640px]:flex-wrap @max-[640px]:items-baseline"
           data-testid={`task-row-title-${task.id}`}
         >
           {/* Its click bubbles to the row, which opens the task; Enter and Space are native. */}
           <button
             type="button"
             data-task-opener=""
-            className="flex min-w-0 cursor-pointer text-left focus-visible:outline-none"
+            className="flex min-w-0 cursor-pointer items-center text-left focus-visible:outline-none @max-[640px]:min-h-[44px] @max-[640px]:w-full @max-[640px]:basis-full @max-[640px]:py-1"
           >
             <span
               className={cn(
@@ -413,7 +413,7 @@ export function TaskRow({
           )}
           {task.goal && (
             <span
-              className="inline-flex max-w-full shrink-0 items-center gap-1 truncate rounded-full border border-border/60 bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+              className="inline-flex min-w-0 max-w-[180px] shrink items-center gap-1 rounded-full border border-border/60 bg-muted px-2 py-0.5 text-xs text-muted-foreground @max-[640px]:max-w-full"
               title={task.goal.title}
               data-testid={`task-row-goal-${task.id}`}
             >
@@ -482,7 +482,7 @@ export function TaskRow({
           className="ml-[25px] flex min-w-0 items-start gap-2 @max-[640px]:flex-col"
           data-testid={`task-row-subtitle-${task.id}`}
         >
-          <span className="flex min-w-0 items-baseline gap-2">
+          <span className="flex min-w-0 items-baseline gap-2 @max-[640px]:w-full">
             {/* A div: the question's Markdown renders block elements. */}
             {clampedQuestion.cut && <span className="sr-only">{question}</span>}
             <div

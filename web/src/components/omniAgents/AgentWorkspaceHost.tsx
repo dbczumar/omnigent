@@ -10,8 +10,10 @@ import { useQuery } from "@tanstack/react-query";
 import { ListTodoIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AgentInternalsLink } from "@/components/omniAgents/AgentInternalsLink";
 import { AgentLandingView } from "@/components/omniAgents/AgentLandingView";
 import { NewAgentLandingView } from "@/components/omniAgents/NewAgentLandingView";
+import { OmniChatViewContext } from "@/components/omniAgents/omniChatViewContext";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/useSession";
 import { useLoadedConversation } from "@/hooks/useSidebarData";
@@ -106,7 +108,22 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
 
   const [desktopPanelOpen, setDesktopPanelOpen] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [showInternals, setShowInternals] = useState(false);
   const navigatingBackRef = useRef(false);
+
+  // Always return to the strict Omni-chat render allowlist when switching chats or agents.
+  useEffect(() => {
+    setShowInternals(false);
+  }, [serverConversationId, agentId]);
+
+  const omniChatView = useMemo(
+    () => ({
+      isOmniAgentChat: agentId !== null,
+      showInternals,
+      setShowInternals,
+    }),
+    [agentId, showInternals],
+  );
 
   const agentsQuery = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
@@ -157,131 +174,151 @@ export function AgentWorkspaceHost({ conversationId, children }: AgentWorkspaceH
   const trayTitle = focusedTask?.title ?? activeSession?.title ?? activeConv?.title ?? "Task";
 
   return (
-    <div
-      className="flex min-h-0 min-w-0 flex-1"
-      data-testid={agentId ? "agent-workspace-host" : undefined}
-      data-agent-id={agentId ?? undefined}
-    >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {showTaskTray ? (
-          <div className="shrink-0 px-3 pt-20 md:pt-12">
-            <TaskFocusTray
-              agentName={agentName}
-              taskTitle={trayTitle}
-              onBackToAgent={() => void handleBackToAgent()}
-              className="rounded-lg border-b"
-            />
+    <OmniChatViewContext.Provider value={omniChatView}>
+      <div
+        className="flex min-h-0 min-w-0 flex-1"
+        data-testid={agentId ? "agent-workspace-host" : undefined}
+        data-agent-id={agentId ?? undefined}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {showTaskTray ? (
+            <div className="shrink-0 px-3 pt-20 md:pt-12">
+              <TaskFocusTray
+                agentName={agentName}
+                taskTitle={trayTitle}
+                onBackToAgent={() => void handleBackToAgent()}
+                className="rounded-lg border-b"
+              />
+            </div>
+          ) : null}
+
+          {agentId ? (
+            <div
+              data-testid="agent-tasks-mobile-bar"
+              className={cn(
+                "flex shrink-0 items-center justify-end gap-2 px-3 md:hidden",
+                showTaskTray ? "pt-2" : "pt-20",
+              )}
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMobilePanelOpen(true)}
+                data-testid="agent-tasks-mobile-trigger"
+                className="mobile-touch-target min-h-[44px] gap-1.5"
+              >
+                <ListTodoIcon aria-hidden="true" className="size-4" />
+                <span>Goals &amp; Tasks</span>
+              </Button>
+            </div>
+          ) : null}
+
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {urlAgentId && !isNewAgentLanding ? <AgentThreadRedirect agentId={urlAgentId} /> : null}
+            {isNewAgentLanding ? (
+              <NewAgentLandingView />
+            ) : urlAgentId ? (
+              <AgentLandingView
+                agentId={urlAgentId}
+                agent={agent}
+                fallbackName={searchParams.get("project")?.trim() || "Agent"}
+              />
+            ) : (
+              children
+            )}
           </div>
-        ) : null}
+        </div>
 
         {agentId ? (
-          <div
-            data-testid="agent-tasks-mobile-bar"
-            className={cn(
-              "flex shrink-0 items-center justify-end gap-2 px-3 md:hidden",
-              showTaskTray ? "pt-2" : "pt-20",
-            )}
-          >
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setMobilePanelOpen(true)}
-              data-testid="agent-tasks-mobile-trigger"
-              className="mobile-touch-target min-h-[44px] gap-1.5"
+          desktopPanelOpen ? (
+            <aside
+              aria-label={`${agentName} goals and tasks`}
+              data-testid="agent-workspace-panel"
+              className="hidden md:flex md:w-80 md:shrink-0 md:flex-col md:border-l md:border-border md:bg-background md:pt-12 lg:w-96"
             >
-              <ListTodoIcon aria-hidden="true" className="size-4" />
-              <span>Goals &amp; Tasks</span>
-            </Button>
-          </div>
-        ) : null}
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {urlAgentId && !isNewAgentLanding ? <AgentThreadRedirect agentId={urlAgentId} /> : null}
-          {isNewAgentLanding ? (
-            <NewAgentLandingView />
-          ) : urlAgentId ? (
-            <AgentLandingView
-              agentId={urlAgentId}
-              agent={agent}
-              fallbackName={searchParams.get("project")?.trim() || "Agent"}
-            />
+              <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
+                <span className="truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Goals &amp; Tasks
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Hide Goals & Tasks panel"
+                  data-testid="agent-tasks-collapse"
+                  onClick={() => setDesktopPanelOpen(false)}
+                >
+                  <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <AgentTasksPanel
+                  agentId={agentId}
+                  projectId={effectiveProjectId}
+                  isOmni={isOmni}
+                  onOpenTask={(task) => {
+                    void openGlobalTask(task, navigate, serverConversationId);
+                  }}
+                />
+              </div>
+              {agent ? (
+                <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
+                  <AgentInternalsLink
+                    agent={agent}
+                    label={showInternals ? "Hide internals" : "Open internals"}
+                    onOpen={() => setShowInternals((current) => !current)}
+                  />
+                </div>
+              ) : null}
+            </aside>
           ) : (
-            children
-          )}
-        </div>
-      </div>
-
-      {agentId ? (
-        desktopPanelOpen ? (
-          <aside
-            aria-label={`${agentName} goals and tasks`}
-            data-testid="agent-workspace-panel"
-            className="hidden md:flex md:w-80 md:shrink-0 md:flex-col md:border-l md:border-border md:bg-background md:pt-12 lg:w-96"
-          >
-            <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
-              <span className="truncate text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Goals &amp; Tasks
-              </span>
+            <div className="hidden md:flex md:shrink-0 md:flex-col md:border-l md:border-border md:px-1.5 md:pt-12">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Hide Goals & Tasks panel"
-                data-testid="agent-tasks-collapse"
-                onClick={() => setDesktopPanelOpen(false)}
+                aria-label="Show Goals & Tasks panel"
+                data-testid="agent-tasks-expand"
+                onClick={() => setDesktopPanelOpen(true)}
+                className="mt-2"
               >
-                <PanelRightCloseIcon aria-hidden="true" className="size-4" />
+                <PanelRightOpenIcon aria-hidden="true" className="size-4" />
               </Button>
             </div>
+          )
+        ) : null}
+
+        {agentId ? (
+          <MobilePanelDrawer
+            open={mobilePanelOpen}
+            title={`${agentName} — Goals & Tasks`}
+            onClose={() => setMobilePanelOpen(false)}
+            testId="agent-tasks-mobile-drawer"
+          >
             <div className="min-h-0 flex-1 overflow-y-auto">
               <AgentTasksPanel
                 agentId={agentId}
                 projectId={effectiveProjectId}
                 isOmni={isOmni}
                 onOpenTask={(task) => {
+                  setMobilePanelOpen(false);
                   void openGlobalTask(task, navigate, serverConversationId);
                 }}
               />
             </div>
-          </aside>
-        ) : (
-          <div className="hidden md:flex md:shrink-0 md:flex-col md:border-l md:border-border md:px-1.5 md:pt-12">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Show Goals & Tasks panel"
-              data-testid="agent-tasks-expand"
-              onClick={() => setDesktopPanelOpen(true)}
-              className="mt-2"
-            >
-              <PanelRightOpenIcon aria-hidden="true" className="size-4" />
-            </Button>
-          </div>
-        )
-      ) : null}
-
-      {agentId ? (
-        <MobilePanelDrawer
-          open={mobilePanelOpen}
-          title={`${agentName} — Goals & Tasks`}
-          onClose={() => setMobilePanelOpen(false)}
-          testId="agent-tasks-mobile-drawer"
-        >
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <AgentTasksPanel
-              agentId={agentId}
-              projectId={effectiveProjectId}
-              isOmni={isOmni}
-              onOpenTask={(task) => {
-                setMobilePanelOpen(false);
-                void openGlobalTask(task, navigate, serverConversationId);
-              }}
-            />
-          </div>
-        </MobilePanelDrawer>
-      ) : null}
-    </div>
+            {agent ? (
+              <div className="shrink-0 border-t border-border/60 px-3 py-1.5">
+                <AgentInternalsLink
+                  agent={agent}
+                  label={showInternals ? "Hide internals" : "Open internals"}
+                  onOpen={() => setShowInternals((current) => !current)}
+                />
+              </div>
+            ) : null}
+          </MobilePanelDrawer>
+        ) : null}
+      </div>
+    </OmniChatViewContext.Provider>
   );
 }
