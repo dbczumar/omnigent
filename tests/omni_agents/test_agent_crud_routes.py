@@ -663,7 +663,9 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     budget_notices = [n for n in notices if n.notice_kind.value == "budget_exhausted"]
     assert len(budget_notices) == 1
 
-    # 4) Raising the monthly limit above spend automatically unblocks paused tasks and allows chat.
+    # 4) Raising the monthly limit above spend automatically unblocks paused tasks,
+    #    clears the stale "Monthly spend limit reached" summary, dispatches them on
+    #    PlainTaskDispatcher, and allows chat.
     assert (
         client.patch(
             f"/v1/omni-agents/{agent_id}",
@@ -673,20 +675,155 @@ def test_interactive_chat_and_task_chat_enforce_monthly_spend_limit_and_unblock_
     )
     resumed_one = runtime.store.get_task(task_id)
     resumed_two = runtime.store.get_task(task_two_id)
-    assert resumed_one is not None and resumed_one.state == TaskLifecycleState.QUEUED
-    assert resumed_two is not None and resumed_two.state == TaskLifecycleState.QUEUED
+    assert resumed_one is not None and resumed_one.state == TaskLifecycleState.RUNNING
+    assert resumed_one.worker_session_id is not None
+    assert resumed_one.change_summary == "Started: Review handoff"
+    assert resumed_two is not None and resumed_two.state == TaskLifecycleState.RUNNING
+    assert resumed_two.worker_session_id is not None
+    assert resumed_two.change_summary == "Started: Second review"
 
     # Chat is now permitted again.
     runtime.enforce_session_budget(thread_conv, user_id=None)
 
-    # 5) Opening "Chat about this task" advances the unblocked queued task to running.
+    # 5) Opening "Chat about this task" keeps the resumed task running.
     chat_open = client.post(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat")
     assert chat_open.status_code == 200
     running_one = runtime.store.get_task(task_id)
     assert running_one is not None and running_one.state == TaskLifecycleState.RUNNING
 
-    # 6) Explicitly marking even a still-queued task done succeeds via the state machine.
+    # 6) Explicitly marking a task done succeeds via the state machine.
     completed_two, _ = runtime.state_machine.transition_task(
         task_two_id, TaskLifecycleState.DONE, change_summary="Marked done"
     )
     assert completed_two.state == TaskLifecycleState.DONE
+
+
+def test_clearing_monthly_limit_clears_stale_latest_update_and_dispatches_via_plain_dispatcher(
+    tmp_path: Path,
+) -> None:
+    """Clearing monthly_limit_micros to None clears stale budget text and resumes execution."""
+    import pytest
+
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+
+    client, app, conv_store = _make_client(tmp_path, multi_user=True)
+    headers = {"x-test-user": "alice@example.com"}
+    agent = client.post(
+        "/v1/omni-agents", json={"name": "Clear Cap Agent"}, headers=headers
+    ).json()
+    agent_id = agent["id"]
+
+    thread = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Main thread",
+    )
+    conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
+    conv_store.set_session_usage(thread.id, {"total_cost_usd": 4.84})
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Audit release notes", "description": "Check changelog"},
+        headers=headers,
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    runtime = app.state.omni_agents
+    thread_conv = conv_store.get_conversation(thread.id)
+    assert thread_conv is not None
+    with pytest.raises(OmnigentError):
+        runtime.enforce_session_budget(thread_conv, user_id="alice@example.com")
+
+    paused_task = runtime.store.get_task(task_id)
+    assert paused_task is not None
+    assert paused_task.state == TaskLifecycleState.PAUSED_BUDGET
+    assert paused_task.change_summary == "Monthly spend limit reached"
+
+    # Clearing the limit to None unblocks, clears stale change_summary, and launches a worker.
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": None},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    resumed_task = runtime.store.get_task(task_id)
+    assert resumed_task is not None
+    assert resumed_task.state == TaskLifecycleState.RUNNING
+    assert resumed_task.blocker_group_key is None
+    assert resumed_task.worker_session_id is not None
+    assert resumed_task.change_summary == "Started: Audit release notes"
+    assert "Monthly spend limit reached" not in resumed_task.change_summary
+
+
+def test_budget_unblock_clears_stale_latest_update_even_without_worker_launcher(
+    tmp_path: Path,
+) -> None:
+    """When PlainTaskDispatcher cannot auto-launch, unblocked tasks still clear stale text."""
+    import pytest
+
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.agent_service import THREAD_LABEL_KEY
+
+    client, app, conv_store = _make_client(tmp_path, multi_user=True)
+    headers = {"x-test-user": "alice@example.com"}
+    agent = client.post(
+        "/v1/omni-agents", json={"name": "Manual Resume Agent"}, headers=headers
+    ).json()
+    agent_id = agent["id"]
+
+    thread = conv_store.create_conversation(
+        conversation_id=uuid.uuid4().hex,
+        project_id=agent_id,
+        title="Main thread",
+    )
+    conv_store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_id})
+    conv_store.set_session_usage(thread.id, {"total_cost_usd": 4.84})
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 10_000},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    filed = client.post(
+        f"/v1/omni-agents/{agent_id}/tasks",
+        json={"title": "Queued follow-up", "description": "Needs manual pickup"},
+        headers=headers,
+    )
+    assert filed.status_code == 200
+    task_id = filed.json()["id"]
+
+    runtime = app.state.omni_agents
+    runtime.dispatcher._worker_launcher = None
+    thread_conv = conv_store.get_conversation(thread.id)
+    assert thread_conv is not None
+    with pytest.raises(OmnigentError):
+        runtime.enforce_session_budget(thread_conv, user_id="alice@example.com")
+
+    assert (
+        client.patch(
+            f"/v1/omni-agents/{agent_id}",
+            json={"monthly_limit_micros": 12_000_000},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    resumed_task = runtime.store.get_task(task_id)
+    assert resumed_task is not None
+    assert resumed_task.state == TaskLifecycleState.QUEUED
+    assert resumed_task.blocker_group_key is None
+    assert resumed_task.change_summary == "Spend limit updated — re-queued for execution"
