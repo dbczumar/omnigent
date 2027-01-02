@@ -163,9 +163,20 @@ export function sourceOpenLabel(kind: string, url?: string | null): string {
       return "Open issue";
     case "google_calendar":
       return "Open event";
+    case "chat":
+      return "Open chat";
     default:
       return "Open message";
   }
+}
+
+/** Safe in-app chat link (e.g. `/c/<session_id>`). */
+const IN_APP_CHAT_PATH = /^\/c\/[a-zA-Z0-9_-]+$/;
+
+function inAppChatPath(source: GlobalTaskSource): string | null {
+  if (!source.url) return null;
+  const trimmed = source.url.trim();
+  return IN_APP_CHAT_PATH.test(trimmed) ? trimmed : null;
 }
 
 /** Only web links open; any other scheme, or a link that doesn't parse, isn't a link at all. */
@@ -226,6 +237,18 @@ function SourceQuote({ quote, testId }: { quote: string; testId: string }) {
 }
 
 function SourceOpen({ source, testId }: { source: GlobalTaskSource; testId: string }) {
+  const chatPath = inAppChatPath(source);
+  if (chatPath != null) {
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        <Button asChild variant="outline" size="sm" className="shrink-0">
+          <a href={chatPath} data-testid={testId}>
+            {sourceOpenLabel(source.kind, chatPath)}
+          </a>
+        </Button>
+      </div>
+    );
+  }
   const url = webUrl(source);
   if (url == null) return null;
   return (

@@ -4801,7 +4801,7 @@ async def _reconcile_failed_host_restart_replay(
 
 async def _replay_pending_inputs_after_host_restart(
     session_id: str,
-    conv: Conversation,
+    conv: Conversation | None,
     entries: list[pending_inputs.DrainedInput],
     *,
     runner_router: RunnerRouter | None,
@@ -4813,6 +4813,8 @@ async def _replay_pending_inputs_after_host_restart(
     for entry in entries:
         fresh_conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
         target_conv = fresh_conv if fresh_conv is not None else conv
+        if target_conv is None:
+            return
         body = SessionEventInput(
             type="message",
             data={
@@ -4925,7 +4927,7 @@ async def _persist_external_conversation_item(
         raise
 
 
-def _log_detached_mirror_persist(session_id: str, task: asyncio.Task[str]) -> None:
+def _log_detached_mirror_persist(session_id: str, task: asyncio.Task[Any]) -> None:
     """
     Log a native mirror persist that failed after its request was cancelled.
 
@@ -5255,9 +5257,16 @@ async def _persist_external_conversation_item_unlocked(
         )
         replay_entries = pending_inputs.claim_host_restart_replay(session_id, candidate_ids)
         if replay_entries:
-            replay_task = conversation_store.create_background_task(
-                on_host_restart_replay(replay_entries)
-            )
+
+            async def _run_replay(
+                callback: Callable[[list[pending_inputs.DrainedInput]], Awaitable[None]] = (
+                    on_host_restart_replay
+                ),
+                items: list[pending_inputs.DrainedInput] = replay_entries,
+            ) -> None:
+                await callback(items)
+
+            replay_task = conversation_store.create_background_task(_run_replay())
             replay_task.add_done_callback(
                 lambda done: _log_detached_mirror_persist(session_id, done)
             )

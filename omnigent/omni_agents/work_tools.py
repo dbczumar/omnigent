@@ -1,0 +1,414 @@
+"""MCP tool provider exposing ``omni_goal_*`` and ``omni_task_*`` to Omni Agent sessions.
+
+Adapts :class:`~omnigent.omni_agents.goal_tools.GoalToolSet` and the Omni Agents
+orchestration store/state machine to :class:`~omnigent.factory.runtime.FactoryToolProvider`
+so live Omni Agent chats can create, list, and update Goals and Tasks directly —
+automatically recording the originating chat session and source route on every task.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from omnigent.entities import Conversation
+from omnigent.errors import OmnigentError
+from omnigent.factory.notifications import tool_turn
+from omnigent.omni_agents.goal_tools import (
+    GoalNotFoundError,
+    GoalPermissionError,
+    GoalStoreProtocol,
+    GoalToolSet,
+)
+from omnigent.omni_agents.models import (
+    ExecutionMode,
+    TaskFormFactor,
+    TaskLifecycle,
+    TaskLifecycleState,
+    TaskPriority,
+    TaskSourceKind,
+)
+from omnigent.omni_agents.state_machine import TaskStateMachine
+from omnigent.omni_agents.store import SqlAlchemyOmniOrchestrationStore
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.util.uuid import parse_uuid
+
+if TYPE_CHECKING:
+    from omnigent.omni_agents.goal_routes import GoalAccessResolver
+
+__all__ = [
+    "GOAL_TOOL_NAMES",
+    "TASK_TOOL_NAMES",
+    "OmniWorkTools",
+]
+
+GOAL_TOOL_NAMES: frozenset[str] = frozenset(
+    {"omni_goal_list", "omni_goal_create", "omni_goal_update", "omni_goal_delete"}
+)
+GOAL_WRITE_TOOL_NAMES: frozenset[str] = frozenset(
+    {"omni_goal_create", "omni_goal_update", "omni_goal_delete"}
+)
+TASK_TOOL_NAMES: frozenset[str] = frozenset(
+    {"omni_task_list", "omni_task_create", "omni_task_update"}
+)
+TASK_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"omni_task_create", "omni_task_update"})
+
+_NO_AGENT = "This session does not belong to an Omni Agent."
+
+
+class WorkSessionContexts(Protocol):
+    """Minimal session-context interface shared with :class:`_FactoryAgentSessions`."""
+
+    def agent(self, conversation: Conversation) -> tuple[str, bool, str | None] | None: ...
+
+    def level(self, agent_id: str, person: str | None) -> int | None: ...
+
+
+class OmniTaskListInput(BaseModel):
+    """Input schema for ``omni_task_list``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    goal_id: str | None = Field(default=None, max_length=64)
+    state: TaskLifecycleState | None = None
+    query: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class OmniTaskCreateInput(BaseModel):
+    """Input schema for ``omni_task_create``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=200)
+    goal_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional Goal id this task advances.",
+    )
+    change_summary: str = Field(
+        default="",
+        max_length=500,
+        description="Concise initial status or investigation summary.",
+    )
+    priority: TaskPriority = TaskPriority.NORMAL
+    form_factor: TaskFormFactor = TaskFormFactor.TASK
+    source_kind: TaskSourceKind = TaskSourceKind.USER
+    source_url: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Optional source URL; defaults to the originating chat exchange.",
+    )
+
+
+class OmniTaskUpdateInput(BaseModel):
+    """Input schema for ``omni_task_update``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(..., min_length=1, max_length=64)
+    state: TaskLifecycleState
+    change_summary: str = Field(..., min_length=1, max_length=500)
+    result_summary: str | None = Field(default=None, max_length=2000)
+
+
+_TASK_TOOL_SPECS: tuple[tuple[str, str, type[BaseModel]], ...] = (
+    (
+        "omni_task_list",
+        "List tasks in this Omni Agent's Goals & Tasks panel, optionally filtered by goal_id "
+        "or state.",
+        OmniTaskListInput,
+    ),
+    (
+        "omni_task_create",
+        "Create an actionable Task in this Omni Agent's Goals & Tasks panel, linked to an "
+        "optional goal_id and automatically attributed to this chat exchange.",
+        OmniTaskCreateInput,
+    ),
+    (
+        "omni_task_update",
+        "Update the lifecycle state and progress summary of a Task owned by this Omni Agent.",
+        OmniTaskUpdateInput,
+    ),
+)
+
+
+def _ok(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": {"output": json.dumps(payload, default=str)}, "isError": False}
+
+
+def _err(message: str) -> dict[str, Any]:
+    return {"result": {"output": message}, "isError": True}
+
+
+def _serialize_task(task: TaskLifecycle) -> dict[str, Any]:
+    data = dataclasses.asdict(task)
+    data["lifecycle_state"] = task.state.value
+    data["chat_url"] = f"/c/{task.requester_session_id}" if task.requester_session_id else None
+    return data
+
+
+def _chat_source_url(conversation: Conversation) -> str | None:
+    if not conversation.id:
+        return None
+    return f"/c/{conversation.id}"
+
+
+class OmniWorkTools:
+    """FactoryToolProvider serving ``omni_goal_*`` and ``omni_task_*`` to Omni Agent sessions."""
+
+    def __init__(
+        self,
+        *,
+        goal_store: GoalStoreProtocol | None = None,
+        goal_access_resolver: GoalAccessResolver | None = None,
+        orchestration_store: SqlAlchemyOmniOrchestrationStore | None = None,
+        state_machine: TaskStateMachine | None = None,
+        session_owner: Callable[[Conversation], str | None] | None = None,
+        sessions: WorkSessionContexts | None = None,
+    ) -> None:
+        self._goal_store = goal_store
+        self._goal_tools = (
+            GoalToolSet(goal_store, access_resolver=goal_access_resolver)
+            if goal_store is not None
+            else None
+        )
+        self._store = orchestration_store
+        self._state_machine = state_machine
+        self._session_owner = session_owner
+        self._sessions = sessions
+        self._schemas = self._build_schemas()
+        self._names = frozenset(tool["name"] for tool in self._schemas)
+
+    def _build_schemas(self) -> list[dict[str, Any]]:
+        schemas: list[dict[str, Any]] = []
+        if self._goal_tools is not None:
+            for spec in self._goal_tools.tool_definitions():
+                schemas.append(
+                    {
+                        "name": spec["name"],
+                        "description": spec["description"],
+                        "inputSchema": spec["input_schema"],
+                    }
+                )
+        if self._store is not None and self._state_machine is not None:
+            for name, description, model in _TASK_TOOL_SPECS:
+                schemas.append(
+                    {
+                        "name": name,
+                        "description": description,
+                        "inputSchema": model.model_json_schema(),
+                    }
+                )
+        return schemas
+
+    def applies(self, conversation: Conversation) -> bool:
+        """Advertise work tools only in sessions that belong to an active Omni Agent."""
+        if not self._schemas:
+            return False
+        if self._sessions is not None:
+            return self._sessions.agent(conversation) is not None
+        return bool(conversation.project_id)
+
+    def tools(self) -> list[dict[str, Any]]:
+        """Return MCP ``tools/list`` schemas for the registered goal and task tools."""
+        return list(self._schemas)
+
+    async def call(
+        self,
+        conversation: Conversation,
+        name: str,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None = None,
+        *,
+        request: Any = None,
+    ) -> dict[str, Any]:
+        """Dispatch an ``omni_goal_*`` or ``omni_task_*`` call for *conversation*."""
+        del request
+        if name not in self._names:
+            return _err(f"Unknown Omni work tool {name!r}")
+        if not conversation.project_id:
+            return _err(_NO_AGENT)
+        try:
+            return await asyncio.to_thread(
+                self._dispatch_sync,
+                conversation,
+                name,
+                arguments or {},
+                actor,
+            )
+        except (GoalPermissionError, GoalNotFoundError, ValidationError, ValueError) as exc:
+            return _err(str(exc))
+        except KeyError as exc:
+            return _err(f"Task not found: {exc.args[0] if exc.args else ''}")
+        except OmnigentError as exc:
+            return _err(exc.message)
+
+    def _dispatch_sync(
+        self,
+        conversation: Conversation,
+        name: str,
+        arguments: Mapping[str, Any],
+        actor: dict[str, str] | None,
+    ) -> dict[str, Any]:
+        if self._sessions is not None:
+            placed = self._sessions.agent(conversation)
+            if placed is None:
+                return _err(_NO_AGENT)
+            agent_id, _is_role, _person = placed
+        else:
+            agent_id = conversation.project_id
+            if agent_id is None:
+                return _err(_NO_AGENT)
+
+        turn = tool_turn((actor or {}).get("run_as") or None, actor)
+        conv_owner = self._session_owner(conversation) if self._session_owner is not None else None
+        caller_user_id = turn.user_id or conv_owner or getattr(conversation, "user_id", None)
+        is_role_side_chat = bool(
+            conversation.parent_conversation_id
+            and (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+        )
+
+        if name in GOAL_TOOL_NAMES:
+            if self._goal_tools is None:
+                return _err("Goal tools are not enabled on this server.")
+            if name in GOAL_WRITE_TOOL_NAMES:
+                if is_role_side_chat:
+                    raise GoalPermissionError("A role's side chat cannot modify Goals.")
+                if turn.level_cap is not None and turn.level_cap < LEVEL_MANAGE:
+                    raise GoalPermissionError(
+                        "This session's authority cap does not allow modifying Goals."
+                    )
+            can_manage = not is_role_side_chat and (
+                turn.level_cap is None or turn.level_cap >= LEVEL_MANAGE
+            )
+            result = self._goal_tools.call(
+                name,
+                arguments,
+                caller_user_id=caller_user_id,
+                current_agent_id=agent_id,
+                can_manage_agent=can_manage,
+            )
+            return _ok(result)
+
+        if name in TASK_WRITE_TOOL_NAMES:
+            if is_role_side_chat:
+                raise ValueError("A role's side chat cannot create or modify Tasks.")
+            if turn.level_cap is not None and turn.level_cap < LEVEL_EDIT:
+                raise ValueError(
+                    "This session's authority cap does not allow creating or modifying Tasks."
+                )
+
+        return self._dispatch_task_tool(
+            conversation,
+            name,
+            arguments,
+            caller_user_id=caller_user_id,
+            session_owner_id=conv_owner,
+            agent_id=agent_id,
+        )
+
+    def _dispatch_task_tool(
+        self,
+        conversation: Conversation,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        caller_user_id: str | None,
+        session_owner_id: str | None,
+        agent_id: str,
+    ) -> dict[str, Any]:
+        if self._store is None or self._state_machine is None:
+            return _err("Task tools are not enabled on this server.")
+        owner = caller_user_id or "local"
+
+        if name == "omni_task_list":
+            inp = OmniTaskListInput.model_validate(arguments)
+            goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
+            page = self._store.list_tasks(
+                owner_user_id=owner,
+                agent_id=agent_id,
+                goal_id=goal_id,
+                states=[inp.state] if inp.state is not None else None,
+                query=inp.query,
+                limit=inp.limit,
+            )
+            return _ok({"tasks": [_serialize_task(t) for t in page.tasks]})
+
+        if name == "omni_task_create":
+            inp = OmniTaskCreateInput.model_validate(arguments)
+            goal_id = self._parse_optional_id(inp.goal_id, "goal_id")
+            if goal_id is not None and self._goal_store is not None:
+                goal = self._goal_store.get_goal(goal_id)
+                if goal is None:
+                    raise ValueError(f"Goal not found: {inp.goal_id}")
+                goal_agent = getattr(goal, "agent_id", None)
+                goal_owner = getattr(goal, "owner_user_id", None)
+                if goal_agent is not None and goal_agent != agent_id:
+                    raise ValueError("Task cannot link to a Goal belonging to another agent.")
+                if (
+                    goal_agent is None
+                    and caller_user_id is not None
+                    and goal_owner != caller_user_id
+                ):
+                    raise ValueError("Task cannot link to another user's personal Goal.")
+
+            # Only bind the conversation as requester_session_id / chat source when the
+            # task owner actually owns this session; never attach another user's session.
+            owns_session = session_owner_id is None or session_owner_id == owner
+            requester_session_id = (
+                parse_uuid(conversation.id) if (owns_session and conversation.id) else None
+            )
+            default_source_url = _chat_source_url(conversation) if owns_session else None
+            source_url = (inp.source_url or "").strip() or default_source_url
+            task = self._state_machine.create_task(
+                owner_user_id=owner,
+                agent_id=agent_id,
+                project_id=agent_id,
+                title=inp.title.strip(),
+                change_summary=inp.change_summary.strip() or "Started in chat",
+                goal_id=goal_id,
+                priority=inp.priority,
+                form_factor=inp.form_factor,
+                execution_mode=ExecutionMode.DIRECT_WORKER,
+                source_kind=inp.source_kind,
+                source_url=source_url,
+                requester_session_id=requester_session_id,
+            )
+            return _ok({"task": _serialize_task(task)})
+
+        if name == "omni_task_update":
+            inp = OmniTaskUpdateInput.model_validate(arguments)
+            task_id = self._parse_optional_id(inp.task_id, "task_id")
+            assert task_id is not None
+            existing = self._store.get_task(task_id)
+            if (
+                existing is None
+                or existing.owner_user_id != owner
+                or existing.agent_id != agent_id
+            ):
+                raise ValueError(f"Task not found: {inp.task_id}")
+            updated_task, _card = self._state_machine.transition_task(
+                task_id,
+                inp.state,
+                change_summary=inp.change_summary.strip(),
+                result_summary=inp.result_summary,
+            )
+            return _ok({"task": _serialize_task(updated_task)})
+
+        return _err(f"Unknown Omni work tool {name!r}")
+
+    @staticmethod
+    def _parse_optional_id(raw: str | None, field: str) -> str | None:
+        if raw is None:
+            return None
+        parsed = parse_uuid(raw)
+        if parsed is None:
+            raise ValueError(f"Invalid {field}: must be a 32-character hex id")
+        return parsed

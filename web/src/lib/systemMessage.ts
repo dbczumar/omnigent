@@ -50,6 +50,7 @@ function isClaudeAgentMessageText(text: string): boolean {
 
 export type SystemMessageKind =
   | "task_completed"
+  | "background_task_completed"
   | "task_failed"
   | "task_cancelled"
   | "timer_fired"
@@ -172,13 +173,11 @@ export function parseSystemMessage(text: string): ParsedSystemMessage | null {
   if (backgroundMatch) {
     const status = backgroundMatch[2] ?? "finished";
     const kind: SystemMessageKind =
-      status === "completed"
-        ? "task_completed"
+      status === "completed" || status === "finished"
+        ? "background_task_completed"
         : status === "failed"
           ? "task_failed"
-          : status === "cancelled"
-            ? "task_cancelled"
-            : "generic";
+          : "task_cancelled";
     return { kind, label: `Background task ${status}`, body };
   }
   const timerMatch = TIMER_RE.exec(inner);

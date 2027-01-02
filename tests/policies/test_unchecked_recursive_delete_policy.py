@@ -14,9 +14,9 @@ from omnigent.policies.builtins.safety import (
 
 def _shell_event(command: str, *, tool: str = "Bash") -> dict[str, Any]:
     return {
-        "hook": "before_tool_call",
-        "tool": tool,
-        "args": {"command": command},
+        "type": "tool_call",
+        "target": tool,
+        "data": {"name": tool, "arguments": {"command": command}},
         "session_state": {},
     }
 
@@ -102,6 +102,22 @@ def test_ask_action_returns_ask_instead_of_deny() -> None:
     policy = block_unchecked_recursive_delete(action="ask")
     resp = policy(_shell_event("rm -rf /tmp/existing-repo"))  # type: ignore[arg-type]
     assert resp["result"] == "ASK", resp
+
+
+def test_ignores_non_tool_call_events_and_supports_data_name_without_target() -> None:
+    policy = block_unchecked_recursive_delete()
+    non_tool_event: dict[str, Any] = {
+        "type": "tool_result",
+        "target": "Bash",
+        "data": {"name": "Bash", "arguments": {"command": "rm -rf /tmp/unchecked-path"}},
+    }
+    assert policy(non_tool_event)["result"] == "ALLOW"  # type: ignore[arg-type]
+
+    no_target_event: dict[str, Any] = {
+        "type": "tool_call",
+        "data": {"name": "Bash", "arguments": {"command": "rm -rf /tmp/unchecked-path"}},
+    }
+    assert policy(no_target_event)["result"] == "DENY"  # type: ignore[arg-type]
 
 
 def test_policy_is_registered_in_safety_policy_registry() -> None:
