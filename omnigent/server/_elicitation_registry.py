@@ -15,11 +15,22 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from cachetools import FIFOCache
+
 from omnigent.db.workspace_cache import WorkspaceScopedCache
 from omnigent.server.schemas import ElicitationResult
 
+_MAX_RUNNER_PROMPT_OWNERS = 4096
+
 _harness_elicitation_registry: WorkspaceScopedCache[str, asyncio.Future[ElicitationResult]] = (
     WorkspaceScopedCache()
+)
+
+# Whose turn raised each runner-owned prompt, keyed by ``elicitation_id`` and valued as
+# ``(session_id, user_id)``; the relay-path ASK is parked by the runner, not here.
+# Bounded oldest-first so abandoned prompts cannot grow the registry without limit.
+_runner_prompt_owners: WorkspaceScopedCache[str, tuple[str, str]] = WorkspaceScopedCache(
+    lambda: FIFOCache(maxsize=_MAX_RUNNER_PROMPT_OWNERS)
 )
 
 # Maps ``elicitation_id`` to the conversation id that issued it, so
@@ -90,6 +101,9 @@ class _ParkedHarnessElicitation:
     :param terminal_outcome: The verdict action the terminal's resolution
         settled this prompt with, e.g. ``"accept"`` or ``"decline"``. Written
         before ``resolved_elsewhere`` is set and read once by the parked wait.
+    :param prompt_owner_user_id: The user whose turn raised the prompt, e.g.
+        ``"bob@example.com"``. ``None`` when the caller supplied no user, in which
+        case the session owner answers for it.
     """
 
     session_id: str
@@ -103,6 +117,7 @@ class _ParkedHarnessElicitation:
     verdict: ElicitationResult | None = None
     effects: _HarnessElicitationEffects | None = None
     terminal_outcome: Literal["accept", "decline"] | None = None
+    prompt_owner_user_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -174,14 +189,56 @@ def _discard_pre_resolved_harness_elicitation(
         _harness_pre_resolved_elicitations.pop(elicitation_id, None)
 
 
+def remember_runner_prompt_owner(
+    session_id: str, elicitation_id: str, user_id: str | None
+) -> None:
+    """Record whose turn raised a runner-owned prompt, so its answerer is checked against them.
+
+    :param session_id: Session the prompt belongs to, e.g. ``"conv_abc123"``.
+    :param elicitation_id: Correlation id of the prompt, e.g. ``"elicit_abc123"``.
+    :param user_id: The user whose turn raised it, e.g. ``"bob@example.com"``, or ``None``
+        when the caller knows none, in which case nothing is recorded.
+    """
+    if user_id:
+        _runner_prompt_owners[elicitation_id] = (session_id, user_id)
+
+
+def pop_runner_prompt_owner(elicitation_id: str) -> None:
+    """Remove any recorded runner-owned prompt raiser once the prompt is resolved or dropped.
+
+    :param elicitation_id: Correlation id of the prompt, e.g. ``"elicit_abc123"``.
+    """
+    _runner_prompt_owners.pop(elicitation_id, None)
+
+
+def parked_prompt_owner(session_id: str, elicitation_id: str) -> str | None:
+    """Return the user a prompt was raised for, or ``None`` when unknown.
+
+    Covers both harness-parked prompts and runner-owned prompts recorded with
+    :func:`remember_runner_prompt_owner`.
+
+    :param session_id: Session the prompt belongs to, e.g. ``"conv_abc123"``.
+    :param elicitation_id: Correlation id of the prompt, e.g. ``"elicit_abc123"``.
+    :returns: The recorded prompt owner, or ``None`` when the prompt is not on
+        this session or its raiser is unknown.
+    """
+    parked = _harness_parked_elicitations.get(elicitation_id)
+    if parked is not None and parked.session_id == session_id:
+        return parked.prompt_owner_user_id
+    runner = _runner_prompt_owners.get(elicitation_id)
+    if runner is not None and runner[0] == session_id:
+        return runner[1]
+    return None
+
+
 def reset_for_tests() -> None:
     """
     Clear every elicitation registry. For test isolation only.
 
-    The four registries are module-global and keyed by
-    ``elicitation_id``, so entries left behind by one test (a severed
-    long-poll, an unresolved prompt, a pre-resolved tombstone) are
-    visible to every later test in the same worker process. Mirrors
+    The registries are module-global and keyed by ``elicitation_id``, so
+    entries left behind by one test (a severed long-poll, an unresolved
+    prompt, a pre-resolved tombstone, or a runner prompt owner) are visible
+    to every later test in the same worker process. Mirrors
     :func:`omnigent.runtime.pending_elicitations.reset_for_tests`.
     Not for production callers.
     """
@@ -189,6 +246,7 @@ def reset_for_tests() -> None:
     _harness_elicitation_owners.clear()
     _harness_parked_elicitations.clear()
     _harness_pre_resolved_elicitations.clear()
+    _runner_prompt_owners.clear()
 
 
 __all__ = [
@@ -199,4 +257,7 @@ __all__ = [
     "_harness_elicitation_registry",
     "_harness_parked_elicitations",
     "_harness_pre_resolved_elicitations",
+    "parked_prompt_owner",
+    "pop_runner_prompt_owner",
+    "remember_runner_prompt_owner",
 ]

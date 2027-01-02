@@ -122,6 +122,12 @@ class _StubPermissionStore:
             level=level,
         )
 
+    def list_for_session(
+        self, conversation_id: str, limit: int = 1000
+    ) -> tuple[list[SessionPermission], None]:
+        grants = [g for (_, cid), g in self._grants.items() if cid == conversation_id]
+        return grants[:limit], None
+
     def check_access(self, user_id: str | None, conversation_id: str, required_level: int) -> bool:
         if user_id is None:
             return False
@@ -903,10 +909,12 @@ _ELICITATION_PATH = "/v1/sessions/conv_share/elicitations/elicit_0123456789abcde
     "caller,expected",
     [
         ("real-owner@example.com", 202),
-        ("owner@example.com", 202),
+        # An editor answers only a prompt raised for them; this unparked prompt belongs to
+        # the session owner, so the editor is refused while the owner and manager answer.
+        ("owner@example.com", 403),
         ("viewer@example.com", 403),
     ],
-    ids=["owner-allowed", "edit-allowed", "read-denied"],
+    ids=["owner-allowed", "edit-refused-not-their-prompt", "read-denied"],
 )
 async def test_elicitation_resolve_requires_edit(
     client: httpx.AsyncClient,
