@@ -1,7 +1,14 @@
 // Editable active-watch chips and open scheduling/connector blocker notices
 // for an Omni Agent panel (and reusable inline watch row for Your automations).
 
-import { CheckIcon, PencilIcon, RadioIcon, SquareIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  PencilIcon,
+  RadioIcon,
+  SquareIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -30,7 +37,13 @@ export interface WatchChipProps {
   busy?: boolean;
 }
 
-export function EditableWatchChip({ watch, agentLabel, onSave, onStop, busy = false }: WatchChipProps) {
+export function EditableWatchChip({
+  watch,
+  agentLabel,
+  onSave,
+  onStop,
+  busy = false,
+}: WatchChipProps) {
   const [editing, setEditing] = useState(false);
   const [targetRef, setTargetRef] = useState(watch.target_ref);
   const [cadence, setCadence] = useState(watch.check_interval_seconds);
@@ -199,7 +212,10 @@ export function ProactiveWatchesSection({ agentId }: { agentId: string }) {
           data-testid={`proactive-notice-${notice.id}`}
           className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs"
         >
-          <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+          <TriangleAlertIcon
+            className="mt-0.5 size-3.5 shrink-0 text-amber-500"
+            aria-hidden="true"
+          />
           <div className="min-w-0 flex-1">
             <div className="font-medium text-foreground">{notice.title}</div>
             <div className="text-[11px] text-muted-foreground">{notice.detail}</div>

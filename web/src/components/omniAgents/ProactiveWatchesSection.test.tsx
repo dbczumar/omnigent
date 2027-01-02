@@ -6,7 +6,7 @@ import { ProactiveWatchesSection } from "@/components/omniAgents/ProactiveWatche
 import * as proactiveApi from "@/lib/proactiveApi";
 
 vi.mock("@/lib/proactiveApi", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/proactiveApi")>();
+  const actual = await importOriginal<typeof proactiveApi>();
   return {
     ...actual,
     listAgentWatches: vi.fn(),
@@ -89,9 +89,7 @@ describe("ProactiveWatchesSection", () => {
     expect(await screen.findByText("Watch prod rollout")).toBeInTheDocument();
     expect(screen.getByText("deploys/prod-east")).toBeInTheDocument();
     expect(screen.getByTestId("watch-cadence-w-1")).toHaveTextContent("Every 2m");
-    expect(
-      screen.getByText("Scheduling blocked: connector sign-in required"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Scheduling blocked: connector sign-in required")).toBeInTheDocument();
 
     // Edit scope and cadence inline.
     fireEvent.click(screen.getByRole("button", { name: "Edit watch Watch prod rollout" }));
