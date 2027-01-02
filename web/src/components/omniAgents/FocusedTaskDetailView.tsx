@@ -1,8 +1,8 @@
 // Compact task detail surface shown inside AgentWorkspaceHost's companion panel
 // (desktop right panel and mobile drawer) whenever a task is focused for inspection.
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftIcon, MessageSquareIcon } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftIcon, MessageSquareIcon, RotateCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "@/lib/apiError";
 import { getTicket, type Ticket } from "@/lib/factoryApi";
-import { getGlobalTask, globalTaskKeys, type GlobalTaskDetail } from "@/lib/globalTasksApi";
+import {
+  getGlobalTask,
+  globalTaskKeys,
+  retryGlobalTask,
+  type GlobalTaskDetail,
+} from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { openTaskChat } from "@/pages/globalTasks/openGlobalTask";
@@ -46,6 +51,7 @@ interface NormalizedTaskDetail {
   number: number | null;
   statusLabel: string;
   isNeedsYou: boolean;
+  isStuck: boolean;
   priorityLabel: string | null;
   goalTitle: string | null;
   askQuestion: string | null;
@@ -86,6 +92,7 @@ function normalizeGlobalTaskDetail(detail: GlobalTaskDetail): NormalizedTaskDeta
     number: task.number ?? null,
     statusLabel,
     isNeedsYou,
+    isStuck: task.lifecycle_state === "stuck",
     priorityLabel: formatPriorityLabel(task.priority),
     goalTitle: task.goal?.title?.trim() || null,
     askQuestion,
@@ -102,6 +109,7 @@ function normalizeFactoryTicketDetail(ticket: Ticket): NormalizedTaskDetail {
     number: ticket.number ?? null,
     statusLabel: isNeedsYou ? "Needs you" : formatStageLabel(ticket.stage_id),
     isNeedsYou,
+    isStuck: false,
     priorityLabel: formatPriorityLabel(ticket.priority),
     goalTitle: null,
     askQuestion: ticket.ask?.question?.trim() || null,
@@ -129,7 +137,10 @@ export function FocusedTaskDetailView({
   onBackToChat,
 }: FocusedTaskDetailViewProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [openingChat, setOpeningChat] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const detailQuery = useQuery({
     queryKey: globalTaskKeys.detail(task.ticketId),
@@ -162,6 +173,22 @@ export function FocusedTaskDetailView({
       onBackToChat?.();
     } finally {
       setOpeningChat(false);
+    }
+  };
+
+  const handleRetryTask = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await retryGlobalTask(task.ticketId);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: globalTaskKeys.detail(task.ticketId) }),
+        queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+      ]);
+    } catch (error) {
+      setRetryError(error instanceof Error ? error.message : "Could not retry this task.");
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -281,6 +308,31 @@ export function FocusedTaskDetailView({
           </p>
         ) : null}
       </div>
+
+      {detail?.isStuck ? (
+        <div className="flex flex-col gap-1.5">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={retrying}
+            onClick={() => void handleRetryTask()}
+            data-testid="focused-task-retry-button"
+            className="min-h-[44px] w-full gap-1.5 sm:min-h-0"
+          >
+            <RotateCwIcon
+              aria-hidden="true"
+              className={`size-3.5${retrying ? " animate-spin" : ""}`}
+            />
+            <span>{retrying ? "Retrying…" : "Retry"}</span>
+          </Button>
+          {retryError ? (
+            <p className="m-0 text-xs text-destructive" role="alert">
+              {retryError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       <Button
         type="button"

@@ -631,6 +631,23 @@ export async function transitionGlobalTask(
   return payload.task;
 }
 
+/** Retry or re-dispatch a stuck agent task via ``POST /v1/factory/tasks/{task_id}/dispatch-plain``. */
+export async function retryGlobalTask(taskId: string): Promise<GlobalTask> {
+  const res = await authenticatedFetch(
+    `/v1/factory/tasks/${encodeURIComponent(taskId)}/dispatch-plain`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+      retryRateLimited: true,
+    },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const payload = (await res.json()) as { task?: GlobalTask };
+  if (!payload.task) throw new Error("Task retry response missing task payload");
+  return payload.task;
+}
+
 export interface NewTask {
   projectId: string;
   /** The agent whose board the task goes on, when the board is an agent's. */
