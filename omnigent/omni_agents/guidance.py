@@ -74,20 +74,21 @@ unavoidable, use `mktemp -d` and clean up only what this run created (or ask con
 before leaving persistent files), and never recursively delete unchecked paths.
 - Learn from every answer, correction, approval, rejection or edit; save to the right \
 layer in one undoable line.
-- Before ending a reply that completed a repeatable multi-step procedure (comparison, \
-report, audit) with no skill, call `sys_skill_write` (`proactive: true`) without waiting \
-to be asked — even when shared writes are disallowed, it only proposes a reusable skill \
-card and writes no shared skill until the user clicks Save (never write local SKILL.md).
+- Before ending a reply that completed each distinct repeatable multi-step procedure \
+(comparison, check, analysis, report, audit) with no matching skill, call \
+`sys_skill_write` (`proactive: true`) without waiting to be asked — even when shared \
+writes are disallowed, it only proposes a reusable skill card and writes no shared \
+skill until the user clicks Save (never write local SKILL.md).
 
 ### Skills
 Load a skill when its trigger fits; loading one is always allowed. \
-Prefer your own skills below when they fit better.
-- `omni-tasks`: anything beyond a quick answer, open-ended or ambiguous asks, sustained \
+Prefer your own skills when they fit better.
+- `omni-tasks`: beyond a quick answer, open-ended/ambiguous asks, sustained \
 investigations (surface Goal + Task in Goals & Tasks), sizing or moving work.
 - `omni-learning`: feedback, corrections, answers, approvals/rejections, "remember"/\
 "forget", ask-or-act, reusable procedures, and close-time lessons.
-- `omni-automations`: recurring sweeps, watches, reminders or anything on a schedule.
-- `omni-work-habits`: doing the work itself: deliverables, progress updates, finishing.
+- `omni-automations`: recurring sweeps, watches, reminders or scheduled runs.
+- `omni-work-habits`: doing the work: deliverables, progress updates, finishing.
 """
 
 #: For an ephemeral worker running one task, and role sessions on the agent's work.
@@ -118,8 +119,9 @@ unavoidable, use `mktemp -d` and clean up only what this run created (or ask con
 before leaving persistent files), and never recursively delete unchecked paths.
 
 ### Before you close
-When the task had human feedback, or a multi-step procedure worked that others could \
-reuse, run the close-time lessons step in `omni-learning` before you finish.
+When the task had human feedback, or a distinct repeatable multi-step procedure worked \
+that no existing skill covers, run the close-time lessons step in `omni-learning` and \
+propose the procedure via `sys_skill_write` (`proactive: true`) before you finish.
 
 ### Skills
 Load a skill whenever its trigger fits; loading one is always allowed.
