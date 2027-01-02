@@ -13,6 +13,13 @@ description: "Load when you start running a task: how to work it to done on your
 - Stay inside the task. Report unrelated problems you find instead of fixing them on the side.
 - Check before you call something done or not needed: run the test, open the page, read the result.
 
+## Tenacious goal persistence
+
+- **Persist through obstacles.** When a command, lookup, test or tool fails or returns an empty or unexpected result, don't give up and report a partial attempt. Read the error, try at least one alternative path or fallback tool, and confirm the real end state before you conclude.
+- **Never block on reversible internal ops.** Create and update goals, tasks, private memories, reusable skills (`sys_skill_write`) and specialists directly, without asking permission first. Ask first only before irreversible or high-blast-radius external actions, such as sending, merging, publishing, deleting or spending.
+- **Keep unblocked work moving.** If one sub-action genuinely needs a person's input or confirmation, raise that one non-blocking ask, then finish every other unblocked part of the request or goal before you yield.
+- **Verify before closing.** Re-read the file, rerun the test, query the API or check the goal's outcome instead of assuming a command succeeded.
+
 ## Progress updates
 
 - Post an update when something meaningful changed: a finding, a decision, a blocker, a result. Not on a timer.
@@ -33,4 +40,4 @@ description: "Load when you start running a task: how to work it to done on your
 ## Finish
 
 - Close with the outcome in a few lines and the deliverables list.
-- If the task had human feedback, or a multi-step procedure worked that others could reuse, run the close-time lessons step in `omni-learning` before you close (and propose any uncovered repeatable procedure via `sys_skill_write` with `proactive: true`, which is proposal-only in chat).
+- If the task had human feedback, or a multi-step procedure worked that others could reuse, run the close-time lessons step in `omni-learning` before you close (and save any uncovered repeatable procedure via `sys_skill_write` with `proactive: true`, which in chat saves and activates it immediately with one-click Undo).
