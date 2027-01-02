@@ -7,7 +7,6 @@ import pytest
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.mandate_edits import (
-    EDIT_FINGERPRINT_PATTERN,
     MANDATE_MAX_BYTES,
     MANDATE_TARGET_BYTES,
     MANDATE_TARGET_TOKENS,
@@ -24,6 +23,7 @@ from omnigent.omni_agents.mandate_edits import (
     undo_mandate_edit,
     validate_mandate_size,
 )
+from omnigent.omni_agents.text_patterns import EDIT_FINGERPRINT_PATTERN
 
 MANDATE = """\
 Be direct and brief.
@@ -242,9 +242,8 @@ def test_fingerprint_is_a_lowercase_sha256_hex_digest_and_deterministic() -> Non
     edit = MandateEdit(operation="replace_bullet", section="Voice", bullet="Plain", text="Brief.")
     fingerprint = edit_fingerprint(edit)
     assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+    # The auditor accepts it as given: both sides validate against the one pattern.
     assert EDIT_FINGERPRINT_PATTERN.fullmatch(fingerprint)
-    # The self-auditor's persistent do-not-redo records accept 32-64 hex chars.
-    assert re.fullmatch(r"[0-9a-f]{32,64}", fingerprint)
     assert fingerprint == edit_fingerprint(MandateEdit(**edit.model_dump()))
     respaced = MandateEdit(
         operation="replace_bullet", section=" VOICE ", bullet="plain", text="brief. "

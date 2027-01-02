@@ -247,6 +247,33 @@ class SqlAlchemyFileStore(FileStore):
                 return None
             return _to_entity(row)
 
+    def find_by_filename(self, session_id: str, filename: str) -> StoredFile | None:
+        """
+        Return the newest of a session's files named *filename*, or ``None``.
+
+        One query over the session's range of ``ix_files_session_id_created_at``.
+
+        :param session_id: Owning session whose files to search.
+        :param filename: Exact original filename.
+        :returns: The newest matching :class:`StoredFile`, otherwise ``None``.
+        """
+        with self._session("select_file_by_filename") as session:
+            row = (
+                session.execute(
+                    select(SqlFile)
+                    .where(
+                        SqlFile.workspace_id == current_workspace_id(),
+                        SqlFile.session_id == session_id,
+                        SqlFile.filename == filename,
+                    )
+                    .order_by(desc(SqlFile.created_at), desc(SqlFile.id))
+                    .limit(1)
+                )
+                .scalars()
+                .first()
+            )
+            return _to_entity(row) if row is not None else None
+
     def list(
         self,
         session_id: str,

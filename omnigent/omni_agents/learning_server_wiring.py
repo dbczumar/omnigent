@@ -18,7 +18,6 @@ import hashlib
 import json
 import logging
 import posixpath
-import re
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -67,6 +66,7 @@ from omnigent.omni_agents.skills import (
     read_skill,
     write_skill,
 )
+from omnigent.omni_agents.text_patterns import CONTROL_CHARS_PATTERN
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor
 
 if TYPE_CHECKING:
@@ -96,7 +96,6 @@ ArtifactExistsFn = Callable[[str, str, str], bool]
 SHARED_SOURCE_KINDS = frozenset({"file", "ticket", "artifact"})
 #: The longest ref checked; a longer one is refused unread.
 SHARED_SOURCE_REF_MAX_CHARS = 500
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _source_parts(source: object) -> tuple[str, str] | None:
@@ -113,7 +112,7 @@ def _safe_ref(ref: str) -> bool:
     """A ref names one artifact inside the project: no escaping it, no hidden bytes."""
     if not ref.strip() or ref != ref.strip() or len(ref) > SHARED_SOURCE_REF_MAX_CHARS:
         return False
-    if _CONTROL_CHARS.search(ref) or "\\" in ref or ref.startswith(("/", "~")):
+    if CONTROL_CHARS_PATTERN.search(ref) or "\\" in ref or ref.startswith(("/", "~")):
         return False
     return ".." not in ref.split("/")
 

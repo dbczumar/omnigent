@@ -26,10 +26,9 @@ from omnigent.factory.beta.store import (
 from omnigent.omni_agents import skills as skills_module
 from omnigent.omni_agents import standing_approvals as approvals
 from omnigent.omni_agents.auditor import (
-    AUDIT_ACTION_KIND,
-    AUDIT_DO_NOT_REDO_KIND,
     AuditActionRecord,
     AuditActionStatus,
+    AuditDocKind,
     AuditEditRefusedError,
     DocAuditActionStore,
     compute_edit_fingerprint,
@@ -378,10 +377,10 @@ def test_actions_are_kept_ninety_days_and_list_newest_first(
         recorded.append(_record(audit, agent, f"after {n}"))
     assert all(len(r.edit_fingerprint) == 64 for r in recorded)
 
-    doc = beta.get_doc(agent, AUDIT_ACTION_KIND, f"action:{recorded[0].id}")
+    doc = beta.get_doc(agent, AuditDocKind.ACTION, f"action:{recorded[0].id}")
     assert doc is not None and doc.expires_day == day_of(clock()) + 90
     assert doc.payload["v"] == 1
-    assert beta.list_docs(agent, AUDIT_DO_NOT_REDO_KIND).items == []
+    assert beta.list_docs(agent, AuditDocKind.DO_NOT_REDO).items == []
 
     assert [r.id for r in audit.list_actions(agent)] == [r.id for r in reversed(recorded)]
     assert [r.id for r in audit.list_actions(agent, limit=2)] == [
@@ -401,11 +400,11 @@ def test_list_walks_past_one_store_page(
     keys = [f"action:{n:032x}" for n in range(230)]
     for key in keys:
         clock.tick()
-        backend.put(agent, key, {"v": 1, "key": key})
-    newest = backend.list(agent, "action:", limit=5)
+        backend.put(agent, AuditDocKind.ACTION, key, {"v": 1, "key": key})
+    newest = backend.list(agent, AuditDocKind.ACTION, limit=5)
     assert [doc["key"] for doc in newest] == keys[::-1][:5]
-    assert len(backend.list_prefix(agent, "action:", limit=500)) == 230
-    assert backend.list(agent, "action:", limit=0) == []
+    assert len(backend.list(agent, AuditDocKind.ACTION, limit=500)) == 230
+    assert backend.list(agent, AuditDocKind.ACTION, limit=0) == []
 
 
 def test_verify_keeps_an_improvement_and_reverts_a_regression(
@@ -463,13 +462,13 @@ def test_undo_blocks_the_edit_forever_and_is_idempotent(
     assert undone.undone_by == ALICE and reverted == [record.id]
 
     block_key = f"blocked:{record.edit_fingerprint}"
-    block = beta.get_doc(agent, AUDIT_DO_NOT_REDO_KIND, block_key)
+    block = beta.get_doc(agent, AuditDocKind.DO_NOT_REDO, block_key)
     assert block is not None and block.expires_day is None
     assert block.payload == {"v": 1, "action_id": record.id, "by": ALICE}
     # The block lives only under its own kind.
-    assert beta.list_docs(agent, AUDIT_ACTION_KIND, prefix="blocked:").items == []
+    assert beta.list_docs(agent, AuditDocKind.ACTION, prefix="blocked:").items == []
     backend = FactoryBetaAuditBackend(beta)
-    assert backend.get(agent, block_key) is not None
+    assert backend.get(agent, AuditDocKind.DO_NOT_REDO, block_key) is not None
 
     again = audit.undo_action(agent, record.id, actor_user_id=BOB, revert_fn=reverted.append)
     assert again == undone and reverted == [record.id]
@@ -489,7 +488,7 @@ def test_undo_blocks_the_edit_forever_and_is_idempotent(
         agent, regressed.id, actor_user_id=ALICE, revert_fn=reverted.append
     )
     assert late.status is AuditActionStatus.UNDONE and reverted == [record.id]
-    assert beta.get_doc(agent, AUDIT_DO_NOT_REDO_KIND, f"blocked:{regressed.edit_fingerprint}")
+    assert beta.get_doc(agent, AuditDocKind.DO_NOT_REDO, f"blocked:{regressed.edit_fingerprint}")
 
 
 def test_only_the_owner_sees_or_undoes_a_personal_preferences_edit(
@@ -544,19 +543,21 @@ def test_audit_keys_are_checked_by_the_real_store(
     beta: SqlAlchemyBetaFactoryStore, agent: str
 ) -> None:
     backend = FactoryBetaAuditBackend(beta)
+    history, blocks = AuditDocKind.ACTION, AuditDocKind.DO_NOT_REDO
     with pytest.raises(BetaStoreError):
-        backend.put(agent, "action:short", {"v": 1})
+        backend.put(agent, history, "action:short", {"v": 1})
     with pytest.raises(BetaStoreError):
-        backend.get(agent, "blocked:fp-error-triage-step2")
-    with pytest.raises(ValueError, match="Not an audit document key"):
-        backend.get(agent, "note:" + "a" * 32)
+        backend.get(agent, blocks, "blocked:fp-error-triage-step2")
+    # The kind decides where a document goes, and the store checks the key against it.
     with pytest.raises(BetaStoreError):
-        backend.put(agent, f"action:{'a' * 32}", {"unversioned": True})
-    key = f"blocked:{'b' * 32}"
-    backend.put(agent, key, {"v": 1})
-    assert backend.delete(agent, key) is True
-    assert backend.delete(agent, key) is False
-    assert backend.get(agent, key) is None
+        backend.put(agent, blocks, f"action:{'a' * 32}", {"v": 1})
+    with pytest.raises(BetaStoreError):
+        backend.put(agent, history, f"action:{'a' * 32}", {"unversioned": True})
+    key = f"blocked:{'b' * 64}"
+    backend.put(agent, blocks, key, {"v": 1})
+    assert backend.delete(agent, blocks, key) is True
+    assert backend.delete(agent, blocks, key) is False
+    assert backend.get(agent, blocks, key) is None
 
 
 def test_a_closed_gate_refuses_audit_writes_instead_of_dropping_them(
