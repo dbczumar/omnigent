@@ -447,15 +447,26 @@ def test_learning_skill_names_no_made_up_tools_and_states_real_permissions() -> 
 
 
 def test_front_chat_guidance_and_learning_skill_offer_reusable_skills() -> None:
-    """Front-chat agents must offer to save repeatable multi-step procedures as skills."""
+    """Front-chat agents must proactively offer reusable skills via sys_skill_write."""
+    from omnigent.omni_agents.skill_tools import TOOL_SCHEMAS, WRITE_TOOL
+
     assert "repeatable multi-step procedure" in OMNI_GUIDANCE.lower()
+    assert "comparison" in OMNI_GUIDANCE.lower()
+    assert "report" in OMNI_GUIDANCE.lower()
     assert "reusable skill" in OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in OMNI_GUIDANCE
+    assert "proactive: true" in OMNI_GUIDANCE
     assert "never write local skill.md" in OMNI_GUIDANCE.lower()
     assert "sys_skill_write" in skills.SKILLS_HEADER
     assert "never write local skill.md" in skills.SKILLS_HEADER.lower()
+    write_schema = next(s for s in TOOL_SCHEMAS if s["name"] == WRITE_TOOL)
+    write_desc = write_schema["description"].lower()
+    assert "proactive: true" in write_desc
+    assert "comparison" in write_desc
+    assert "multi-source report" in write_desc
     body = system_skill("omni-learning").body  # type: ignore[union-attr]
     assert "sys_skill_write" in body
     assert "proactive: true" in body
     assert "in chat or on a task" in body
+    assert "do not wait for the person to ask" in body.lower()
     assert "never write `skill.md` files directly to local disk" in body.lower()
