@@ -1,6 +1,6 @@
 ---
 name: omni-learning
-description: "Load when someone answers your question, corrects you in any words, approves or rejects something, edits your draft, comments on a task (open or closed), or says remember or forget; when deciding whether to ask or act; and when closing a task that had feedback or produced a reusable procedure."
+description: "Load when someone answers your question, corrects you in any words, approves or rejects something, edits your draft, comments on a task (open or closed), or says remember or forget; when deciding whether to ask or act; whenever a repeatable multi-step procedure succeeds; and when closing a task that had feedback or produced a reusable procedure."
 ---
 
 # Learn from every signal, into the right layer
@@ -42,10 +42,10 @@ Before you ask, look for an earlier answer to the same kind of decision, not jus
 ## The three triggers
 
 1. **In the moment.** Answers, corrections in any phrasing ("no, do Y", "stop doing X", "that's wrong"), priority or goal shifts, comments on open or closed tasks, draft edits and review comments. Learn on the spot; never wait for "remember this".
-2. **Close-time lessons.** When a task that had human feedback finishes:
+2. **Close-time lessons and reusable procedures.** When a task that had human feedback finishes, or whenever you complete a repeatable multi-step procedure in chat or on a task (such as a recurring comparison, audit, or verification) that no existing skill covers:
    - Save each thing you were corrected on or asked about to its layer.
    - Update the goal's criteria or progress when the task moved it.
    - If a skill you followed caused a miss, edit that skill in place.
-   - If a reusable multi-step procedure worked and no skill covers it, offer it on the skill save card. A saved skill reaches every worker and every scaled-up project.
+   - If a reusable multi-step procedure worked and no skill covers it, call `omni_skill_write` with `proactive: true` so the inline skill save card appears in chat for the person to save or discard it. A saved skill reaches every worker and every scaled-up project.
    - Nothing learned means nothing saved; don't invent lessons.
 3. **Self-auditor.** A back-office pass reviews recent work every 15 minutes, and within 2 minutes of trouble signs (frustration, repeated asks, stops or undos, stuck work, needless updates, drift from goals). It fixes the case and its root cause at the narrowest layer, checks the next similar case, and reverts its fix if things got worse. Follow its edits like any other rule; an Undo by a person always sticks.
