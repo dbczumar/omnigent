@@ -190,9 +190,11 @@ function SubagentStateIndicator({ state, label }: { state: IndicatorState; label
 function SubagentNavigationRow({
   item: { child, state, statusLabel },
   onNavigate,
+  mobile = false,
 }: {
   item: IndicatorChild;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>) => void;
+  mobile?: boolean;
 }) {
   const search = sessionNavigationSearch(useLocation().search);
   const openInPanel = useOpenSubagentInPanel();
@@ -210,7 +212,10 @@ function SubagentNavigationRow({
           openInPanel(child.id, event);
           onNavigate(event);
         }}
-        className="flex items-start gap-2 rounded-lg px-1 py-2 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className={cn(
+          "flex gap-2 rounded-lg px-2 py-2 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          mobile ? "min-h-[44px] items-center" : "items-start px-1",
+        )}
       >
         <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
           <BotIcon className="size-4" aria-hidden="true" />
@@ -233,7 +238,16 @@ function SubagentNavigationRow({
   );
 }
 
-export function SubagentTaskIndicator({ conversationId }: { conversationId: string | null }) {
+export function SubagentTaskIndicator({
+  conversationId,
+  variant = "composer",
+  triggerTestId = "subagent-task-pill",
+}: {
+  conversationId: string | null;
+  variant?: "composer" | "mobile";
+  triggerTestId?: string;
+}) {
+  const isMobileVariant = variant === "mobile";
   const { children } = useChildSessions(conversationId);
   const recoveryCreatedAt = latestRecoveryCreatedAt(children);
   const items = children
@@ -295,24 +309,30 @@ export function SubagentTaskIndicator({ conversationId }: { conversationId: stri
         <PopoverTrigger asChild>
           <Button
             type="button"
-            variant="ghost"
-            size="xs"
-            data-testid="subagent-task-pill"
+            variant={isMobileVariant ? "outline" : "ghost"}
+            size={isMobileVariant ? "sm" : "xs"}
+            data-testid={triggerTestId}
             data-state={triggerState}
             aria-label={countLabel}
             className={cn(
-              "shrink-0 gap-1 px-1 font-normal tabular-nums md:px-2",
+              isMobileVariant
+                ? "mobile-touch-target min-h-[44px] min-w-[44px] shrink-0 gap-1.5 font-normal tabular-nums"
+                : "shrink-0 gap-1 px-1 font-normal tabular-nums md:px-2",
               triggerState === "error" && "text-destructive hover:text-destructive",
               triggerState === "parked" && "text-warning hover:text-warning",
             )}
           >
-            <BotIcon className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
+            <BotIcon
+              className={isMobileVariant ? "size-4" : "size-3.5"}
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
             {count}
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          side="top"
-          align="end"
+          side={isMobileVariant ? "bottom" : "top"}
+          align={isMobileVariant ? "start" : "end"}
           collisionPadding={8}
           aria-label={countLabel}
           onCloseAutoFocus={(event) => {
@@ -327,7 +347,12 @@ export function SubagentTaskIndicator({ conversationId }: { conversationId: stri
         >
           <ul className="flex flex-col">
             {items.map((item) => (
-              <SubagentNavigationRow key={item.child.id} item={item} onNavigate={handleNavigate} />
+              <SubagentNavigationRow
+                key={item.child.id}
+                item={item}
+                onNavigate={handleNavigate}
+                mobile={isMobileVariant}
+              />
             ))}
           </ul>
         </PopoverContent>
