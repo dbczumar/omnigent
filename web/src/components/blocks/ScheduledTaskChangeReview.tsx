@@ -13,6 +13,7 @@ import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { sandboxOptionLabel } from "@/lib/capabilities";
 import { isRetryableRequestError } from "@/lib/queryRetry";
 import { parseSavedWorkflowRun } from "@/lib/savedWorkflowRun";
+import { describeSchedule } from "@/lib/scheduleText";
 import {
   compareScheduledTaskSettings,
   type ScheduledTaskPlacement,
@@ -37,6 +38,8 @@ const PLACEHOLDER_TASK_PATTERN =
   /(?:<task[_ -]?id>|\{\{?\s*task[_ -]?id\s*\}?\}|\[task[_ -]?id\]|\$\{task[_ -]?id\}|\b(?:TODO|PLACEHOLDER)_TASK_ID\b|\bT-(?:XX+|000+|TBD|PLACEHOLDER)\b)/i;
 const ROUTING_KV_PATTERN =
   /\b(?:project_id|session_id|conversation_id|routing_id|target_session_id|thread_id|host_id|workflow_id)\s*[:=]\s*["'`]?[^\s,;"'`)]+["'`]?/i;
+const RAW_SCHEDULE_SYNTAX_PATTERN =
+  /\b(?:rrule|cron)\s*=|\bFREQ=|;\s*(?:INTERVAL|BYMINUTE|BYHOUR|BYDAY|BYMONTH|BYMONTHDAY|COUNT|UNTIL)=/i;
 
 function lineHasInternalPlumbing(line: string): boolean {
   return (
@@ -44,7 +47,8 @@ function lineHasInternalPlumbing(line: string): boolean {
     HEX_32_PATTERN.test(line) ||
     UUID_PATTERN.test(line) ||
     PLACEHOLDER_TASK_PATTERN.test(line) ||
-    ROUTING_KV_PATTERN.test(line)
+    ROUTING_KV_PATTERN.test(line) ||
+    RAW_SCHEDULE_SYNTAX_PATTERN.test(line)
   );
 }
 
@@ -92,30 +96,47 @@ export function summarizeScheduledInstructions(
   return preview;
 }
 
-/** Strip internal 32-char hex / UUID routing identifiers from the rendered summary lines. */
+/** Strip internal routing IDs and raw recurrence syntax (rrule/FREQ/cron) from summary lines. */
 export function sanitizeScheduledSummary(summary: string): string {
+  const rawLines = summary.split(/\r?\n/);
+  const lowerSummaryWithoutSettings = rawLines
+    .filter((line) => !line.startsWith("Settings: "))
+    .join("\n")
+    .toLowerCase();
+
   const lines: string[] = [];
-  for (const line of summary.split(/\r?\n/)) {
+  for (const line of rawLines) {
     if (line.startsWith("Settings: ")) {
-      const entries = line
-        .slice("Settings: ".length)
-        .split(", ")
-        .filter((entry) => {
-          if (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry)) return false;
+      const rawEntries = line.slice("Settings: ".length).split(", ");
+      const tzEntry = rawEntries.find((entry) => entry.startsWith("timezone="));
+      const timezone = tzEntry ? tzEntry.slice("timezone=".length).trim() : undefined;
+
+      const entries: string[] = [];
+      for (const entry of rawEntries) {
+        if (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry)) continue;
+        if (/^rrule=/i.test(entry)) {
+          const rawRule = entry.slice("rrule=".length).trim();
+          const described = describeSchedule(rawRule, timezone).trim();
           if (
-            /^(?:project_id|session_id|routing_id|conversation_id|host_id)=/.test(entry) &&
-            (HEX_32_PATTERN.test(entry) || UUID_PATTERN.test(entry))
+            described &&
+            !RAW_SCHEDULE_SYNTAX_PATTERN.test(described) &&
+            !lowerSummaryWithoutSettings.includes(described.toLowerCase())
           ) {
-            return false;
+            entries.push(`Schedule: ${described}`);
           }
-          return true;
-        });
+          continue;
+        }
+        if (/^cron=/i.test(entry) || RAW_SCHEDULE_SYNTAX_PATTERN.test(entry)) continue;
+        entries.push(entry);
+      }
       if (entries.length > 0) {
         lines.push(`Settings: ${entries.join(", ")}`);
       }
       continue;
     }
     const cleaned = line
+      .replace(/\b(?:rrule|cron)\s*=\s*[^\s,)]+/gi, "")
+      .replace(/\bFREQ=[A-Z0-9;=,.\-…]+/gi, "")
       .replace(/\b[0-9a-f]{32}\b/gi, "")
       .replace(/\s{2,}/g, " ")
       .trimEnd();
