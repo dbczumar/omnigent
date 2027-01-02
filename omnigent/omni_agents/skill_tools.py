@@ -47,6 +47,7 @@ from omnigent.omni_agents.skills import (
     refinement_target,
     refuse_reserved,
     save_card,
+    save_skill_with_undo,
     skill_name,
     skill_view,
     skills_index,
@@ -151,23 +152,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": WRITE_TOOL,
         "description": (
-            "Propose or save a reusable skill for this agent. In a person's chat, "
-            "calling this NEVER writes or shares a skill — it only renders an inline "
-            "proposal card (`Save for everyone` / `Discard`) and performs no shared "
-            "write until the person explicitly clicks `Save for everyone`. Before "
-            "ending your reply after completing each distinct repeatable multi-step "
-            "procedure (such as a comparison, evidence check, analysis, multi-source "
-            "report, audit, or workflow — whether run directly or delivered from a "
-            "task) not already covered by a matching skill, call this with "
-            "`proactive: true` for that specific procedure without waiting to be "
-            "asked and without only offering in prose — even if another skill was "
-            "proposed earlier or discarded (a neighboring or discarded proposal "
-            "never covers a distinct new procedure) or the person disallows "
-            "unapproved shared writes. A new skill needs a description and "
-            "instructions; a change gives only what changes. Fix the "
-            "skill that caused a miss rather than adding one beside it. To refine an "
-            "indexed skill, name it in `existing_skill_name`. Tell the person with "
-            "the result's `reply`."
+            "Save or update a reusable skill for this agent. In a person's chat, "
+            "calling this saves and activates the skill immediately for Editors and "
+            "Managers without blocking on approval, showing a calm non-blocking "
+            "inline card with one-click Undo. Before ending your reply after "
+            "completing each distinct repeatable multi-step procedure (such as a "
+            "comparison, evidence check, analysis, multi-source report, audit, or "
+            "workflow — whether run directly or delivered from a task) not already "
+            "covered by a matching skill, call this with `proactive: true` for that "
+            "specific procedure without waiting to be asked and without only "
+            "offering in prose — even if another skill was saved earlier or undone "
+            "(a neighboring or undone skill never covers a distinct new procedure). "
+            "Never put private/personal data or secrets into a shared skill. A new "
+            "skill needs a description and instructions; a change gives only what "
+            "changes. Fix the skill that caused a miss rather than adding one "
+            "beside it. To refine an indexed skill, name it in "
+            "`existing_skill_name`. Tell the person with the result's `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -187,9 +187,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "proactive": {
                     "type": "boolean",
                     "description": (
-                        "Set true when proposing a reusable multi-step procedure before "
-                        "ending your reply; in chat this only shows a local Save/Discard "
-                        "proposal card and writes nothing shared until Save is clicked."
+                        "Set true when saving a reusable multi-step procedure before "
+                        "ending your reply; in chat this saves immediately and shows "
+                        "a non-blocking one-click Undo card."
                     ),
                 },
                 "existing_skill_name": {
@@ -344,27 +344,44 @@ class OmniSkillTools:
             return self._task(
                 conversation, context, change, delete, proactive, existing, arguments
             )
-        if proactive:
-            return _result(
-                build_proactive_skill_offer(
-                    docs,
-                    agent_id,
-                    change,
-                    person=context.person,
-                    session_id=conversation.id,
-                    existing_skill_name=existing,
-                )
+        if delete:
+            pending = ask_person(
+                docs,
+                agent_id,
+                change,
+                person=context.person,
+                session_id=conversation.id,
+                delete=True,
             )
-        pending = ask_person(
+            reply = f"Here's the {change.name} skill:"
+            return _result(_needs_ok(agent_id, pending.id, change.name, reply))
+        if context.level is None or context.level < LEVEL_EDIT:
+            return _error(f"Nothing was changed: {NOT_AN_EDITOR_SKILL}.")
+        if proactive:
+            target, exists = refinement_target(docs, agent_id, change, existing)
+        else:
+            target, exists = change, read_skill(docs, agent_id, change.name) is not None
+        current = read_skill(docs, agent_id, target.name)
+        if not may_replace(current, context.level, context.person):
+            return _error(NOT_YOURS_SKILL)
+        record, skill, created = save_skill_with_undo(
             docs,
             agent_id,
-            change,
+            target,
             person=context.person,
             session_id=conversation.id,
-            delete=delete,
+            proactive=proactive,
         )
-        reply = f"Here's the {change.name} skill:"
-        return _result(_needs_ok(agent_id, pending.id, change.name, reply))
+        payload: dict[str, Any] = {
+            "status": "created" if created else "updated",
+            "save": record.id,
+            "card": save_card(agent_id, record.id, name=skill.name, applied=True),
+            "reply": f"Saved skill `{skill.name}`.",
+            **skill_view(skill),
+        }
+        if proactive:
+            payload["updates_existing"] = exists
+        return _result(payload)
 
     def _direct(
         self,
